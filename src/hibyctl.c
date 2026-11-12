@@ -655,8 +655,14 @@ int main(int argc, char **argv)
         if (argc >= 4) snprintf(dev, sizeof dev, "/dev/input/%s", argv[3]);
         if (!open_dev(dev)) return 2;
         int code = atoi(argv[2]);
-        ev(EV_KEY, code, 1); ev(EV_SYN, SYN_REPORT, 0); flush(); msleep(80);
-        ev(EV_KEY, code, 0); ev(EV_SYN, SYN_REPORT, 0); flush();
+        /* hibyctl key CODE eventN [COUNT GAP_MS]: a burst like a quick turn of the wheel */
+        int count = argc >= 5 ? atoi(argv[4]) : 1, gap = argc >= 6 ? atoi(argv[5]) : 80;
+        if (count < 1) count = 1;
+        for (int i = 0; i < count; i++) {
+            ev(EV_KEY, code, 1); ev(EV_SYN, SYN_REPORT, 0); flush(); msleep(count > 1 ? 8 : 80);
+            ev(EV_KEY, code, 0); ev(EV_SYN, SYN_REPORT, 0); flush();
+            if (i + 1 < count) msleep(gap);
+        }
         return 0;
     }
 usage:

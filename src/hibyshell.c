@@ -1065,6 +1065,10 @@ static void hud_draw(double vis, double width, double level)
  *    y competia con su repintado: parpadeo, saltos de sitio y a veces ni aparecia. */
 static int hud_cap;                         /* 1: capturamos una pantalla de HiBy para la pildora */
 static uint16_t *hud_tmp;
+/* HiBy's screen as it was when the pill came up: the pill is composed over this still picture
+ * until it goes (owner's idea, 13-11): whatever the player redraws underneath meanwhile (its
+ * volume number, its own volume box, a half-drawn frame) never reaches the screen */
+static uint16_t *hud_base; static int hud_base_ok;
 /* ---- Indicador de volumen: el de HiBy (vol_ui 0, por defecto) o la pildora de ByOS (1).
  * Con el de HiBy, su dialogo (volume.dlg: barra de 300x38 en x 10, y 30) se deja visible; en sus
  * pantallas se ve tal cual y en las de ByOS se copia del fotograma vivo del reproductor (fr1, que
@@ -1221,10 +1225,16 @@ static void hud_frame(void)
         double t = now_ms(); while (!st->capture && now_ms() - t < 200) msleep(2);
         if (!st->capture) return;                          /* otro intento: cap_pend se conserva */
         cap_ov = cap_pend; cap_pend = 0;
-        hud_cap = 1;
+        hud_cap = 1; hud_base_ok = 0;
+    }
+    const uint16_t *src = hud_cap ? fr1 : fr0;
+    if (hud_cap) {
+        if (!hud_base) { hud_base = lazy_alloc((void **)&hud_base, HM_FRAME_BYTES, 0); hud_base_ok = 0; }
+        if (hud_base && !hud_base_ok) { memcpy(hud_base, fr1, HM_FRAME_BYTES); hud_base_ok = 1; }
+        if (hud_base) src = hud_base;
     }
     uint32_t p = st->presents; double t = now_ms();
-    hud_compose_present(hud_cap ? fr1 : fr0);
+    hud_compose_present(src);
     cmd('P'); while (st->presents == p && now_ms() - t < 60) msleep(1);
 }
 static void hud_end(void)
@@ -2158,7 +2168,7 @@ int main(int argc, char **argv)
             if (k == 1) cc_open_app(pend_id); else cc_open_settings(pend_start);
             continue;
         }
-        if (pr <= 0 || !(pf[0].revents & POLLIN)) { if (!cur_down) { lazy_release(); if (!hud_active) { mem_guard(); wifi_tcpack_off(); first_setup_tick(); guard_tick(); sync_tick(); } } continue; }
+        if (pr <= 0 || !(pf[0].revents & POLLIN)) { if (!cur_down) { if (!hud_active) lazy_release(); if (!hud_active) { mem_guard(); wifi_tcpack_off(); first_setup_tick(); guard_tick(); sync_tick(); } } continue; }
         struct pkt p;
         if (!read_pkt(&p, 300)) continue;
         player_poke();
