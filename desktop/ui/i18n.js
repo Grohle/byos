@@ -58,6 +58,12 @@ export const STRINGS = {
     err_no_device: 'No HiBy found. Check the cable, or open Settings › ByOS Sync on the HiBy.',
     err_daemon_not_running: 'ByOS Sync is not open on the HiBy.',
     err_auth: 'This HiBy does not recognise this computer any more. Pair it again.',
+    err_not_paired: "This computer has no pairing for this HiBy any more. Pair it again with Pair a Device…",
+    unpairTitle: "Forget this HiBy",
+    unpairBody: "This computer stops connecting to it over Wi-Fi. To use it again, pair it from the list with the code the HiBy shows.",
+    unpairBtn: "Forget This HiBy",
+    unpairConfirm: "Forget {name} on this computer? You can pair it again at any time.",
+    unpaired: "{name} forgotten. Pair it again with Pair a Device…",
     err_usage: 'This request is not valid.',
     err_local_io: 'A file on this computer could not be read or written.',
     err_verify: 'The file did not arrive intact.',
@@ -248,6 +254,12 @@ export const STRINGS = {
     err_no_device: 'Aucun HiBy trouvé. Vérifiez le câble ou ouvrez Réglages › ByOS Sync sur le HiBy.',
     err_daemon_not_running: "ByOS Sync n'est pas ouvert sur le HiBy.",
     err_auth: 'Ce HiBy ne reconnaît plus cet ordinateur. Associez-le à nouveau.',
+    err_not_paired: "Cet ordinateur n'a plus d'association avec ce HiBy. Associez-le à nouveau avec Associer un appareil…",
+    unpairTitle: "Oublier ce HiBy",
+    unpairBody: "Cet ordinateur ne s'y connecte plus en Wi-Fi. Pour l'utiliser à nouveau, associez-le depuis la liste avec le code affiché par le HiBy.",
+    unpairBtn: "Oublier ce HiBy",
+    unpairConfirm: "Oublier {name} sur cet ordinateur ? Vous pourrez l'associer à nouveau à tout moment.",
+    unpaired: "{name} oublié. Associez-le à nouveau avec Associer un appareil…",
     err_usage: "Cette demande n'est pas valide.",
     err_local_io: "Un fichier de cet ordinateur n'a pas pu être lu ou écrit.",
     err_verify: "Le fichier n'est pas arrivé intact.",
@@ -437,6 +449,12 @@ export const STRINGS = {
     err_no_device: 'No se encuentra ningún HiBy. Revisa el cable o abre Ajustes › ByOS Sync en el HiBy.',
     err_daemon_not_running: 'ByOS Sync no está abierto en el HiBy.',
     err_auth: 'Este HiBy ya no reconoce este ordenador. Vuelve a vincularlo.',
+    err_not_paired: "Este ordenador ya no tiene guardado este HiBy. Vuelve a vincularlo con Vincular un dispositivo…",
+    unpairTitle: "Olvidar este HiBy",
+    unpairBody: "Este ordenador deja de conectarse a él por Wi-Fi. Para volver a usarlo, vincúlalo desde la lista con el código que muestra el HiBy.",
+    unpairBtn: "Olvidar este HiBy",
+    unpairConfirm: "¿Olvidar {name} en este ordenador? Puedes volver a vincularlo cuando quieras.",
+    unpaired: "{name} olvidado. Vincúlalo de nuevo con Vincular un dispositivo…",
     err_usage: 'Esta petición no es válida.',
     err_local_io: 'No se pudo leer o escribir un archivo de este ordenador.',
     err_verify: 'El archivo no llegó intacto.',
@@ -1154,6 +1172,8 @@ export function errorMessage(err) {
   if (err.code === 'timeout' && err.reason === 'prompt') return t('err_prompt_timeout');
   const btp = err.btp && err.btp.name;
   if (btp && (STRINGS[lang]['err_' + btp] || STRINGS.en['err_' + btp])) return t('err_' + btp);
+  // this computer lost its pairing (not the HiBy refusing it): say so, it is fixed on this side
+  if (err.code === 'auth' && /^(no paired device|this computer is not paired)/.test(err.message ?? '')) return t('err_not_paired');
   if (STRINGS[lang]['err_' + err.code] || STRINGS.en['err_' + err.code]) return t('err_' + err.code);
   return err.message || t('err_internal');
 }

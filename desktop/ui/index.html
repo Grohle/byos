@@ -211,7 +211,16 @@
           </div>
           <p class="muted small-text upd-foot" data-i18n="updFoot"></p>
         </div>
-        <div class="tab-panel" data-panel="settings" hidden><div class="card later" data-later="settingsLater" data-m="M3"></div></div>
+        <div class="tab-panel" data-panel="settings" hidden>
+          <div class="card bc-card" id="unpair-card">
+            <div class="bc-text">
+              <h3 data-i18n="unpairTitle"></h3>
+              <p class="muted small-text" id="unpair-status" role="status" aria-live="polite" data-i18n="unpairBody"></p>
+            </div>
+            <button class="btn danger" id="btn-unpair" data-i18n="unpairBtn"></button>
+          </div>
+          <div class="card later" data-later="settingsLater" data-m="M3"></div>
+        </div>
       </section>
     </main>
   </div>

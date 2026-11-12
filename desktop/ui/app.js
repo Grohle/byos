@@ -424,10 +424,30 @@ async function pairFlow() {
   const final = await runCli('connect', { device: 'wifi', pair: true }, { title: t('pairTitle') });
   if (final.ok) {
     $('empty-status').textContent = t('paired', { name: final.name });
-    refreshDevices();
+    // the same HiBy may already be selected: selectDevice() would keep its old "not paired"
+    // error, so the app kept saying the HiBy did not know this computer after pairing again
+    state.statusError = null; state.status = null;
+    await refreshDevices();
+    if (state.selectedId) loadStatus();
   } else if (final.code !== 'cancelled') {
     await sheet({ title: t('pairTitle'), body: errorMessage(final), okText: t('ok'), noCancel: true });
   }
+}
+
+// Forget the selected HiBy on this computer (its key is deleted here); pair again from the list.
+async function unpairFlow() {
+  const d = selectedDevice();
+  if (!d) return;
+  const r = await sheet({ title: t('unpairTitle'), body: t('unpairConfirm', { name: d.name ?? 'HiBy' }), okText: t('unpairBtn') });
+  if (!r.ok) return;
+  const final = await runCli('connect', { device: `wifi:${d.id}`, forget: true }, { quiet: true });
+  if (!final.ok) {
+    await sheet({ title: t('unpairTitle'), body: errorMessage(final), okText: t('ok'), noCancel: true });
+    return;
+  }
+  state.status = null; state.statusError = null; state.selectedId = null;
+  $('empty-status').textContent = t('unpaired', { name: d.name ?? 'HiBy' });
+  await refreshDevices();
 }
 
 // ---- updates: build ByOS on this computer and install it over the cable ------------------------
@@ -1229,6 +1249,7 @@ function wire() {
 
   $('btn-refresh-devices').addEventListener('click', () => refreshDevices());
   $('btn-pair').addEventListener('click', () => pairFlow());
+  $('btn-unpair').addEventListener('click', () => unpairFlow());
   $('lcd').addEventListener('click', () => { renderActivity(); $('activity').showModal(); });
   $('activity').addEventListener('click', (e) => { if (e.target === $('activity')) $('activity').close(); });
 

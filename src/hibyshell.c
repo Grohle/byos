@@ -92,6 +92,10 @@ static int oom_adj_pid(int pid);
 static void syspop_after_present(void);
 /* pildora de volumen (mas abajo): se mueve desde read_pkt y se pinta encima en present() */
 static int hud_active, hud_in;
+/* inside Tidal or Qobuz (HiBy's own apps), from the ByOS icon until the home screen: ByOS keeps
+ * out of them for now (owner 13-11: "leave them as the originals"): HiBy's keyboard, every touch
+ * straight to the app (only the bottom-edge home swipe stays, to leave), no home bar drawn over */
+static int stream_orig;
 static void hud_after_present(void);
 static int syspop_owns_frame(void), hud_owns_frame(void);   /* present(): el aviso o la pildora componen el fotograma entero */
 static void hud_key(int code);
@@ -1355,6 +1359,7 @@ static void cap_ov_restore(void)
 static void update_overlay(void)
 {
     if (st->capture || st->held || hud_active || launcher_on || hiby_modal) return;
+    if (stream_orig) { if (st->ov_on) { st->ov_on = 0; ov_cur = 0; cmd('O'); } return; }
     /* mirar la imagen visible sin la capa */
     const uint16_t *v = visible();
     /* arranque: nada encima de la animacion mientras hibyboot la muestra. (Antes se esperaba a
@@ -1551,7 +1556,7 @@ static void plane_home_drag(int sy)
 static int launcher_resume(void)
 {
     if (!launcher_enabled || !is_home(fr1)) { launcher_on = 0; return 0; }
-    launcher_on = 1; widgets_on = 0;
+    launcher_on = 1; widgets_on = 0; stream_orig = 0;
     V.scroll = cur_page * W; V.pressed_app = -1; V.drag_app = -1; V.edit = 0;
     launcher_present();
     lg("launcher de vuelta");
@@ -2146,7 +2151,7 @@ int main(int argc, char **argv)
                 home_t = 0;
                 const uint16_t *vv = visible();
                 if (is_home(vv)) { launcher_enter(); last_cap = st->cap_frames; }
-                else if (is_hiby_kb(vv)) { hk_session(); home_frames = st->frames; last_cap = st->cap_frames; }   /* Qobuz, Tidal, contrasenas */
+                else if (is_hiby_kb(vv) && !stream_orig) { hk_session(); home_frames = st->frames; last_cap = st->cap_frames; }   /* Qobuz, Tidal, contrasenas */
                 else if (stream_launched && is_stream_page(vv)) {
                     /* volviendo de Tidal/Qobuz: saltar la pagina intermedia hasta el inicio */
                     stream_launched = 0;
@@ -2176,9 +2181,9 @@ int main(int argc, char **argv)
         if (!p.down || p.n == 0) { fwd(&p); continue; }
         /* inicio de un toque */
         const uint16_t *v = visible();
-        int plane = is_plane(v);
-        /* gestos del sistema desde los bordes (configurables) */
-        if (edge_dispatch(&p, v, plane)) { while (cur_down && read_pkt(&p, 5000)) fwd(&p); continue; }
+        int plane = !stream_orig && is_plane(v);
+        /* gestos del sistema desde los bordes (configurables); en Tidal/Qobuz solo el de abajo */
+        if ((!stream_orig || p.y >= H - 24) && edge_dispatch(&p, v, plane)) { while (cur_down && read_pkt(&p, 5000)) fwd(&p); continue; }
         if (plane && p.y > 70 && p.y < 330) {
             /* en Now Playing: deslizar hacia abajo cierra la hoja */
             struct pkt held[16]; int nh = 0; held[nh++] = p;

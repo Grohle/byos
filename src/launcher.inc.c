@@ -860,6 +860,7 @@ static void launcher_enter(void) { launcher_enter_ex(0); }
 static void launcher_enter_ex(int instant)
 {
     if (launcher_on || !launcher_enabled) return;
+    stream_orig = 0;                             /* back home: out of Tidal/Qobuz */
     lang_sys_poll();
     st->ov_on = 0; ov_cur = 0;
     cmd('C');

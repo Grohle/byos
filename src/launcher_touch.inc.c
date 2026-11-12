@@ -360,6 +360,7 @@ static void launch_app_body(int a, int ix, int iy)
         app_cache(a, 1);
         last_app = a;
         stream_launched = ap->act == ACT_STREAM;
+        stream_orig = stream_launched;
         memcpy(img_cache_home, img_base, sizeof img_cache_home); have_cache_home = 1;
         home_publish();
         launcher_on = 0; V.edit = 0;
