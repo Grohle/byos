@@ -1367,10 +1367,10 @@ static void update_overlay(void)
      * barra de inicio no salia en los dos primeros minutos tras cada arranque.) */
     if (!access("/tmp/hibyos_boot", F_OK)) { overlay(0, 0, 0); return; }
     int plane = is_plane(v), cc = is_cc(v);
-    /* barra de inicio de iOS en cualquier app (y en Now Playing): deslizar desde ella = inicio */
-    if (plane || (!cc && G.bottom_app == GA_HOME)) overlay(&spr_bar, (W - spr_bar.w) / 2, BAR_Y);
-    else if (music_on && !cc && G.chevron && G.bottom_app == GA_PLAYER) overlay(&spr_chev, (W - spr_chev.w) / 2, CHEV_Y);
-    else overlay(0, 0, 0);
+    /* Over HiBy's screens nothing is drawn any more (no home bar, no music chevron): the library
+     * pasted it into every HiBy frame, and when HiBy redrew the buffer on screen the bar vanished
+     * and came back (flicker, 13-11). The bottom swipe still works the same, just invisible. */
+    overlay(0, 0, 0);
     if (!plane && !cc && is_home(v)) { memcpy(img_cache_home, v, sizeof img_cache_home); have_cache_home = 1; }
 }
 
