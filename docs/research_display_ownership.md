@@ -32,7 +32,7 @@ or the PC simulation); **[I]** inferred, not yet checked on the device.
    | Compositor, `frame_num=3` | **0** | 44 fps |
 
 5. Status (2026-12-11, on the device): the compositor runs with the stock `frame_num=2` and is
-   switched on by `/usr/data/hibymod/comp_on`; the full tour passes with no glitch and no restart
+   on by default since ByOS 1.0.0 (`/usr/data/hibymod/comp_off` switches it off); the full tour passes with no glitch and no restart
    (§5). The device tests also found three blinks drawn by the shell itself, the same in both display
    paths, now fixed (§5.3). `frame_num=3` (race-free) is the next step and needs a firmware build.
 
@@ -101,7 +101,8 @@ That would fit the known "a strip of the home bar flashes for one frame". [I]
 
 ## 2. Design (src/hibymod_disp.c, "compositor")
 
-- **Activation.** `/usr/data/hibymod/comp_on` present when `hiby_player` starts.
+- **Activation.** On by default since 1.0.0; `/usr/data/hibymod/comp_off` present when
+  `hiby_player` starts keeps the legacy path (it was opt-in with `comp_on` during testing).
   - The first `FBIOGET_*SCREENINFO` decides: needs 320×480×16 and ≥ 2 buffers.
   - From then on HiBy sees `smem_len = 1 frame`, `yres_virtual = yres`, `yoffset = 0`.
   - `hm_state.comp_on` = number of scan buffers (1 or 2); `disp.log` says which.
@@ -157,7 +158,7 @@ animation and scans of HiBy's own buffer are counted. Composition cost on the PC
   installed binaries were rebuilt from source and came out byte-identical.
 - Backups on the device: `/usr/data/hibymod/t/hibymod_disp.so.legacy` and
   `/usr/data/hibymod/t/hibyshell.prev`.
-- Final state: `comp_on` present; `disp.log` says
+- Final state: compositor on; `disp.log` says
   `compositor: 2 bufers en el fb, el reproductor usa 1, barrido en 1`.
 - The DPU descriptor (`devmem 0x13051000`, then its `buf` word) points at `0x0264B000`, which is
   buffer 1. HiBy's buffer 0 (`0x02600000`) is never scanned.
@@ -169,7 +170,7 @@ animation and scans of HiBy's own buffer are counted. Composition cost on the PC
 | Full tour (`tools/ondevice/tour.py`, 14 steps plus `volume_hiby`), compositor | all clean, no restart, same frame counts as legacy |
 | Screen off and on (power key) | the panel comes back on buffer 1 with the right picture |
 | HiBy screens (USB screen at boot, HiBy Library, Tidal dialog) | composed correctly |
-| Legacy path of the new library (`comp_on` removed) | tour clean: removing the flag is a safe way back |
+| Legacy path of the new library (compositor off) | tour clean: `comp_off` is a safe way back |
 | Composition time on the device (`comp_us`, `comp_us_max`) | 50–700 µs typical, 8.2 ms worst. Even then a row is written in ~17 µs, ahead of the 45 µs scan |
 | `comp_foreign` | 0 (no external app installed: that path is only covered by the PC simulation) |
 
@@ -214,8 +215,8 @@ Method:
      say "barrido en 2".
    - Not done unattended: it needs a reflash, and if the panel driver failed the player would have no
      display until recovery.
-2. Soak in daily use with `comp_on`. Then make it the default (`hibyos_install.sh` creates the flag)
-   and, after a release, remove the legacy path.
+2. Done in 1.0.0: the compositor is the default (owner's daily use confirmed it, 2026-12-11).
+   The legacy path can go after a release or two without reports.
 3. An external `.hpk` app on the device, to check `comp_foreign` and the recomposition after it.
 
 ## 6. Roadmap: ByOS owns the whole UI

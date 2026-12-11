@@ -536,7 +536,8 @@ static void scan_start(void)
     pthread_t t; if (pthread_create(&t, 0, scan_thread, 0) == 0) pthread_detach(t);
 }
 /* ---------------------------------------------------------------- compositor: un solo dueno del panel
- * docs/research_display_ownership.md. Activo si existe COMP_FLAG cuando arranca el reproductor.
+ * docs/research_display_ownership.md. Activo por defecto desde 1.0.0; /usr/data/hibymod/comp_off al
+ * arrancar el reproductor vuelve al modo de antes (presenta el reproductor).
  *
  * El parpadeo de siempre: hgl_fb (el motor grafico de hiby_player) copia sus rectangulos POR DMA a
  * la direccion fisica de sus bufers (smem_start + i * tamano), que eran los mismos que barre el panel
@@ -555,7 +556,7 @@ static void scan_start(void)
  *    bufer de verdad (se escribe el oculto y se presenta).
  * Mientras el shell tiene la pantalla (captura) el reproductor no presenta nada: no se come ningun
  * vsync de las animaciones del shell; su ritmo lo marcan las presentaciones de la libreria. */
-#define COMP_FLAG "/usr/data/hibymod/comp_on"
+#define COMP_OFF "/usr/data/hibymod/comp_off"
 enum { CS_PLAYER, CS_SHELL };
 #define CF_OUT 1                              /* composicion para el panel: capa, esquinas y su registro */
 static int comp_req, comp, comp_n, comp_shown = -1, comp_src = CS_PLAYER, comp_cr = -1;
@@ -1098,7 +1099,7 @@ __attribute__((constructor)) static void init(void)
     if (m == MAP_FAILED) return;
     st = m;
     memset((void *)st, 0, sizeof *st);
-    comp_req = !access(COMP_FLAG, F_OK);     /* compositor (un solo dueno del panel) */
+    comp_req = access(COMP_OFF, F_OK) != 0;  /* compositor (un solo dueno del panel), salvo comp_off */
     /* animacion de arranque (hibyboot) en pantalla: el reproductor espera en su primer pan
      * hasta que el shell lo suelte ('R') o pasen BOOT_HOLD_S; su carga sigue por debajo */
     if (!access("/tmp/hibyos_boot", F_OK) && access("/tmp/hibyos_boot_stop", F_OK)) { st->held = 1; boot_hold = 1; }

@@ -541,6 +541,9 @@ user guide is [apps/store](apps/store/README.md).
   adb shell /usr/data/hibymod/shell/hibyguard reboot
   ```
   `hibyguard status` prints free memory, the re-read rate and the interface and player sizes.
+- **Display compositor:** on by default. To go back to the old display path (the player
+  presenting its own frames), `adb shell touch /usr/data/hibymod/comp_off` and restart with
+  `hibyguard reboot`; delete the file to switch it on again.
 - **Frame profiler:** create `/tmp/hibymod/perf` and restart the interface; every animation
   then logs its frame count, average and worst drawing time to `/tmp/hibymod/shell.log`.
 - **Test VM** ([apps/harness_vm](apps/harness_vm)): a QEMU `mipsel` machine with a 320×480
@@ -589,10 +592,14 @@ How the SD installer works is described in [docs/INSTALLER.md](docs/INSTALLER.md
 **The HiBy player stays in charge.** `hiby_player` is HiBy's closed program that draws the
 stock interface and plays the audio. Around it:
 
-- **The display shim** `hibymod_disp.so` is loaded into the player with `LD_PRELOAD`. It
-  intercepts the player's page flips (`FBIOPAN_DISPLAY`). That lets ByOS:
+- **The display shim** `hibymod_disp.so` is loaded into the player with `LD_PRELOAD`. Since
+  1.0.0 it is the **only thing that writes to the panel**: the player is told the framebuffer
+  has a single buffer, draws into it off screen, and the shim composes what is shown (the
+  player's frame, the ByOS home, overlays, rounded corners) into buffers of its own. Before,
+  the player copied its pictures by DMA straight into the buffer being scanned, and every
+  layer ByOS added raced with it: that was the flicker
+  ([docs/research_display_ownership.md](docs/research_display_ownership.md)). It also lets ByOS:
   - hold the player's frames, capture them, or replace them with its own;
-  - blend an overlay sprite into them;
   - swap the stock home screen for the ByOS one before it is ever shown.
 
   It also clones the touch screen with `uinput`, so the player only sees the touches
@@ -648,9 +655,6 @@ This is a work in progress, tested on one player. What is known not to work well
   (zram) would need a rebuilt kernel: it is being researched.
 - A short stutter can show on the first frame of some page transitions, and scrolling the
   album grid in Music (while covers load) and Books runs at about 25-30 fps instead of 44.
-- With the **ByOS** volume indicator, a strip of the home screen can flash over an app for a
-  single frame at some volume levels (under investigation). HiBy's indicator, the default,
-  avoids it.
 
 **Apps and screens**
 - **Tidal, Qobuz** and a few of HiBy's own pages (the USB connection screen, some system

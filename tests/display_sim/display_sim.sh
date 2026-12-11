@@ -18,11 +18,11 @@ gcc $CF -shared -fPIC -o $O/fakefb.so $D/fakefb.c -ldl -lpthread
 gcc $CF -o $O/bin/hiby_player $D/player.c
 gcc $CF -I$H/src -o $O/shell $D/shell.c
 
-run() {   # mode buffers comp_on
+run() {   # mode buffers compositor(1/0)
     local mode=$1 n=$2 comp=$3
     rm -f /dev/shm/hibymod_fbstate /dev/shm/hibymod_frames /tmp/hibymod_disp /tmp/hibymod_input.sock
     rm -rf $O/data; mkdir -p $O/data
-    [ "$comp" = 1 ] && touch $O/data/comp_on
+    [ "$comp" = 1 ] || touch $O/data/comp_off      # the compositor is the default since 1.0.0
     FAKE_DATA=$O/data FAKEFB_N=$n FAKEFB_SEQ=$O/$mode.seq FAKEFB_OUT=$O/$mode.fb \
         LD_PRELOAD="$O/hibymod_disp.so $O/fakefb.so" $O/bin/hiby_player 9 2>$O/$mode.player &
     local pid=$!
