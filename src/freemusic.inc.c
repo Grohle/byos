@@ -1502,7 +1502,7 @@ enum { PK_SRC, PK_COLL, PK_GENRE, PK_LANG, PK_SORT, PK_CACHE };
 static int fm_test_state;            /* key test: 0 -, 1 testing, 2 ok, 3 invalid, 4 no connection */
 static long long fm_cache_used; static int fm_cache_files;
 
-static void fm_chrome_status(uint16_t *d) { memcpy(d, fr1, 30 * W * 2); }
+static void fm_chrome_status(uint16_t *d) { fr1_copy(d, 0, 30); }
 /* nav bar of the pushed pages: back chevron + label, centred title */
 static void fm_navbar(uint16_t *d, const char *back, const char *title, float scrolled)
 {

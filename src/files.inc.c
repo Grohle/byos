@@ -129,7 +129,7 @@ static void icon_drive(uint16_t *d, int x, int y, uint16_t col)
 /* ------------------------------------------------------------------ dibujo de la lista */
 static void fs_header(uint16_t *d, const char *title, int back, const char *right)
 {
-    memcpy(d, fr1, 30 * W * 2);
+    fr1_copy(d, 0, 30);
     for (int y = 30; y < LIST_Y; y++) for (int x = 0; x < W; x++) d[y * W + x] = rgb(0, 0, 0);
     if (back) {
         /* "<" fino estilo iOS + "Atras" */
@@ -490,7 +490,7 @@ static void tx_redraw(uint16_t *d, int pressed)
 {
     int bottom = tx_edit ? KB_Y : H;
     for (int i = 0; i < W * H; i++) d[i] = rgb(0, 0, 0);
-    memcpy(d, fr1, 30 * W * 2);
+    fr1_copy(d, 0, 30);
     for (int i = 0; i < 9; i++) { fill_rrect(d, 12 + i, 58 - i, 3, 3, 1.2f, rgb(10, 132, 255), 255); fill_rrect(d, 12 + i, 58 + i, 3, 3, 1.2f, rgb(10, 132, 255), 255); }
     int tw = tw_n(tx_name, 15, -1); if (tw > 160) tw = 160;
     draw_text(d, (W - tw) / 2, 64, tx_name, 15, 0xFFFF, 160, 0, H);

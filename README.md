@@ -619,6 +619,7 @@ stock interface and plays the audio. Around it:
 | [research_hidden_firmware.md](docs/research_hidden_firmware.md) | Hidden features, output power, DAC filters |
 | [research_overclock_power.md](docs/research_overclock_power.md) | Clocks, overclock, power saving, charging |
 | [research_60fps.md](docs/research_60fps.md) | Panel refresh rate, tearing, 60 fps |
+| [research_display_ownership.md](docs/research_display_ownership.md) | Why the UI flickered; the compositor that owns the panel |
 | [research_playback.md](docs/research_playback.md) | Controlling the stock player |
 | [research_play_list.md](docs/research_play_list.md) | Starting playlists inside the stock player |
 | [research_youtube_music.md](docs/research_youtube_music.md) | YouTube Music on the device |

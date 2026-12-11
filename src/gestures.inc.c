@@ -487,13 +487,13 @@ static void back_gesture(int right, int sx, int sy)
     }
     if (!armed) { cmd('R'); return; }
     int ok = nav_wait(1500);
-    memcpy(neu, fr1, HM_FRAME_BYTES);
+    fr1_copy(neu, 0, H);
     if (launcher_enabled && !is_home(neu) && (same_page(old, neu) || is_stream_page(neu))) {
         /* no habia nada a lo que volver (raiz de la app, o la pagina intermedia de Tidal/Qobuz) */
         lg("atras: raiz de la app -> inicio");
         stream_launched = 0;
         nav_start(NAV_HOME); ok = nav_wait(5000);
-        memcpy(neu, fr1, HM_FRAME_BYTES);
+        fr1_copy(neu, 0, H);
     }
     int home = is_home(neu) && launcher_enabled;
     if (home) render_launcher(neu, now_ms());

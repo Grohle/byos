@@ -39,6 +39,7 @@ static inline uint16_t mix565(uint16_t c, uint16_t d, unsigned a)
 static double ease_out(double t) { return 1 - (1 - t) * (1 - t) * (1 - t); }
 #include "hm_shared.h"
 static uint16_t fb0[W * H], fb1[W * H], *fr0 = fb0, *fr1 = fb1;
+static void fr1_copy(uint16_t *d, int y0, int y1) { memcpy(d + (size_t)y0 * W, fr1 + (size_t)y0 * W, (size_t)(y1 - y0) * W * 2); }   /* hibyshell.c: with fr1_seq */
 static uint16_t img_base[W * H], img_app[W * H], img_under[W * H];
 static int have_under;
 static int cur_x, cur_y, cur_down;

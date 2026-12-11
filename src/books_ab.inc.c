@@ -1635,7 +1635,7 @@ static void ab_render(uint16_t *d)
     int top = searching_hdr ? 78 : root ? AB_HDR : AB_NAV;
     int bot = ab_bottom();
     for (int i = 30 * W; i < W * H; i++) d[i] = 0;
-    memcpy(d, fr1, 30 * W * 2);
+    fr1_copy(d, 0, 30);
     int y0 = top - (int)pg->scroll, h = 0;
     if (searching_hdr) {   /* la barra de busqueda sube a la cabecera */
         h = ab_render_store_body(d, top - (int)pg->scroll, top, bot);

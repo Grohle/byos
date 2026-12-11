@@ -51,6 +51,10 @@ TOURS = {
     "control":      ["swipe:60,5,60,300,250", "wait:2", "tap:274,252", "wait:1.5", "tap:274,252", "wait:1.5", "tap:274,252", "wait:1.5", "swipe:160,470,160,150,200", "wait:2"],   # power mode cycles 3 states: back to where it was
     "volume":       ["key:106,event3", "wait:0.3", "key:106,event3", "wait:0.3", "key:105,event3", "wait:0.3", "key:105,event3", "wait:3"],
     "volume_in_app": ["tap:53,74", "wait:2.5", "key:106,event3", "wait:0.3", "key:105,event3", "wait:3", HOME_UP, "wait:2"],
+    # volume over one of HiBy's own screens (Music > HiBy Library); back in HiBy before leaving, so
+    # HiBy is on its home again and does not come up over the launcher later
+    "volume_hiby":  ["tap:268,420", "wait:2.5", "tap:100,415", "wait:4", *["key:105,event3", "wait:0.25"] * 3,
+                     *["key:106,event3", "wait:0.25"] * 3, "wait:3", "tap:22,48", "wait:2", HOME_UP, "wait:2"],
 }
 
 

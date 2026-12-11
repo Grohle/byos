@@ -160,15 +160,34 @@ static int is_home_frame(const unsigned char *b)
     }
     return 1;
 }
+/* una fila 0-29 del inicio sustituido: la barra de estado del reproductor (d) sobre el fondo del
+ * launcher (w), oscurecido como lo hace el shell */
+static void home_row(uint16_t *d, const uint16_t *w, int y)
+{
+    int k = 22 + y * 10 / 30;
+    for (int x = 0; x < HM_W; x++) {
+        uint16_t p = d[x], q = w[x];
+        unsigned r = p >> 11, g = (p >> 5) & 63, bl = p & 31;
+        unsigned a = r * 2 > g ? r * 2 : g; if (bl * 2 > a) a = bl * 2;
+        unsigned br = (q >> 11) * k >> 5, bg = ((q >> 5) & 63) * k >> 5, bb = (q & 31) * k >> 5, na = 63 - a;
+        br = br * na / 63 + r; bg = bg * na / 63 + g; bb = bb * na / 63 + bl;
+        if (br > 31) br = 31; if (bg > 63) bg = 63; if (bb > 31) bb = 31;
+        d[x] = (uint16_t)(br << 11 | bg << 5 | bb);
+    }
+}
+static int home_map(void)
+{
+    if (homeimg) return 1;
+    int f = r_open(HM_HOME, O_RDONLY); if (f < 0) return 0;
+    void *m = mmap(0, HM_FRAME_BYTES, PROT_READ, MAP_SHARED, f, 0); close(f);
+    if (m == MAP_FAILED) return 0;
+    homeimg = m;
+    return 1;
+}
 static void home_substitute(unsigned char *b)
 {
     if (!st->home_sub_on || !map_fb()) return;
-    if (!homeimg) {
-        int f = r_open(HM_HOME, O_RDONLY); if (f < 0) return;
-        void *m = mmap(0, HM_FRAME_BYTES, PROT_READ, MAP_SHARED, f, 0); close(f);
-        if (m == MAP_FAILED) return;
-        homeimg = m;
-    }
+    if (!home_map()) return;
     if (!is_home_frame(b)) return;
     /* el resto, el launcher; la barra de estado del reproductor (negra con iconos) se vuelve
      * transparente sobre el fondo, igual que la dibuja el shell (filas 0-29 de homeimg = fondo).
@@ -176,19 +195,7 @@ static void home_substitute(unsigned char *b)
      * reproductor repintaba su barra negra (reloj, bateria, volumen) asomaba sobre ByOS y la
      * interfaz parpadeaba (biseccion con el dueno, 12-11: 9cfbe9d bien, dc3a888 mal). */
     memcpy(b + 30 * fline, homeimg + 30 * fline, fsize - 30 * fline);
-    for (int y = 0; y < 30; y++) {
-        uint16_t *d = (uint16_t *)(b + y * fline); const uint16_t *w = (const uint16_t *)(homeimg + y * fline);
-        int k = 22 + y * 10 / 30;
-        for (int x = 0; x < HM_W; x++) {
-            uint16_t p = d[x], q = w[x];
-            unsigned r = p >> 11, g = (p >> 5) & 63, bl = p & 31;
-            unsigned a = r * 2 > g ? r * 2 : g; if (bl * 2 > a) a = bl * 2;
-            unsigned br = (q >> 11) * k >> 5, bg = ((q >> 5) & 63) * k >> 5, bb = (q & 31) * k >> 5, na = 63 - a;
-            br = br * na / 63 + r; bg = bg * na / 63 + g; bb = bb * na / 63 + bl;
-            if (br > 31) br = 31; if (bg > 63) bg = 63; if (bb > 31) bb = 31;
-            d[x] = (uint16_t)(br << 11 | bg << 5 | bb);
-        }
-    }
+    for (int y = 0; y < 30; y++) home_row((uint16_t *)(b + y * fline), (const uint16_t *)(homeimg + y * fline), y);
     st->home_hits++;
 }
 
@@ -202,6 +209,11 @@ static void ov_restore(unsigned char *b)
     st->ov_saved = 0;
 }
 
+/* frames[1] (ultimo fotograma del reproductor) se escribe entre fr1_begin/fr1_end: el shell copia
+ * trozos (el dialogo de volumen de HiBy, la imagen fija de la pildora) y antes podia llevarse uno
+ * a medio escribir (la franja del volumen salia partida un fotograma, fbrec 11-12) */
+static void fr1_begin(void) { st->fr1_seq++; __sync_synchronize(); }
+static void fr1_end(void) { __sync_synchronize(); st->fr1_seq++; }
 /* espera a que un cerrojo de secuencia del shell este par (sin escritura en curso), max ~3 ms */
 static void wait_even(volatile uint32_t *seq)
 {
@@ -220,6 +232,24 @@ static void wait_even(volatile uint32_t *seq)
 static void present_now(void) { r_ioctl(fb_fd, FBIOPAN_DISPLAY, &last_var); }
 static void frame_edge(void) { present_now(); }
 
+/* fila r de la capa (rectangulo x, w) sobre la fila de pantalla 'line'; guarda lo que tapa */
+static void ov_row(uint16_t *line, uint32_t r, uint32_t x, uint32_t w)
+{
+    uint16_t *row = line + x;
+    const uint16_t *src = st->ov_rgb + r * w;
+    const uint8_t *al = st->ov_a + r * w;
+    memcpy(st->ov_under + r * w, row, w * 2);
+    for (uint32_t i = 0; i < w; i++) {
+        unsigned a = al[i];
+        if (!a) continue;
+        if (a >= 250) { row[i] = src[i]; continue; }
+        unsigned d = row[i], s = src[i], na = 255 - a;
+        unsigned rr = (((s >> 11) * a + (d >> 11) * na) / 255);
+        unsigned gg = ((((s >> 5) & 63) * a + ((d >> 5) & 63) * na) / 255);
+        unsigned bb = (((s & 31) * a + (d & 31) * na) / 255);
+        row[i] = (uint16_t)(rr << 11 | gg << 5 | bb);
+    }
+}
 static void ov_apply(unsigned char *b)
 {
     st->ov_saved = 0;
@@ -227,22 +257,7 @@ static void ov_apply(unsigned char *b)
     wait_even(&st->ov_seq);
     uint32_t x = st->ov_x, y = st->ov_y, w = st->ov_w, h = st->ov_h;
     if (!w || !h || w * h > HM_OV_MAX || x + w > HM_W || y + h > HM_H) return;
-    for (uint32_t r = 0; r < h; r++) {
-        uint16_t *row = (uint16_t *)(b + (y + r) * fline) + x;
-        const uint16_t *src = st->ov_rgb + r * w;
-        const uint8_t *al = st->ov_a + r * w;
-        memcpy(st->ov_under + r * w, row, w * 2);
-        for (uint32_t i = 0; i < w; i++) {
-            unsigned a = al[i];
-            if (!a) continue;
-            if (a >= 250) { row[i] = src[i]; continue; }
-            unsigned d = row[i], s = src[i], na = 255 - a;
-            unsigned rr = (((s >> 11) * a + (d >> 11) * na) / 255);
-            unsigned gg = ((((s >> 5) & 63) * a + ((d >> 5) & 63) * na) / 255);
-            unsigned bb = (((s & 31) * a + (d & 31) * na) / 255);
-            row[i] = (uint16_t)(rr << 11 | gg << 5 | bb);
-        }
-    }
+    for (uint32_t r = 0; r < h; r++) ov_row((uint16_t *)(b + (y + r) * fline), r, x, w);
     st->ov_ux = x; st->ov_uy = y; st->ov_uw = w; st->ov_uh = h;
     st->ov_saved = 1;
 }
@@ -520,6 +535,266 @@ static void scan_start(void)
     }
     pthread_t t; if (pthread_create(&t, 0, scan_thread, 0) == 0) pthread_detach(t);
 }
+/* ---------------------------------------------------------------- compositor: un solo dueno del panel
+ * docs/research_display_ownership.md. Activo si existe COMP_FLAG cuando arranca el reproductor.
+ *
+ * El parpadeo de siempre: hgl_fb (el motor grafico de hiby_player) copia sus rectangulos POR DMA a
+ * la direccion fisica de sus bufers (smem_start + i * tamano), que eran los mismos que barre el panel
+ * (sin memoria propia: el DPU los lee sin parar). Lo que pintaba en el bufer que se estaba viendo
+ * salia en pantalla antes de que esta libreria pudiera taparlo; cada arreglo ganaba una carrera.
+ *
+ * Aqui no hay carrera:
+ *  - al reproductor se le dice que el framebuffer tiene UN bufer (smem_len y yres_virtual de
+ *    FBIOGET_*SCREENINFO recortados). hgl_fb calcula sus bufers como smem_len / (yres * linea), asi
+ *    que solo dibuja en el bufer 0, que el panel no vuelve a barrer;
+ *  - sus pans no llegan al driver: en el gancho se copia su fotograma (ya completo: el DMA es
+ *    sincrono) a frames[1] y la libreria compone (inicio sustituido, capa, esquinas) en sus bufers
+ *    de barrido, del 1 en adelante;
+ *  - soc_fb frame_num=2 (de fabrica): un bufer de barrido. Se escribe justo tras el fin de
+ *    fotograma, de arriba abajo (la copia va muy por delante del barrido). frame_num>=3: dos, doble
+ *    bufer de verdad (se escribe el oculto y se presenta).
+ * Mientras el shell tiene la pantalla (captura) el reproductor no presenta nada: no se come ningun
+ * vsync de las animaciones del shell; su ritmo lo marcan las presentaciones de la libreria. */
+#define COMP_FLAG "/usr/data/hibymod/comp_on"
+enum { CS_PLAYER, CS_SHELL };
+#define CF_OUT 1                              /* composicion para el panel: capa, esquinas y su registro */
+static int comp_req, comp, comp_n, comp_shown = -1, comp_src = CS_PLAYER, comp_cr = -1;
+static uint32_t comp_st[2][2] = { { 0, HM_H }, { 0, HM_H } };   /* filas [y0,y1) por rehacer en cada bufer de barrido */
+static struct fb_var_screeninfo comp_var;
+static pthread_cond_t cv_vs = PTHREAD_COND_INITIALIZER;
+static uint32_t comp_vs;                      /* presentaciones hechas: el reproductor oculto va a su ritmo */
+static unsigned char *pl_priv;                /* su ultimo fotograma mientras el shell no ha creado frames */
+static int pl_priv_used;
+
+static void comp_log(const char *fmt, ...)
+{
+    int f = r_open("/usr/data/hibymod/disp.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (f < 0) return;
+    char b[200]; va_list a; va_start(a, fmt); int n = vsnprintf(b, sizeof b - 1, fmt, a); va_end(a);
+    if (n < 0) n = 0;
+    if (n > (int)sizeof b - 2) n = sizeof b - 2;
+    b[n++] = '\n';
+    if (write(f, b, n) < 0) {}
+    r_close(f);
+}
+static uint32_t comp_now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint32_t)(t.tv_sec * 1000000u + t.tv_nsec / 1000u); }
+
+/* Primer FBIOGET_*SCREENINFO del reproductor (hgl_fb los pide al abrir fb0): se decide una vez. */
+static void comp_decide(int fd)
+{
+    static int done;
+    if (done) return;
+    done = 1;
+    if (!comp_req) return;
+    struct fb_var_screeninfo v; struct fb_fix_screeninfo x;
+    if (r_ioctl(fd, FBIOGET_VSCREENINFO, &v) || r_ioctl(fd, FBIOGET_FSCREENINFO, &x)) { comp_log("compositor: sin info del fb"); return; }
+    if (v.xres != HM_W || v.yres != HM_H || v.bits_per_pixel != 16 || x.line_length != HM_W * 2) { comp_log("compositor: fb inesperado %ux%u %u bpp", v.xres, v.yres, v.bits_per_pixel); return; }
+    uint32_t n = x.smem_len / (x.line_length * HM_H);
+    if (n < 2 || v.yres_virtual < n * HM_H) { comp_log("compositor: %u bufer(es), no se activa", n); return; }
+    comp_n = n >= 3 ? 2 : 1;
+    comp_var = v; comp_var.xoffset = 0;
+    comp = 1;
+    st->comp_on = (uint32_t)comp_n;
+    comp_log("compositor: %u bufers en el fb, el reproductor usa 1, barrido en %d", n, comp_n);
+}
+
+static unsigned char *plf(void) { return frames ? frames + fsize : pl_priv; }
+/* frames lo crea el shell: si aparece despues, se le pasa lo que ya habia del reproductor */
+static void comp_frames(void)
+{
+    if (frames || !map_frames()) { if (!frames && !pl_priv) pl_priv = malloc(fsize); return; }
+    if (pl_priv && pl_priv_used) { fr1_begin(); memcpy(frames + fsize, pl_priv, fsize); fr1_end(); }
+}
+
+static void comp_mark(uint32_t y0, uint32_t y1)
+{
+    if (y1 > HM_H) y1 = HM_H;
+    if (y0 >= y1) return;
+    for (int k = 0; k < 2; k++) {
+        if (comp_st[k][0] > y0) comp_st[k][0] = y0;
+        if (comp_st[k][1] < y1) comp_st[k][1] = y1;
+    }
+}
+
+static void corner_row(uint16_t *row, uint32_t y, uint32_t r)
+{
+    uint32_t yy = y < r ? y : HM_H - 1 - y;
+    for (uint32_t x = 0; x < r; x++) {
+        unsigned a = corner_cov[yy][x];
+        if (a >= 255) break;
+        row[x] = corner_px(row[x], a); row[HM_W - 1 - x] = corner_px(row[HM_W - 1 - x], a);
+    }
+}
+
+/* Filas [y0,y1) de la imagen de 'src' en d, de arriba abajo y cada fila terminada antes de pasar a
+ * la siguiente (en el modo de un bufer d es el que se ve: el barrido nunca encuentra una fila a
+ * medias). Devuelve 1 si era el inicio de HiBy (sustituido por el launcher). */
+static int compose(unsigned char *d, int src, uint32_t y0, uint32_t y1, int fl)
+{
+    if (y1 > HM_H) y1 = HM_H;
+    const unsigned char *s = src == CS_SHELL ? frames : plf();
+    if (!s || y0 >= y1) return 0;
+    int home = src == CS_PLAYER && st->home_sub_on && home_map() && is_home_frame(s);
+    uint32_t ox = 0, oy = 0, ow = 0, oh = 0, cr = 0;
+    if ((fl & CF_OUT) && src == CS_PLAYER && st->ov_on) {
+        wait_even(&st->ov_seq);
+        ox = st->ov_x; oy = st->ov_y; ow = st->ov_w; oh = st->ov_h;
+        if (!ow || !oh || ow * oh > HM_OV_MAX || ox + ow > HM_W || oy + oh > HM_H) ow = oh = 0;
+    }
+    if (fl & CF_OUT) {
+        cr = st->corner_r; if (cr > CORNER_MAX) cr = CORNER_MAX;
+        if (cr && (int)cr != corner_tab_r) corner_table((int)cr);
+    }
+    for (uint32_t y = y0; y < y1; y++) {
+        uint16_t *row = (uint16_t *)(d + y * fline);
+        memcpy(row, (home && y >= 30 ? homeimg : s) + y * fline, HM_W * 2);
+        if (home && y < 30) home_row(row, (const uint16_t *)(homeimg + y * fline), (int)y);
+        if (oh && y >= oy && y < oy + oh) ov_row(row, y - oy, ox, ow);
+        if (cr && (y < cr || y >= HM_H - cr)) corner_row(row, y, cr);
+    }
+    if (fl & CF_OUT) {          /* lo que el shell quita de sus capturas de pantalla (sin la flecha) */
+        if (oh) { st->ov_ux = ox; st->ov_uy = oy; st->ov_uw = ow; st->ov_uh = oh; st->ov_saved = 1; }
+        else st->ov_saved = 0;
+    }
+    return home;
+}
+
+/* fin del fotograma en curso (pan del mismo bufer) */
+static void comp_edge(void) { comp_var.yoffset = (uint32_t)comp_shown * HM_H; r_ioctl(fb_fd, FBIOPAN_DISPLAY, &comp_var); }
+
+/* Lleva al panel la composicion actual (con mu). Devuelve 1 si mostro el inicio sustituido. */
+static int comp_present(void)
+{
+    if (!comp || !map_fb()) return 0;
+    struct fb_var_screeninfo v;
+    int real = r_ioctl(fb_fd, FBIOGET_VSCREENINFO, &v) ? -1 : (int)(v.yoffset / HM_H);
+    if (real != comp_shown) {                 /* otro presento (una app, hibyctl, el arranque) */
+        if (comp_shown >= 0) st->comp_foreign++;
+        comp_shown = -1; comp_mark(0, HM_H);
+    }
+    if ((int)st->corner_r != comp_cr) { comp_cr = (int)st->corner_r; comp_mark(0, HM_H); }
+    int t = comp_n == 2 && comp_shown == 1 ? 2 : 1, k = t - 1;
+    uint32_t y0 = comp_st[k][0], y1 = comp_st[k][1];
+    int inplace = real == t;                  /* escribir en el que se ve: tras el fin de fotograma */
+    if (inplace && y0 >= y1) return 0;        /* nada cambio */
+    comp_shown = real;                        /* comp_edge() presenta el mismo */
+    uint32_t t0 = comp_now_us();
+    if (inplace) comp_edge();                 /* fotograma acabado: copiar por delante del barrido */
+    t0 = inplace ? comp_now_us() : t0;
+    int home = compose(buf_at((uint32_t)t * HM_H), comp_src, y0, y1, CF_OUT);
+    comp_st[k][0] = HM_H; comp_st[k][1] = 0;
+    uint32_t us = comp_now_us() - t0;
+    st->comp_us = us; if (us > st->comp_us_max) st->comp_us_max = us;
+    if (!inplace) {
+        comp_var.yoffset = (uint32_t)t * HM_H;
+        r_ioctl(fb_fd, FBIOPAN_DISPLAY, &comp_var);     /* hasta el fin de fotograma, como antes */
+    }
+    comp_shown = t;
+    st->yoffset = (uint32_t)t * HM_H; scan_shown_y = st->yoffset;
+    st->comp_presents++;
+    comp_vs++; pthread_cond_broadcast(&cv_vs);
+    return home;
+}
+
+/* el fotograma que el reproductor acaba de terminar en b -> plf(), con la barra de estado arreglada.
+ * El DMA de hgl escribe en memoria y la cache de la CPU (escritura directa: sus lecturas si se
+ * cachean) puede guardar lineas de antes: se invalidan antes de leer. */
+static void comp_take_player(const unsigned char *b)
+{
+    unsigned char *d = plf();
+    if (!d) return;
+#ifdef __NR_cacheflush
+    syscall(__NR_cacheflush, (void *)b, (int)fsize, 3);
+#endif
+    if (d != pl_priv) fr1_begin();
+    memcpy(d, b, fsize);
+    sb_fix(d); sb_bolt(d);
+    if (d != pl_priv) fr1_end();
+    if (d == pl_priv) pl_priv_used = 1;
+}
+
+/* FBIOPAN_DISPLAY del reproductor con el compositor activo */
+static int comp_player_pan(const struct fb_var_screeninfo *pv)
+{
+    pthread_mutex_lock(&mu);
+    last_var = *pv; have_var = 1;
+    if (st->held) {
+        struct timespec until; clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_sec += boot_hold ? BOOT_HOLD_S : HOLD_MAX_S; boot_hold = 0;
+        st->waiting = 1;
+        while (st->held)
+            if (pthread_cond_timedwait(&cv, &mu, &until) == ETIMEDOUT) { st->held = 0; break; }
+        st->waiting = 0;
+        last_var = *pv;
+    }
+    scan_mark(st->capture ? 1 : 2);
+    if (!map_fb() || pv->yoffset + HM_H > (uint32_t)comp_var.yres_virtual) {
+        int r = r_ioctl(fb_fd, FBIOPAN_DISPLAY, (void *)pv);   /* sin memoria del fb: como de fabrica */
+        pthread_mutex_unlock(&mu);
+        return r;
+    }
+    comp_frames();
+    comp_take_player(buf_at(pv->yoffset));
+    st->frames++;
+    if (st->capture) {
+        st->cap_frames++;
+        /* oculto: a lo sumo un fotograma por presentacion de la libreria (o cada 23 ms) */
+        uint32_t v0 = comp_vs; struct timespec until; clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_nsec += 23000000; if (until.tv_nsec >= 1000000000) { until.tv_sec++; until.tv_nsec -= 1000000000; }
+        while (comp_vs == v0 && st->capture)
+            if (pthread_cond_timedwait(&cv_vs, &mu, &until) == ETIMEDOUT) break;
+    } else {
+        comp_src = CS_PLAYER;
+        comp_mark(0, HM_H);
+        if (comp_present()) st->home_hits++;
+    }
+    vol_publish();
+    pthread_mutex_unlock(&mu);
+    return 0;
+}
+
+/* ordenes del shell con el compositor activo (con mu) */
+static void comp_cmd(char c)
+{
+    if (c == 'C') {
+        scan_mark(5);
+        if (!st->held && !st->capture && map_fb() && map_frames()) {
+            comp_frames();
+            compose(frames, CS_PLAYER, 0, HM_H, 0);      /* lo que se ve, sin capa ni esquinas */
+            st->cap_frames = 0;
+            st->capture = 1;
+        }
+    } else if (c == 'P') {
+        scan_mark(3);
+        if (st->capture && frames) {
+            wait_even(&st->fr0_seq);
+            uint32_t y0 = st->dirty_y0, y1 = st->dirty_y1;
+            if (comp_src != CS_SHELL || !(y1 > y0 && y1 <= HM_H)) { y0 = 0; y1 = HM_H; }
+            comp_src = CS_SHELL;
+            comp_mark(y0, y1);
+            comp_present();
+        }
+        st->presents++;
+    } else if (c == 'H') {
+        st->capture = 0; st->held = 1;
+    } else if (c == 'R') {
+        scan_mark(4);
+        st->capture = 0; st->held = 0;
+        comp_src = CS_PLAYER; comp_mark(0, HM_H);
+        if (st->waiting) pthread_cond_broadcast(&cv);    /* presenta el reproductor su fotograma nuevo */
+        else if (comp_present()) st->home_hits++;
+        st->presents++;
+    } else if (c == 'O') {
+        scan_mark(6);
+        if (!st->capture && !st->held) {
+            if (st->ov_saved) comp_mark(st->ov_uy, st->ov_uy + st->ov_uh);
+            if (st->ov_on) comp_mark(st->ov_y, st->ov_y + st->ov_h);
+            comp_present();
+        }
+        st->presents++;
+    }
+}
+
 static void *control(void *arg)
 {
     (void)arg;
@@ -533,6 +808,7 @@ static void *control(void *arg)
             if (c == 'Q') { qc_kick(); continue; }   /* v8: posicion/salto, cola, volumen, idem */
             if (c == 'U') { lu_kick(); continue; }   /* actualizar la biblioteca de HiBy */
             pthread_mutex_lock(&mu);
+            if (comp) { comp_cmd(c); pthread_mutex_unlock(&mu); continue; }
             if (c == 'C') {
                 scan_mark(5);
                 if (!st->held && !st->capture && map_frames()) {
@@ -541,7 +817,7 @@ static void *control(void *arg)
                     if (st->ov_saved)                   /* se quita en la copia, no en pantalla */
                         for (uint32_t r = 0; r < st->ov_uh; r++)
                             memcpy(frames + (st->ov_uy + r) * fline + st->ov_ux * 2, st->ov_under + r * st->ov_uw, st->ov_uw * 2);
-                    memcpy(frames + fsize, frames, fsize);
+                    fr1_begin(); memcpy(frames + fsize, frames, fsize); fr1_end();
                     st->cap_frames = 0;
                     st->capture = 1;
                 }
@@ -663,6 +939,14 @@ static void shell_release(void)
     up[2].type = EV_SYN; up[2].code = SYN_REPORT;
     write(uin, up, sizeof up);
     pthread_mutex_lock(&mu);
+    if (comp) {
+        st->capture = 0; st->held = 0; st->ov_on = 0;
+        comp_src = CS_PLAYER; comp_mark(0, HM_H);
+        if (st->waiting) pthread_cond_broadcast(&cv);
+        else comp_present();
+        pthread_mutex_unlock(&mu);
+        return;
+    }
     if (st->capture || st->held) {
         st->capture = 0; st->held = 0;
         if (st->waiting) pthread_cond_broadcast(&cv);
@@ -814,6 +1098,7 @@ __attribute__((constructor)) static void init(void)
     if (m == MAP_FAILED) return;
     st = m;
     memset((void *)st, 0, sizeof *st);
+    comp_req = !access(COMP_FLAG, F_OK);     /* compositor (un solo dueno del panel) */
     /* animacion de arranque (hibyboot) en pantalla: el reproductor espera en su primer pan
      * hasta que el shell lo suelte ('R') o pasen BOOT_HOLD_S; su carga sigue por debajo */
     if (!access("/tmp/hibyos_boot", F_OK) && access("/tmp/hibyos_boot_stop", F_OK)) { st->held = 1; boot_hold = 1; }
@@ -1096,6 +1381,16 @@ int ioctl(int fd, unsigned long req, ...)
 {
     resolve();
     va_list a; va_start(a, req); void *arg = va_arg(a, void *); va_end(a);
+    if (active && comp_req && fd == fb_fd && arg && (req == FBIOGET_FSCREENINFO || req == FBIOGET_VSCREENINFO)) {
+        comp_decide(fd);
+        int r = r_ioctl(fd, req, arg);
+        if (!r && comp) {                    /* para el reproductor el fb tiene un solo bufer: el 0 */
+            if (req == FBIOGET_FSCREENINFO) { struct fb_fix_screeninfo *x = arg; x->smem_len = x->line_length * HM_H; }
+            else { struct fb_var_screeninfo *v = arg; v->yres_virtual = v->yres; v->yoffset = 0; }
+        }
+        return r;
+    }
+    if (active && comp && fd == fb_fd && req == FBIOPAN_DISPLAY && arg) return comp_player_pan(arg);
     if (active && fd == fb_fd && req == FBIOPAN_DISPLAY && arg) {
         pthread_mutex_lock(&mu);
         last_var = *(struct fb_var_screeninfo *)arg; have_var = 1;
@@ -1128,10 +1423,12 @@ int ioctl(int fd, unsigned long req, ...)
              * espejo del inicio) se veia hasta acabar la primera copia entera; asi cada fila vuelve a
              * ser la del shell justo despues de guardarla (soak 12-11: franja del dock al subir el volumen) */
             wait_even(&st->fr0_seq);
+            fr1_begin();
             for (uint32_t off = 0; off < fsize; off += fline) {
                 memcpy(frames + fsize + off, b + off, fline);
                 memcpy(b + off, frames + off, fline);
             }
+            fr1_end();
             corners_apply(b);
             st->cap_frames++;
             if (shown_y != 0xffffffffu && shown_y != last_var.yoffset && shown_y * fline + fsize <= 2 * fsize) restore = buf_at(shown_y);

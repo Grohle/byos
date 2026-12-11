@@ -70,14 +70,32 @@ static pthread_mutex_t sock_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static void cmd(char c) { if (write(fifo, &c, 1) != 1) lg("fifo: %s", strerror(errno)); }
 static uint16_t *visible(void) { return fb + (size_t)st->yoffset * W; }
+/* Rows [y0,y1) of HiBy's last frame (fr1) into the same rows of d, never half written: the library
+ * writes frames[1] between odd/even fr1_seq (hm_shared.h). Copying the volume strip or the status
+ * bar while it wrote left a torn strip on screen for a frame (fbrec 11-12). An older library keeps
+ * fr1_seq at 0: plain copy. Waits at most ~10 ms (the library's copy takes 1-3 ms). */
+static void fr1_copy(uint16_t *d, int y0, int y1)
+{
+    size_t off = (size_t)y0 * W, n = (size_t)(y1 - y0) * W * 2;
+    for (int i = 0; i < 40; i++) {
+        uint32_t q = st->fr1_seq;
+        if (q & 1) { usleep(250); continue; }
+        __sync_synchronize();
+        memcpy(d + off, fr1 + off, n);
+        __sync_synchronize();
+        if (st->fr1_seq == q) return;
+    }
+    memcpy(d + off, fr1 + off, n);
+}
 /* Presentacion directa: con una app externa en pausa (SIGSTOP) la pantalla esta retenida para
  * ella y la libreria no presenta nada del shell; el shell escribe entonces en la pagina del fb
  * que esta en pantalla (la app cambia de pagina por su cuenta: se pregunta al driver). */
 static int fb_fd = -1, present_direct;
+static size_t fb_len;                /* smem_len: 2 bufers de fabrica, 3 o mas con el compositor */
 static uint16_t *fb_shown(void)
 {
     struct fb_var_screeninfo v;
-    if (fb_fd < 0 || ioctl(fb_fd, FBIOGET_VSCREENINFO, &v) || v.yoffset > (unsigned)H) return fb;
+    if (fb_fd < 0 || ioctl(fb_fd, FBIOGET_VSCREENINFO, &v) || ((size_t)v.yoffset + H) * W * 2 > fb_len) return fb;
     return fb + (size_t)v.yoffset * W;
 }
 
@@ -853,7 +871,7 @@ static int sheet_open_drag(int start_y)
         }
         int ok = nav_wait(2500);
         if (ok == 1) {
-            memcpy(img_cache_plane, fr1, sizeof img_cache_plane); have_cache_plane = 1;
+            fr1_copy(img_cache_plane, 0, H); have_cache_plane = 1;
             if (launcher_on) { memcpy(img_cache_home, img_under, sizeof img_cache_home); have_cache_home = 1; launcher_on = 0; launcher_park_publish(); }
             cmd('R');
             lg("Now Playing abierto en %.0f ms", now_ms() - t0);
@@ -869,7 +887,7 @@ static int sheet_open_drag(int start_y)
     animate_sheet(img_under, placeholder, top, H, 200, 0);
     int ok = nav_wait(3000);
     if (ok == 1) {   /* el reproductor ya habia llegado a Now Playing: volver atras sin que se vea */
-        memcpy(img_cache_plane, fr1, sizeof img_cache_plane); have_cache_plane = 1;
+        fr1_copy(img_cache_plane, 0, H); have_cache_plane = 1;
         nav_start(NAV_BACK); nav_wait(2000);
     }
     if (!launcher_resume()) cmd('R');
@@ -1025,7 +1043,11 @@ static void hud_draw(double vis, double width, double level)
             double qy = fabs(cy - (top + bot) / 2) - (HUD_PILL_H / 2.0 - r);
             double ox = qx > 0 ? qx : 0, oy = qy > 0 ? qy : 0;
             double d = sqrt(ox * ox + oy * oy) + (qx > qy ? (qx < 0 ? qx : 0) : (qy < 0 ? qy : 0)) - r;
-            double cov = 0.5 - d; if (cov < 0) cov = 0; if (cov > 1) cov = 1;
+            /* below 1/255 the pill adds nothing visible: count it as outside, so the pixel gets its
+             * shadow. The right edge column (x 314) sits at d = 0.5 exactly and the rounding of d
+             * changed with the swell width: cov came out 0 (shadow) or 1e-16 (alpha 0, no shadow)
+             * frame after frame, a line blinking at the pill's edge (11-12, fbrec + frames[0] samples) */
+            double cov = 0.5 - d; if (cov < 1.0 / 255) cov = 0; if (cov > 1) cov = 1;
             /* sombra exterior suave */
             double sh = 0; if (d > 0 && d < 3) sh = (1 - d / 3) * 0.35;
             int i = y * HUD_W + x;
@@ -1121,14 +1143,36 @@ static void vs_overlay(uint16_t *d) { vs_overlay_src(d, 0); }
  * hasta 250 ms si acaba de pulsarse una tecla. */
 static double vol_key_t;
 static uint16_t vs_cache[VS_W * VS_H]; static double vs_cache_t;
+/* The grace counts from the moment the strip is SEEN missing, not from the last time it was seen:
+ * the shell only redraws on events (a key, a HiBy frame), so by the next HiBy frame without its
+ * dialog the copy was often older than 250 ms and the strip vanished for one frame between keys
+ * (HiBy's indicator "blinking by itself", 11-12, fbrec on the home screen with music playing).
+ * Only a copy taken in this activation is used: never the level of an earlier one. */
+#define VS_GRACE 150
+static double vs_absent_since;            /* 0: seen in the last check */
+static int vs_live_or_grace(double t)     /* 1 live, 2 in its grace (draw the copy), 0 gone */
+{
+    if (vs_visible()) { vs_absent_since = 0; return 1; }
+    if (!vs_absent_since) vs_absent_since = t;
+    int ours = vs_cache_t && vs_cache_t >= hud_shown_at;
+    return ours && (t - vs_absent_since < VS_GRACE || (t - vs_cache_t < 250 && t - vol_key_t < 1500)) ? 2 : 0;
+}
 static void hud_overlay(uint16_t *d)
 {
     if (vol_ui) { blend_sprite(d, &spr_hud, HUD_X, HUD_Y); return; }
     double t = now_ms();
-    if (vs_visible()) {
-        for (int y = 0; y < VS_H; y++) memcpy(vs_cache + y * VS_W, fr1 + (VS_Y + y) * W + VS_X, VS_W * 2);
-        vs_cache_t = t; vs_overlay(d);
-    } else if (vs_cache_t && t - vs_cache_t < 250 && t - vol_key_t < 1500) vs_overlay_src(d, vs_cache);
+    int s = vs_live_or_grace(t);
+    if (s == 1) {
+        for (int i = 0; i < 40; i++) {                 /* the strip, never half written (fr1_seq) */
+            uint32_t q = st->fr1_seq;
+            if (q & 1) { usleep(250); continue; }
+            __sync_synchronize();
+            for (int y = 0; y < VS_H; y++) memcpy(vs_cache + y * VS_W, fr1 + (VS_Y + y) * W + VS_X, VS_W * 2);
+            __sync_synchronize();
+            if (st->fr1_seq == q) break;
+        }
+        vs_cache_t = t; vs_overlay_src(d, vs_cache);
+    } else if (s == 2) vs_overlay_src(d, vs_cache);
 }
 /* volume.dlg visible (HiBy) u oculto (ByOS): solo cambian las lineas "visible":"hide" */
 static void vol_ui_apply(void)
@@ -1234,7 +1278,7 @@ static void hud_frame(void)
     const uint16_t *src = hud_cap ? fr1 : fr0;
     if (hud_cap) {
         if (!hud_base) { hud_base = lazy_alloc((void **)&hud_base, HM_FRAME_BYTES, 0); hud_base_ok = 0; }
-        if (hud_base && !hud_base_ok) { memcpy(hud_base, fr1, HM_FRAME_BYTES); hud_base_ok = 1; }
+        if (hud_base && !hud_base_ok) { fr1_copy(hud_base, 0, H); hud_base_ok = 1; }
         if (hud_base) src = hud_base;
     }
     uint32_t p = st->presents; double t = now_ms();
@@ -1325,7 +1369,7 @@ static int hud_update(int present_it)
     double idle = t - hud_last_key;
     double out = idle < 1400 ? 1 : 1 - (idle - 1400) / 300.0;
     /* indicador de HiBy: dura lo que su dialogo (aparece unos ms despues de la tecla) */
-    if (!vol_ui) out = (idle < 600 || vs_visible()) && idle < 6000 ? 1 : 0;
+    if (!vol_ui) out = (idle < 600 || vs_live_or_grace(t)) && idle < 6000 ? 1 : 0;
     if (out <= 0) {
         hud_active = 0;
         if (!present_it) return 0;            /* la app presentara su siguiente fotograma sin pildora */
@@ -2026,7 +2070,7 @@ int main(int argc, char **argv)
     int fbf = open("/dev/fb0", O_RDWR);
     struct fb_fix_screeninfo x; ioctl(fbf, FBIOGET_FSCREENINFO, &x);
     fb = mmap(0, x.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, fbf, 0);
-    fb_fd = fbf;
+    fb_fd = fbf; fb_len = x.smem_len;
     if (fb == MAP_FAILED) { lg("sin fb"); return 1; }
     fifo = open(HM_FIFO, O_WRONLY);
     if (fifo < 0) { lg("sin fifo"); return 1; }

@@ -358,7 +358,7 @@ static float bk_lmax(void) { float m = ((bln + 1) / 2) * BK_PITCH + 14 - (AB_TAB
 static void bk_lib_render(uint16_t *d, int pressed)
 {
     for (int i = 0; i < W * H; i++) d[i] = 0;
-    memcpy(d, fr1, 30 * W * 2);
+    fr1_copy(d, 0, 30);
     pthread_mutex_lock(&bk_mu);
     for (int i = 0; i < bln; i++) {
         int x, y; bk_cell_xy(i, &x, &y);
@@ -644,7 +644,7 @@ static int rd_chrome;                        /* controles visibles */
 static void bk_chrome_draw(uint16_t *d, int scrub_ch, int scrub_pg)
 {
     struct bk_th T = bk_T();
-    memcpy(d, fr1, 30 * W * 2);
+    fr1_copy(d, 0, 30);
     /* bandas del color de la pagina arriba y abajo (como Libros de iOS): los controles no se
      * montan sobre el texto ni sobre el pie "N de M" de la propia pagina */
     for (int y = 30; y < 82; y++) for (int x = 0; x < W; x++) d[y * W + x] = T.bg;
@@ -905,7 +905,7 @@ static void bk_toc_render(uint16_t *d, int pressed, int cur)
         draw_text(d, (W - tw_n(m, 15, -1)) / 2, 240, m, 15, T.dim, 0, 0, H);
     }
     for (int y = 0; y < BK_THEAD; y++) for (int x = 0; x < W; x++) d[y * W + x] = T.sheet;
-    memcpy(d, fr1, 30 * W * 2);
+    fr1_copy(d, 0, 30);
     draw_text(d, 20, 62, RB.title, 18, T.fg, W - 80, 0, H);
     if (RB.author[0]) draw_text(d, 20, 84, RB.author, 13, T.dim, W - 80, 0, H);
     bk_xbtn(d, W - 34, 58, T.chrome, T.fg);

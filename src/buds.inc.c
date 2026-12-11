@@ -1197,7 +1197,7 @@ static void bu_render(uint16_t *d, const struct bpage *pg, int sel)
     }
     /* navigation bar (the status bar is the player's) */
     bu_y0 = 0; bu_y1 = H;
-    memcpy(d, fr1, 30 * W * 2);
+    fr1_copy(d, 0, 30);
     for (int yy = 30; yy < ytop; yy++) for (int x = 0; x < W; x++) d[yy * W + x] = rgb(12, 12, 13);
     for (int x = 0; x < W; x++) d[(ytop - 1) * W + x] = rgb(38, 38, 40);
     bu_grp = -1;

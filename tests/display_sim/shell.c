@@ -1,0 +1,91 @@
+/* fake hibyshell for tests/display_sim: drives the library through the same FIFO and shared state
+ * as src/hibyshell.c (src/hm_shared.h) and writes phase marks (CLOCK_MONOTONIC ms) to argv[1]:
+ *   idle      player frames only
+ *   overlay   a 30x100 overlay (the volume pill) that changes height every 100 ms ('O')
+ *   capture   'C', then 60 shell frames (ids 0x8000|n), one 'P' per frame
+ *   release   'R', player frames again
+ *   hold      'H' for 300 ms, then 'R'                                                   */
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+#include "hm_shared.h"
+
+#define W HM_W
+#define H HM_H
+static struct hm_state *st;
+static uint16_t *fr0;
+static int fifo = -1;
+static FILE *marks;
+
+static long long ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000LL + t.tv_nsec / 1000000; }
+static void mark(const char *p) { fprintf(marks, "%lld %s\n", ms(), p); fflush(marks); }
+static void cmd(char c) { if (write(fifo, &c, 1) != 1) perror("fifo"); }
+static void msleep(int m) { usleep(m * 1000); }
+
+static void set_overlay(int on, int h)
+{
+    st->ov_seq++; __sync_synchronize();
+    st->ov_x = 280; st->ov_y = 100; st->ov_w = 30; st->ov_h = (uint32_t)h;
+    for (int i = 0; i < 30 * h; i++) { st->ov_rgb[i] = 0xffff; st->ov_a[i] = (uint8_t)(i % 30 < 2 ? 128 : 255); }
+    st->ov_on = (uint32_t)on;
+    __sync_synchronize(); st->ov_seq++;
+    cmd('O');
+}
+
+static void shell_frame(uint16_t id)
+{
+    st->fr0_seq++; __sync_synchronize();
+    for (int y = 0; y < H; y++) {
+        uint16_t *r = fr0 + y * W;
+        for (int x = 0; x < 16; x++) r[x] = id;
+        for (int x = 16; x < W; x++) r[x] = (uint16_t)(0x4000 | ((x * 3 + y + id) & 0x3f));
+    }
+    __sync_synchronize(); st->fr0_seq++;
+    st->dirty_y0 = st->dirty_y1 = 0;
+    uint32_t p0 = st->presents;
+    cmd('P');
+    long long t = ms();
+    while (st->presents == p0 && ms() - t < 100) usleep(500);
+}
+
+int main(int argc, char **argv)
+{
+    marks = fopen(argc > 1 ? argv[1] : "/dev/stderr", "w");
+    for (int i = 0; i < 300; i++) {
+        int f = open(HM_STATE, O_RDWR);
+        if (f >= 0) {
+            void *m = mmap(0, HM_STATE_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, f, 0); close(f);
+            if (m != MAP_FAILED && ((struct hm_state *)m)->magic == HM_MAGIC) { st = m; break; }
+        }
+        msleep(10);
+    }
+    if (!st) { fprintf(stderr, "shell: no library state\n"); return 1; }
+    int f = open(HM_FRAMES, O_RDWR | O_CREAT, 0644);
+    if (f < 0 || ftruncate(f, 2 * HM_FRAME_BYTES)) { perror("frames"); return 1; }
+    fr0 = mmap(0, 2 * HM_FRAME_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, f, 0); close(f);
+    fifo = open(HM_FIFO, O_WRONLY);
+    if (fifo < 0) { perror("fifo"); return 1; }
+    fprintf(stderr, "shell: compositor=%u\n", st->comp_on);
+
+    mark("idle"); msleep(1000);
+    mark("overlay");
+    for (int i = 0; i < 10; i++) { set_overlay(1, i % 2 ? 60 : 100); msleep(100); }
+    set_overlay(0, 60);
+    msleep(300);
+    mark("capture");
+    cmd('C'); msleep(30);
+    for (int n = 1; n <= 60; n++) shell_frame((uint16_t)(0x8000 | n));
+    mark("release");
+    cmd('R'); msleep(1000);
+    mark("hold");
+    cmd('H'); msleep(300); cmd('R'); msleep(500);
+    mark("end");
+    fprintf(stderr, "shell: comp_us=%u max=%u presents=%u foreign=%u\n", st->comp_us, st->comp_us_max, st->comp_presents, st->comp_foreign);
+    return 0;
+}

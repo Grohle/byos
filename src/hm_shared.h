@@ -94,6 +94,14 @@ struct hm_state {
      * docs/research_library_rescan.md): 1 mientras escanea; lib_scan_seq sube en cada cambio. El
      * shell muestra su aviso (syspop) en vez del dialogo de HiBy. */
     volatile uint32_t lib_scan, lib_scan_seq;
+    /* compositor (docs/research_display_ownership.md): 0 = modo de siempre (el reproductor presenta
+     * en el panel); 1 o 2 = bufers de barrido propios de la libreria (el reproductor dibuja fuera de
+     * pantalla). comp_foreign: veces que otro (una app, hibyctl) cambio el bufer en pantalla.
+     * comp_us / comp_us_max: microsegundos de la ultima composicion (copia + capas) y el maximo. */
+    volatile uint32_t comp_on, comp_foreign, comp_us, comp_us_max, comp_presents;
+    /* cerrojo de secuencia de frames[1] (impar = la libreria lo esta escribiendo). Una libreria
+     * anterior lo deja a 0: el shell copia como siempre. Ver fr1_copy() en hibyshell.c. */
+    volatile uint32_t fr1_seq;
 };
 #define HM_NP_MAGIC 0x3550504eu   /* "NPP5" */
 #define HM_NP_SLOTS 8

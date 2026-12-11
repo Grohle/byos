@@ -161,7 +161,7 @@ static void hk_redraw(uint16_t *dst, int pressed)
 {
     int top = KB_Y; if (top > H) top = H; if (top < 0) top = 0;
     int keep = top < 225 ? top : 225;
-    memcpy(dst, fr1, (size_t)keep * W * 2);
+    fr1_copy(dst, 0, keep);
     for (int i = keep * W; i < top * W; i++) dst[i] = 0;
     kb_draw(dst, pressed);
 }
