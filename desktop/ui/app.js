@@ -10,6 +10,7 @@ import {
   messageCard, readMediaLocation, renderMedia, toast,
 } from '/media.js';
 import { demoSync, initSync, renderSync, syncDeviceChanged, syncKind, syncTabOpened } from '/sync.js';
+import { companionTabOpened, demoCompanion, initCompanion, renderCompanion } from '/companion.js';
 
 const TOKEN = document.querySelector('meta[name="byos-token"]').content;
 const $ = (id) => document.getElementById(id);
@@ -258,6 +259,7 @@ function setTab(tab) {
   if (tab === 'files' && !state.entries.length) loadFolder(state.cwd);
   if (tab === 'updates') loadBuildInfo();
   if (tab === 'sync') syncTabOpened();
+  if (tab === 'companion' || tab === 'spotify') companionTabOpened(tab);
   mediaTabOpened(tab);
 }
 
@@ -1069,6 +1071,7 @@ function renderMain() {
   renderUpdates();
   renderMedia();
   renderSync();
+  renderCompanion();
 }
 
 function renderBanner() {
@@ -1329,6 +1332,7 @@ async function main() {
   };
   initMedia(ctx);
   initSync(ctx, { icon, ICONS, toast, messageCard, ageText });
+  initCompanion(ctx, { icon, ICONS, toast, messageCard });
   try {
     state.info = await api('/api/info');
     const badge = $('mode-badge');
@@ -1347,7 +1351,8 @@ async function main() {
         const target = sel.split(',').map((x) => `${x}, ${x} *, ${x}::backdrop`).join(', ');
         sheet?.insertRule(`${target} { animation-play-state: paused !important; animation-delay: -${ms}ms !important; }`, sheet.cssRules.length);
       }
-      const tab = demo.startsWith('sync-') ? await demoSync(demo, params) : await demoMedia(demo, params);
+      const tab = demo.startsWith('sync-') ? await demoSync(demo, params)
+        : demo.startsWith('comp-') || demo.startsWith('spot-') ? await demoCompanion(demo, params) : await demoMedia(demo, params);
       if (tab === 'computer') state.view = 'computer';
       else if (tab) { state.tab = tab; state.view = 'device'; }
       else demoUpdates(demo);

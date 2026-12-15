@@ -30,6 +30,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { coverPng, hibyIndex, localCatalog, playlistItems } from './library-fixture.mjs';
 import { installSync } from './sync-mock.mjs';
+import { installCompanion } from './companion-mock.mjs';
 
 // The real CLI takes a card path ("Playlists/Road trip.m3u8"), a file name or a bare name; the
 // mock keeps its playlists by bare name (all of them are Playlists/<name>.m3u8).
@@ -969,7 +970,8 @@ Object.assign(commands, {
 const VALUE_OPTS = new Set(['--device', '--adb', '--local-port', '--config', '--name', '--timeout', '--wait', '--code', '--max-depth',
   '--from', '--dir', '--out', '--bundle', '--firmware', '--wait-max', '--size', '--max', '--db', '--catalog', '--select', '--dest',
   '--layout', '--covers', '--then', '--root', '--kind', '--card-root', '--player-only', '--label', '--local', '--decisions',
-  '--device-id', '--select', '--exclude']);
+  '--device-id', '--select', '--exclude',
+  '--sections', '--title', '--choices', '--missing-out', '--index', '--port', '--peq', '--eq', '--mseb']);
 // Options that may be given more than once.
 const MULTI_OPTS = { '--select': 'selectList', '--exclude': 'excludeList' };
 const opts = {};
@@ -1009,6 +1011,8 @@ const positional = [];
     },
   });
 }
+
+installCompanion(commands, { opts, emit, Fail, tick, connect, requireSd, SCENARIO, configDir, cachePath });
 
 async function main() {
   const command = positional.shift();

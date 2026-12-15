@@ -404,7 +404,7 @@ class CompanionCommands(private val cli: Cli) {
         val results = Matcher(lib).matchAll(tracks)
         val f = matchFile(dev, pl); f.parentFile.mkdirs()
         cli.writeJson(f, linkedMapOf("playlist" to pl, "time" to now(), "index" to idx.path, "results" to results.map { it.toMap() }))
-        for (r in results.filter { it.status != "matched" }) out.event("entry", r.toMap())
+        for (r in results) out.event("entry", r.toMap())                 // every track, in Spotify's order (the apps list them)
         linkedMapOf("playlist" to pl, "file" to f.path.replace('\\', '/'), "library" to lib.size) + PlaylistImport.counts(results, emptyMap())
     }
 

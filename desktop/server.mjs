@@ -43,6 +43,9 @@ const STATIC = {
   // The Sync tab (linked folders) and its rules (shared with the tests).
   '/sync.js': ['sync.js', 'text/javascript; charset=utf-8'],
   '/sync-flow.js': ['../lib/sync-flow.mjs', 'text/javascript; charset=utf-8'],
+  // Settings & Sound and Spotify tabs (companion sync, docs/COMPANION_SYNC.md)
+  '/companion.js': ['companion.js', 'text/javascript; charset=utf-8'],
+  '/companion.css': ['companion.css', 'text/css; charset=utf-8'],
 };
 const MAX_INCOMING = 4 * 1024 ** 3 - 1;
 const MAX_UPLOAD = 4 * 1024 ** 3 - 1; // FAT32 file limit
@@ -51,7 +54,8 @@ const MAX_FIRMWARE = 512 * 1024 ** 2; // HiBy's official firmware is about 47 MB
 // "bundle-update --check" answer at once; the long ones (download, build) share one queue.
 const INSTANT = new Set(['devices', 'build-info']);
 const LOCAL_QUEUE = '#local';
-const LOCAL = new Set(['firmware-fetch', 'build', 'build-clean', 'bundle-update', 'music-scan']);
+const LOCAL = new Set(['firmware-fetch', 'build', 'build-clean', 'bundle-update', 'music-scan',
+  'settings-show', 'autoeq-search', 'spotify-client-id', 'spotify-login', 'spotify-status', 'spotify-logout', 'spotify-playlists']);
 // Link commands with --device-id need no HiBy: they wait behind each other only.
 const LINKS_QUEUE = '#links';
 const LINK_COMMANDS = new Set(['link-ls', 'link-add', 'link-set', 'link-rm']);
@@ -221,6 +225,14 @@ export function createApp(options = {}) {
     // Every job, however it ends (run, cancelled while queued, shut down), is forgotten later.
     job.once('end', () => setTimeout(() => jobs.delete(job.id), options.jobKeepMs ?? JOB_KEEP_MS).unref());
     jobs.set(job.id, job);
+    // Spotify sign-in: the runner opens Spotify's own page in the user's browser (never another
+    // address); the browser comes back to byos-cli's loopback listener.
+    if (command === 'spotify-login') {
+      job.on('event', (ev) => {
+        if (ev.event !== 'open_url' || typeof ev.url !== 'string') return;
+        if (/^https:\/\/accounts\.spotify\.com\/authorize\?/.test(ev.url)) (options.openUrl ?? openWindow)(ev.url);
+      });
+    }
     if (INSTANT.has(command)) {
       job.start();
       return job;
@@ -343,6 +355,8 @@ export function createApp(options = {}) {
             return send(res, 404, { error: 'not found' });
         }
       }
+      if (req.method === 'POST' && url.pathname === '/api/companion/upload') return await companionUpload(req, res);
+      if (req.method === 'GET' && url.pathname === '/api/companion/file') return companionFile(res, url.searchParams.get('kind'), url.searchParams.get('name'));
       if (req.method === 'POST' && url.pathname === '/api/jobs') {
         const body = await readJson(req, MAX_JOB_BODY);
         if (body.command === 'put') throw new UsageError('use /api/upload');
@@ -562,9 +576,64 @@ export function createApp(options = {}) {
         }
         return out;
       }
+      // ---- companion sync: a backup to restore is named by the token /api/companion/upload gave;
+      // the import's choices are written to the runner's cache.
+      case 'settings-show':
+      case 'settings-restore': {
+        const { file, ...keep } = rest;
+        const f = typeof file === 'string' ? uploads.get(file) : undefined;
+        if (!f) throw new UsageError('choose the backup file again');
+        return { ...keep, file: f };
+      }
+      case 'settings-backup': {
+        const dir = path.join(configDir, 'backups');
+        mkdirSync(dir, { recursive: true });
+        const stamp = new Date().toISOString().replace(/:/g, '-').replace(/\..*$/, '');
+        return { ...rest, out: path.join(dir, `HiBy ${stamp}.byos-settings`) };
+      }
+      case 'spotify-import': {
+        const { choices, ...keep } = rest;
+        if (choices === undefined || choices === null) return keep;
+        if (typeof choices !== 'object' || Array.isArray(choices)) throw new UsageError('choices: an object');
+        const clean = {};
+        for (const [k, v] of Object.entries(choices)) {
+          if (!/^(pos:\d{1,6}|[A-Za-z0-9]{10,40})$/.test(k) || typeof v !== 'string' || (v !== 'skip' && checkPath(v))) throw new UsageError('choices: bad entry');
+          clean[k] = v;
+        }
+        const f = path.join(cache, 'spotify', 'choices.json');
+        mkdirSync(path.dirname(f), { recursive: true });
+        writeFileSync(f, JSON.stringify(clean));
+        return { ...keep, choices: f };
+      }
       default:
         return rest;
     }
+  }
+
+  // Backups the user picked in this window, by an opaque token (the page never names a file).
+  const uploads = new Map();
+  async function companionUpload(req, res) {
+    const length = Number(req.headers['content-length']);
+    if (!Number.isFinite(length) || length <= 0 || length > 512 * 1024) throw new UsageError('a settings backup is at most 512 KB');
+    const dir = path.join(os.tmpdir(), `byos-desktop-${process.pid}-companion`);
+    mkdirSync(dir, { recursive: true });
+    const k = randomBytes(12).toString('hex');
+    const f = path.join(dir, `${k}.byos-settings`);
+    await pipeline(req, createWriteStream(f, { flags: 'wx' }));
+    uploads.set(k, f);
+    return send(res, 200, { token: k });
+  }
+
+  // A file byos-cli made for the user: a backup (config/backups) or a missing-songs list
+  // (cache/spotify), by plain name only, inside those folders.
+  function companionFile(res, kind, name) {
+    const dir = kind === 'backup' ? path.join(configDir, 'backups') : kind === 'missing' ? path.join(cache, 'spotify') : null;
+    if (!dir || typeof name !== 'string' || !/^[^\\/:*?"<>|]{1,200}$/.test(name) || name.startsWith('.')) return send(res, 400, { error: 'bad name' });
+    let body;
+    try { body = readFileSync(path.join(dir, name)); } catch { return send(res, 404, { error: 'not found' }); }
+    res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': kind === 'backup' ? 'text/plain; charset=utf-8' : 'text/csv; charset=utf-8',
+      'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}` });
+    return res.end(body);
   }
 
   // The music and audiobook folders of every HiBy's links (byos-cli's links.json files), for the

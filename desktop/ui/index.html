@@ -11,6 +11,7 @@
   <link rel="apple-touch-icon" href="/icon-192.png">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/companion.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -88,6 +89,8 @@
             <button role="tab" data-tab="sync" data-i18n="tabSync"></button>
             <button role="tab" data-tab="files" data-i18n="tabFiles"></button>
             <button role="tab" data-tab="library" data-i18n="tabLibrary"></button>
+            <button role="tab" data-tab="spotify" data-i18n="tabSpotify"></button>
+            <button role="tab" data-tab="companion" data-i18n="tabCompanion"></button>
             <button role="tab" data-tab="updates" data-i18n="tabUpdates"></button>
             <button role="tab" data-tab="settings" data-i18n="tabSettings"></button>
           </div>
@@ -145,6 +148,12 @@
 
         <div class="tab-panel" data-panel="sync" hidden>
           <div class="sync-body" id="sync-body"></div>
+        </div>
+        <div class="tab-panel comp-panel" data-panel="companion" hidden>
+          <div id="comp-body"></div>
+        </div>
+        <div class="tab-panel comp-panel" data-panel="spotify" hidden>
+          <div id="spot-body"></div>
         </div>
         <div class="tab-panel" data-panel="library" hidden>
           <!-- one library panel: here for the HiBy's library, moved into #pc-slot for the computer's -->
