@@ -27,7 +27,8 @@ enum { PS_BT, PS_WIFI, PS_DLNA, PS_AIRPLAY, PS_HLINK, PS_GAIN, PS_MSEB, PS_LINEO
        PS_EXT,                                   /* desde aqui: claves propuestas (libreria v8) */
        PS_BRIGHT = PS_EXT, PS_BKLON, PS_BKLTIME, PS_IDLE, PS_IDLEMIN, PS_UPDATE,
        PS_EQ, PS_EQPRESET, PS_RESUME, PS_RGAIN, PS_FOLDERSKIP, PS_ALBUMSKIP, PS_BOOTVOLMODE, PS_BOOTVOL,
-       PS_LOCKKEYS, PS_LOCKVOL, PS_INLINE, PS_LED, PS_MQADET, PS_CLOCK24, PS_N };   /* v9 */
+       PS_LOCKKEYS, PS_LOCKVOL, PS_INLINE, PS_LED, PS_MQADET, PS_CLOCK24,   /* v9 */
+       PS_MSEBRANGE, PS_PEQON, PS_N };                                    /* v10: editores de sonido (sound_ed.inc.c) */
 /* clave de la API, desplazamiento en user.ini (= en la estructura de ajustes) y rango valido */
 static const struct { const char *key; short off, lo, hi; } ps_def[PS_N] = {
     { "bt", 0x394, 0, 1 }, { "wifi", 0x3c8, 0, 1 }, { "dlna", 0x3d0, 0, 1 }, { "airplay", 0x3cc, 0, 1 }, { "hibylink", 0x3b4, 0, 1 },
@@ -40,6 +41,7 @@ static const struct { const char *key; short off, lo, hi; } ps_def[PS_N] = {
     { "folderskip", 0x390, 0, 1 }, { "albumskip", 0x410, 0, 1 }, { "bootvolmode", 0x244, 0, 1 }, { "bootvol", 0x240, 0, 100 },
     { "lockkeys", 0x264, 0, 1 }, { "lockvol", 0x6e8, 0, 1 }, { "inline", 0x388, 0, 1 }, { "led", 0x458, 0, 1 },
     { "mqadetect", 0x734, 0, 1 }, { "clock24", 0x784, 0, 1 },
+    { "msebrange", 0x424, 40, 200 }, { "peqon", 0x8c4, 0, 1 },
 };
 static int ps_v[PS_N];          /* lo que se ve (incluye cambios aun sin confirmar) */
 static int ps_sh[PS_N];         /* ultimo valor confirmado por el reproductor (o leido) */
@@ -535,7 +537,11 @@ static const char *const O_VOLUI[] = { "HiBy", "ByOS" };
 static void ssa_volui(void) { vol_ui_apply(); lconf_save(); }
 static const char *const O_PLAYMODE[] = { "En orden", "Repetir canción", "Aleatorio", "Repetir lista" };
 /* estilos del ecualizador de HiBy (setting 0x18, orden de la tabla 0x81c8f0) */
-static const char *const O_EQPRESET[] = { "Personalizado", "Plano", "Rock", "Clásica", "Jazz", "Pop", "Dance", "Voz", "Blues", "Metal" };
+/* nombre de cada estilo por su indice (el de la clave eqpreset = setting 0x18): tabla de nombres del
+ * reproductor (0x81c8f0, que usa su lista de ajustes: nombre = tabla[get(0x18)], 0x4ea594) y sus
+ * curvas (0x81e400). El 9 es la curva plana. (Antes se suponia el orden de eq.ini, que es el de su
+ * lista en pantalla, no el del indice: "Plano" sonaba en V.) */
+static const char *const O_EQPRESET[] = { "Personalizado", "Pop", "Blues", "Clásica", "Jazz", "Rock", "Dance", "Metal", "Voz", "Plano" };
 static const char *const O_RESUME[] = { "No", "Desde la canción", "Desde la posición" };
 static const char *const O_RGAIN[] = { "No", "Por canción", "Por álbum" };
 static const char *const O_BOOTVOL[] = { "Recordar el último", "Fijo" };
@@ -575,18 +581,6 @@ static void page_bootvol(struct spage *p)
 }
 static void nav_bootvol(void) { ps_refresh(); open_page(page_bootvol, "Sonido"); }
 static const char *v_eq(void) { return ps_v[PS_EQ] ? tr(O_EQPRESET[ps_v[PS_EQPRESET] < 0 || ps_v[PS_EQPRESET] > 9 ? 0 : ps_v[PS_EQPRESET]]) : tr("No"); }
-static void page_eq(struct spage *p)
-{
-    *p = (struct spage){ "Ecualizador" };
-    p->secs[0] = (struct ssec){ 0, "EQ_HELP", { ROWT("Ecualizador", &ps_v[PS_EQ], ssa_eq, ps_dis(PS_EQ)) }, 1 };
-    p->nsec = 1;
-    if (ps_v[PS_EQ]) {                       /* los estilos en la misma pagina, con marca (como iOS) */
-        p->secs[1] = (struct ssec){ "ESTILO", 0, { 0 }, 10 };
-        for (int i = 0; i < 10; i++) p->secs[1].rows[i] = ROW(O_EQPRESET[i], R_CHECK, &ps_v[PS_EQPRESET], 0, i, ssa_eqpreset, 0, 0);
-        p->nsec = 2;
-    }
-}
-static void nav_eq(void) { ps_refresh(); open_page(page_eq, "Sonido"); }
 /* editores completos de HiBy (MSEB con sus 10 controles, curva de 10 bandas, PEQ parametrico):
  * se abren encima, como "Biblioteca de HiBy" en Musica; Ajustes se cierra sin animacion (la
  * pantalla ya es la de HiBy) y se vuelve al inicio con el gesto de siempre */
@@ -634,6 +628,11 @@ static void ss_open_hiby_editor(int row)
 static void nav_hiby_mseb(void) { ss_open_hiby_editor(110); }
 static void nav_hiby_eq(void) { ss_open_hiby_editor(190); }
 static void nav_hiby_peq(void) { ss_open_hiby_editor(270); }
+/* editores propios (ecualizador, MSEB, PEQ): sound_ed.inc.c. Los de HiBy quedan de reserva
+ * (libreria sin v10: el editor propio ofrece abrirlos) */
+#include "sound_ed.inc.c"
+static const char *v_mseb(void) { return v_onoff(PS_MSEB); }
+static const char *v_peq(void) { return v_onoff(PS_PEQON); }
 static void page_sound(struct spage *p)
 {
     *p = (struct spage){ "Sonido" };
@@ -647,11 +646,10 @@ static void page_sound(struct spage *p)
         ROWC("Modo de reproducción", &ps_v[PS_PLAYMODE], O_PLAYMODE, 4, ssa_playmode, 0),
         ROWT("Sin pausas", &ps_v[PS_GAPLESS], ssa_gapless, 0), ROWT("Fundido", &ps_v[PS_FADE], ssa_fade, 0),
         ROWI("Más opciones", nav_playback, 0, 0) }, 4 };
-    p->secs[2] = (struct ssec){ "ECUALIZACIÓN", "EQ_EDITORS_HELP", { ROW("Ecualizador", R_NAV, 0, 0, 0, nav_eq, v_eq, 0),
-                                                           ROWI("Curva del ecualizador", nav_hiby_eq, 0, 0),
-                                                           ROWT("MSEB", &ps_v[PS_MSEB], ssa_mseb, mseb_off),
-                                                           ROWI("Ajustar MSEB", nav_hiby_mseb, 0, 0),
-                                                           ROWI("Ecualizador paramétrico (PEQ)", nav_hiby_peq, 0, 0) }, 5 };
+    (void)mseb_off; (void)nav_hiby_eq;
+    p->secs[2] = (struct ssec){ "ECUALIZACIÓN", "SE_SOUND_HELP", { ROW("Ecualizador", R_NAV, 0, 0, 0, nav_eq, v_eq, 0),
+                                                           ROW("MSEB", R_NAV, 0, 0, 0, nav_mseb, v_mseb, 0),
+                                                           ROW("Ecualizador paramétrico", R_NAV, 0, 0, 0, nav_peq, v_peq, 0) }, 3 };
     p->secs[3] = (struct ssec){ "DAC ES9219", au_filt_max >= 7 ? "FILT_HELP" : "FILT_HELP_OLD", {
         ROW("Filtro digital", R_CHOICE, &au_filt_i, n == 7 ? O_FILT8 : O_FILT2, n, apply_filter, 0, 0) }, 1 };
     ui_vlim = vl_on;

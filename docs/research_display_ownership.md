@@ -227,7 +227,7 @@ HiBy's, and the replacement plan:
 | Still HiBy's | Where | Plan |
 |---|---|---|
 | Tidal, Qobuz (and HiBy's keyboard there) | launcher `ACT_STREAM` | Keep (no public API); restyle is done. Long term: own clients only if APIs allow |
-| MSEB, 10-band EQ, PEQ editors | Settings → Sound (`ss_open_hiby_editor`) | Own editors over the `'S'` settings API (MSEB is already there; EQ/PEQ bands need new entries, `research_settings_api.md`) |
+| ~~MSEB, 10-band EQ, PEQ editors~~ | Settings → Sound | **Done (15-12, pending device test)**: own editors, library v10 (`research_settings_api.md` §10); HiBy's only as fallback with an older library |
 | "HiBy library" browser | Music | Retire once Music covers folders/genres fully |
 | USB connection screen, USB DAC page | HiBy pages on plug-in | Own sheet; drive `usbmode` through `sys_server` |
 | Remaining dialogs | HiBy `.dlg` (`panel_inventory.md`) | **Mostly done** (2026-12-15, `src/dlgpop.inc.c`, needs device verification): see §6.1 |

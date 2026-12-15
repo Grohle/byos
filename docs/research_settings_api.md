@@ -249,3 +249,40 @@ Also seen, not proposed: usbmode value **2 = "Dock"** (`"adb"` label) exists in 
 6. P7 USB mode last, from Wi-Fi adb or no adb: "DAC USB" icon → alert → mode changes; the PC re-enumerates.
 7. Error path: with the library removed (or v6), toggles revert after the timeout and the toast says the player is not responding; Sound shows the "not responding" footer.
 8. Date & time: set a time ±1 min, check the status bar clock and `hwclock -r` after a reboot.
+
+## 10. Library v10: ByOS's own sound editors (2026-12-15)
+
+Settings › Sound no longer opens HiBy's editors: **Equalizer** (on/off, the 10 styles as chips, a
+10-band curve with vertical sliders), **MSEB** (on/off, adjustment range ±20/±40/±100, the 10
+tuning sliders with their captions, own presets) and **Parametric EQ** (on/off, response graph with
+draggable band points, per band on/type/frequency/gain/Q, preamp, presets). UI:
+`src/sound_ed.inc.c`; PC renders: `bash tests/sound_render.sh` (`SE_ALL=1`: all 13 languages, text
+cut check). HiBy's editors stay as a fallback: with an older library the editor says so and offers
+"Open HiBy's editor".
+
+What the stock editors do, found statically (all [V] unless marked):
+
+| Editor | Storage | Apply | Library v10 |
+|---|---|---|---|
+| EQ styles | `eqpreset` (0x18, 0x268): `setting_set` **only stores** (case `0x42c034`) | the style list calls `eq_apply(p)` `0x503620`: if EQ on and the track is ≤ 48 kHz (`slt rate, 0xbb81`, also at `0x438818`) it sends `table[p][i] + level[p]` to the engine (`geq_band_gain`, `0x484f40`), else turns it off | `eqpreset` now calls `0x503620(v)` after storing (`SF_EQAPPLY`): before, choosing a style in ByOS did nothing until the EQ was switched off and on |
+| EQ names | index → name table `0x81c8f0` (`0x4ea594`): 0 Custom, 1 Pop, 2 Blues, 3 Classic, 4 Jazz, 5 Rock, 6 Dance, 7 Metal, 8 Voice, 9 flat | — | `O_EQPRESET` fixed (it assumed eq.ini's list order: "Flat" played a V curve) |
+| EQ curves | `float[10][10]` at `0x93bb6c` (defaults `0x81e400`), file `/data/eq.ini` = int `0xff` + 400 bytes, read at boot (`0x5039c0`), written **only at power-off** (`0x42a4c0` → `0x503a80`). Per-style integer level `0x3a` (10 × int32 at `0x3e8`, pointer argument) | `0x503760(p, src)` = memcpy + `eq_apply` | `setv eqbands` (10 × 0.1 dB, −120..120) writes the custom curve, applies it if style 0 is playing, saves eq.ini (`0x503a80`); `getv eqbands` = the 100 values in RAM |
+| MSEB values | `setting_get(0x41)` = struct+`0x428`, 10 × int32 in 0..range (centre = range/2); range `0x40` (40/80/200); preset index `0x42` (`0x450`) | `mseb_apply(v)` `0x4811a0`: `v % (range+1) − range/2` → engine params `master_temp, bass0, bass1, thickness, vocal, female, male_vocal, female_vocal, instruments, air` (`0x4850a0`). Its editor calls it after each move (`0x54fc54`) | `msebrange` key; `setv msebv` stores the 10 values, sets preset 0 (manual, as its editor) [I], applies, saves user.ini (`0x42a2a0`); `getv msebv` (+ `range=`, `preset=`) |
+| PEQ | `/data/peq/<name>.peq`: int `0xff` + 0x2d4 bytes {float preamp; 10 × {float fc, q, gain; int type (0 low shelf, 1 peak, 2 high shelf), on}; UTF-16 name[0x104]}; a file not starting with 0xff is parsed as AutoEQ `ParametricEQ.txt` (`0x4fada0`). `none.peq` = the active set, loaded at boot if PEQ is on (`0x4fb120`). On/off `0x8d` (`0x8c4`): `setting_set` only stores | `peq_apply(s)` `0x4faf80` (preamp `0x4854c0`, bands `0x485360`); its switch (`0x4fd3c0`) = `setting_set(0x8d)` + `peq_enable(v)` `0x485220` + apply `none.peq` | `peqon` key with that sequence (`SF_PEQ`); `setv peq` (51 ints: preamp×10, then fc×10, q×100, gain×10, type, on) applies when on. The shell writes `none.peq` and the preset files itself |
+
+Every new function is checked by its first 16 bytes (`st_sig10[]`, plus the EQ table address
+inside `0x503620`) and the jump-table cases of the ids it reads: on another firmware only that part
+answers `-ENOEXEC`. Thread: the same engine-parameter path as MSEB on/off (`0x485000`), plus
+`fopen`/`fwrite` of the player's own files: classified **S [I]**.
+
+`hibysetctl getv KEY` / `setv KEY a,b,c` test them on the device.
+
+### Device verification (not done yet)
+1. `hibysetctl getv eqbands`: 100 values; styles 1..9 match `0x81e400`; `getv msebv`: matches
+   user.ini `0x428`.
+2. Settings › Sound › Equalizer: tap Rock with music playing (≤ 48 kHz) → audible change; drag a
+   band → chips jump to Custom and the curve sounds; reboot → curve kept (eq.ini).
+3. MSEB: range ±100, move "Bass extension" fully → audible; reboot → kept. Save/load/delete a preset.
+4. PEQ: switch on, drag a point → audible; reboot with PEQ on → same sound (none.peq at boot).
+   Open HiBy's own PEQ editor once to check it shows the same bands (format check).
+5. `disp.log` shows at most ~4 `st:` lines/s while dragging.
