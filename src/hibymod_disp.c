@@ -1273,17 +1273,53 @@ static void pcm_wrote(long n)
     st->pcm_paused = 0;
 }
 
+/* dac app (15-12): pico de lo escrito al PCM para los VU de la app DAC. Solo si el shell lo
+ * pidio hace < 3 s (vu_req_ms); lee 1 de cada 4 tramas de lo ya escrito (unos 0,1 ms por
+ * escritura de 4096 tramas). Formatos: S16_LE, S24_LE (en 32 bits), S24_3LE, S32_LE; DSD_* y
+ * DoP se marcan (vu_dsd) y no dan nivel. */
+static void pcm_peak(const void *buf, long n)
+{
+    uint32_t now = np_now();
+    if (!buf || n <= 0 || now - st->vu_req_ms > 3000) return;
+    int ch = (int)st->pcm_channels, fmt = (int)st->pcm_fmt - 1;
+    if (ch < 1 || ch > 8) ch = 2;
+    if (fmt >= SNDRV_PCM_FORMAT_DSD_U8 && fmt <= SNDRV_PCM_FORMAT_DSD_U32_BE) { st->vu_l = st->vu_r = 0; st->vu_dsd = 1; st->vu_ms = now; return; }
+    int step = n > 256 ? 4 : 1, dop = 0, cnt = 0; uint32_t pl = 0, pr = 0;
+    for (long i = 0; i < n; i += step) {
+        int32_t s[2];
+        for (int c = 0; c < 2; c++) {
+            long k = i * ch + (c < ch ? c : 0);
+            int32_t v;
+            if (fmt == SNDRV_PCM_FORMAT_S16_LE) v = ((const int16_t *)buf)[k];
+            else if (fmt == SNDRV_PCM_FORMAT_S24_LE) { int32_t q = ((const int32_t *)buf)[k]; int mk = (q >> 16) & 0xFF; dop += mk == 0x05 || mk == 0xFA; v = (int32_t)((uint32_t)q << 8) >> 16; }
+            else if (fmt == SNDRV_PCM_FORMAT_S24_3LE) { const uint8_t *b = (const uint8_t *)buf + k * 3; int mk = b[2]; dop += mk == 0x05 || mk == 0xFA; v = (int16_t)(b[1] | b[2] << 8); }
+            else if (fmt == SNDRV_PCM_FORMAT_S32_LE) { int32_t q = ((const int32_t *)buf)[k]; int mk = (uint32_t)q >> 24; dop += mk == 0x05 || mk == 0xFA; v = q >> 16; }
+            else return;                                   /* formato desconocido: sin nivel */
+            s[c] = v < 0 ? -v : v;
+            cnt++;
+        }
+        if ((uint32_t)s[0] > pl) pl = (uint32_t)s[0];
+        if ((uint32_t)s[1] > pr) pr = (uint32_t)s[1];
+    }
+    int is_dop = cnt > 16 && dop * 10 > cnt * 9;
+    st->vu_l = is_dop ? 0 : pl > 32767 ? 32767 : pl; st->vu_r = is_dop ? 0 : pr > 32767 ? 32767 : pr;
+    st->vu_dsd = is_dop ? 2 : 0; st->vu_ms = now;
+}
+
 /* ioctl de tinyalsa sobre el PCM (despues de la llamada real) */
 static void pcm_ioctl(unsigned long req, void *arg, int r)
 {
     if (r < 0 || in_alsa) return;
-    if (req == SNDRV_PCM_IOCTL_WRITEI_FRAMES && arg) pcm_wrote(((struct snd_xferi *)arg)->result);
+    if (req == SNDRV_PCM_IOCTL_WRITEI_FRAMES && arg) { pcm_wrote(((struct snd_xferi *)arg)->result); pcm_peak(((struct snd_xferi *)arg)->buf, ((struct snd_xferi *)arg)->result); }
     else if (req == SNDRV_PCM_IOCTL_WRITEN_FRAMES && arg) pcm_wrote(((struct snd_xfern *)arg)->result);
     else if (req == SNDRV_PCM_IOCTL_HW_PARAMS && arg) {
         struct snd_pcm_hw_params *p = arg;
         st->pcm_rate = p->intervals[SNDRV_PCM_HW_PARAM_RATE - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL].min;
         st->pcm_bits = p->intervals[SNDRV_PCM_HW_PARAM_SAMPLE_BITS - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL].min;
         st->pcm_channels = p->intervals[SNDRV_PCM_HW_PARAM_CHANNELS - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL].min;
+        const struct snd_mask *m = &p->masks[SNDRV_PCM_HW_PARAM_FORMAT - SNDRV_PCM_HW_PARAM_FIRST_MASK];
+        st->pcm_fmt = 0;
+        for (int i = 0; i < 64; i++) if (m->bits[i >> 5] >> (i & 31) & 1) { st->pcm_fmt = (uint32_t)i + 1; break; }   /* dac app (15-12) */
     }
     else if (req == SNDRV_PCM_IOCTL_DROP) { st->pcm_drops++; st->pcm_drop_ms = np_now(); }
     else if (req == SNDRV_PCM_IOCTL_PREPARE) st->pcm_prepares++;
@@ -1502,7 +1538,7 @@ long snd_pcm_writei(void *pcm, const void *buf, unsigned long n)
     long k = r(pcm, buf, n);
     if (active && !sv) rt_leave();
     in_alsa = sv;
-    if (active && !sv) pcm_wrote(k);
+    if (active && !sv) { pcm_wrote(k); pcm_peak(buf, k); }
     return k;
 }
 
@@ -1511,7 +1547,9 @@ int snd_pcm_hw_params(void *pcm, void *params)
     static int (*r)(void *, void *);
     static int (*get_rate)(const void *, unsigned *, int *);
     static int (*get_ch)(const void *, unsigned *);
+    static int (*get_fmt)(const void *, int *);
     if (!r) {
+        get_fmt = dlsym(RTLD_NEXT, "snd_pcm_hw_params_get_format");
         get_rate = dlsym(RTLD_NEXT, "snd_pcm_hw_params_get_rate");
         get_ch = dlsym(RTLD_NEXT, "snd_pcm_hw_params_get_channels");
         r = dlsym(RTLD_NEXT, "snd_pcm_hw_params");
@@ -1524,6 +1562,7 @@ int snd_pcm_hw_params(void *pcm, void *params)
         unsigned v = 0; int d = 0;
         if (get_rate && get_rate(params, &v, &d) >= 0) st->pcm_rate = v;
         if (get_ch && get_ch(params, &v) >= 0) st->pcm_channels = v;
+        { int fm = -1; st->pcm_fmt = get_fmt && get_fmt(params, &fm) >= 0 && fm >= 0 ? (uint32_t)fm + 1 : 0; }   /* dac app (15-12) */
         st->pcm_bits = 0;
         st->pcm_open = 1;
     }

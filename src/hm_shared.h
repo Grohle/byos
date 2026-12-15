@@ -102,6 +102,12 @@ struct hm_state {
     /* cerrojo de secuencia de frames[1] (impar = la libreria lo esta escribiendo). Una libreria
      * anterior lo deja a 0: el shell copia como siempre. Ver fr1_copy() en hibyshell.c. */
     volatile uint32_t fr1_seq;
+    /* dac app (15-12): formato ALSA del PCM abierto (SNDRV_PCM_FORMAT_*, +1; 0 = no se sabe) y
+     * medidor de pico para los VU de la app DAC (src/dacamp.inc.c). La libreria solo mide si el
+     * shell lo pidio hace < 3 s (vu_req_ms = su reloj CLOCK_MONOTONIC en ms): sin nadie mirando
+     * no cuesta nada. vu_l / vu_r: pico de la ultima escritura, 0..32767; vu_ms: cuando;
+     * vu_dsd: 1 = DSD nativo (formato DSD_*), 2 = DoP (marcadores 0x05/0xFA en S24/S32). */
+    volatile uint32_t pcm_fmt, vu_req_ms, vu_ms, vu_l, vu_r, vu_dsd;
 };
 #define HM_NP_MAGIC 0x3550504eu   /* "NPP5" */
 #define HM_NP_SLOTS 8
