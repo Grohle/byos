@@ -259,7 +259,7 @@ static void cc_np_wide_draw(uint16_t *dst, const struct np_info *ni, const uint1
 {
     const int x = NP_X, y = CC_Y, cs = 64, tx = x + 14 + cs + 12, tw = NP_W - (tx - x) - 12;
     if (cok) npx_blit_cover(dst, cov, x + 14, y + 14, cs, 11);
-    else { int a = app_by_id("nowplaying"); if (a >= 0) blit_scaled(dst, &apps[a].icon[2], x + 14, y + 14, cs, cs, 255); }
+    else { static uint16_t ph[64 * 64]; static int ph_ok; if (!ph_ok) { art_placeholder(ph, cs, cs); ph_ok = 1; } npx_blit_cover_n(dst, ph, cs, x + 14, y + 14, cs, 11); }   /* no artwork: the same picture as Music, at its size */
     const char *ti = ni->source && ni->title[0] ? ni->title : tr("Reproduciendo");
     const char *ar = ni->source && ni->artist[0] ? ni->artist : tr(cc_playing(ni) ? "Sonando" : "En pausa");
     { int sz = 15; while (sz > 12 && tw_n(ti, sz, -1) > tw) sz--; draw_text(dst, tx, y + 34, ti, sz, 0xFFFF, tw, 0, H); }
@@ -307,7 +307,7 @@ static void cc_render(uint16_t *dst, const uint16_t *blur, int pressed)
         if (cc_np_wide) cc_np_wide_draw(dst, &ni, cov, cok);
         else {
         if (cok) npx_blit_cover(dst, cov, NP_X + 14, CC_Y + 14, 48, 9);
-        else { int a = app_by_id("nowplaying"); if (a >= 0) blit_scaled(dst, &apps[a].icon[2], NP_X + 14, CC_Y + 14, 48, 48, 255); }
+        else { static uint16_t ph[48 * 48]; static int ph_ok; if (!ph_ok) { art_placeholder(ph, 48, 48); ph_ok = 1; } npx_blit_cover_n(dst, ph, 48, NP_X + 14, CC_Y + 14, 48, 9); }   /* no artwork: the same picture as Music */
         const char *ti = ni.source && ni.title[0] ? ni.title : tr("Reproduciendo");
         const char *ar = ni.source && ni.artist[0] ? ni.artist : tr(cc_playing(&ni) ? "Sonando" : "En pausa");
         { int sz = 14; while (sz > 11 && tw_n(ti, sz, -1) > NP_W - 24) sz--; draw_text(dst, NP_X + 12, CC_Y + 84, ti, sz, 0xFFFF, NP_W - 24, 0, H); }

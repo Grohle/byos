@@ -17,6 +17,7 @@ ext() { awk -v n="$2" '{sub(/\r$/, "")} !p && $0 ~ "^static[^(]*[ *]"n"[(]" && $
   ext $S/launcher_touch.inc.c blit_scaled
   grep -m1 '^#define HM_OV_MAX' $S/hm_shared.h
   ext $S/hibyshell.c load_sprite
+  ext $S/nowplay.inc.c npx_blit_cover_n
   ext $S/nowplay.inc.c npx_blit_cover
 } > $D/cc_render_extract.inc
 {

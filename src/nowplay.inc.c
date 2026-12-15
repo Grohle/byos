@@ -41,18 +41,21 @@ static void npx_snapshot(struct np_info *o, uint16_t *cov, int *cov_ok)
     pthread_mutex_unlock(&npx_mu);
 }
 /* caratula 128x128 escalada (caja) a s x s en (x, y), esquinas redondeadas */
-static void npx_blit_cover(uint16_t *d, const uint16_t *cov, int x, int y, int s, float rad)
+static void npx_blit_cover_n(uint16_t *d, const uint16_t *cov, int n, int x, int y, int s, float rad);
+static void npx_blit_cover(uint16_t *d, const uint16_t *cov, int x, int y, int s, float rad) { npx_blit_cover_n(d, cov, 128, x, y, s, rad); }
+/* the same from an n x n picture (the "no artwork" one is painted at its final size: no scaling) */
+static void npx_blit_cover_n(uint16_t *d, const uint16_t *cov, int n, int x, int y, int s, float rad)
 {
     for (int yy = 0; yy < s; yy++) {
         int dy = y + yy; if (dy < 0 || dy >= H) continue;
-        int sy = yy * 128 / s;
+        int sy = yy * n / s;
         for (int xx = 0; xx < s; xx++) {
             int dx = x + xx; if (dx < 0 || dx >= W) continue;
             /* esquina redondeada simple */
             float cx = xx < rad ? rad - xx - .5f : xx >= s - rad ? xx - (s - rad) + .5f : 0;
             float cy = yy < rad ? rad - yy - .5f : yy >= s - rad ? yy - (s - rad) + .5f : 0;
             if (cx > 0 && cy > 0 && cx * cx + cy * cy > rad * rad) continue;
-            d[dy * W + dx] = cov[sy * 128 + xx * 128 / s];
+            d[dy * W + dx] = cov[sy * n + xx * n / s];
         }
     }
 }

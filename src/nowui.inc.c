@@ -300,9 +300,7 @@ static void nu_make_art(void)
         nu.art_src = 1; return;
     }
     /* sin caratula: el hueco gris con la nota (se dibuja en una pantalla de trabajo) */
-    for (int y = 0; y < NU_S; y++) for (int x = 0; x < NU_S; x++) img_app[y * W + x] = rgb(58, 58, 62);
-    mu_note(img_app, NU_S / 2 + NU_S / 14, NU_S / 2, NU_S * 2 / 5, rgb(104, 104, 108));
-    for (int y = 0; y < NU_S; y++) memcpy(nu.art + y * NU_S, img_app + y * W, NU_S * 2);
+    art_placeholder(nu.art, NU_S, NU_S);                        /* text.inc.c: the same picture everywhere */
     nu.art_src = 0;
 }
 /* sombra: distancia al rectangulo redondeado de la caratula con caida cubica (una vez) */

@@ -674,12 +674,7 @@ static void mu_placeholder(uint16_t *d, int x, int y, int s, int r)
         free(mu_ph[k].px); mu_ph[k].px = 0;
         if (s > H - 30 || !(mu_ph[k].px = malloc(s * s * 2))) { fill_rrect(d, x, y, s, s, (float)r, rgb(44, 44, 46), 255); return; }
         mu_ph[k].s = s;
-        /* se dibuja en una zona de la pantalla de trabajo y se copia (las primitivas pintan sobre W x H) */
-        uint16_t *t = malloc((30 + s) * W * 2); if (!t) { free(mu_ph[k].px); mu_ph[k].px = 0; return; }
-        for (int yy = 0; yy < s; yy++) for (int xx = 0; xx < s; xx++) t[(30 + yy) * W + xx] = rgb(44, 44, 46);
-        mu_note(t, s / 2 + s / 14, 30 + s / 2, s * 2 / 5, rgb(99, 99, 102));
-        for (int yy = 0; yy < s; yy++) memcpy(mu_ph[k].px + yy * s, t + (30 + yy) * W, s * 2);
-        free(t);
+        art_placeholder(mu_ph[k].px, s, s);                    /* text.inc.c: the same picture everywhere */
     }
     mu_blit(d, mu_ph[k].px, s, x, y, r, 255);
 }
