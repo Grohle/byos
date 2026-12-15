@@ -204,6 +204,21 @@ ICONS.tidal = s => {
      </g>`);
 };
 
+// Spotify Connect app (working name "Spohiby", docs/research_spotify_client.md): owner's brief
+// "blue on a white background, iOS style, waves instead of stripes". Deliberately NOT Spotify's mark:
+// no green, no circle, no arcs: three stacked SOUND WAVES (sines of different phase, thickest on
+// top, like a waveform), blue gradient on a white tile like iOS's own white-tile apps.
+ICONS.spohiby = s => {
+  const wave = (y, amp, ph, k = 1.25) => { let d = ''; for (let x = 19; x <= 81.01; x += 1) d += (x === 19 ? 'M' : 'L') + f(x) + ' ' + f(y + amp * Math.sin((x - 19) / 62 * 2 * Math.PI * k + ph)); return d; };
+  return tile(s, [[0, '#ffffff'], [1, '#edf1f7']],
+    linU('wb', [[0, '#3aa6ff'], [1, '#0a50f0']], 19, 0, 81, 0) + shadow('sh', 1.3, 1.5, .2, '#06308a'),
+    `<g filter="url(#sh)" fill="none" stroke="url(#wb)" stroke-linecap="round">
+       <path d="${wave(34, 6.2, .2)}" stroke-width="8.4"/>
+       <path d="${wave(51, 5.2, 1.1)}" stroke-width="7"/>
+       <path d="${wave(66.5, 4.2, 2)}" stroke-width="5.6"/>
+     </g>`, { light: true });
+};
+
 // Streaming (etiqueta "Qobuz"): disco compacto iridiscente sobre azul; NO es el logotipo de Qobuz
 ICONS.qobuz = s => {
   const hue = t => { const h = [[0, '#ffd1e8'], [.17, '#fff3c4'], [.33, '#c9fff1'], [.5, '#cfe0ff'], [.67, '#ead1ff'], [.83, '#ffd8cf'], [1, '#ffd1e8']];

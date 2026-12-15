@@ -1,0 +1,13 @@
+#!/bin/bash
+# zig cc as C compiler and linker for Rust's mipsel musl HARD-FLOAT target (mipsel-hf-linux-musl.json,
+# MIPS32r2, XBurst X1600). Rust's built-in mipsel-unknown-linux-musl is soft-float (14x slower on
+# the HiBy's float code); this target only drops +soft-float and links with zig's musleabihf libc.
+# Drops the flags zig rejects. Uses the pinned zig of tools/wsl/fetch.sh (~/hiby/venv).
+out=()
+for a in "$@"; do
+  case "$a" in
+    --target=*|-lgcc_s|-lgcc_eh) ;;
+    *) out+=("$a") ;;
+  esac
+done
+exec "$HOME/hiby/venv/bin/python" -m ziglang cc -target mipsel-linux-musleabihf -mcpu=mips32r2 "${out[@]}"
