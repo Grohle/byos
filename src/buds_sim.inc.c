@@ -10,6 +10,7 @@
 #include "buds_samsung.inc.c"
 #include "buds_nothing.inc.c"
 #include "buds_soundcore.inc.c"
+#include "buds_bose.inc.c"
 
 struct bsim {
     int brand, layout, legacy;
@@ -58,6 +59,10 @@ static void bsim_init(struct bsim *m, const struct buds_model *mod, const char *
     if (mod->layout == SL_PLUS) m->t.gest[0][BG_HOLD] = BA_AMBIENT;
     if (mod->layout == SL_LIVE) m->t.gest[0][BG_HOLD] = BA_ANC;
     m->model_id = mod->id;
+    if (mod->brand == BB_BOSE) {                     /* QC35: ANR high; earbuds: Quiet, R 72 L 68 case 90 */
+        m->t.anc_lvl = 1; m->t.noise = mod->noise_mask & BUDS_MASK(BN_ANC) ? BN_ANC : BN_OFF; m->t.chg[0] = m->t.chg[1] = m->t.chg[2] = -1;
+        if (mod->caps & BC_BATT_ONE) m->t.batt[0] = 70; else { m->t.batt[0] = 68; m->t.batt[1] = 72; m->t.batt[2] = 90; }
+    }
     if (mod->brand == BB_SOUNDCORE) { m->t.eq = 2; m->t.anc_lvl = 0; m->t.chg[2] = 0; if (mod->caps & BC_BATT_ONE) { m->t.batt[0] = 80; m->t.chg[0] = 0; } }
 }
 /* ---- Apple side */
@@ -192,6 +197,54 @@ static void bsim_soundcore(struct bsim *m, const uint8_t *p, int n)
         i += tot;
     }
 }
+/* ---- Bose side (BMAP: [block, function, operator, length, payload]) */
+static void bsim_bo_send(struct bsim *m, int fb, int fn, int op, const uint8_t *pl, int n)
+{
+    uint8_t f[300]; int k = bo_packet(fb, fn, op, pl, n, f, sizeof f);
+    if (k > 0) bsim_push(m, f, k);
+}
+static void bsim_bo_battery(struct bsim *m)
+{
+    const struct bo_model *x = bose_by_id((unsigned)m->model_id);
+    uint8_t b[16];
+    if (x && (x->m.caps & BC_BATT_ONE)) { b[0] = (uint8_t)(m->t.batt[0] < 0 ? 0xFF : m->t.batt[0]); b[1] = b[2] = 0xFF; b[3] = 0; bsim_bo_send(m, 2, 2, BO_STATUS, b, 4); return; }
+    static const uint8_t ids[4] = { 1, 2, 4, 3 };     /* right, left, both, case (the order EDITH sends) */
+    int lv[4] = { m->t.batt[1], m->t.batt[0], m->t.batt[0] < m->t.batt[1] ? m->t.batt[0] : m->t.batt[1], m->t.batt[2] };
+    for (int i = 0; i < 4; i++) { b[i * 4] = (uint8_t)(lv[i] < 0 ? 0xFF : lv[i]); b[i * 4 + 1] = b[i * 4 + 2] = 0xFF; b[i * 4 + 3] = ids[i]; }
+    bsim_bo_send(m, 2, 2, BO_STATUS, b, 16);
+}
+static int bsim_bo_mode(const struct bsim *m) { return m->t.noise == BN_AMBIENT ? 1 : m->t.noise == BN_ADAPTIVE ? 2 : 0; }
+static void bsim_bose(struct bsim *m, const uint8_t *p, int n)
+{
+    const struct bo_model *x = bose_by_id((unsigned)m->model_id);
+    for (int i = 0; i + 4 <= n; ) {
+        int fb = p[i], fn = p[i + 1], op = p[i + 2] & 0x0F, len = p[i + 3];
+        if (i + 4 + len > n) break;
+        const uint8_t *d = p + i + 4; uint8_t r[48]; int id = fb << 8 | fn;
+        if (op == BO_GET) switch (id) {
+            case 0x0001: bsim_bo_send(m, 0, 1, BO_STATUS, (const uint8_t *)"1.1.0", 5); break;
+            case 0x0003: r[0] = (uint8_t)(m->model_id >> 8); r[1] = (uint8_t)m->model_id; r[2] = 1; bsim_bo_send(m, 0, 3, BO_STATUS, r, 3); break;
+            case 0x0005: { const char *v = x && x->chan == 2 ? "8.2.20+g34cf029" : "4.8.1"; bsim_bo_send(m, 0, 5, BO_STATUS, (const uint8_t *)v, (int)strlen(v)); break; }
+            case 0x0007: bsim_bo_send(m, 0, 7, BO_STATUS, (const uint8_t *)"085958T61234567AE", 17); break;
+            case 0x0202: bsim_bo_battery(m); break;
+            case 0x0106: r[0] = m->t.noise == BN_OFF ? 0 : m->t.anc_lvl == 0 ? 3 : 1; r[1] = 0x0B; bsim_bo_send(m, 1, 6, BO_STATUS, r, 2); break;
+            case 0x0105: r[0] = 11; r[1] = (uint8_t)(10 - (m->t.anc_lvl < 0 ? 10 : m->t.anc_lvl)); r[2] = m->t.noise == BN_OFF ? 0 : 1; bsim_bo_send(m, 1, 5, BO_STATUS, r, 3); break;
+            case 0x1F03: r[0] = (uint8_t)bsim_bo_mode(m); bsim_bo_send(m, 31, 3, BO_STATUS, r, 1); break;
+            default: r[0] = 3; bsim_bo_send(m, fb, fn, BO_ERROR, r, 1); break;      /* FblockNotSupp */
+        } else if (op == BO_SETGET && id == 0x0106 && len >= 1) {
+            m->t.noise = d[0] ? BN_ANC : BN_OFF; if (d[0] == 1) m->t.anc_lvl = 1; else if (d[0] == 3) m->t.anc_lvl = 0;
+            r[0] = d[0]; r[1] = 0x0B; bsim_bo_send(m, 1, 6, BO_STATUS, r, 2);
+        } else if (op == BO_SETGET && id == 0x0105 && len >= 2) {
+            m->t.anc_lvl = 10 - (d[0] > 10 ? 10 : d[0]); if (!(x && (x->how & BOH_MODES))) m->t.noise = !d[1] ? BN_OFF : d[0] >= 10 ? BN_AMBIENT : BN_ANC;
+            r[0] = 11; r[1] = d[0]; r[2] = d[1] ? 1 : 0; bsim_bo_send(m, 1, 5, BO_STATUS, r, 3);
+        } else if (op == BO_START && id == 0x1F03 && len >= 1) {
+            m->t.noise = d[0] == 1 ? BN_AMBIENT : d[0] == 2 ? BN_ADAPTIVE : BN_ANC;
+            r[0] = d[0]; bsim_bo_send(m, 31, 3, BO_RESULT, r, 1);
+        } else if (op == BO_SETGET && id == 0x0902) { static const uint8_t a[4] = { 0x00, 0x05, 0x02, 0x37 }; bsim_bo_send(m, 9, 2, BO_STATUS, a, 4); }
+        else { r[0] = 5; bsim_bo_send(m, fb, fn, BO_ERROR, r, 1); }                  /* anything else: OpNotSupp (auth) */
+        i += 4 + len;
+    }
+}
 /* the buds were connected: what they push by themselves */
 static void bsim_connected(struct bsim *m)
 {
@@ -207,6 +260,7 @@ static void bsim_changed(struct bsim *m, int single)
 {
     if (m->brand == BB_NOTHING) { bsim_nt_battery(m, 0xE001, 0); return; }
     if (m->brand == BB_SOUNDCORE) { bsim_sc_state(m); return; }
+    if (m->brand == BB_BOSE) { bsim_bo_battery(m); return; }
     if (m->brand == BB_APPLE) { if (m->got_notify) { bsim_ap_battery(m, single); bsim_ap_ear(m); } }
     else bsim_sam_status(m);
 }
@@ -262,6 +316,7 @@ static void bsim_from_host(struct bsim *m, const uint8_t *p, int n, const struct
     m->host_msgs++;
     if (m->brand == BB_NOTHING) { bsim_nothing(m, p, n, mod); return; }
     if (m->brand == BB_SOUNDCORE) { bsim_soundcore(m, p, n); return; }
+    if (m->brand == BB_BOSE) { bsim_bose(m, p, n); return; }
     if (m->brand == BB_APPLE) {
         if (n >= 16 && p[0] == 0x00 && p[4] == 0x01) { static const uint8_t ack[6] = { 0x01, 0x00, 0x04, 0x00, 0x00, 0x00 }; bsim_push(m, ack, 6); m->got_hello = 1; return; }
         if (n < 6 || p[0] != 0x04) return;

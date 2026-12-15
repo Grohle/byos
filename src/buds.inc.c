@@ -535,6 +535,7 @@ static void bu_colors(int family, int color, uint16_t *body, uint16_t *shade, ui
     case BF_PODS_MAX: *body = rgb(214, 216, 220); *shade = rgb(150, 152, 158); *accent = rgb(236, 236, 240); break;
     case BF_GBUDS: case BF_GBUDS_LIVE: case BF_GBUDS_STEM: *body = rgb(214, 216, 222); *shade = rgb(150, 152, 160); *accent = rgb(120, 122, 132); break;
     case BF_BEATS_BUDS: case BF_BEATS_EAR: case BF_BEATS_HEAD: *body = rgb(40, 40, 44); *shade = rgb(22, 22, 24); *accent = rgb(230, 30, 50); break;
+    case BF_BOSE_HEAD: case BF_BOSE_BUDS: *body = rgb(58, 58, 63); *shade = rgb(26, 26, 29); *accent = rgb(176, 176, 184); break;   /* Bose black, silver details */
     default: *body = rgb(196, 198, 204); *shade = rgb(132, 134, 140); *accent = rgb(96, 98, 106); break;
     }
 }
@@ -558,6 +559,12 @@ static void bu_part(uint16_t *d, float cx, float cy, float s, int family, int co
             fill_rrect(d, (int)(cx - w * .34f), (int)(cy - h * .1f), (int)(w * .68f), (int)(h * .36f), 8 * s, rgb(236, 236, 240), 255);
             fill_circle(d, cx - w * .17f, cy + h * .08f, 5 * s, rgb(70, 70, 76), 255); fill_circle(d, cx + w * .17f, cy + h * .08f, 5 * s, rgb(70, 70, 76), 255);
             for (int x = (int)(cx - w / 2 + 4 * s); x < (int)(cx + w / 2 - 4 * s); x++) bu_px(d, x, (int)(cy - h * .22f), rgb(150, 150, 156), .9f);
+        } else if (family == BF_BOSE_BUDS) {            /* flat pebble case, lid line, a row of white lights */
+            float w = 72 * s, h = 44 * s;
+            fill_rrect(d, (int)(cx - w / 2), (int)(cy - h / 2), (int)w, (int)h, 17 * s, shade, 255);
+            fill_rrect(d, (int)(cx - w / 2 + 1.5f * s), (int)(cy - h / 2), (int)(w - 3 * s), (int)(h - 2 * s), 16 * s, body, 255);
+            for (int x = (int)(cx - w / 2 + 5 * s); x < (int)(cx + w / 2 - 5 * s); x++) bu_px(d, x, (int)(cy - h * .16f), shade, .9f);
+            for (int i = 0; i < 5; i++) fill_circle(d, cx + (i - 2) * 4.2f * s, cy + h * .24f, 1.2f * s, i < 4 ? rgb(236, 236, 240) : rgb(90, 90, 96), 255);
         } else if (family == BF_GBUDS_STEM) {
             float w = 70 * s, h = 46 * s;
             fill_rrect(d, (int)(cx - w / 2), (int)(cy - h / 2), (int)w, (int)h, 18 * s, shade, 255);
@@ -621,6 +628,29 @@ static void bu_part(uint16_t *d, float cx, float cy, float s, int family, int co
         }
         break;
     }
+    case BF_BOSE_HEAD: {                                /* QuietComfort: slim band with its cushion, silver yokes, oval cups */
+        bu_arc(d, cx, cy - 4 * s, 38 * s, 5 * s, -1.45f, 1.45f, shade);
+        bu_arc(d, cx, cy - 4 * s, 34.6f * s, 2.4f * s, -1.25f, 1.25f, rgb(88, 88, 94));          /* headband cushion */
+        for (int k = -1; k <= 1; k += 2) {
+            float x = cx + k * 36 * s, y = cy + 25 * s;
+            bu_line(d, cx + k * 37.4f * s, cy - 8 * s, x + k * .6f * s, y - 16 * s, 2.4f * s, acc);   /* yoke */
+            bu_ellipse(d, x, y, 13 * s, 20 * s, k * .08f, shade, 1);
+            bu_ellipse(d, x + k * .8f * s, y - .8f * s, 11.6f * s, 18.6f * s, k * .08f, body, 1);
+            bu_ellipse(d, x - k * 9 * s, y + .5f * s, 3.4f * s, 16.5f * s, k * .08f, rgb(30, 30, 34), 1);   /* ear cushion */
+            bu_ellipse(d, x + k * 2.5f * s, y - 9 * s, 6 * s, 3 * s, k * .08f, 0xFFFF, .14f);           /* sheen */
+            fill_circle(d, x + k * 4 * s, y + 11 * s, 1.3f * s, acc, 255);                         /* button / mic */
+        }
+        break;
+    }
+    case BF_BOSE_BUDS:                                  /* rounded body, stability band around its back, small tip */
+        bu_ellipse(d, cx - m * 13.5f * s, cy + 6.5f * s, 5 * s, 6 * s, m * .6f, rgb(70, 70, 76), 1);   /* ear tip (behind) */
+        bu_ellipse(d, cx, cy, 18 * s, 15.5f * s, m * .2f, shade, 1);
+        bu_ellipse(d, cx, cy - 1.2f * s, 16.5f * s, 14 * s, m * .2f, body, 1);
+        bu_ellipse(d, cx + m * 2 * s, cy - 1.5f * s, 9 * s, 7 * s, m * .2f, acc, .13f);           /* touch surface */
+        bu_ellipse(d, cx - m * 4 * s, cy - 8.5f * s, 6 * s, 2.4f * s, m * .2f, 0xFFFF, .2f);       /* highlight */
+        if (m > 0) bu_arc(d, cx + 1.5f * s, cy - .5f * s, 17.2f * s, 2.6f * s, -.45f, 1.45f, rgb(118, 118, 126));   /* stability band */
+        else bu_arc(d, cx - 1.5f * s, cy - .5f * s, 17.2f * s, 2.6f * s, -1.45f, .45f, rgb(118, 118, 126));
+        break;
     case BF_BEATS_EAR:
         bu_arc(d, cx + m * 2 * s, cy - 6 * s, 20 * s, 5 * s, m > 0 ? -2.6f : 0.6f, m > 0 ? -0.6f : 2.6f, shade);    /* ear hook */
         bu_ellipse(d, cx, cy + 8 * s, 16 * s, 16 * s, 0, shade, 1);
@@ -642,7 +672,7 @@ static void bu_part(uint16_t *d, float cx, float cy, float s, int family, int co
         break;
     }
 }
-static int bu_single(int family) { return family == BF_PODS_MAX || family == BF_BEATS_HEAD || family == BF_HEAD; }
+static int bu_single(int family) { return family == BF_PODS_MAX || family == BF_BEATS_HEAD || family == BF_HEAD || family == BF_BOSE_HEAD; }
 /* measured extent of a part (pixels actually drawn, relative to its origin), cached */
 struct bu_bbc { int fam, part, s100; short x0, y0, x1, y1; };
 static struct bu_bbc bu_bbcs[64]; static int bu_nbbc;
@@ -774,18 +804,18 @@ static const char *bu_mode_name(const struct buds_st *s, int m)
 {
     switch (m) {
     case BN_OFF: return tr("Desactivado");
-    case BN_ANC: return tr("Cancelación de ruido");
-    case BN_AMBIENT: return s->brand == BB_APPLE || s->brand == BB_NOTHING ? tr("Transparencia") : tr("Sonido ambiente");
-    default: return tr("Adaptativo");
+    case BN_ANC: return s->brand == BB_BOSE && (s->noise_mask & BUDS_MASK(BN_AMBIENT)) ? tr("Silencio") : tr("Cancelación de ruido");
+    case BN_AMBIENT: return s->brand == BB_APPLE || s->brand == BB_NOTHING ? tr("Transparencia") : s->brand == BB_BOSE ? tr("Consciente") : tr("Sonido ambiente");
+    default: return s->brand == BB_BOSE ? tr("Inmersión") : tr("Adaptativo");
     }
 }
 static const char *bu_mode_short(const struct buds_st *s, int m)
 {
     switch (m) {
     case BN_OFF: return tr("No");
-    case BN_ANC: return tr("Cancelación");
-    case BN_AMBIENT: return s->brand == BB_APPLE || s->brand == BB_NOTHING ? tr("Transparencia") : tr("Ambiente");
-    default: return tr("Adaptativo");
+    case BN_ANC: return s->brand == BB_BOSE && (s->noise_mask & BUDS_MASK(BN_AMBIENT)) ? tr("Silencio") : tr("Cancelación");
+    case BN_AMBIENT: return s->brand == BB_APPLE || s->brand == BB_NOTHING ? tr("Transparencia") : s->brand == BB_BOSE ? tr("Consciente") : tr("Ambiente");
+    default: return s->brand == BB_BOSE ? tr("Inmersión") : tr("Adaptativo");
     }
 }
 static const char *const BU_ACTIONS[BA_N] = { "Ninguna", "Reproducir/pausa", "Pista siguiente", "Pista anterior", "Asistente de voz", "Control de ruido",
@@ -912,6 +942,7 @@ static void bu_build(struct bpage *pg)
             if (c[i].s.caps & BC_RO) r->flags |= BFL_DIM;
         }
         if (pg->p1 == BB_SONY) bu_foot(pg, tr("BUDS_SONY_RO"));
+        else if (pg->p1 == BB_BOSE) bu_foot(pg, tr("BUDS_BOSE_NOTE"));
         else if (pg->p1 == BB_OTHER || pg->p1 == BB_GOOGLE) bu_foot(pg, tr("BUDS_FASTPAIR_HELP"));
         else if (pg->p1 == BB_APPLE) bu_foot(pg, tr("BUDS_SPOOF_NOTE"));
         else bu_foot(pg, tr("BUDS_SUPP_LEGEND"));

@@ -288,6 +288,92 @@ static void t_soundcore(void)
         CHECK(!(b.s.caps & BC_BATT_CASE) || (L && L->case_off >= 0), "%s: case only with its offset", SOUNDCORE_MODELS[i].name);
     }
 }
+/* Bose BMAP. Vectors: the documented packets (bosectl NOTES.md / hardware reports, based-connect)
+ * and the real QC Ultra Earbuds (2nd Gen) battery capture of bosectl's fixtures. */
+static void bo_feed(struct bud *b, const char *hex) { uint8_t r[300]; int n = hexb(hex, r); feed_split(b, r, n, 7); }
+static void bo_idle(struct bud *b) { struct bo_priv *p = bop(b); p->await = 0; p->qn = p->qi = 0; ncap = 0; }
+static void t_bose(void)
+{
+    uint8_t f[40]; int n = bo_packet(0, 5, BO_GET, 0, 0, f, sizeof f);
+    CHECK(same(f, n, "00 05 01 00"), "GET firmware");
+    struct bd_dev d; memset(&d, 0, sizeof d);
+    strcpy(d.name, "Mis cascos"); strcpy(d.modalias, "bluetooth:v009Ep4020d0410");
+    CHECK(bose_identify(&d) == bose_model_by_id(0x4020), "QC35 II by modalias (renamed)");
+    strcpy(d.modalias, "usb:v05A7p4062d0100"); CHECK(bose_identify(&d) == bose_model_by_id(0x4062), "QC Ultra Earbuds 2 by usb modalias");
+    strcpy(d.modalias, "bluetooth:v009Ep4022d0100"); CHECK(!bose_identify(&d), "SoundLink Micro is a speaker");
+    d.modalias[0] = 0; strcpy(d.name, "Bose QC35 II"); CHECK(bose_identify(&d) == bose_model_by_id(0x4020), "QC35 II by name");
+    strcpy(d.name, "Bose QuietComfort 35"); CHECK(bose_identify(&d) == bose_model_by_id(0x400C), "QC35 by name (not II)");
+    strcpy(d.name, "Bose QC Ultra Earbuds"); CHECK(bose_identify(&d) == bose_model_by_id(0x4072), "QC Ultra Earbuds 1st gen by name");
+    strcpy(d.name, "Bose QC Earbuds II"); CHECK(bose_identify(&d) == bose_model_by_id(0x4064), "QC Earbuds II before QC Earbuds");
+    strcpy(d.name, "Bose NC 700 HP"); CHECK(bose_identify(&d) == bose_model_by_id(0x4024), "700 by name");
+    strcpy(d.name, "Bose SoundLink Flex"); CHECK(!bose_identify(&d), "speaker by name");
+    strcpy(d.name, "Unknown"); strcpy(d.uuid[0], "00000000-DECA-FADE-DECA-DEAFDECACAFF"); d.nuuid = 1;
+    CHECK(bose_identify(&d) == &BOSE_GENERIC_HEAD.m, "BMAP UUID only: generic");
+    strcpy(d.name, "Sony WH-1000XM4"); d.nuuid = 0; CHECK(!bose_identify(&d), "not Bose");
+    /* QC35 II: GET [0.1] first, then the reads; replies split at random */
+    struct bud b; mkbud(&b, bose_model_by_id(0x4020), &BRAND_BOSE); bose_start(&b);
+    CHECK(ncap == 1 && same(cap[0], capn[0], "00 01 01 00"), "QC35 init first, one request in flight");
+    bo_feed(&b, "00 01 03 05 01 01 00 00 00");
+    CHECK(ncap == 2 && same(cap[1], capn[1], "00 03 01 00"), "next request after the reply");
+    bo_feed(&b, "00 03 03 03 40 20 02  00 05 03 05 34 2e 38 2e 31  02 02 03 01 46  01 06 03 02 01 0b");
+    CHECK(b.ready && b.s.conn == BS_READY && !strcmp(b.s.fw, "4.8.1") && b.s.batt[0] == 70, "QC35 fw + battery (%s %d)", b.s.fw, b.s.batt[0]);
+    CHECK(b.s.noise == BN_ANC && b.s.anc_lvl == 1, "QC35 ANR high");
+    bo_feed(&b, "01 06 03 02 03 0b"); CHECK(b.s.noise == BN_ANC && b.s.anc_lvl == 0, "ANR low");
+    bo_feed(&b, "01 06 03 02 00 0b"); CHECK(b.s.noise == BN_OFF, "ANR off");
+    bo_idle(&b); struct bcmd c; memset(&c, 0, sizeof c);
+    c.op = BCMD_NOISE; c.a = BN_ANC; b.s.anc_lvl = 1; CHECK(bose_cmd(&b, &c) == BE_OK && same(cap[0], capn[0], "01 06 02 01 01"), "QC35 ANC high (based-connect packet)");
+    bo_idle(&b); c.op = BCMD_ANCLVL; c.a = 0; CHECK(bose_cmd(&b, &c) == BE_OK && same(cap[0], capn[0], "01 06 02 01 03"), "QC35 low");
+    bo_idle(&b); c.op = BCMD_NOISE; c.a = BN_OFF; CHECK(bose_cmd(&b, &c) == BE_OK && same(cap[0], capn[0], "01 06 02 01 00"), "QC35 off");
+    c.a = BN_AMBIENT; CHECK(bose_cmd(&b, &c) == BE_RANGE, "QC35 has no Aware");
+    /* NC 700: notifications first; CNC 11 steps, step 0 = most cancelling */
+    mkbud(&b, bose_model_by_id(0x4024), &BRAND_BOSE); bose_start(&b);
+    CHECK(same(cap[0], capn[0], "09 02 02 05 01 00 05 02 37"), "700 enables notifications first");
+    bo_feed(&b, "09 02 03 04 00 05 02 37  01 05 03 03 0b 00 01  02 02 03 04 50 ff ff 00");
+    CHECK(b.s.noise == BN_ANC && b.s.anc_lvl == 10 && b.s.batt[0] == 80, "700 CNC full + battery record (%d %d %d)", b.s.noise, b.s.anc_lvl, b.s.batt[0]);
+    bo_feed(&b, "01 05 03 03 0b 0a 01"); CHECK(b.s.noise == BN_AMBIENT && b.s.anc_lvl == 0, "700 step 10 = Aware");
+    bo_feed(&b, "01 05 03 03 0b 05 00"); CHECK(b.s.noise == BN_OFF, "700 CNC disabled");
+    bo_idle(&b); c.op = BCMD_ANCLVL; c.a = 7; CHECK(bose_cmd(&b, &c) == BE_OK && same(cap[0], capn[0], "01 05 02 02 03 01"), "700 level 7 = step 3");
+    bo_idle(&b); c.op = BCMD_NOISE; c.a = BN_AMBIENT; CHECK(bose_cmd(&b, &c) == BE_OK && same(cap[0], capn[0], "01 05 02 02 0a 01"), "700 Aware");
+    bo_idle(&b); c.a = BN_ANC; b.s.anc_lvl = 10; CHECK(bose_cmd(&b, &c) == BE_OK && same(cap[0], capn[0], "01 05 02 02 00 01"), "700 full ANC");
+    /* QC Ultra Earbuds (2nd Gen): battery records (real capture), modes by START [31.3] */
+    mkbud(&b, bose_model_by_id(0x4062), &BRAND_BOSE); bose_start(&b);
+    CHECK(same(cap[0], capn[0], "00 03 01 00"), "Ultra: no init packet");
+    bo_feed(&b, "02 02 03 10 3c ff ff 01 3c ff ff 02 3c ff ff 04 50 ff ff 03");
+    CHECK(b.s.batt[0] == 60 && b.s.batt[1] == 60 && b.s.batt[2] == 80, "Ultra Earbuds L R case (%d %d %d)", b.s.batt[0], b.s.batt[1], b.s.batt[2]);
+    bo_feed(&b, "02 02 03 10 46 ff ff 01 41 ff ff 02 41 ff ff 04 ff ff ff 03");
+    CHECK(b.s.batt[0] == 65 && b.s.batt[1] == 70 && b.s.batt[2] == -1, "by component id, case unknown");
+    bo_feed(&b, "1f 03 03 01 02"); CHECK(b.s.noise == BN_ADAPTIVE, "mode 2 = Immersion");
+    bo_feed(&b, "1f 03 03 01 05"); CHECK(b.s.noise == -1, "user mode");
+    bo_idle(&b); c.op = BCMD_NOISE; c.a = BN_AMBIENT; CHECK(bose_cmd(&b, &c) == BE_OK && same(cap[0], capn[0], "1f 03 05 02 01 00"), "Aware, silent START");
+    bo_feed(&b, "1f 03 06 01 01"); CHECK(b.s.noise == BN_AMBIENT, "RESULT");
+    c.op = BCMD_ANCLVL; c.a = 3; CHECK(bose_cmd(&b, &c) == BE_NOTSUP, "no level on the Ultra Earbuds");
+    /* QC45: init, Quiet / Aware only; a user mode is not Immersion */
+    mkbud(&b, bose_model_by_id(0x4039), &BRAND_BOSE); bose_start(&b);
+    CHECK(same(cap[0], capn[0], "00 01 01 00"), "QC45 init");
+    bo_feed(&b, "1f 03 03 01 02"); CHECK(b.s.noise == -1, "QC45 slot 2 = user mode");
+    bo_feed(&b, "02 02 03 04 14 ff ff 00"); CHECK(b.s.batt[0] == 20, "QC45 battery 14 ff ff 00 = 20 %%");
+    bo_idle(&b); c.op = BCMD_NOISE; c.a = BN_ADAPTIVE; CHECK(bose_cmd(&b, &c) == BE_RANGE, "no Immersion on the QC45");
+    c.a = BN_ANC; CHECK(bose_cmd(&b, &c) == BE_OK && same(cap[0], capn[0], "1f 03 05 02 00 00"), "QC45 Quiet");
+    /* QC Earbuds (1st gen): modes + CNC level */
+    mkbud(&b, bose_model_by_id(0x402F), &BRAND_BOSE); bose_start(&b);
+    bo_feed(&b, "1f 03 03 01 00  01 05 03 03 0b 02 01");
+    CHECK(b.s.noise == BN_ANC && b.s.anc_lvl == 8, "QCE Quiet, level 8 (step 2)");
+    bo_idle(&b); c.op = BCMD_ANCLVL; c.a = 10; CHECK(bose_cmd(&b, &c) == BE_OK && same(cap[0], capn[0], "01 05 02 02 00 01") && b.s.noise == BN_ANC, "QCE level 10");
+    /* read-only (no hardware report yet) */
+    mkbud(&b, bose_model_by_id(0x4072), &BRAND_BOSE); bose_start(&b); bo_idle(&b);
+    c.op = BCMD_NOISE; c.a = BN_ANC; CHECK((b.s.caps & BC_RO) && bose_cmd(&b, &c) == BE_NOTSUP, "QC Ultra Earbuds 1st gen read-only");
+    /* a generic Bose found by its BMAP UUID learns its model from [0.3]; the 700's status beacon is skipped */
+    mkbud(&b, &BOSE_GENERIC_HEAD.m, &BRAND_BOSE); bose_start(&b);
+    bo_feed(&b, "ff 55 02 00 ee 10  00 03 03 03 40 39 01  ff 55 02 00 ee 10  02 02 03 01 32");
+    CHECK(b.m == bose_model_by_id(0x4039) && !(b.s.caps & BC_RO) && b.s.batt[0] == 50, "refined to QC45 by product id, beacon skipped");
+    /* an ERROR reply moves the queue on; unanswered requests are skipped after 1.5 s + one retry */
+    mkbud(&b, bose_model_by_id(0x4082), &BRAND_BOSE); bose_start(&b);
+    bo_feed(&b, "00 03 04 01 04"); CHECK(ncap == 2 && same(cap[1], capn[1], "00 05 01 00"), "ERROR advances");
+    bose_tick(&b, 3000); CHECK(ncap == 3 && same(cap[2], capn[2], "00 05 01 00"), "retry");
+    bose_tick(&b, 5000); CHECK(ncap == 4 && same(cap[3], capn[3], "02 02 01 00"), "skipped after the retry");
+    struct bud b8, b0; memset(&b8, 0, sizeof b8); memset(&b0, 0, sizeof b0); b8.m = bose_model_by_id(0x4020); b0.m = bose_model_by_id(0x4066);
+    CHECK(bose_channel(&b) == 2 && bose_channel(&b8) == 8 && bose_channel(&b0) == 0, "RFCOMM channels 2 / 8 / SDP");
+}
 static void t_huawei(void)
 {
     uint8_t f[64]; int n; struct hw_tlv tl[3] = { { 1, 0, 0 }, { 2, 0, 0 }, { 3, 0, 0 } };
@@ -351,11 +437,11 @@ static void t_google(void)
 static void t_fuzz(void)
 {
     struct bud b; unsigned seed = 1; uint8_t r[300];
-    const struct buds_model *ms[8] = { aap_model_by_id(0x2014), sam_model_by_id(7), &NOTHING_MODELS[0].m, &SONY_MODELS[0], &FP_BUDS,
-                                       &SOUNDCORE_MODELS[6], &HUAWEI_MODELS[0], &OPPO_MODELS[0] };
-    const struct buds_brand *bs[8] = { &BRAND_APPLE, &BRAND_SAMSUNG, &BRAND_NOTHING, &BRAND_SONY, &BRAND_FASTPAIR, &BRAND_SOUNDCORE, &BRAND_HUAWEI, &BRAND_OPPO };
-    static const uint8_t sync[8] = { 0x04, 0xFD, 0x55, 0x3E, 0x03, 0x09, 0x5A, 0xAA };
-    for (int k = 0; k < 8; k++) {
+    const struct buds_model *ms[9] = { aap_model_by_id(0x2014), sam_model_by_id(7), &NOTHING_MODELS[0].m, &SONY_MODELS[0], &FP_BUDS,
+                                       &SOUNDCORE_MODELS[6], &HUAWEI_MODELS[0], &OPPO_MODELS[0], bose_model_by_id(0x4062) };
+    const struct buds_brand *bs[9] = { &BRAND_APPLE, &BRAND_SAMSUNG, &BRAND_NOTHING, &BRAND_SONY, &BRAND_FASTPAIR, &BRAND_SOUNDCORE, &BRAND_HUAWEI, &BRAND_OPPO, &BRAND_BOSE };
+    static const uint8_t sync[9] = { 0x04, 0xFD, 0x55, 0x3E, 0x03, 0x09, 0x5A, 0xAA, 0x02 };
+    for (int k = 0; k < 9; k++) {
         mkbud(&b, ms[k], bs[k]); b.br->start(&b);
         for (int it = 0; it < 3000; it++) {
             int n = 1 + (int)((seed = seed * 1103515245u + 12345u) >> 16) % 299;
@@ -447,7 +533,7 @@ static void t_sdp(void)
 }
 int main(void)
 {
-    t_crc(); t_apple(); t_samsung(); t_nothing(); t_sony(); t_fastpair(); t_soundcore(); t_huawei(); t_oppo(); t_google(); t_fuzz(); t_tables(); t_state(); t_bluez(); t_sdp();
+    t_crc(); t_apple(); t_samsung(); t_nothing(); t_sony(); t_fastpair(); t_soundcore(); t_bose(); t_huawei(); t_oppo(); t_google(); t_fuzz(); t_tables(); t_state(); t_bluez(); t_sdp();
     printf("%d checks, %d failures\n", checks, fails);
     return fails != 0;
 }

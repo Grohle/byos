@@ -360,6 +360,24 @@ int main(void)
           wallpaper(fr0); bu_rec = 1; bu_nel = 0; buds_popup_draw(fr0, 1); bu_rec = 0; snprintf(n, sizeof n, "%s_29b_popup_soundcore_p40i", lc[li]); layout_check(n, 0); save(fr0, n);
           if (li == 0) { sb_render("es_31b_statusbar_p40i", P4); }
           snprintf(n, sizeof n, "%s_26b_widget_soundcore", lc[li]); widget_mock(n); }
+        /* Bose (15-12): QC35 II (ANR off / low / high), QC Ultra Earbuds 2nd Gen (Quiet / Aware / Immersion) */
+        { const char *B35 = "F0:5C:77:B0:40:20", *BU = "F0:5C:77:B0:40:62";
+          cmd("70 F0:5C:77:B0:40:20 connect 0 0 0\n"); msleep(1900); refresh();
+          snprintf(n, sizeof n, "%s_40_bose_qc35", lc[li]); page(BP_DEV, B35, 0, 0, "Auriculares", 0, n);
+          snprintf(n, sizeof n, "%s_40b_bose_qc35_scrolled", lc[li]); page(BP_DEV, B35, 0, 0, "Auriculares", -1, n);
+          buds_cpy(bu_pop_addr, 18, B35); bu_pop_t = now_ms(); bu_pop_on = 1; bu_pop_gen++;
+          wallpaper(fr0); bu_rec = 1; bu_nel = 0; buds_popup_draw(fr0, 1); bu_rec = 0; snprintf(n, sizeof n, "%s_41_popup_bose_qc35", lc[li]); layout_check(n, 0); save(fr0, n);
+          cmd("71 F0:5C:77:B0:40:62 connect 0 0 0\n"); msleep(1900); refresh();
+          snprintf(n, sizeof n, "%s_42_bose_ultra_earbuds", lc[li]); page(BP_DEV, BU, 0, 0, "Auriculares", 0, n);
+          cmd("72 F0:5C:77:B0:40:62 noise 3 0 0\n"); msleep(400); refresh();
+          snprintf(n, sizeof n, "%s_43_bose_ultra_immersion", lc[li]); page(BP_DEV, BU, 0, 0, "Auriculares", 0, n);
+          cmd("73 F0:5C:77:B0:40:62 noise 1 0 0\n"); msleep(400); refresh();
+          buds_cpy(bu_pop_addr, 18, BU); bu_pop_t = now_ms(); bu_pop_on = 1; bu_pop_gen++;
+          wallpaper(fr0); bu_rec = 1; bu_nel = 0; buds_popup_draw(fr0, 1); bu_rec = 0; snprintf(n, sizeof n, "%s_44_popup_bose_ultra_earbuds", lc[li]); layout_check(n, 0); save(fr0, n);
+          snprintf(n, sizeof n, "%s_45_widget_bose", lc[li]); widget_mock(n);
+          if (li == 0) sb_render("es_46_statusbar_bose", BU);
+          snprintf(n, sizeof n, "%s_47_supported_bose", lc[li]); page(BP_SUPPB, "", BB_BOSE, 0, "Dispositivos compatibles", 0, n);
+          snprintf(n, sizeof n, "%s_47b_supported_bose_end", lc[li]); page(BP_SUPPB, "", BB_BOSE, 0, "Dispositivos compatibles", -1, n); }
     }
     /* empty state */
     ui_lang = LANG_EN; bvn = 0; { static struct bpage pg; memset(&pg, 0, sizeof pg); pg.kind = BP_LIST; bvh.pid = 1; bu_build(&pg); bu_scroll = 0; bu_rec = 1; bu_nel = 0; bu_render(fr0, &pg, -1); bu_rec = 0; layout_check("en_00_empty", BU_TOP); save(fr0, "en_00_empty"); }

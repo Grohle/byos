@@ -37,6 +37,21 @@ echo "10 $P4 connect 0 0 0" > $D/hibybuds.cmd; sleep 2.5
 ok '^conn=3' $P4 "Soundcore P40i ready"; ok '^batt=80,80,60' $P4 "P40i L R case"; ok '^modelno=\|^model=Soundcore P40i' $P4 "P40i model"
 echo "11 $P4 eq 3 0 0" > $D/hibybuds.cmd; sleep 0.4
 grep -q '^err=11,-1' $D/hibybuds.state && echo "  ok: EQ write refused on the unverified P40i" || { echo "FAIL: P40i EQ not refused"; exit 1; }
+# Bose (simulated over the real module): QC35 II (ANR [1.6]), QC Ultra Earbuds 2nd Gen (modes [31.3], L/R/case)
+B35=F0:5C:77:B0:40:20; BU=F0:5C:77:B0:40:62
+echo "12 $B35 connect 0 0 0" > $D/hibybuds.cmd; sleep 2.5
+ok '^conn=3' $B35 "Bose QC35 II ready"; ok '^batt=70,-1,-1' $B35 "QC35 II battery"; ok '^noise=1,3' $B35 "QC35 II noise cancelling"
+ok '^anc=1,1' $B35 "QC35 II ANR high"; ok '^fw=4.8.1' $B35 "QC35 II firmware"; ok '^serial=085958T61234567AE' $B35 "QC35 II serial"
+echo "13 $B35 anclvl 0 0 0" > $D/hibybuds.cmd; sleep 0.6
+ok '^anc=0,1' $B35 "QC35 II ANR low"
+echo "14 $B35 noise 0 0 0" > $D/hibybuds.cmd; sleep 0.6
+ok '^noise=0,3' $B35 "QC35 II noise cancelling off"
+echo "15 $BU connect 0 0 0" > $D/hibybuds.cmd; sleep 2.5
+ok '^conn=3' $BU "Bose QC Ultra Earbuds ready"; ok '^batt=68,72,90' $BU "Ultra Earbuds L R case"; ok '^noise=1,14' $BU "Ultra Earbuds Quiet"
+echo "16 $BU noise 3 0 0" > $D/hibybuds.cmd; sleep 0.6
+ok '^noise=3,14' $BU "Ultra Earbuds Immersion"
+echo "17 $BU anclvl 5 0 0" > $D/hibybuds.cmd; sleep 0.4
+grep -q '^err=17,-1' $D/hibybuds.state && echo "  ok: no ANC level on the Ultra Earbuds" || { echo "FAIL: Ultra Earbuds level not refused"; exit 1; }
 kill $P; wait $P 2>/dev/null || true
 # the doc's matrix is generated from the tables
 /tmp/hibybudsd_x86 --matrix > /tmp/buds_matrix.md
