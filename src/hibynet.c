@@ -19,7 +19,9 @@
  *            HIBYNET_NOBOM=1 (LRC sin BOM UTF-8), HIBYNET_VERBOSE=1,
  *            HIBYNET_STATS=1 (imprime VmHWM = pico de RSS al terminar),
  *            HIBYNET_TIMEOUT=s (plazo por llamada de red; por defecto 15 s),
- *            HIBYNET_RESUME=1 (get: continuar OUT.part con Range).
+ *            HIBYNET_RESUME=1 (get: continuar OUT.part con Range),
+ *            HIBYNET_PART=ruta (get: el fichero a medias va ahi y no en OUT.part; = OUT para que el
+ *            reproductor lo abra mientras crece: podcasts).
  */
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -559,6 +561,10 @@ static int get_mem(const char *url, mbuf *m) {
  * completo. Si la red falla, OUT.part se conserva para la proxima vez. Sin la variable, como antes. */
 static int get_file(const char *url, const char *out, long long *bytes, long long cap) {
     char part[4096]; snprintf(part, sizeof part, "%s.part", out);
+    /* HIBYNET_PART=path (get): write there instead of OUT.part. Podcasts sets it to OUT itself, so
+     * the player can open a file that is still growing under its final name (an MP3 named
+     * "x.mp3.part" would not play); the app keeps its own "complete" mark. */
+    { const char *pp = getenv("HIBYNET_PART"); if (pp && *pp && strlen(pp) < sizeof part) snprintf(part, sizeof part, "%s", pp); }
     int resume = getenv("HIBYNET_RESUME") != NULL;
     struct stat ps; long long off = 0;
     if (resume && !stat(part, &ps) && S_ISREG(ps.st_mode)) off = ps.st_size;
@@ -576,7 +582,7 @@ static int get_file(const char *url, const char *out, long long *bytes, long lon
         if (!resume || st > 0) unlink(part);
         return st < 0 ? -1 : st;
     }
-    if (rename(part, out)) { logf_("rename: %s", strerror(errno)); unlink(part); return -2; }
+    if (strcmp(part, out) && rename(part, out)) { logf_("rename: %s", strerror(errno)); unlink(part); return -2; }
     if (bytes) *bytes = s.off + info.got;
     return st;
 }

@@ -623,6 +623,7 @@ static const struct trp *const TRX[LANG_N] = { 0, 0, 0, TR_DE, TR_IT, TR_JA, TR_
 #include "lang/dac_tr.inc.c"             /* dac app (15-12): { clave, es, en, ... uk } */
 #include "lang/sonix_tr.inc.c"           /* sonix gap (15-12): limite de carga, AutoEq, Historial */
 #include "lang/scrob_tr.inc.c"           /* scrobbling (15-12): Ajustes > Scrobbling */
+#include "lang/podcast_tr.inc.c"         /* Podcasts app (15-12): { clave, es, en, ... uk } */
 
 /* traduccion de s al idioma l sin reservas (0 si no hay); en espanol, el texto largo o s */
 static const char *tr_lang(const char *s, int l)
@@ -638,6 +639,7 @@ static const char *tr_lang(const char *s, int l)
     { const char *x = dactr_lookup(s, l); if (x) return x; }   /* dac app (15-12) */
     { const char *x = sxtr_lookup(s, l); if (x) return x; }    /* sonix gap (15-12) */
     { const char *x = scrtr_lookup(s, l); if (x) return x; }   /* scrobbling (15-12) */
+    { const char *x = pdtr_lookup(s, l); if (x) return x; }    /* Podcasts app (15-12) */
     if (l == LANG_ES) { const char *x = tr_es_long(s); return x ? x : s; }
     if (l == LANG_EN || l == LANG_FR) {
         for (unsigned i = 0; i < sizeof TR / sizeof TR[0]; i++) if (!strcmp(TR[i][0], s)) return TR[i][l];

@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<opml version="1.1">
+  <head><title>My podcasts</title></head>
+  <body>
+    <outline text="News">
+      <outline type="rss" text="Daily &amp; News" xmlUrl="https://news.example.com/rss"/>
+      <outline type="rss" title="Tech Talk" text="ignored" xmlUrl="http://tech.example.com/feed.xml"/>
+    </outline>
+    <outline type="rss" text="No URL here"/>
+    <outline type="rss" text="Bad" xmlUrl="javascript:alert(1)"/>
+    <outline type="rss" text="Science" xmlUrl="https://science.example.org/podcast"/>
+  </body>
+</opml>

@@ -4,6 +4,7 @@ static int wg_page_on_now(void);
 static void settings_app(int ix, int iy);
 static void usbdac_app_at(int ix, int iy);
 static void dac_app_at(int ix, int iy);      /* dac app (15-12): dacamp.inc.c */
+static void podcasts_app_at(int ix, int iy); /* Podcasts (15-12): podcast.inc.c */
 static void wireless_app_at(int ix, int iy);
 static void personalize_app(int ix, int iy);
 static void settings_deep_app(int ix, int iy, int start);
@@ -325,6 +326,7 @@ static void launch_app_body(int a, int ix, int iy)
     if (ap->act == ACT_FREEMUSIC) { V.pressed_app = -1; last_app = a; freemusic_app_at(ix, iy); return; }
     if (ap->act == ACT_BUDS) { V.pressed_app = -1; last_app = a; buds_app_at(ix, iy); return; }
     if (ap->act == ACT_DAC) { V.pressed_app = -1; last_app = a; dac_app_at(ix, iy); return; }   /* dac app (15-12) */
+    if (ap->act == ACT_PODCASTS) { V.pressed_app = -1; last_app = a; podcasts_app_at(ix, iy); return; }   /* Podcasts (15-12) */
     if (ap->act == ACT_RADIO) { V.pressed_app = -1; last_app = a; radio_app_at(ix, iy); return; }
     if (ap->act == ACT_STORE) { V.pressed_app = -1; last_app = a; store_app(ix, iy); return; }
     if (ap->act == ACT_EXT) { V.pressed_app = -1; run_ext_app(a, ix, iy); return; }
