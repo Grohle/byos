@@ -1486,6 +1486,7 @@ static void mem_trim(const char *why);
 #include "dlgpop.inc.c"                /* HiBy's dialogs as ByOS sheets (presented by syspop) */
 #include "syspop.inc.c"                /* avisos del sistema sobre cualquier pantalla */
 #include "sync.inc.c"                  /* ByOS Sync: demonio hibysync, pagina de Ajustes y avisos de emparejamiento */
+#include "cfgsync.inc.c"               /* Companion inbox: settings, audio content and the Spotify hand-off from the apps (docs/COMPANION_SYNC.md) */
 
 /* ------------------------------------------------------------------ volumen de la barra */
 /* Lee la cifra del volumen de la barra de estado del reproductor (fondo negro): cada
@@ -2234,7 +2235,7 @@ int main(int argc, char **argv)
             if (k == 1) cc_open_app(pend_id); else cc_open_settings(pend_start);
             continue;
         }
-        if (pr <= 0 || !(pf[0].revents & POLLIN)) { if (!cur_down) { if (!hud_active) lazy_release(); if (!hud_active) { mem_guard(); wifi_tcpack_off(); first_setup_tick(); guard_tick(); sync_tick(); podcast_bg_tick(); } } continue; }
+        if (pr <= 0 || !(pf[0].revents & POLLIN)) { if (!cur_down) { if (!hud_active) lazy_release(); if (!hud_active) { mem_guard(); wifi_tcpack_off(); first_setup_tick(); guard_tick(); sync_tick(); podcast_bg_tick(); cfg_tick(); } } continue; }
         struct pkt p;
         if (!read_pkt(&p, 300)) continue;
         player_poke();

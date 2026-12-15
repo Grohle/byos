@@ -927,6 +927,21 @@ paused/paused_usb_storage/interrupted, `done`, `resumable`) and, when the HiBy i
 lock needs `--force` (otherwise error `locked`). Result: `held`, `unlocked`, `ours`, `stale`,
 `locked_by`.
 
+### Companion
+
+Settings backup and restore, audio content, the Spotify playlist import and the mixes: the
+commands, the bundle format, the HiBy's Companion inbox (`ByOS/Companion/inbox`, answered by the
+shell after the user confirms on the HiBy) and Spotify's current limits are in
+[COMPANION_SYNC.md](COMPANION_SYNC.md) (sections 1, 2, 4 and 5).
+
+- `settings-restore`, `audio-send`, `autoeq-get --send` and `spotify-send-token` wait up to
+  `--wait-max` (default 120 s) for the HiBy's answer. Result: `state` is `applied`, `partial`,
+  `declined` or `pending` (still in the inbox: the HiBy asks when it is back on Home).
+- `spotify-login` prints `open_url {"url"}` for the app to open in the browser and waits for
+  the loopback redirect.
+- `spotify-match` prints one `entry` per track, in Spotify's order: `status`, `pct`, `path`,
+  `remembered`, and `candidates` with their own `pct`.
+
 ## 6. Examples
 
 ```

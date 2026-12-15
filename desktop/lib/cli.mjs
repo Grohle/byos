@@ -377,10 +377,106 @@ export function buildArgs(command, params = {}, globals = {}) {
       if (params.yes) a.push('--yes');
       if (params.noWait) a.push('--no-wait');
       break;
+    // ---- Companion sync (docs/COMPANION_SYNC.md). Files on this computer (a backup to restore,
+    // the choices of an import) only ever come from the runner (server.mjs companionParams).
+    case 'settings-backup':
+      a.push('settings-backup');
+      if (params.sections !== undefined) a.push('--sections', sectionList(params.sections));
+      if (params.out !== undefined) a.push('--out', localFile(params.out, 'settings-backup'));
+      break;
+    case 'settings-show':
+      a.push(...withPaths(['settings-show'], [], [localFile(params.file, 'settings-show')]));
+      break;
+    case 'settings-restore': {
+      const flags = [];
+      if (params.sections !== undefined) flags.push('--sections', sectionList(params.sections));
+      if (params.noWait) flags.push('--no-wait');
+      a.push(...withPaths(['settings-restore'], flags, [localFile(params.file, 'settings-restore')]));
+      break;
+    }
+    case 'autoeq-search': {
+      const q = typeof params.query === 'string' ? params.query.trim() : '';
+      if (!q || q.length > 80) throw new UsageError('query: 1 to 80 characters');
+      a.push(...withPaths(['autoeq-search', '--max', '40'], params.refresh ? ['--refresh'] : [], [q]));
+      break;
+    }
+    case 'autoeq-get': {
+      if (typeof params.path !== 'string' || !/^\.\/[^\0]{1,300}$/.test(params.path) || params.path.includes('..')) throw new UsageError('path: an AutoEq index path');
+      const flags = [];
+      if (params.send) flags.push('--send');
+      if (params.title !== undefined) flags.push('--title', presetTitle(params.title));
+      a.push(...withPaths(['autoeq-get'], flags, [params.path]));
+      break;
+    }
+    case 'audio-send': {
+      if (!Array.isArray(params.eq) || params.eq.length !== 10 || params.eq.some((v) => typeof v !== 'number' || !(v >= -12 && v <= 12))) {
+        throw new UsageError('eq: 10 values from -12 to 12 dB');
+      }
+      a.push('audio-send', '--eq', params.eq.map((v) => String(Math.round(v * 10) / 10)).join(','), '--title', presetTitle(params.title ?? 'EQ'));
+      break;
+    }
+    case 'spotify-client-id':
+      a.push('spotify-client-id');
+      if (params.clear) a.push('--clear');
+      else if (params.id !== undefined) {
+        if (typeof params.id !== 'string' || !/^[0-9a-fA-F]{32}$/.test(params.id.trim())) throw new UsageError('id: a Spotify Client ID is 32 letters and digits');
+        a.push(params.id.trim().toLowerCase());
+      }
+      break;
+    case 'spotify-login':
+      a.push('spotify-login', '--wait-max', '300000');
+      break;
+    case 'spotify-status':
+      a.push('spotify-status');
+      if (params.check) a.push('--check');
+      break;
+    case 'spotify-logout':
+    case 'spotify-playlists':
+      a.push(command);
+      break;
+    case 'spotify-match':
+      a.push(...withPaths(['spotify-match', ...deviceIdFlag(params)], [], [spotifyId(params.playlist)]));
+      break;
+    case 'spotify-import': {
+      const flags = ['--title', playlistName(params.title)];
+      if (params.choices !== undefined) flags.push('--choices', localFile(params.choices, 'spotify-import'));
+      a.push(...withPaths(['spotify-import', ...deviceIdFlag(params)], flags, [spotifyId(params.playlist)]));
+      break;
+    }
+    case 'spotify-send-token':
+      a.push('spotify-send-token', '--yes');
+      break;
+    case 'spotify-export': {
+      const flags = ['--which', oneOf(params.which ?? 'all', ['missing', 'present', 'all'], 'which'), '--format', oneOf(params.format ?? 'm3u8', ['m3u8', 'csv'], 'format')];
+      if (params.toHiby) flags.push('--to-hiby');
+      if (params.out !== undefined) flags.push('--out', localFile(params.out, 'spotify-export'));
+      if (params.title !== undefined) flags.push('--title', playlistName(params.title));
+      a.push(...withPaths(['spotify-export', ...deviceIdFlag(params)], flags, [spotifyId(params.playlist)]));
+      break;
+    }
+    case 'recs-build':
+      a.push('recs-build', ...deviceIdFlag(params));
+      if (params.push) a.push('--push');
+      break;
     default:
       throw new UsageError(`command not allowed from the UI: ${command}`);
   }
   return [...g, ...a];
+}
+
+const SECTIONS = ['home', 'widgets', 'control_center', 'gestures', 'keyboard', 'interface', 'power', 'sound', 'peq_presets', 'mseb_presets'];
+function sectionList(list) {
+  if (!Array.isArray(list) || !list.length || list.some((s) => !SECTIONS.includes(s))) throw new UsageError(`sections: some of ${SECTIONS.join(', ')}`);
+  return [...new Set(list)].join(',');
+}
+// a preset name the HiBy takes as a file name (printable ASCII, no / \)
+function presetTitle(s) {
+  if (typeof s !== 'string' || !s.trim() || s.length > 80) throw new UsageError('title: 1 to 80 characters');
+  return s.trim();
+}
+function spotifyId(id) {
+  if (typeof id !== 'string' || !(id === 'liked' || /^[A-Za-z0-9]{10,40}$/.test(id))) throw new UsageError('playlist: a Spotify playlist id or "liked"');
+  return id;
 }
 
 let nextId = 1;

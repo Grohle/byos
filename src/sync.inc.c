@@ -219,6 +219,7 @@ static void sy_sas_over(int how)
     SY.sas_end = how; SY.sas_pending = 0;
     if (!SY.sas_showing) { SY.sas_sid = 0; memset(SY.sas, 0, sizeof SY.sas); }
 }
+static char sy_devid[17];       /* this HiBy's BTP device id (hex), from READY: the Companion link QR (cfgsync.inc.c) */
 static void sy_line(char *l)
 {
     char *tk[6] = { 0 }, *sv = 0; int n = 0;
@@ -228,6 +229,7 @@ static void sy_line(char *l)
     if (!strcmp(c, "READY")) {
         SY.ready = 1; SY.was_ready = 1; SY.failed = 0; SY.resync = 0;
         if (tk[2]) SY.wifi = atoi(tk[2]) != 0;                    /* also the answer to WIFI and RESYNC */
+        if (n >= 4 && strlen(tk[3]) == 16) snprintf(sy_devid, sizeof sy_devid, "%s", tk[3]);
         lg("sync: ready (port %s, Wi-Fi %s)", tk[1] ? tk[1] : "?", tk[2] ? tk[2] : "?");
         if (SY.pair_ui && SY.wifi) { sy_send("PAIRING on"); SY.pair_t0 = now_ms(); }
         sy_send("PEERS");
