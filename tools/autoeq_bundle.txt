@@ -1,0 +1,65 @@
+# AutoEq profiles that ship inside ByOS (offline), one exact AutoEq name per line.
+# tools/autoeq_bundle.py picks the best measurement of each (oratory1990, crinacle, Rtings...).
+# Owner's gear (15-12)
+Truthear Hexa
+Bose QuietComfort 35 II
+Bose QuietComfort 45
+Bose QuietComfort Ultra Headphones
+Bose Noise Cancelling Headphones 700
+Bose QuietComfort Earbuds
+Bose QuietComfort Earbuds II
+Bose QuietComfort Ultra Earbuds
+Bose QuietComfort
+# Popular IEMs
+Truthear x Crinacle Zero
+Truthear x Crinacle Zero Blue 2
+Truthear x Crinacle Zero RED
+Truthear Nova
+Moondrop Aria
+Moondrop Aria 2
+Moondrop Chu
+Moondrop Chu 2
+Moondrop Blessing 2
+Moondrop Blessing 3
+Moondrop KATO
+Moondrop Starfield
+Moondrop May
+7Hz Timeless
+7Hz Salnotes Zero
+Tin HiFi T2
+KZ ZSN Pro X
+KZ ZS10 Pro
+Simgot Audio EW200
+Simgot Audio EA500
+Shuoer S12
+TANGZU Wan'er S.G
+CCA CRA
+ThieAudio Monarch
+Sennheiser IE 200
+Sennheiser IE 600
+Sennheiser IE 900
+Etymotic ER2XR
+Etymotic ER4XR
+Shure SE215
+Shure SE535
+Final Audio E3000
+Apple AirPods Pro 2 (65dB + ANC)
+Apple AirPods Pro
+Sony WF-1000XM5
+Sony WF-1000XM4
+Samsung Galaxy Buds2 Pro
+Anker Soundcore Liberty 4 NC
+# Popular headphones
+Sony WH-1000XM5
+Sony WH-1000XM4
+Sennheiser HD 600
+Sennheiser HD 650
+Sennheiser HD 800 S
+Sennheiser Momentum 4 Wireless
+Beyerdynamic DT 770 Pro (80 Ohm)
+Beyerdynamic DT 990 Pro
+Audio-Technica ATH-M50x
+HIFIMAN Sundara
+Apple AirPods Max
+Anker Soundcore Life Q30
+Philips SHP9500

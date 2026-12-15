@@ -49,6 +49,7 @@ static int draw_text_chk(uint16_t *d, int x, int base, const char *s, int size, 
 #define SE_RENDER_ONLY 1
 #include "sound_ed.inc.c"
 #define AEQ_RENDER_ONLY 1
+#define AEQ_BUNDLE "shell/autoeq"                /* the profiles that ship inside ByOS (tools/autoeq_bundle.py) */
 #include "autoeq.inc.c"
 /* Battery page: the real page_power with its rows; the pw_* it calls are not run here */
 enum { PW_SAVE, PW_NORMAL, PW_PERF };
@@ -232,6 +233,19 @@ int main(int argc, char **argv)
         aeq_state = AQ_GET; aeq_sel = 0; frame(); aeq_draw(fb); bar("AutoEq", "PEQ", 0); save("05_autoeq_descargando_perfil"); aeq_sel = -1;
         snprintf(aeq_q, sizeof aeq_q, "Moondrop Aria"); aeq_search_file(idx); aeq_state = AQ_DONE;
         frame(); aeq_draw(fb); bar("AutoEq", "PEQ", 0); save("06_autoeq_aria");
+        /* bundled profiles (shell/autoeq): first, offline; the owner's Truthear Hexa and Bose QC */
+        snprintf(aeq_q, sizeof aeq_q, "hexa"); { int nb = aeq_search_bundle(); check(nb == 1 && !strcmp(aeq_r[0].name, "Truthear Hexa") && aeq_r[0].path[0] == '@', "hexa -> bundled Truthear Hexa"); }
+        aeq_search_file(idx); check(aeq_n > 1 && !strcmp(aeq_r[0].name, "Truthear Hexa") && aeq_r[0].path[0] == '@' && aeq_r[1].path[0] != '@', "bundled first, then the catalogue");
+        { int dup = 0; for (int i = 1; i < aeq_n; i++) dup |= !strcmp(aeq_r[i].name, "Truthear Hexa") && strstr(aeq_r[i].sub, "oratory1990") != 0; check(!dup, "no oratory1990 Hexa twice"); }
+        aeq_state = AQ_DONE; cur_screen = "data_aeq_hexa"; frame(); aeq_draw(fb); bar("AutoEq", "PEQ", 0); save("13_autoeq_hexa_incluido");
+        { char q[64]; snprintf(q, sizeof q, "Bose QC45"); snprintf(aeq_q, sizeof aeq_q, "%s", q); aeq_expand(aeq_q, sizeof aeq_q);
+          check(!strcmp(aeq_q, "Bose QuietComfort 45"), "Bose QC45 -> Bose QuietComfort 45");
+          snprintf(aeq_q, sizeof aeq_q, "Bose QC Ultra Headphones 2"); aeq_expand(aeq_q, sizeof aeq_q); check(!strcmp(aeq_q, "Bose QuietComfort Ultra Headphones"), "QC Ultra Headphones 2 -> QuietComfort Ultra Headphones");
+          snprintf(aeq_q, sizeof aeq_q, "Bose NC Headphones 700"); aeq_expand(aeq_q, sizeof aeq_q); check(aeq_search_bundle() >= 1 && !strcmp(aeq_r[0].name, "Bose Noise Cancelling Headphones 700"), "NC 700 -> bundled Bose 700");
+          snprintf(aeq_q, sizeof aeq_q, "Bose QuietComfort"); aeq_search_bundle(); aeq_state = AQ_DONE; frame(); aeq_draw(fb); bar("AutoEq", "PEQ", 0); save("14_autoeq_bose_incluidos"); }
+        aeq_q[0] = 0; { int nb = aeq_search_bundle(); check(nb == 60, "empty query lists the 60 bundled"); printf("autoeq bundle: %d profiles\n", nb); }
+        aeq_state = AQ_DONE; frame(); aeq_draw(fb); bar("AutoEq", "PEQ", 0); save("15_autoeq_incluidos_lista");
+        aeq_nb = 0;
         snprintf(aeq_q, sizeof aeq_q, "Sennhiser HD6OO"); aeq_search_file(idx); aeq_state = AQ_DONE;
         cur_screen = "aeq_none"; frame(); aeq_draw(fb); bar("AutoEq", "PEQ", 0); save("07_autoeq_sin_resultados");
         /* the real HD 600 profile loaded into the PEQ */

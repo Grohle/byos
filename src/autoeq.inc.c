@@ -14,9 +14,9 @@
  * Todo lo de red va en un hilo; la pagina sigue respondiendo (se_run la repinta cada 390 ms).
  * AEQ_RENDER_ONLY: solo el dibujo (tests/sonix_render.c). */
 
-#define AEQ_MAX 40
+#define AEQ_MAX 64                            /* the bundled list (60) fits whole */
 struct aeq_res { char name[80], sub[80], path[220]; int score; };
-static struct aeq_res aeq_r[AEQ_MAX]; static int aeq_n, aeq_total;
+static struct aeq_res aeq_r[AEQ_MAX]; static int aeq_n, aeq_total, aeq_nb;   /* aeq_nb: los primeros, incluidos en ByOS */
 enum { AQ_IDLE, AQ_INDEX, AQ_SEARCH, AQ_DONE, AQ_NET, AQ_NONET, AQ_GET, AQ_GOT, AQ_GETERR };
 static volatile int aeq_state, aeq_sel = -1;
 static char aeq_q[64];
@@ -49,7 +49,7 @@ static void aeq_draw(uint16_t *d)
     se_hit(16, y, W - 16, y + ROWH, AEQ_ID_FIELD, SEK_TAP);
     y += ROWH + 14;
     int st = aeq_state;
-    if (st == AQ_INDEX || st == AQ_SEARCH) {
+    if ((st == AQ_INDEX || st == AQ_SEARCH) && !aeq_nb) {
         aeq_spinner(d, W / 2.f, y + 50, 13);
         se_text_c(d, W / 2, y + 96, tr(st == AQ_INDEX ? "Descargando el catálogo de AutoEq…" : "Buscando…"), 14, SE_GREY);
         return;
@@ -80,6 +80,7 @@ static void aeq_draw(uint16_t *d)
         se_hit(16, ry, W - 16, ry + 58, AEQ_ID_RES + i, SEK_TAP);
     }
     y += aeq_n * 58;
+    if (st == AQ_INDEX || st == AQ_SEARCH) { aeq_spinner(d, W / 2.f, y + 24, 9); se_text_c(d, W / 2, y + 56, tr("Buscando…"), 13, SE_GREY); y += 64; }   /* the bundled ones are shown while AutoEq answers */
     se_footer(d, y, tr("AEQ_HELP"));
 }
 
@@ -161,10 +162,68 @@ static int aeq_search_file(const char *idx)
         snprintf(r->sub, sizeof r->sub, kind[0] ? "%s · %s" : "%s", src, kind);
     }
     fclose(f);
-    memcpy(aeq_r, tmp, (size_t)n * sizeof *tmp); aeq_n = n; aeq_total = total;
+    /* after the bundled profiles (aeq_nb of them, kept first): the same model and source is not repeated */
+    int nb = aeq_nb, m = nb;
+    for (int i = 0; i < n && m < AEQ_MAX; i++) {
+        int dup = 0; for (int j = 0; j < nb; j++) dup |= !strcmp(aeq_r[j].name, tmp[i].name) && !strncmp(aeq_r[j].sub, tmp[i].sub, strcspn(tmp[i].sub, " "));
+        if (!dup) aeq_r[m++] = tmp[i]; else total--;
+    }
+    aeq_n = m; aeq_total = total + nb;
+    return n;
+}
+/* Profiles that ship inside ByOS (tools/autoeq_bundle.py, shell/autoeq/INDEX: "name<TAB>source<TAB>file"):
+ * found at once and without Wi-Fi, listed first; an empty query lists them all (owner 15-12: their
+ * Truthear Hexa and Bose QuietComfort, and the most popular IEMs and headphones). path = "@file". */
+#ifndef AEQ_BUNDLE
+#define AEQ_BUNDLE "/usr/data/hibymod/shell/autoeq"
+#endif
+static int aeq_search_bundle(void)
+{
+    aeq_nb = 0; aeq_n = 0; aeq_total = 0;
+    FILE *f = fopen(AEQ_BUNDLE "/INDEX", "r"); if (!f) return 0;
+    char qw[96], qall[96]; int nq = 0, k = 0;
+    for (const char *p = aeq_q; ; ) {
+        while (*p == ' ') p++;
+        if (!*p) break;
+        char word[64]; int n = 0; while (*p && *p != ' ' && n < 63) word[n++] = *p++; word[n] = 0;
+        char sq[64]; aeq_squash(word, sq, sizeof sq);
+        if (sq[0] && k + (int)strlen(sq) + 1 < (int)sizeof qw) { strcpy(qw + k, sq); k += (int)strlen(sq) + 1; nq++; }
+    }
+    aeq_squash(aeq_q, qall, sizeof qall);
+    int n = 0; static struct aeq_res tmp[AEQ_MAX]; char l[300];
+    while (fgets(l, sizeof l, f) && n < AEQ_MAX) {
+        char *t1 = strchr(l, '\t'); if (!t1) continue; *t1 = 0;
+        char *t2 = strchr(t1 + 1, '\t'); if (!t2) continue; *t2 = 0;
+        char *fn = t2 + 1; fn[strcspn(fn, "\r\n")] = 0;
+        int sc = nq ? aeq_score(l, t1 + 1, qw, nq, qall) : 0; if (sc < 0) continue;
+        int pos = n; while (pos > 0 && tmp[pos - 1].score < sc) pos--;
+        memmove(tmp + pos + 1, tmp + pos, (size_t)(n - pos) * sizeof *tmp); n++;
+        struct aeq_res *r = &tmp[pos]; r->score = sc;
+        snprintf(r->name, sizeof r->name, "%s", l); snprintf(r->path, sizeof r->path, "@%s", fn);
+        snprintf(r->sub, sizeof r->sub, "%s · %s", t1 + 1, tr("Incluido en ByOS"));
+    }
+    fclose(f);
+    memcpy(aeq_r, tmp, (size_t)n * sizeof *tmp); aeq_nb = aeq_n = aeq_total = n;
     return n;
 }
 
+/* the Headphones app's short model names in AutoEq's words: "Bose QC45" -> "Bose QuietComfort 45",
+ * "Bose NC Headphones 700" -> "Bose Noise Cancelling Headphones 700"; a trailing " 2" (2nd
+ * generation) is dropped, AutoEq rarely has it */
+static void aeq_expand(char *q, int cap)
+{
+    char o[96] = ""; int k = 0;
+    for (const char *p = q; *p && k < (int)sizeof o - 20; ) {
+        int word = p == q || p[-1] == ' ';
+        if (word && !strncmp(p, "QC", 2) && (p[2] == ' ' || isdigit((unsigned char)p[2]) || !p[2])) {
+            k += snprintf(o + k, sizeof o - k, "QuietComfort%s", isdigit((unsigned char)p[2]) ? " " : ""); p += 2; continue;
+        }
+        if (word && !strncmp(p, "NC ", 3)) { k += snprintf(o + k, sizeof o - k, "Noise Cancelling "); p += 3; continue; }
+        o[k++] = *p++; o[k] = 0;
+    }
+    int n = (int)strlen(o); if (n > 2 && !strcmp(o + n - 2, " 2")) o[n - 2] = 0;
+    snprintf(q, cap, "%s", o);
+}
 #ifndef AEQ_RENDER_ONLY
 #define AEQ_URL "https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results/"
 #define AEQ_TMP "/tmp/hibymod_autoeq.txt"
@@ -188,24 +247,36 @@ static void *aeq_thread(void *a)
 {
     int job = (int)(intptr_t)a;
     if (job == 1) {
+        int nb = aeq_search_bundle();
+        if (nb) aeq_state = AQ_SEARCH;                              /* already shown while the catalogue loads */
+        if (!aeq_q[0]) { lg("autoeq: %d perfiles incluidos", nb); aeq_state = AQ_DONE; return 0; }   /* empty: just the bundled list */
         const char *idx = aeq_index_path();
         struct stat s; int have = !stat(idx, &s) && s.st_size > 100000, fresh = have && time(0) - s.st_mtime < 30 * 86400;
         if (!fresh) {
-            if (access(NETBIN, X_OK)) { if (!have) { aeq_state = AQ_NONET; return 0; } }
+            if (access(NETBIN, X_OK)) { if (!have) { aeq_state = nb ? AQ_DONE : AQ_NONET; return 0; } }
             else {
                 aeq_state = AQ_INDEX;
                 char dir[200]; snprintf(dir, sizeof dir, "%s", idx); char *sl = strrchr(dir, '/'); if (sl) { *sl = 0; mkdir(dir, 0755); }
-                if (aeq_get(AEQ_URL "INDEX.md", idx) && !have) { aeq_state = AQ_NET; return 0; }
+                if (aeq_get(AEQ_URL "INDEX.md", idx) && !have) { aeq_state = nb ? AQ_DONE : AQ_NET; return 0; }
             }
         }
         aeq_state = AQ_SEARCH;
         int n = aeq_search_file(idx);
-        lg("autoeq: \"%s\" -> %d (de %d)", aeq_q, n, aeq_total);
-        aeq_state = n < 0 ? AQ_NET : AQ_DONE;
+        lg("autoeq: \"%s\" -> %d incluidos + %d (de %d)", aeq_q, nb, n, aeq_total);
+        aeq_state = n < 0 && !nb ? AQ_NET : AQ_DONE;
     } else {
         int i = aeq_sel; if (i < 0 || i >= aeq_n) { aeq_state = AQ_DONE; return 0; }
         /* .../fuente/tipo/Nombre/Nombre%20ParametricEQ.txt (el ultimo componente ya va codificado) */
         const char *p = aeq_r[i].path, *last = strrchr(p, '/'); last = last ? last + 1 : p;
+        if (p[0] == '@') {                                          /* incluido en ByOS: sin red */
+            char src[300]; snprintf(src, sizeof src, AEQ_BUNDLE "/%s", p + 1);
+            FILE *in = fopen(src, "rb"), *out = in ? fopen(AEQ_TMP, "wb") : 0; char b[1024]; size_t k; int ok = in && out;
+            while (ok && (k = fread(b, 1, sizeof b, in)) > 0) ok = fwrite(b, 1, k, out) == k;
+            if (in) fclose(in); if (out && fclose(out)) ok = 0;
+            aeq_state = ok ? AQ_GOT : AQ_GETERR;
+            lg("autoeq: perfil incluido %s -> %s", aeq_r[i].name, ok ? "ok" : "error");
+            return 0;
+        }
         char url[700]; snprintf(url, sizeof url, AEQ_URL "%s/%s%%20ParametricEQ.txt", p, last);
         aeq_state = aeq_get(url, AEQ_TMP) ? AQ_GETERR : AQ_GOT;
         lg("autoeq: perfil %s -> %s", aeq_r[i].name, aeq_state == AQ_GOT ? "ok" : "error");
@@ -274,15 +345,14 @@ static void aeq_guess(void)
 {
     if (aeq_q[0]) return;
     struct buds_st s;
-    if (buds_status(&s) && s.conn != BS_NONE && (s.model[0] || s.name[0])) { snprintf(aeq_q, sizeof aeq_q, "%s", s.model[0] ? s.model : s.name); return; }
-    if (WDs.nbt > 0 && WDs.bt[0].name[0]) snprintf(aeq_q, sizeof aeq_q, "%s", WDs.bt[0].name);
+    if (buds_status(&s) && s.conn != BS_NONE && (s.model[0] || s.name[0])) { snprintf(aeq_q, sizeof aeq_q, "%s", s.model[0] ? s.model : s.name); aeq_expand(aeq_q, sizeof aeq_q); return; }
+    if (WDs.nbt > 0 && WDs.bt[0].name[0]) { snprintf(aeq_q, sizeof aeq_q, "%s", WDs.bt[0].name); aeq_expand(aeq_q, sizeof aeq_q); }
 }
 static void aeq_open(void)
 {
     aeq_guess();
     if (aeq_state != AQ_DONE || !aeq_n) { aeq_state = AQ_IDLE; aeq_n = 0; }
-    if (aeq_q[0] && aeq_state == AQ_IDLE) aeq_start(1);
-    else if (!aeq_q[0] && !aeq_ask()) return;
+    if (aeq_state == AQ_IDLE) aeq_start(1);                     /* sin consulta: la lista de incluidos */
     static const struct se_ui u = { "AutoEq", "PEQ", aeq_draw_fn, aeq_content_h, aeq_drag, aeq_tap, 0, 0 };
     int nh = se_nh; se_run(&u); se_nh = nh;
 }

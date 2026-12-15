@@ -195,6 +195,20 @@ The two patcher packages contain a copy of the `firmware` files, so everything l
   courtesy.
 - Licence text: `LICENSES/OFL-1.1-Inter.txt`
 
+### 3.11 AutoEq equalization profiles (data)
+
+- Version: AutoEq `master`, results fetched 2026-12-15 by `tools/autoeq_bundle.py` (the list of
+  models is `tools/autoeq_bundle.txt`).
+- Upstream: https://github.com/jaakkopasanen/AutoEq
+- Licence: MIT (SPDX `MIT`).
+- Copyright: `Copyright (c) 2018-2022 Jaakko Pasanen`. The profiles are computed by AutoEq from
+  measurements published by oratory1990, crinacle, Rtings, Super Review and others, as named
+  next to each profile on the player.
+- Where: `shell/autoeq/` in the SD payload (60 `ParametricEQ.txt` files and their `INDEX`), read by
+  the PEQ's AutoEq search; the rest of the catalogue is downloaded on demand from the same
+  repository.
+- Licence text: `LICENSES/AutoEq-LICENSE.txt`
+
 ## 4. Component in the "Hello" app (`org.hibymod.hola`)
 
 ### 4.1 Terminus Font

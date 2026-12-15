@@ -67,6 +67,8 @@ static const char *const SXTR[][LANG_N + 1] = {
     { "MU_HIST_EMPTY", "Aún no has escuchado nada", "Nothing played yet", "Rien écouté pour l’instant", "Noch nichts gehört", "Ancora nessun ascolto", "まだ何も再生していません", "아직 재생한 곡이 없음", "Jeszcze nic nie słuchano", "Пока ничего не слушали", "还没有播放记录", "ยังไม่ได้ฟังเพลงใด", "還沒有播放記錄", "Ще нічого не слухали" },
     { "MU_TOP_EMPTY", "Escucha música para verla aquí", "Play some music to see it here", "Écoutez de la musique pour la voir ici", "Hör Musik, um sie hier zu sehen", "Ascolta musica per vederla qui", "再生した曲がここに表示されます", "음악을 들으면 여기에 표시됩니다", "Słuchaj muzyki, by ją tu zobaczyć", "Слушайте музыку — она появится здесь", "播放音乐后会显示在这里", "ฟังเพลงแล้วจะแสดงที่นี่", "播放音樂後會顯示在這裡", "Слухайте музику — вона з’явиться тут" },
     { "MU_TOP_FOOT", "De tus últimas 2000 reproducciones", "From your last 2,000 plays", "Sur vos 2 000 dernières écoutes", "Aus deinen letzten 2000 Wiedergaben", "Dagli ultimi 2000 ascolti", "直近2000回の再生から", "최근 2000회 재생 기준", "Z ostatnich 2000 odtworzeń", "Из последних 2000 прослушиваний", "基于最近 2000 次播放", "จากการเล่น 2000 ครั้งล่าสุด", "根據最近 2000 次播放", "З останніх 2000 прослуховувань" },
+    /* AutoEq profiles that ship inside ByOS (15-12) */
+    { "Incluido en ByOS", "Incluido en ByOS", "Included in ByOS", "Inclus dans ByOS", "In ByOS enthalten", "Incluso in ByOS", "ByOS に内蔵", "ByOS에 포함", "Wbudowany w ByOS", "Встроен в ByOS", "ByOS 内置", "มีใน ByOS", "ByOS 內建", "Вбудований у ByOS" },
 };
 static const char *sxtr_lookup(const char *s, int l)
 {

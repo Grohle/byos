@@ -350,6 +350,10 @@ def main():
     for f in sorted(os.listdir(os.path.join(sh, "icons"))):
         if f.endswith(".ov"):
             copy(os.path.join(sh, "icons", f), os.path.join(pl, "shell", "icons", f))
+    aeq = os.path.join(sh, "autoeq")                 # AutoEq profiles that ship inside ByOS (tools/autoeq_bundle.py)
+    if os.path.isdir(aeq):
+        for f in sorted(os.listdir(aeq)):
+            copy(os.path.join(aeq, f), os.path.join(pl, "shell", "autoeq", f))
     for f in ("wall.raw", "home.sig", "home_btn.ov", "hibyos_logo.ov"):
         if not os.path.isfile(os.path.join(pl, "shell", f)):
             sys.exit(f"ERROR: shell/{f} is missing (python tools/shell_assets.py)")
