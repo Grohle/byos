@@ -744,9 +744,9 @@ static void mu_spinner(uint16_t *d, int cx, int cy)   /* indicador de actividad 
 }
 
 /* ------------------------------------------------------------------ paginas */
-enum { PG_LIB, PG_ALBUMS, PG_ARTISTS, PG_ARTIST, PG_ALBUM, PG_SONGS, PG_GENRES, PG_LIST, PG_PLAYLISTS, PG_MIXES, PG_SEARCH };
+enum { PG_LIB, PG_ALBUMS, PG_ARTISTS, PG_ARTIST, PG_ALBUM, PG_SONGS, PG_GENRES, PG_LIST, PG_PLAYLISTS, PG_MIXES, PG_SEARCH, PG_HISTORY, PG_TOP };
 enum { IT_TITLE, IT_MENU, IT_SECTION, IT_GRID, IT_SONG, IT_ARTIST, IT_HERO, IT_BUTTONS, IT_TRACK, IT_DISC, IT_FOOTER, IT_TEXT, IT_PLAYLIST, IT_MIX, IT_EMPTY, IT_SEARCH, IT_ALBUMROW };
-enum { M_PLAYLISTS, M_ARTISTS, M_ALBUMS, M_SONGS, M_GENRES, M_MIXES, M_HIBY, M_SOUND };
+enum { M_PLAYLISTS, M_ARTISTS, M_ALBUMS, M_SONGS, M_GENRES, M_MIXES, M_HIBY, M_SOUND, M_HISTORY, M_TOP };
 struct mit { int y; short type, h; int a, b; const char *s; };
 struct mpl { char kind[4]; char arg[300]; char name[128]; int n; };
 struct mu_job { char *argv[8]; char a[4][420]; char *out; int len; volatile int done, refs; };
@@ -757,6 +757,7 @@ struct mpg {
     struct mpl *pl; int npl;
     struct mu_job *job; int jkind;     /* 1 listas, 2 pistas de una lista, 3 mezcla */
     const char *empty;                 /* mensaje si no hay nada */
+    int *cnt; char *hbuf;              /* Mas escuchadas: veces; Historial: hora (h*60+m) y la etiqueta del dia (hbuf + i*40) */
 };
 #define MU_DEPTH 10
 static struct mpg *mu_st[MU_DEPTH]; static int mu_sp;
@@ -778,7 +779,7 @@ static void mu_page_free(struct mpg *p)
 {
     if (!p) return;
     if (p == mu_pend_pg) mu_pend_pg = 0;
-    free(p->it); if (p->tl_own) free(p->tl); free(p->pl);
+    free(p->it); if (p->tl_own) free(p->tl); free(p->pl); free(p->cnt); free(p->hbuf);
     mu_job_release(p->job);
     free(p);
 }
@@ -816,6 +817,51 @@ static void mu_add_songs(struct mpg *p)
     for (int i = 0; i < p->ntl; i++) it_add(p, IT_SONG, 60, p->tl[i], i, 0);
 }
 static void mu_search_items(struct mpg *p);
+/* Historial (la mas reciente primero, con el dia encima de cada grupo) y Mas escuchadas (las 100
+ * que mas veces aparecen en el historial). Pistas que ya no estan en la biblioteca: se saltan. */
+#define MU_HIST_N 300
+static void mu_hist_fill(struct mpg *p)
+{
+    struct mu_lib *L = ML; char *buf; struct hist_e *e;
+    int n = L ? hist_load(&buf, &e) : 0;
+    p->tl = malloc((MU_HIST_N + 1) * sizeof(int)); p->tl_own = 1; p->ntl = 0;
+    p->cnt = calloc(MU_HIST_N + 1, sizeof(int));
+    if (!p->tl || !p->cnt) { free(buf); free(e); return; }
+    if (p->kind == PG_HISTORY) {
+        p->hbuf = calloc(MU_HIST_N, 40);
+        long lastday = -1; time_t now = time(0); struct tm tn; localtime_r(&now, &tn);
+        long today = (long)(now + tn.tm_gmtoff) / 86400;
+        for (int i = 0; i < n && p->ntl < MU_HIST_N; i++) {
+            int t = mu_find_sys(L, e[i].path); if (t < 0) continue;
+            time_t tt = (time_t)e[i].t; struct tm tm; localtime_r(&tt, &tm);
+            long day = (long)(tt + tm.tm_gmtoff) / 86400;
+            if (day != lastday && p->hbuf) {
+                char *lb = p->hbuf + p->ntl * 40;
+                if (day == today) snprintf(lb, 40, "%s", tr("Hoy")); else if (day == today - 1) snprintf(lb, 40, "%s", tr("Ayer")); else lang_date(tt, lb, 40);
+                lastday = day;
+            }
+            p->cnt[p->ntl] = tm.tm_hour * 60 + tm.tm_min;
+            p->tl[p->ntl++] = t;
+        }
+    } else {
+        /* veces por pista: tabla de (pista, veces) sobre el historial entero */
+        int *tk = malloc((size_t)(n + 1) * sizeof(int)), *ct = malloc((size_t)(n + 1) * sizeof(int)), nu = 0;
+        for (int i = 0; tk && ct && i < n; i++) {
+            int t = mu_find_sys(L, e[i].path); if (t < 0) continue;
+            int k = 0; while (k < nu && tk[k] != t) k++;
+            if (k == nu) { tk[nu] = t; ct[nu++] = 0; }
+            ct[k]++;
+        }
+        for (int r = 0; tk && ct && r < 100 && r < nu; r++) {   /* las 100 primeras (seleccion: n pequeno) */
+            int b = r; for (int k = r + 1; k < nu; k++) if (ct[k] > ct[b]) b = k;
+            int x = tk[r]; tk[r] = tk[b]; tk[b] = x; x = ct[r]; ct[r] = ct[b]; ct[b] = x;
+            if (ct[r] < 2 && r >= 25) break;                     /* una sola vez: solo para completar las 25 primeras */
+            p->tl[p->ntl] = tk[r]; p->cnt[p->ntl++] = ct[r];
+        }
+        free(tk); free(ct);
+    }
+    free(buf); free(e);
+}
 static void mu_build(struct mpg *p)
 {
     p->n = 0; p->ch = 0;
@@ -824,8 +870,9 @@ static void mu_build(struct mpg *p)
     if (p->kind == PG_LIB) {
         it_add(p, IT_TITLE, 52, 0, 0, p->title);
         /* "Ecualizador y sonido": donde lo buscan los usuarios de HiBy (su engranaje de Musica) */
-        static const char *const names[] = { "Listas", "Artistas", "Álbumes", "Canciones", "Géneros", "Mezclas", "Biblioteca de HiBy", "Ecualizador y sonido" };
-        for (int i = 0; i < 8; i++) it_add(p, IT_MENU, 46, i, i >= 6, names[i]);
+        static const char *const names[] = { "Listas", "Artistas", "Álbumes", "Canciones", "Géneros", "Mezclas", "Biblioteca de HiBy", "Ecualizador y sonido", "Historial", "Más escuchadas" };
+        static const unsigned char order[] = { M_PLAYLISTS, M_ARTISTS, M_ALBUMS, M_SONGS, M_GENRES, M_MIXES, M_HISTORY, M_TOP, M_HIBY, M_SOUND };
+        for (int i = 0; i < 10; i++) it_add(p, IT_MENU, 46, order[i], order[i] == M_HIBY || order[i] == M_SOUND, names[order[i]]);
         it_add(p, IT_SECTION, 50, 0, 0, tr("Añadido recientemente"));
         if (!L) { it_add(p, IT_EMPTY, 120, mu_lib_state == 3 ? 0 : 1, 0, mu_lib_state == 3 ? tr("No se pudo leer la biblioteca") : 0); }
         else if (!L->nA) it_add(p, IT_EMPTY, 120, 0, 0, tr("No hay música en la biblioteca"));
@@ -877,6 +924,18 @@ static void mu_build(struct mpg *p)
     } else if (p->kind == PG_MIXES) {
         it_add(p, IT_TITLE, 52, 0, 0, p->title);
         for (int i = 0; i < 6; i++) if (i < 5 || (mu_np.source && mu_np.path[0])) it_add(p, IT_MIX, 76, i, 0, 0);
+    } else if (p->kind == PG_HISTORY || p->kind == PG_TOP) {        /* history.inc.c (sonix gap, 15-12) */
+        it_add(p, IT_TITLE, 52, 0, 0, p->title);
+        if (!p->tl) mu_hist_fill(p);
+        if (!p->ntl) it_add(p, IT_EMPTY, 160, 0, 0, tr(p->kind == PG_TOP ? "MU_TOP_EMPTY" : "MU_HIST_EMPTY"));
+        else {
+            it_add(p, IT_BUTTONS, 64, 0, 0, 0);
+            for (int i = 0; i < p->ntl; i++) {
+                if (p->kind == PG_HISTORY && p->hbuf && p->hbuf[i * 40]) it_add(p, IT_SECTION, 46, 0, 0, p->hbuf + i * 40);
+                it_add(p, IT_SONG, 60, p->tl[i], i, 0);
+            }
+            if (p->kind == PG_TOP) it_add(p, IT_EMPTY, 56, 0, 0, tr("MU_TOP_FOOT"));
+        }
     } else if (p->kind == PG_LIST) {
         it_add(p, IT_TITLE, 52, 0, 0, p->title);
         if (p->job && !p->tl) it_add(p, IT_EMPTY, p->jkind == 3 ? 260 : 160, p->jkind == 3 ? 2 : 1, 0, p->jkind == 3 ? tr("Creando mezcla…") : 0);
@@ -995,6 +1054,10 @@ static void mu_draw_item(uint16_t *d, struct mpg *p, int idx, int y)
         case M_GENRES: for (int i = 0; i < 4; i++) fill_rrect(d, x + (i % 2) * 11, cy - 9 + (i / 2) * 10, 8, 8, 2, c, 255); break;
         case M_MIXES: fill_circle(d, x + 10, cy, 9.5f, c, 255); fill_circle(d, x + 10, cy, 7.5f, 0, 255); fill_circle(d, x + 10, cy, 5, c, 255); fill_circle(d, x + 10, cy, 3, 0, 255); fill_circle(d, x + 10, cy, 1.6f, c, 255); break;
         case M_HIBY: fill_rrect(d, x, cy - 10, 20, 20, 5, rgb(72, 72, 76), 255); draw_text(d, x + 5, cy + 6, "H", 15, 0xFFFF, 0, 0, H); break;
+        case M_HISTORY:                               /* reloj (clock.arrow.circlepath) */
+            fill_circle(d, x + 10, cy, 9.5f, c, 255); fill_circle(d, x + 10, cy, 7.6f, 0, 255);
+            fill_rrect(d, x + 9, cy - 6, 2, 7, 1, c, 255); fill_rrect(d, x + 9, cy - 1, 6, 2, 1, c, 255); break;
+        case M_TOP: for (int i = 0; i < 3; i++) { int bh = i == 0 ? 10 : i == 1 ? 18 : 14; fill_rrect(d, x + 1 + i * 7, cy + 9 - bh, 5, bh, 1.5f, c, 255); } break;   /* barras (chart.bar) */
         case M_SOUND: for (int i = 0; i < 3; i++) { int bx = x + 3 + i * 6, ky = cy - 8 + (i == 1 ? 9 : i == 0 ? 3 : 6); fill_rrect(d, bx, cy - 9, 2, 18, 1, c, 255); fill_rrect(d, bx - 2, ky, 6, 4, 2, c, 255); } break;   /* deslizadores */
         }
         draw_text(d, 54, y + 30, tr(m->s), 17, m->b ? rgb(200, 200, 205) : 0xFFFF, W - 90, 0, H);
@@ -1015,11 +1078,17 @@ static void mu_draw_item(uint16_t *d, struct mpg *p, int idx, int y)
         if (!L) break;
         const struct mu_trk *t = &L->T[m->a];
         mu_album_art(d, t->alb, MC_S, 16, y + 6, 4);
-        int now = m->a == mu_np_trk;
-        draw_text(d, 76, y + 27, t->title, 15, now ? MU_ACC : 0xFFFF, W - 76 - 16, 0, H);
+        int now = m->a == mu_np_trk, rw = 0;
+        if ((p->kind == PG_TOP || p->kind == PG_HISTORY) && p->cnt && m->b >= 0 && m->b < p->ntl) {   /* veces / hora, a la derecha */
+            char r[16]; int v = p->cnt[m->b];
+            if (p->kind == PG_TOP) snprintf(r, sizeof r, "%d", v); else snprintf(r, sizeof r, "%d:%02d", v / 60, v % 60);
+            int fs = p->kind == PG_TOP ? 15 : 13; rw = tw_n(r, fs, -1) + 10;
+            draw_text(d, W - 16 - rw + 10, y + 36, r, fs, MU_GRAY, 0, 0, H);
+        }
+        draw_text(d, 76, y + 27, t->title, 15, now ? MU_ACC : 0xFFFF, W - 76 - 16 - rw, 0, H);
         char sub[300];
         if (p->kind == PG_SEARCH) snprintf(sub, sizeof sub, tr("Canción · %s"), t->artist); else snprintf(sub, sizeof sub, "%s", t->artist);
-        draw_text(d, 76, y + 46, sub, 13, MU_GRAY, W - 76 - 16, 0, H);
+        draw_text(d, 76, y + 46, sub, 13, MU_GRAY, W - 76 - 16 - rw, 0, H);
         mu_hline(d, 76, y + m->h - 1, MU_SEP);
         break; }
     case IT_ALBUMROW: {
@@ -1517,6 +1586,8 @@ static void mu_tap(struct mpg *p, int idx, int x, int longp)
         else if (m->a == M_SONGS) mu_push(mu_page_new(PG_SONGS, 0, tr("Canciones")));
         else if (m->a == M_GENRES) mu_push(mu_page_new(PG_GENRES, 0, tr("Géneros")));
         else if (m->a == M_MIXES) mu_push(mu_page_new(PG_MIXES, 0, tr("Mezclas")));
+        else if (m->a == M_HISTORY) mu_push(mu_page_new(PG_HISTORY, 0, tr("Historial")));
+        else if (m->a == M_TOP) mu_push(mu_page_new(PG_TOP, 0, tr("Más escuchadas")));
         break;
     case IT_GRID: {
         int a = x >= W / 2 ? m->b : m->a; if (a < 0 || !L) return;

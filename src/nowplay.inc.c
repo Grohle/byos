@@ -18,6 +18,7 @@ static void *npx_thread(void *a)
         int ch = r > 0 && (i.track_id != npx.track_id || i.playing != npx.playing || strcmp(i.title, npx.title));
         if (r > 0) npx = i; else npx.source = 0;
         pthread_mutex_unlock(&npx_mu);
+        if (r > 0) hist_tick(&i);                 /* historial y Mas escuchadas (history.inc.c) */
         if (r > 0 && i.track_id != npx_cov_track) {
             int ok = i.path[0] && np_cover(i.path, cov) == 0;
             pthread_mutex_lock(&npx_mu);

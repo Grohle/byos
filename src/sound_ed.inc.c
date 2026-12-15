@@ -303,7 +303,7 @@ static void sem_draw(uint16_t *d, int on, int dis)
 /* ------------------------------------------------------------------ PEQ */
 static const char *const O_SEPT[3] = { "Graves", "Pico", "Agudos" };
 enum { SEP_ID_ON = 1, SEP_ID_GRAPH = 2, SEP_ID_BSEL = 10, SEP_ID_BON = 25, SEP_ID_TYPE = 30, SEP_ID_F = 40, SEP_ID_G = 41, SEP_ID_Q = 42, SEP_ID_PRE = 43,
-       SEP_ID_SAVE = 50, SEP_ID_RESET = 51, SEP_ID_HIBY = 52, SEP_ID_PRESET = 60 };
+       SEP_ID_SAVE = 50, SEP_ID_RESET = 51, SEP_ID_HIBY = 52, SEP_ID_AUTOEQ = 53, SEP_ID_PRESET = 60 };
 static const uint16_t SEP_COL[10] = { 0xF9A6 /* rojo */, 0xFD20, 0xFEA0, 0x9E66, 0x3666, 0x2DDF, 0x041F, 0x5A1F, 0xB01F, 0xF8B2 };
 #define SEP_FS 48000.f
 static void sep_coef(const struct sep_band *b, double *c)   /* RBJ: b0 b1 b2 a1 a2 (a0 = 1) */
@@ -338,7 +338,7 @@ static float sep_f2t(float f) { return (float)(log(f / 30.0) / log(20000.0 / 30.
 static float sep_t2f(float t) { return 30.f * powf(20000.f / 30.f, t); }
 static float sep_q2t(float q) { return (float)(log(q / 0.2) / log(100.0)); }
 static float sep_t2q(float t) { return 0.2f * powf(100.f, t); }
-static int sep_content_h(void) { return 12 + 44 + 60 + 214 + 50 + 28 + 2 * 44 + 3 * 64 + 14 + 28 + 64 + 14 + 28 + (se_npre + 2) * ROWH + 30 + (se_unsup ? 60 : 0); }
+static int sep_content_h(void) { return 12 + 44 + 60 + 214 + 50 + 28 + 2 * 44 + 3 * 64 + 14 + 28 + 64 + 14 + 28 + (se_npre + 3) * ROWH + 30 + (se_unsup ? 60 : 0); }
 static void sep_draw(uint16_t *d, int on)
 {
     int y = SE_TOP + 10 - (int)se_scroll;
@@ -429,7 +429,10 @@ static void sep_draw(uint16_t *d, int on)
     y = se_slider_row(d, y, tr("Nivel"), v, (sep.pre + 9) / 11.f, 9 / 11.f, 0, 0, 0, SEP_ID_PRE);
     y += 14;
     y = se_header(d, y, tr("PREAJUSTES"));
-    se_card(d, y, (se_npre + 2) * ROWH);
+    se_card(d, y, (se_npre + 3) * ROWH);
+    /* AutoEq (sonix gap, 15-12): el perfil de unos auriculares concretos, buscado por su nombre */
+    se_action_row(d, y, tr("Buscar en AutoEq…"), SE_BLUE, SEP_ID_AUTOEQ); y += ROWH;
+    se_hsep(d, 32, y);
     for (int i = 0; i < se_npre; i++) { if (i) se_hsep(d, 32, y); se_action_row(d, y, se_presets[i], 0xFFFF, SEP_ID_PRESET + i); y += ROWH; }
     if (se_npre) se_hsep(d, 32, y);
     se_action_row(d, y, tr("Guardar como preajuste…"), SE_BLUE, SEP_ID_SAVE); y += ROWH;
@@ -713,6 +716,7 @@ static const struct se_hit *se_find(int x, int y)
     for (int i = se_nh - 1; i >= 0; i--) if (x >= se_h[i].x0 && x < se_h[i].x1 && y >= se_h[i].y0 && y < se_h[i].y1) return &se_h[i];
     return 0;
 }
+static int aeq_busy(void);                                   /* autoeq.inc.c: buscando o descargando (su indicador gira) */
 static void se_run(const struct se_ui *u)
 {
     if (sp_gone) return;
@@ -723,13 +727,13 @@ static void se_run(const struct se_ui *u)
     for (;;) {
         ps_tick(); se_tick_common();
         double tn = now_ms();
-        if (need || sw_busy() || se_gen != seen || ps_gen != seen_ps || tn < toast_until + 40 || tn - drawn >= 390) {
+        if (need || sw_busy() || se_gen != seen || ps_gen != seen_ps || tn < toast_until + 40 || tn - drawn >= 390 || (aeq_busy() && tn - drawn >= 70)) {
             seen = se_gen; seen_ps = ps_gen; need = 0;
             se_frame(u, fr0); present(); drawn = now_ms();
         }
         if (se_done) break;
         struct pkt p;
-        int tmo = sw_busy() ? 0 : (ps_busy() || se_busy() || now_ms() < toast_until + 40) ? 30 : 400;
+        int tmo = sw_busy() ? 0 : (ps_busy() || se_busy() || aeq_busy() || now_ms() < toast_until + 40) ? 30 : 400;
         if (!read_pkt(&p, tmo)) continue;
         need = 1;
         if (!p.down) continue;
@@ -922,6 +926,7 @@ static void nav_mseb(void)
 }
 
 /* ---- PEQ: acciones */
+static void aeq_open(void);                                  /* autoeq.inc.c (buscar el perfil de AutoEq) */
 static float sep_f0, sep_g0, sep_q0, sep_p0;
 static void sep_draw_fn(uint16_t *d) { sep_draw(d, ps_v[PS_PEQON]); }
 static void sep_drag_fn(const struct se_hit *h, int sx, int sy, int phase)
@@ -989,6 +994,9 @@ static void sep_tap(const struct se_hit *h, int x, int y)
         return;
     }
     if (h->id == SEP_ID_HIBY) { se_done = 1; nav_hiby_peq(); return; }
+    if (h->id == SEP_ID_AUTOEQ) {                            /* autoeq.inc.c: vuelve con el perfil puesto (o sin tocar nada) */
+        float sc = se_scroll; aeq_open(); se_scroll = sc; sep_list(); return;
+    }
 }
 static void nav_peq(void)
 {
