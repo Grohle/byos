@@ -28,6 +28,7 @@ static void *npx_thread(void *a)
             ch = 1;
         }
         if (ch) npx_changed = 1;
+        scr_feed(&i, now_ms(), (long)time(0));      /* scrobbling (scrobble_core.inc.c): rules on what really played */
         if (now_ms() < npx_kick_until) msleep(200); else msleep(1000);
     }
     return 0;

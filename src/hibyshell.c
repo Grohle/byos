@@ -1451,6 +1451,7 @@ static const char *v_sync_root(void);
 #include "nowplaying.inc.c"
 #include "playctl.inc.c"
 #include "history.inc.c"               /* sonix gap (15-12): historial y Mas escuchadas (lo anota el hilo de nowplay) */
+#include "scrobble_core.inc.c"          /* scrobbling (15-12): Last.fm y ListenBrainz (cola, reglas, red) */
 #include "nowplay.inc.c"
 #include "files.inc.c"
 #include "gestures.inc.c"
@@ -2125,6 +2126,7 @@ int main(int argc, char **argv)
     if (access(MIRROR_PNG, F_OK)) mirror_dirty = 1;
     pw_load();
     npx_start();
+    scr_start();                     /* scrobbling: hilo de envio (no hace nada sin cuenta) */
     audio_boot();
     buds_preload();                  /* auriculares: hilo + demonio hibybudsd (avisos, widget, app) */
     load_wall();
