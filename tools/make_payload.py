@@ -86,7 +86,7 @@ BINS = {  # payload/bin/<name>: source
 }
 # sources of each binary (only to warn when the binary is older than its code)
 SRCS = {
-    "hibyshell": ["src/hibyshell.c", "src/*.inc.c", "src/hm_shared.h", "src/digits.h", "src/hibytag.c"],
+    "hibyshell": ["src/hibyshell.c", "src/*.inc.c", "src/lang/*.inc.c", "src/hm_shared.h", "src/digits.h", "src/hibytag.c"],
     "hibywall": ["src/hibywall.c"],
     "hibymix": ["src/hibymix.c"],
     "hibytag": ["src/hibytag.c", "src/hibytag.h"],
@@ -338,6 +338,9 @@ def main():
         if newest_src(SRCS[name]) > os.path.getmtime(src) + 1:
             warn.append(f"{rel} is older than its source code (rebuild?)")
         copy(src, os.path.join(pl, "bin", name))
+
+    if not os.path.isfile(os.path.join(ROOT, "src", "lastfm_keys.h")):
+        warn.append("no src/lastfm_keys.h: this build has no Last.fm scrobbling (tools/lastfm_keys.py, docs/SCROBBLING.md)")
 
     # ---- shell layers (no previews, working PNGs or device state)
     sh = os.path.join(ROOT, "shell")

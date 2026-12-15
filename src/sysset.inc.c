@@ -446,6 +446,7 @@ static const char *v_sd(void) { return ss_space(5, si_ui.sd_free, si_ui.sd_tot);
 static const char *v_int(void) { return ss_space(6, si_ui.in_free, si_ui.in_tot); }
 static int ui_sd_pm, ui_in_pm;
 #include "support.inc.c"               /* enlaces del proyecto y de donacion, cada uno con su QR */
+#include "scrobble_ui.inc.c"            /* scrobbling (15-12): Last.fm y ListenBrainz */
 
 /* ------------------------------------------------------------------ Wi-Fi y Bluetooth
  * HOOK wireless_app: la app Inalambrico propia (src/wireless.inc.c, de otro agente) se usa si
@@ -1012,7 +1013,8 @@ static void page_root(struct spage *p)
                                         ROWI("Pantalla y brillo", nav_display, 0, IC_DISPLAY), ROWI("Batería y energía", nav_power, 0, IC_BATTERY) }, 4 };
     p->secs[2] = (struct ssec){ "PERSONALIZACIÓN", 0, { ROWI("Inicio", nav_home, 0, IC_HOME), ROWI("Centro de control", nav_cc, 0, IC_CC),
                                         ROWI("Gestos", nav_gestures, 0, IC_GESTURE), ROWI("Teclado", nav_kb, 0, IC_KB) }, 4 };
-    p->secs[3] = (struct ssec){ 0, 0, { ROWI("Biblioteca de música", nav_library, 0, IC_LIBRARY), ROWI("ByOS Sync", nav_sync, v_sync_root, IC_SYNC) }, 2 };
+    p->secs[3] = (struct ssec){ 0, 0, { ROWI("Biblioteca de música", nav_library, 0, IC_LIBRARY), ROWI("Scrobbling", nav_scrob, v_sc_root, IC_SCROB),
+                                        ROWI("ByOS Sync", nav_sync, v_sync_root, IC_SYNC) }, 3 };
     p->secs[4] = (struct ssec){ 0, 0, { ROWI("Desarrollador", nav_dev, 0, IC_DEV) }, 1 };
     p->nsec = 5;
 }

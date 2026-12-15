@@ -165,7 +165,7 @@ static int sl_value(const struct srow *rw, int v0, int dx)      /* arrastre rela
 
 /* ------------------------------------------------------------------ iconos de las filas (iOS) */
 enum { IC_NONE, IC_WIFI, IC_BT, IC_STREAM, IC_USB, IC_GENERAL, IC_DISPLAY, IC_SOUND, IC_BATTERY, IC_LIBRARY,
-       IC_HOME, IC_GESTURE, IC_CC, IC_KB, IC_DEV, IC_SYNC, IC_N };
+       IC_HOME, IC_GESTURE, IC_CC, IC_KB, IC_DEV, IC_SYNC, IC_SCROB, IC_N };
 static struct sprite ic_spr[IC_N]; static int ic_loaded;
 static void ic_load(void)
 {
@@ -209,7 +209,7 @@ static void sp_icon(uint16_t *d, int x, int y, int ic)
 {
     static const uint8_t col[IC_N][3] = { { 0, 0, 0 }, { 10, 132, 255 }, { 10, 132, 255 }, { 52, 199, 89 }, { 88, 86, 214 }, { 142, 142, 147 },
         { 10, 132, 255 }, { 255, 45, 85 }, { 52, 199, 89 }, { 252, 61, 57 }, { 88, 86, 214 }, { 255, 149, 0 }, { 142, 142, 147 },
-        { 120, 120, 126 }, { 99, 99, 102 }, { 48, 176, 199 } };
+        { 120, 120, 126 }, { 99, 99, 102 }, { 48, 176, 199 }, { 213, 16, 7 } };
     if (ic <= 0 || ic >= IC_N) return;
     if (!ic_loaded) ic_load();
     uint16_t bg = rgb(col[ic][0], col[ic][1], col[ic][2]), w = 0xFFFF;
@@ -246,6 +246,11 @@ static void sp_icon(uint16_t *d, int x, int y, int ic)
         for (int r = 0; r < 2; r++) for (int k = 0; k < 5; k++) fill_rrect(d, (int)cx - 8 + k * 3 + r, (int)cy - 3 + r * 3, 2, 2, 0, w, 255);
         fill_rrect(d, (int)cx - 5, (int)cy + 3, 10, 2, 0, w, 255); break;
     case IC_SYNC: sync_glyph(d, cx, cy, 1.f, w); break;          /* ByOS Sync */
+    case IC_SCROB:                                             /* scrobbling: ondas a los dos lados de un punto */
+        fill_circle(d, cx, cy, 2.4f, w, 255);
+        for (int sd = -1; sd <= 1; sd += 2) for (int rg = 1; rg <= 2; rg++) for (int a = -45; a <= 45; a += 9) {
+            float t = a * 0.01745f, r = 2.5f + rg * 3.6f; fill_circle(d, cx + sd * cosf(t) * r, cy + sinf(t) * r, 0.85f, w, 255); }
+        break;
     case IC_DEV:                                               /* </> */
         sp_line(d, cx - 4, cy - 5, cx - 8.5f, cy, 0.95f, w); sp_line(d, cx - 8.5f, cy, cx - 4, cy + 5, 0.95f, w);
         sp_line(d, cx + 4, cy - 5, cx + 8.5f, cy, 0.95f, w); sp_line(d, cx + 8.5f, cy, cx + 4, cy + 5, 0.95f, w);

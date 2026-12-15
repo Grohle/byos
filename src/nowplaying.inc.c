@@ -47,6 +47,7 @@ struct np_info {
     int position_ms;             /* -1 = desconocida */
     int rate, bits, channels;    /* del PCM (0 = desconocido; bits 0 por Bluetooth) */
     uint32_t track_id;           /* cambia cuando cambia la pista (para animar / pedir caratula) */
+    int tagged;                  /* 1: titulo de la etiqueta, 2: artista de la etiqueta (scrobbling) */
 };
 
 #define NP_COVER 128
@@ -115,6 +116,7 @@ struct np_meta {
     char key[400];
     char title[160], artist[128], album[128];
     int duration_ms;
+    int tagged;                      /* 1 titulo, 2 artista: de la etiqueta (no del nombre del fichero) */
     uint64_t data_start, data_end;   /* zona de audio, para pasar de bytes a tiempo */
 };
 
@@ -267,9 +269,10 @@ static void np_read_meta(const char *path, struct np_meta *m)
 #ifdef HIBYTAG_H
     ht_tags t;
     if (ht_read(path, &t) == HT_OK) {
-        if (t.v[HT_TITLE]) snprintf(m->title, sizeof m->title, "%s", t.v[HT_TITLE]);
+        if (t.v[HT_TITLE]) { snprintf(m->title, sizeof m->title, "%s", t.v[HT_TITLE]); if (m->title[0]) m->tagged |= 1; }
         if (t.v[HT_ARTIST]) snprintf(m->artist, sizeof m->artist, "%s", t.v[HT_ARTIST]);
         else if (t.v[HT_ALBUMARTIST]) snprintf(m->artist, sizeof m->artist, "%s", t.v[HT_ALBUMARTIST]);
+        if (m->artist[0]) m->tagged |= 2;
         if (t.v[HT_ALBUM]) snprintf(m->album, sizeof m->album, "%s", t.v[HT_ALBUM]);
     }
     ht_tags_free(&t);
@@ -486,6 +489,7 @@ static int np_get(struct np_info *o)
     snprintf(o->artist, sizeof o->artist, "%s", m->artist);
     snprintf(o->album, sizeof o->album, "%s", m->album);
     o->duration_ms = m->duration_ms;
+    o->tagged = m->tagged;
     return 1;
 }
 
