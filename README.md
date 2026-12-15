@@ -800,6 +800,9 @@ official HiBy firmware is not part of it and is never redistributed.
 - **[OpenSCQ30](https://github.com/Oppzippy/OpenSCQ30)** by Oppzippy, whose documented
   Soundcore protocol facts (models, packet layouts, presets) made 38 Soundcore models possible.
   ByOS reimplements them; no code was copied (OpenSCQ30 is GPL-3.0).
+- **[bosectl](https://github.com/aaronsb/bosectl)** (MIT) and **[based-connect](https://github.com/Denton-L/based-connect)**, whose
+  notes on Bose's protocol (product ids, packet layouts) made the QuietComfort support possible; facts
+  only, no code was copied.
 - **[librespot](https://github.com/librespot-org/librespot)** (MIT), the open Spotify Connect
   library behind the Wavify prototype.
 - **[Last.fm](https://www.last.fm/api)**, **[ListenBrainz](https://listenbrainz.org)**,
