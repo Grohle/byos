@@ -44,6 +44,7 @@ static const struct { const char *k; int lo, hi; } CF_SND[] = { { "gain", 0, 1 }
     { "filter", 0, 1 }, { "mseb", 0, 1 }, { "playmode", 0, 3 }, { "eq", 0, 1 }, { "eqpreset", 0, 9 }, { "replaygain", 0, 2 },
     { "msebrange", 40, 200 }, { "peqon", 0, 1 }, { "dac_filter", 0, 7 } };
 
+static void bak_remote_create(const char *id, const char *path), bak_remote_restore(const char *id, const char *path);   /* backup.inc.c */
 static int cf_link_code = -1; static double cf_link_until;   /* "sign in from your phone" code (cf_spotify_link_url) */
 static int cf_sec(const char *id) { for (int i = 0; i < CS_N; i++) if (!strcmp(id, CS_ID[i])) return i; return -1; }
 static int cf_launcher_sec(const char *key)   /* the launcher section that owns a launcher.conf key, or -1 */
@@ -305,6 +306,27 @@ static int cf_apply_spotify(void)
     return ok;
 }
 
+/* the settings part of a ByOS backup (backup.inc.c, after the user said Restore): only the player
+ * settings and the battery mode. The launcher, the presets and the PEQ files come back as the
+ * backup's own files; a backup never carries the Spotify hand-off. buf: NUL-terminated, n bytes. */
+static int cf_apply_backup(char *buf, size_t n)
+{
+    (void)n;
+    CB.buf = buf;
+    int ok = cf_parse();
+    if (ok) {
+        for (int i = 1; i < CB.nl; i++) { int s = CB.sec_of[i]; if (s >= 0 && s != CS_POWER && s != CS_SOUND) CB.sec_of[i] = -1; }
+        for (int s = 0; s < CS_N; s++) if (s != CS_POWER && s != CS_SOUND) CB.has[s] = 0;
+        CB.nf = 0;
+        char bad[120] = "";
+        ok = cf_apply_power();
+        ok &= cf_apply_sound(bad, sizeof bad);
+        if (!ok) lg("copia: ajustes de sonido no aplicados: %s", bad);
+    } else lg("copia: ajustes no validos: %s", CB.why);
+    CB.buf = 0;
+    return ok;
+}
+
 /* the alert's texts: what arrived, in the user's language */
 static void cf_summary(char *t, size_t tn, char *m, size_t mn, const char **yes)
 {
@@ -377,11 +399,13 @@ static void cf_handle_bundle(const char *path, const char *id)
 
 /* ---- the backup (<id>.export): the same format, never the Spotify sign-in */
 static int cf_ini32(int off, int *v) { int f = open("/usr/data/user.ini", O_RDONLY | O_CLOEXEC); if (f < 0) return 0; int32_t x; int ok = pread(f, &x, 4, off) == 4; close(f); if (ok) *v = x; return ok; }
-static void cf_export(const char *id)
+/* the bundle text of this HiBy's settings into b (also the settings part of a backup, backup.inc.c);
+ * its length, or -1 if it did not fit */
+static int cf_export_text(char *b, size_t cap)
 {
-    static char b[CF_MAX]; size_t n = 0; char l[600];
+    size_t n = 0; char l[600];
     time_t now = time(0); struct tm tm; gmtime_r(&now, &tm);
-#define CFP(...) do { if (n < sizeof b) n += (size_t)snprintf(b + n, sizeof b - n, __VA_ARGS__); } while (0)
+#define CFP(...) do { if (n < cap) n += (size_t)snprintf(b + n, cap - n, __VA_ARGS__); } while (0)
     CFP("#BYOS-SETTINGS 1\n@meta from HiBy R3 II\n@meta created %04d-%02d-%02dT%02d:%02d:%02dZ\n", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
     for (int s = 0; s <= CS_UI; s++) {             /* launcher.conf, grouped by section */
         FILE *f = fopen(LCONF, "r"); int head = 0;
@@ -412,7 +436,7 @@ static void cf_export(const char *id)
       if (f) fclose(f); }
     sep_list();                                     /* PEQ presets, as APO text (HiBy's binary ones converted) */
     char names[24][40]; int np = se_npre; for (int i = 0; i < np; i++) snprintf(names[i], sizeof names[i], "%s", se_presets[i]);
-    for (int i = 0; i < np && n < sizeof b - 2048; i++) {
+    for (int i = 0; i < np && n + 2048 < cap; i++) {
         char p[160]; snprintf(p, sizeof p, SE_PEQDIR "/%s.peq", names[i]);
         if (!cf_safe(names[i], (int)strlen(names[i])) || !sep_read(p)) continue;
         CFP("@file peq/%s.peq\nPreamp: %.1f dB\n", names[i], sep.pre);
@@ -423,9 +447,14 @@ static void cf_export(const char *id)
         CFP("@endfile\n");
     }
 #undef CFP
+    return n < cap ? (int)n : -1;
+}
+static void cf_export(const char *id)
+{
+    static char b[CF_MAX]; int n = cf_export_text(b, sizeof b);
     cf_mkdirs(CF_OUT);
     char path[200]; snprintf(path, sizeof path, CF_OUT "/%s.byos-settings", id);
-    if (n < sizeof b && cf_write(path, b, n, 0644)) { lg("companion: copia de ajustes %s (%u bytes)", id, (unsigned)n); toast(tr("Copia de ajustes enviada")); }
+    if (n > 0 && cf_write(path, b, (size_t)n, 0644)) { lg("companion: copia de ajustes %s (%u bytes)", id, (unsigned)n); toast(tr("Copia de ajustes enviada")); }
     else cf_result(id, "invalid the backup could not be written\n");
 }
 
@@ -442,7 +471,8 @@ static void cfg_tick(void)
     while ((e = readdir(d))) {
         size_t k = strlen(e->d_name);
         if (e->d_name[0] == '.' || k >= sizeof name || k > 120) continue;
-        if ((k > 7 && !strcmp(e->d_name + k - 7, ".export")) || (k > 14 && !strcmp(e->d_name + k - 14, ".byos-settings"))) { snprintf(name, sizeof name, "%s", e->d_name); break; }
+        if ((k > 7 && !strcmp(e->d_name + k - 7, ".export")) || (k > 14 && !strcmp(e->d_name + k - 14, ".byos-settings")) ||
+            (k > 14 && !strcmp(e->d_name + k - 14, ".backup-create")) || (k > 15 && !strcmp(e->d_name + k - 15, ".backup-restore"))) { snprintf(name, sizeof name, "%s", e->d_name); break; }
     }
     closedir(d);
     if (!name[0]) return;
@@ -451,6 +481,8 @@ static void cfg_tick(void)
     char path[300]; snprintf(path, sizeof path, CF_IN "/%s", name);
     cf_busy = 1; SY.modal = 1;
     if (strstr(name, ".export")) { unlink(path); cf_export(id); }
+    else if (strstr(name, ".backup-create")) bak_remote_create(id, path);      /* backup.inc.c */
+    else if (strstr(name, ".backup-restore")) bak_remote_restore(id, path);
     else cf_handle_bundle(path, id);
     SY.modal = 0; cf_busy = 0;
 }

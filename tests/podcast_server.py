@@ -6,7 +6,7 @@ support, a throttled episode (to watch streaming start before the file is comple
   /ctl/cut     the next media answer is cut after 1 MB (the client must resume with Range)
   /ctl/lastrange  the Range header of the last media request
 Usage: python3 tests/podcast_server.py PORT"""
-import struct, sys, threading, time, zlib
+import json, struct, sys, threading, time, zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
@@ -99,6 +99,15 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, dir_json([s for s in SHOWS if not lang or s["language"] == lang]), "application/json")
         if p == "/gp/search.json":
             return self.send(200, '[{"url": "%s/feed/b.xml", "title": "Tech Test (gpodder)", "author": "GP", "logo_url": "%s/img/b.png"}]' % (BASE, BASE), "application/json")
+        if p == "/itunes/search":                         # Apple's directory: the same show as fyyd (merged) and one of its own
+            term = q.get("term", [""])[0].lower()
+            res = [] if term == "nada" else [
+                {"collectionName": "Ciencia de Prueba", "artistName": "Estudio Falso", "feedUrl": f"{BASE}/feed/a.xml", "artworkUrl100": f"{BASE}/img/a.png", "trackCount": 2},
+                {"collectionName": "Ciencia Apple", "artistName": "Manzana", "feedUrl": f"{BASE}/feed/apple.xml", "trackCount": 9}]
+            return self.send(200, json.dumps({"resultCount": len(res), "results": [r for r in res if term in r["collectionName"].lower()]}), "application/json")
+        if p == "/list.txt": return self.send(200, "# a list\n%s/feed/a.xml Ciencia\n%s/feed/b.xml\n" % (BASE, BASE), "text/plain")
+        if p == "/list.opml": return self.send(200, f'<opml><body><outline text="B" xmlUrl="{BASE}/feed/b.xml"/></body></opml>', "text/x-opml")
+        if p.startswith("/feed/slow"): time.sleep(1.2); return self.send(200, feed_b(), "application/rss+xml")
         if p == "/feed/a.xml": return self.send(200, feed_a(), "application/rss+xml")
         if p == "/feed/b.xml": return self.send(200, feed_b(), "application/rss+xml")
         if p == "/feed/html": return self.send(200, "<html><head><title>x</title></head></html>", "text/html")

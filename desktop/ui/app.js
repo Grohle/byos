@@ -7,10 +7,12 @@ import { checkPath } from '/btp-path.js';
 import { emptyFlow, applyInfo, startStep, applyEvent, finishStep, fraction, STEPS } from '/build-flow.js';
 import {
   ageText, computerOpened, demoMedia, ICONS, icon, initMedia, libraryChanged, mediaDeviceChanged, mediaLocation, mediaTabOpened,
-  messageCard, readMediaLocation, renderMedia, toast,
+  messageCard, readMediaLocation, renderMedia, setDeviceView, toast,
 } from '/media.js';
 import { demoSync, initSync, renderSync, syncDeviceChanged, syncKind, syncTabOpened } from '/sync.js';
-import { companionTabOpened, demoCompanion, initCompanion, renderCompanion } from '/companion.js';
+import { companionTabOpened, demoCompanion, initCompanion, renderCompanion, renderMixesCard } from '/companion.js';
+import { demoHub, demoHubAfter, hubLinkBack, hubOpened, hubPage, hubReconnecting, hubRedraw, HUB_PAGES, initHub, renderHub } from '/hub.js';
+import { linkChange, mergeDevices, pickSelected } from '/device-pick.js';
 
 const TOKEN = document.querySelector('meta[name="byos-token"]').content;
 const $ = (id) => document.getElementById(id);
@@ -32,8 +34,15 @@ const state = {
   devices: [],
   selectedId: null,
   tab: 'summary',
-  // "device": a HiBy's pages; "computer": the sidebar's Library (the music on this computer)
+  // "device": a HiBy's pages; "computer": the music on this computer; "hub": the sidebar's
+  // Library, Playlists, Organize and Send to HiBy pages (hub.js)
   view: 'device',
+  // the remembered HiBy is selected because nothing else was there: a HiBy in reach replaces it
+  autoSelected: false,
+  // the selected HiBy as the last refresh saw it (to notice it coming back or going away)
+  prevSelected: null,
+  reconnecting: false,
+  reconnectTried: false,
   status: null,
   statusError: null,
   cwd: '',
@@ -190,21 +199,62 @@ async function refreshDevices() {
     onEvent: (ev) => { if (ev.event === 'device') found.push(ev); },
   });
   state.scanning = false;
-  if (final.ok) state.devices = found;
+  if (final.ok) state.devices = mergeDevices(found);
   else if (final.code === 'no_cli') state.devices = [];
-  if (state.selectedId && !state.devices.some((d) => d.id === state.selectedId)) state.selectedId = null;
-  if (!state.selectedId) {
-    const first = state.devices.find((d) => d.reachable !== false);
-    if (first) selectDevice(first.id);
+  // the remembered HiBy stays selected while it is out of reach (device-pick.mjs)
+  const pick = pickSelected(state.devices, state.selectedId, { auto: state.autoSelected });
+  if (pick.id !== state.selectedId) {
+    state.selectedId = null;
+    if (pick.id) selectDevice(pick.id);
   }
+  state.autoSelected = pick.auto;
+  const now = selectedDevice();
+  const before = state.prevSelected;
+  const change = before && now && before.id === now.id ? linkChange(before, now) : null;
+  state.prevSelected = now ? { ...now } : null;
+  if (change === 'back') {
+    // it came back (USB, Wi-Fi at a new address, ByOS Sync started): read it again
+    state.statusError = null; state.status = null;
+    loadStatus();
+    mediaDeviceChanged();
+    syncDeviceChanged();
+    hubLinkBack();
+    if (state.view === 'device' && state.tab === 'library') mediaTabOpened('library');
+  } else if (change === 'lost') state.status = null;
   $('empty-status').textContent = final.ok ? '' : errorMessage(final);
   renderDeviceList();
   renderMain();
+  // a remembered Wi-Fi HiBy not found at its last address: look for it once (it may have a
+  // new address; byos-cli then searches the network for it by its id)
+  if (now && now.reachable === false && now.paired && now.transport === 'wifi' && !state.reconnectTried) {
+    state.reconnectTried = true;
+    reconnect(true);
+  }
+}
+
+// Looks for the remembered HiBy over Wi-Fi: discovery, its last address, then the neighbouring
+// addresses (byos-cli "connect"); byos-cli keeps the address where it answered.
+async function reconnect(quiet = false) {
+  const d = selectedDevice();
+  if (!d || state.reconnecting) return;
+  state.reconnecting = true;
+  hubReconnecting(true);
+  renderBanner();
+  const final = await runCli('connect', { device: `wifi:${d.id}` }, { quiet: true });
+  state.reconnecting = false;
+  hubReconnecting(false);
+  state.reconnectError = final.ok || quiet ? null : errorMessage(final);
+  await refreshDevices();
+  renderBanner();
 }
 
 function selectDevice(id) {
   if (state.selectedId === id) return;
   state.selectedId = id;
+  state.autoSelected = false;
+  state.reconnectTried = false;
+  state.reconnectError = null;
+  state.prevSelected = selectedDevice() ? { ...selectedDevice() } : null;
   state.status = null;
   state.statusError = null;
   state.cwd = '';
@@ -220,10 +270,32 @@ function selectDevice(id) {
   if (state.tab === 'updates') loadBuildInfo();
   mediaDeviceChanged();
   syncDeviceChanged();
-  if (state.view !== 'computer') {
+  if (state.view === 'device') {
     if (state.tab === 'library') mediaTabOpened(state.tab);
     if (state.tab === 'sync') syncTabOpened();
   }
+  renderHub();
+}
+
+// The sidebar's Library, Playlists, Organize and Send pages of the selected (or remembered) HiBy.
+// Music and Audiobooks are the HiBy's library panel; the others are hub.js pages.
+function showHub(page) {
+  if (page === 'music' || page === 'audiobooks') {
+    setDeviceView(page === 'music' ? 'albums' : 'books');
+    showDevice('library');
+    return;
+  }
+  state.view = 'hub';
+  renderDeviceList();
+  renderMain();
+  hubOpened(page);
+  saveLocation();
+}
+
+// Library › Playlists: a playlist opens in the HiBy's library panel.
+function openPlaylists() {
+  setDeviceView('playlists');
+  showDevice('library');
 }
 
 // The sidebar's Library: the computer's music, whatever HiBy is selected.
@@ -268,7 +340,8 @@ function setTab(tab) {
 function saveLocation() {
   const folder = state.tab === 'files' && state.cwd
     ? `/${state.cwd.split('/').map(encodeURIComponent).join('/')}` : '';
-  const hash = state.view === 'computer' ? `#computer${mediaLocation()}` : `#${state.tab}${folder}${mediaLocation()}`;
+  const hash = state.view === 'computer' ? `#computer${mediaLocation()}` : state.view === 'hub' ? `#hub/${hubPage()}`
+    : `#${state.tab}${folder}${mediaLocation()}`;
   try { history.replaceState(null, '', hash); } catch { /* not important */ }
 }
 
@@ -286,6 +359,10 @@ function readLocation() {
     return;
   }
   if (tab === 'music') tab = 'sync'; // the Music tab became Sync
+  if (tab === 'hub') {
+    if (HUB_PAGES.includes(folder)) { state.view = 'hub'; state.hubStart = folder; }
+    return;
+  }
   if (tab === 'computer') {
     state.view = 'computer';
     if (folder) readMediaLocation(folder, true);
@@ -308,6 +385,8 @@ async function loadStatus(start = false) {
   if (final.ok) {
     state.status = final;
     state.statusError = null;
+    // ByOS Sync was just started over USB: the device list catches up at once
+    if (start || d.state === 'sync_not_running') setTimeout(() => refreshDevices(), 300);
   } else {
     state.status = null;
     state.statusError = { ...final, daemonDown };
@@ -1038,12 +1117,12 @@ function renderDeviceList() {
     const busy = state.jobs.some((j) => j.state === 'running') && d.id === state.selectedId;
     const li = el('li', {},
       el('button', {
-        class: `side-item device${d.id === state.selectedId && state.view !== 'computer' ? ' selected' : ''}${offline ? ' offline' : ''}`,
+        class: `side-item device${d.id === state.selectedId && state.view === 'device' ? ' selected' : ''}${offline ? ' offline' : ''}`,
         onclick: () => { selectDevice(d.id); showDevice(); },
         title: offline ? t('notConnected') : '',
       },
       el('span', { class: `ico ${d.transport === 'wifi' ? 'ico-wifi' : 'ico-usb'}` }),
-      el('span', { class: 'dev-name', text: d.name }),
+      el('span', { class: 'dev-name', text: d.name ?? 'HiBy' }),
       busy ? el('span', { class: 'spinner' }) : offline ? el('span', { class: 'dev-meta', text: '—' }) : null));
     list.append(li);
   }
@@ -1052,14 +1131,18 @@ function renderDeviceList() {
 function renderMain() {
   const d = selectedDevice();
   const pc = state.view === 'computer';
+  const hub = state.view === 'hub';
   $('computer-view').hidden = !pc;
-  $('empty-state').hidden = pc || !!d;
-  $('device-view').hidden = pc || !d;
+  $('hub-view').hidden = !hub;
+  $('empty-state').hidden = pc || hub || !!d;
+  $('device-view').hidden = pc || hub || !d;
+  if (!hub) for (const b of document.querySelectorAll('.side-hub')) b.classList.remove('selected');
   if (pc) { renderMedia(); return; }
+  if (hub) { renderHub(); return; }
   if (!d) return;
   $('dev-name').textContent = d.name;
   const parts = [`${t('byosVersion')} ${d.byos_version ?? '?'}`, d.transport === 'wifi' ? t('wifi') : t('usb')];
-  if (d.reachable === false) parts.push(t('notConnected'));
+  if (d.reachable === false) parts.push(d.last_seen ? `${t('notConnected')} (${ageText(d.last_seen)})` : t('notConnected'));
   $('dev-sub').textContent = parts.join(' · ');
   for (const b of document.querySelectorAll('#tabs button')) {
     b.setAttribute('aria-selected', String(b.dataset.tab === state.tab));
@@ -1082,7 +1165,22 @@ function renderBanner() {
   let text = null;
   const s = state.status;
   const sd = s?.sd?.sd_state ?? selectedDevice()?.sd_state;
-  if (state.statusError) {
+  const sel = selectedDevice();
+  if (sel && sel.reachable === false) {
+    // the remembered HiBy, out of reach: its pages show what was last read from it
+    text = state.reconnecting ? t('hbReconnecting', { name: sel.name ?? 'HiBy' })
+      : state.reconnectError ? `${t('hbOfflineNever', { name: sel.name ?? 'HiBy' })} ${state.reconnectError}` : t('hbOfflineNever', { name: sel.name ?? 'HiBy' });
+    if (sel.transport === 'wifi' && !state.reconnecting) {
+      action.hidden = false;
+      action.textContent = t('hbTryAgain');
+      action.onclick = () => reconnect();
+    }
+  } else if (sel && sel.state === 'sync_not_running' && !state.statusError) {
+    text = t('err_daemon_not_running');
+    action.hidden = false;
+    action.textContent = t('startSync');
+    action.onclick = () => loadStatus(true);
+  } else if (state.statusError) {
     text = state.statusError.daemonDown ? t('err_daemon_not_running') : errorMessage(state.statusError);
     if (state.statusError.daemonDown && selectedDevice()?.transport === 'usb') {
       action.hidden = false;
@@ -1328,11 +1426,12 @@ async function main() {
   wire();
   const ctx = {
     t, el, getLang, api, runCli, sheet, errorMessage, selectedDevice, deviceSpec, fmtBytes, setTab, saveLocation, appState: state,
-    showComputer, showDevice, syncFromComputer, libraryChanged,
+    showComputer, showDevice, syncFromComputer, libraryChanged, showHub, openPlaylists, reconnect, ageText, hubRedraw,
   };
   initMedia(ctx);
   initSync(ctx, { icon, ICONS, toast, messageCard, ageText });
   initCompanion(ctx, { icon, ICONS, toast, messageCard });
+  initHub(ctx, { renderMixes: renderMixesCard });
   try {
     state.info = await api('/api/info');
     const badge = $('mode-badge');
@@ -1352,8 +1451,10 @@ async function main() {
         sheet?.insertRule(`${target} { animation-play-state: paused !important; animation-delay: -${ms}ms !important; }`, sheet.cssRules.length);
       }
       const tab = demo.startsWith('sync-') ? await demoSync(demo, params)
+        : demo.startsWith('hub-') ? await demoHub(demo, params)
         : demo.startsWith('comp-') || demo.startsWith('spot-') ? await demoCompanion(demo, params) : await demoMedia(demo, params);
       if (tab === 'computer') state.view = 'computer';
+      else if (tab === 'hub') { state.view = 'hub'; state.hubStart = demo.replace(/^hub-/, ''); }
       else if (tab) { state.tab = tab; state.view = 'device'; }
       else demoUpdates(demo);
     }
@@ -1361,7 +1462,8 @@ async function main() {
   renderLcd();
   renderMain();
   if (state.view === 'computer') computerOpened();
-  refreshDevices();
+  await refreshDevices();
+  if (state.view === 'hub') { hubOpened(state.hubStart ?? 'podcasts'); demoHubAfter(); }
   // the app's own update: at most once a day, silent unless a newer version is found
   const demo = state.info?.mock ? new URLSearchParams(location.search).get('demo') : null;
   if (demo === 'about') {

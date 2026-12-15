@@ -102,3 +102,19 @@
 .comp-mix { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .comp-mix strong { font-size: 13px; margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .comp-mix .muted { font-size: 12px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+/* ByOS backups card (backup.js) */
+.bk-folder { display: flex; align-items: center; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
+.bk-folder p { margin: 0; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.bk-head { display: flex; align-items: center; justify-content: space-between; margin-top: 16px; }
+.bk-head h4 { margin: 0; }
+.bk-list { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.bk-item { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--line); }
+.bk-icon { width: 34px; height: 34px; border-radius: 9px; flex: none; background: linear-gradient(160deg, #8e8e93, #48484a); position: relative; }
+.bk-icon::after { content: ""; position: absolute; left: 9px; right: 9px; top: 9px; bottom: 9px; border: 2px solid #fff; border-radius: 50%; border-right-color: transparent; }
+.bk-icon::before { content: ""; position: absolute; left: 16px; top: 12px; width: 2px; height: 7px; background: #fff; border-radius: 1px; }
+.bk-text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.bk-text span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bk-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.comp-file.disabled { opacity: .5; pointer-events: none; }
+.bk-card .btn.small { height: 26px; padding: 0 10px; font-size: 12px; }

@@ -534,6 +534,9 @@ private class CoreSession(private val link: BtpLink?, private val plain: BtpSess
 
     override fun libRescan(paths: List<String>?) = run(true, quick = true) { s -> s.libRescan(paths) }
 
+    // staging twice is harmless (the same staged.db is checked again), so it may be repeated after a drop
+    override fun dbStage(baseSha256: ByteArray?, force: Boolean): Boolean = run(true) { s -> s.dbStage(baseSha256, force).staged == 1 }
+
     override fun updateStage(allowDowngrade: Boolean): StagedUpdate = run(false) { s ->
         val r = s.updateStage(allowDowngrade)
         StagedUpdate(r.version, r.restart, r.needsFirmware != 0, r.size)

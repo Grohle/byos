@@ -7,6 +7,8 @@
  *   - OPML import (nested folders, bad entries) and export round trip
  *   - subscriptions, episode index and episode state stores (save, load, prune)
  *   - file names on the card and the streaming lead
+ *   - search folding, the catalog (parse, lists, search; the shipped shell/podcasts/catalog.tsv),
+ *     Apple's directory, merging directories, sources (sources.tsv), what a source returns
  *   bash tests/podcast_test.sh */
 #define _GNU_SOURCE
 #include <math.h>
@@ -238,6 +240,129 @@ int main(void)
         CHECK(pd_stream_lead(57600000, 3600, 0) == 16000LL * 30 + 65536 + 0 || pd_stream_lead(57600000, 3600, 0) == (1 << 20), "lead small -> 1 MB");
         CHECK(pd_stream_lead(57600000, 3600, 600) == 16000LL * 630 + 65536, "lead resume %lld", pd_stream_lead(57600000, 3600, 600));
         CHECK(pd_stream_lead(0, 0, 0) == (1 << 20) && pd_stream_lead(0, 0, 100) == 24000LL * 130 + 65536, "lead unknown");
+    }
+    /* ---- text folding */
+    {
+        char o[200];
+        pd_fold("Économie ÀÉÎÕÜ ñ Ç ß Łódź Šta", o, sizeof o);
+        CHECK(!strcmp(o, "economie aeiou n c s lodz sta"), "fold latin '%s'", o);
+        pd_fold("Подкаст ИСТОРИЯ", o, sizeof o);
+        CHECK(!strcmp(o, "подкаст история"), "fold cyrillic '%s'", o);
+        pd_fold("日本語 Podcast", o, sizeof o);
+        CHECK(!strcmp(o, "日本語 podcast"), "fold cjk '%s'", o);
+    }
+    /* ---- the catalog: parse, Apple's artwork, lists by language and category, search */
+    {
+        static const char cat[] = "#byos-podcasts\t1\t2026-12-15\t7\n"
+            "Nadie Sabe Nada\tSER Podcast\tes\tc\thttps://a.example/nsn.xml\t~221/60f19580-54c2-cad7-7180-1210e04531d2/mza_940870946245686152.jpeg\n"
+            "La Historia Secreta\tPodium\tes\th\thttps://a.example/hs.xml\t\n"
+            "Les Grosses Têtes\tRTL\tfr\tc\thttps://a.example/gt.xml\thttps://img.example/gt.jpg\n"
+            "The Rest Is History\tGoalhanger\ten\th\thttps://a.example/rih.xml\t\n"
+            "Économie à la loupe\tFrance Inter\tfr\tb\thttps://a.example/eco.xml\t\n"
+            "Historia de España\tRNE\tes\th\thttps://a.example/he.xml\t\n"
+            "bad row without a feed\tx\tes\tc\tnot-a-url\t\n";
+        char *b = strdup(cat); struct pd_cat C;
+        int n = pd_cat_parse(b, (long)strlen(b), &C);
+        CHECK(n == 6 && !strcmp(C.date, "2026-12-15"), "catalog rows %d date '%s'", n, C.date);
+        struct pd_dir d; pd_cat_dir(&C.e[0], &d);
+        CHECK(!strcmp(d.img, "https://is1-ssl.mzstatic.com/image/thumb/Podcasts221/v4/60/f1/95/60f19580-54c2-cad7-7180-1210e04531d2/mza_940870946245686152.jpeg/100x100bb.jpg"), "artwork '%s'", d.img);
+        pd_cat_dir(&C.e[2], &d); CHECK(!strcmp(d.img, "https://img.example/gt.jpg") && !strcmp(d.lang, "fr"), "full artwork address");
+        int ix[16];
+        int m = pd_cat_list(&C, "es", 0, "es", ix, 16);
+        CHECK(m == 3 && ix[0] == 0 && ix[1] == 1 && ix[2] == 5, "list es %d", m);
+        m = pd_cat_list(&C, "es", 'h', "es", ix, 16);
+        CHECK(m == 2 && ix[0] == 1 && ix[1] == 5, "list es history %d", m);
+        m = pd_cat_list(&C, "", 0, "fr", ix, 16);           /* all: rank 0 of every language first, the user's language before */
+        CHECK(m == 6 && ix[0] == 2 && C.e[ix[1]].rk == 0 && C.e[ix[3]].rk == 1 && !strcmp(C.e[ix[3]].lang, "fr"), "list all %d: %d %d %d", m, ix[0], ix[1], ix[3]);
+        m = pd_cat_search(&C, "historia", "es", ix, 16);
+        CHECK(m == 2 && ix[0] == 5 && ix[1] == 1, "search historia %d (%d %d)", m, ix[0], ix[1]);    /* starts with the query first */
+        m = pd_cat_search(&C, "HISTORY", "es", ix, 16);
+        CHECK(m == 1 && ix[0] == 3, "search folded case %d", m);
+        m = pd_cat_search(&C, "economie", "es", ix, 16);
+        CHECK(m == 1 && ix[0] == 4, "search without accents %d", m);
+        m = pd_cat_search(&C, "ser nada", "es", ix, 16);
+        CHECK(m == 1 && ix[0] == 0, "search title + author words %d", m);
+        m = pd_cat_search(&C, "rtl", "es", ix, 16);
+        CHECK(m == 1 && ix[0] == 2, "search by author %d", m);
+        CHECK(pd_cat_search(&C, "zzzz", "es", ix, 16) == 0 && pd_cat_search(&C, "  ", "es", ix, 16) == 0, "search nothing");
+        pd_cat_free(&C);
+        /* the catalog that ships */
+        struct pd_cat R; int rn = pd_cat_load("shell/podcasts/catalog.tsv", &R);
+        CHECK(rn >= 500, "shipped catalog: %d shows", rn);
+        if (rn > 0) {
+            int nes = 0, nen = 0, nfr = 0, bad = 0;
+            for (int i = 0; i < R.n; i++) { nes += !strcmp(R.e[i].lang, "es"); nen += !strcmp(R.e[i].lang, "en"); nfr += !strcmp(R.e[i].lang, "fr"); bad += !strchr(PD_CATS, R.e[i].cat) || !fm_url_ok(R.e[i].u); }
+            CHECK(nes >= 150 && nen >= 150 && nfr >= 120 && !bad, "shipped catalog languages es %d en %d fr %d, bad %d", nes, nen, nfr, bad);
+            int *big = malloc(sizeof *big * 64);
+            m = pd_cat_search(&R, "historia", "es", big, 64); CHECK(m >= 3, "shipped: historia %d", m);
+            m = pd_cat_search(&R, "the daily", "en", big, 64); CHECK(m >= 1, "shipped: the daily %d", m);
+            free(big);
+            for (int i = 0; i < R.n; i++) { struct pd_dir x; pd_cat_dir(&R.e[i], &x); if (R.e[i].img[0] && strncmp(x.img, "https://", 8)) { bad++; printf("  bad artwork row %d '%s'\n", i, R.e[i].img); break; } }
+            CHECK(!bad, "shipped artwork addresses");
+            pd_cat_free(&R);
+        }
+        CHECK(pd_cat_load("/nonexistent/catalog.tsv", &R) < 0, "no catalog");
+    }
+    /* ---- Apple's directory, merging two directories */
+    {
+        static const char js[] = "{\"resultCount\":3,\"results\":[{\"collectionName\":\"Nadie Sabe Nada\",\"artistName\":\"SER Podcast\",\"feedUrl\":\"https://fapi.example/nsn.xml\",\"artworkUrl100\":\"https://img.example/nsn100.jpg\",\"trackCount\":525},"
+            "{\"collectionName\":\"Sin feed\",\"artistName\":\"X\"},{\"collectionName\":\"La Ruina\",\"artistName\":\"Ignasi Taltavull\",\"feedUrl\":\"http://www.ruina.example/feed/\",\"trackCount\":300}]}";
+        struct pd_dir a[8];
+        int n = pd_dir_parse_itunes(js, a, 8);
+        CHECK(n == 2 && !strcmp(a[0].title, "Nadie Sabe Nada") && a[0].neps == 525 && !strcmp(a[0].img, "https://img.example/nsn100.jpg") && !strcmp(a[1].author, "Ignasi Taltavull"), "itunes %d", n);
+        CHECK(pd_dir_parse_itunes("{\"error\":1}", a, 8) == -1, "itunes not an answer");
+        char u[600]; pd_itunes_search_url("la ruina", "fr", u, sizeof u);
+        CHECK(strstr(u, "country=fr") && (strstr(u, "term=la%20ruina") || strstr(u, "term=la+ruina")) && strstr(u, "media=podcast"), "itunes url '%s'", u);
+        pd_itunes_search_url("x", "zh", u, sizeof u); CHECK(strstr(u, "country=tw") != 0, "itunes zh -> tw");
+        struct pd_dir b[3]; memset(b, 0, sizeof b);
+        snprintf(b[0].title, sizeof b[0].title, "La Ruina"); snprintf(b[0].author, sizeof b[0].author, "Otro"); snprintf(b[0].url, sizeof b[0].url, "https://ruina.example/feed");  /* same feed */
+        snprintf(b[1].title, sizeof b[1].title, "NADIE SABE NADA"); snprintf(b[1].author, sizeof b[1].author, "SER Podcast"); snprintf(b[1].url, sizeof b[1].url, "https://mirror.example/nsn");  /* same show */
+        snprintf(b[2].title, sizeof b[2].title, "Nueva"); snprintf(b[2].url, sizeof b[2].url, "https://n.example/f");
+        struct pd_dir all[8]; memcpy(all, a, sizeof a[0] * 2);
+        int m = pd_dir_merge(all, 2, 8, b, 3);
+        CHECK(m == 3 && !strcmp(all[2].title, "Nueva"), "merge %d", m);
+        CHECK(pd_dir_merge(all, m, 3, b, 3) == 3, "merge: full list");
+    }
+    /* ---- sources: defaults, add, errors, save and load */
+    {
+        struct pd_srcs S; pd_srcs_default(&S);
+        CHECK(S.on[PDS_CATALOG] && S.on[PDS_APPLE] && S.on[PDS_FYYD] && S.on[PDS_GPODDER] && !S.n && !S.filt, "sources default");
+        CHECK(pd_src_add(&S, "", "feeds.example/list.opml") == 0 && !strcmp(S.s[0].url, "https://feeds.example/list.opml") && !strcmp(S.s[0].name, "feeds.example"), "source add '%s' '%s'", S.s[0].url, S.s[0].name);
+        CHECK(pd_src_add(&S, "", "http://www.feeds.example/list.opml/") == -2, "source already there");
+        CHECK(pd_src_add(&S, "", "not an address") == -1, "source bad address");
+        CHECK(pd_src_add(&S, "Mi lista", "https://l.example/x.txt") == 1, "source 2");
+        S.on[PDS_APPLE] = 0; S.filt = 1; snprintf(S.lang, sizeof S.lang, "fr"); S.cat = 'h';
+        const char *p = "/tmp/podcast_test_sources.tsv";
+        CHECK(!pd_srcs_save(p, &S), "sources save");
+        struct pd_srcs T; pd_srcs_load(p, &T);
+        CHECK(T.n == 2 && !strcmp(T.s[1].name, "Mi lista") && !T.on[PDS_APPLE] && T.on[PDS_FYYD] && T.filt && !strcmp(T.lang, "fr") && T.cat == 'h', "sources load");
+        pd_src_del(&T, 0); CHECK(T.n == 1 && !strcmp(T.s[0].name, "Mi lista"), "source delete");
+        T.cat = 0; T.lang[0] = 0; pd_srcs_save(p, &T); pd_srcs_load(p, &S);
+        CHECK(S.filt && !S.lang[0] && !S.cat, "filter all languages, all categories");
+        for (int i = 0; i < PD_MAXSRC + 2; i++) { char u[80]; snprintf(u, sizeof u, "https://s%d.example/l", i); pd_src_add(&S, "", u); }
+        CHECK(S.n == PD_MAXSRC && pd_src_add(&S, "", "https://more.example/") == -3, "sources full");
+        unlink(p);
+        CHECK(pd_srcs_load("/nonexistent/sources.tsv", &T) == 0 && T.on[PDS_CATALOG] && T.n == 0, "no sources file: defaults");
+    }
+    /* ---- what a source returns: OPML, a list of addresses, a directory's JSON, a feed, a page */
+    {
+        struct pd_dir o[16]; const char *p = "/tmp/podcast_test_list.txt"; FILE *f;
+        f = fopen(p, "wb"); fputs("<?xml version=\"1.0\"?><opml><body><outline text=\"Uno\" xmlUrl=\"https://u.example/1.xml\"/><outline text=\"Grupo\"><outline title=\"Dos\" xmlUrl=\"https://u.example/2.xml\"/></outline></body></opml>", f); fclose(f);
+        int n = pd_list_parse(p, o, 16);
+        CHECK(n == 2 && !strcmp(o[0].title, "Uno") && !strcmp(o[1].url, "https://u.example/2.xml"), "list: OPML %d", n);
+        f = fopen(p, "wb"); fputs("\xEF\xBB\xBF# my shows\nhttps://a.example/feed.xml  Show A\n\n  feed://b.example/rss\nnot a url\nc.example/podcast.rss\n", f); fclose(f);
+        n = pd_list_parse(p, o, 16);
+        CHECK(n == 3 && !strcmp(o[0].title, "Show A") && !strcmp(o[1].url, "https://b.example/rss") && !strcmp(o[1].title, "b.example") && !strcmp(o[2].url, "https://c.example/podcast.rss"), "list: text %d '%s'", n, n > 1 ? o[1].url : "");
+        f = fopen(p, "wb"); fputs("[{\"url\":\"https://g.example/f\",\"title\":\"GP\",\"author\":\"x\"}]", f); fclose(f);
+        CHECK(pd_list_parse(p, o, 16) == 1 && !strcmp(o[0].title, "GP"), "list: gpodder JSON");
+        f = fopen(p, "wb"); fputs("{\"resultCount\":1,\"results\":[{\"collectionName\":\"AP\",\"feedUrl\":\"https://ap.example/f\"}]}", f); fclose(f);
+        CHECK(pd_list_parse(p, o, 16) == 1 && !strcmp(o[0].title, "AP"), "list: iTunes JSON");
+        f = fopen(p, "wb"); fputs("<?xml version=\"1.0\"?>\n<rss version=\"2.0\"><channel><title>T</title></channel></rss>", f); fclose(f);
+        CHECK(pd_list_parse(p, o, 16) == -2, "list: a single feed");
+        f = fopen(p, "wb"); fputs("<!DOCTYPE html><html><body>hi</body></html>", f); fclose(f);
+        CHECK(pd_list_parse(p, o, 16) == -1, "list: a web page");
+        CHECK(pd_list_parse("/nonexistent/x", o, 16) == -1, "list: unreadable");
+        unlink(p);
     }
     printf("%s: %d checks, %d failures\n", fails ? "FAIL" : "OK", checks, fails);
     return fails ? 1 : 0;

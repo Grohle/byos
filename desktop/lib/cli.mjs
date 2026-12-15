@@ -98,6 +98,12 @@ function localFile(p, what) {
 
 const KINDS = ['music', 'audiobooks', 'ebooks', 'video'];
 
+// The name of a ByOS backup in the HiBy's ByOS/backup folder (src/backup_core.inc.c).
+export function backupName(n) {
+  if (typeof n !== 'string' || !/^byos-backup(-auto|-before-restore)?-\d{8}-\d{4}(-\d{1,2})?\.tar$/.test(n)) throw new UsageError('name: a ByOS backup name');
+  return n;
+}
+
 // A link id as byos-cli makes them (two random hex ids).
 function linkId(id) {
   if (typeof id !== 'string' || !/^[0-9a-f]{4,64}$/.test(id)) throw new UsageError('link: invalid link id');
@@ -137,6 +143,7 @@ export function buildArgs(command, params = {}, globals = {}) {
       if (!Number.isInteger(wait) || wait < 0 || wait > 10000) throw new UsageError('wait: 0-10000');
       a.push('devices', '--wait', String(wait));
       if (params.usbOnly) a.push('--usb-only');
+      if (params.noStart) a.push('--no-start');
       break;
     }
     case 'status':
@@ -306,6 +313,32 @@ export function buildArgs(command, params = {}, globals = {}) {
       a.push(...withPaths(['sync-apply'], flags, [localFile(params.plan, 'sync-apply')]));
       break;
     }
+    // ---- the ByOS app's Library, Organize and Send to HiBy (docs/BYOS_CLI.md "Library, organize
+    // and send"). The items and plan files are written by the runner (server.mjs) in its cache.
+    case 'media-ls':
+      a.push('media-ls');
+      break;
+    case 'org-scan': {
+      a.push('org-scan', ...deviceIdFlag(params));
+      if (params.threshold !== undefined) {
+        if (!Number.isInteger(params.threshold) || params.threshold < 70 || params.threshold > 100) throw new UsageError('threshold: 70-100');
+        a.push('--threshold', String(params.threshold));
+      }
+      break;
+    }
+    case 'org-fetch': {
+      a.push('org-fetch', '--kind', oneOf(params.kind, ['covers', 'lyrics'], 'kind'), ...deviceIdFlag(params));
+      if (params.items !== undefined) a.push('--items', localFile(params.items, 'org-fetch'));
+      if (params.max !== undefined) {
+        if (!Number.isInteger(params.max) || params.max < 1 || params.max > 500) throw new UsageError('max: 1-500');
+        a.push('--max', String(params.max));
+      }
+      break;
+    }
+    case 'org-apply':
+      a.push('org-apply', '--plan', localFile(params.plan, 'org-apply'), ...deviceIdFlag(params));
+      if (params.noRebuild) a.push('--no-rebuild');
+      break;
     case 'cover-cache-reset':
       a.push('cover-cache-reset');
       break;
@@ -394,6 +427,30 @@ export function buildArgs(command, params = {}, globals = {}) {
       a.push(...withPaths(['settings-restore'], flags, [localFile(params.file, 'settings-restore')]));
       break;
     }
+    // ---- ByOS backups (BackupCommands.kt, docs/COMPANION_SYNC.md "Backups"): a backup on the HiBy
+    // is named by its backup name only; files on this computer only ever come from the runner.
+    case 'backup-list':
+      a.push('backup-list');
+      break;
+    case 'backup-create':
+      a.push('backup-create');
+      if (params.out !== undefined) a.push('--pull', '--overwrite', '--out', localFile(params.out, 'backup-create'));
+      break;
+    case 'backup-pull':
+      a.push(...withPaths(['backup-pull', '--overwrite', '--out', localFile(params.out, 'backup-pull')], [], [backupName(params.name)]));
+      break;
+    case 'backup-restore':
+      a.push(...withPaths(['backup-restore'], params.noWait ? ['--no-wait'] : [], [backupName(params.name)]));
+      break;
+    case 'backup-delete':
+      a.push(...withPaths(['backup-delete'], [], [backupName(params.name)]));
+      break;
+    case 'backup-show':
+      a.push(...withPaths(['backup-show'], [], [localFile(params.file, 'backup-show')]));
+      break;
+    case 'backup-push':
+      a.push(...withPaths(['backup-push'], params.restore ? ['--restore'] : [], [localFile(params.file, 'backup-push')]));
+      break;
     case 'autoeq-search': {
       const q = typeof params.query === 'string' ? params.query.trim() : '';
       if (!q || q.length > 80) throw new UsageError('query: 1 to 80 characters');

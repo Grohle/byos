@@ -1030,16 +1030,16 @@ const SYNC = {
 };
 for (const l of Object.keys(SYNC)) Object.assign(STRINGS[l], SYNC[l]);
 
-// About ByOS Desktop and its own updates (au), the ByOS check of the Updates tab (bc), Start Over (so).
+// About ByOS and its own updates (au), the ByOS check of the Updates tab (bc), Start Over (so).
 const APP_UPDATE = {
   en: {
-    auAbout: 'About ByOS Desktop', auTitle: 'ByOS Desktop', auVersion: 'Version {v}',
+    auAbout: 'About ByOS', auTitle: 'ByOS', auVersion: 'Version {v}',
     auDev: 'Updates come with the Windows program (ByOS.exe). This copy runs from the source folder.',
     auBadge: 'Update', auCheck: 'Check for Updates', auChecking: 'Checking for updates…',
-    auUpToDate: 'ByOS Desktop {v} is the latest version.', auAvailable: 'ByOS Desktop {v} is available.',
-    auDownload: 'Download ({size})', auDownloading: 'Downloading ByOS Desktop {v}… {done} of {total}',
-    auReady: 'ByOS Desktop {v} is downloaded and checked. Restart to use it: the window closes and opens again.',
-    auRestart: 'Restart to Update', auRestarting: 'Restarting ByOS Desktop…',
+    auUpToDate: 'ByOS {v} is the latest version.', auAvailable: 'ByOS {v} is available.',
+    auDownload: 'Download ({size})', auDownloading: 'Downloading ByOS {v}… {done} of {total}',
+    auReady: 'ByOS {v} is downloaded and checked. Restart to use it: the window closes and opens again.',
+    auRestart: 'Restart to Update', auRestarting: 'Restarting ByOS…',
     auDemoRestart: 'Demo mode: the update is ready, but nothing restarts.',
     auBusy: 'Wait until the task that is running ends, then restart.',
     auNotes: "What's new", auAuto: 'Check for updates once a day', auLast: 'Last checked {when}.',
@@ -1063,13 +1063,13 @@ const APP_UPDATE = {
     soDone: 'The build was removed. The official firmware is kept.',
   },
   fr: {
-    auAbout: 'À propos de ByOS Desktop', auTitle: 'ByOS Desktop', auVersion: 'Version {v}',
+    auAbout: 'À propos de ByOS', auTitle: 'ByOS', auVersion: 'Version {v}',
     auDev: 'Les mises à jour viennent avec le programme Windows (ByOS.exe). Cette copie tourne depuis le dossier source.',
     auBadge: 'Mise à jour', auCheck: 'Rechercher des mises à jour', auChecking: 'Recherche de mises à jour…',
-    auUpToDate: 'ByOS Desktop {v} est la dernière version.', auAvailable: 'ByOS Desktop {v} est disponible.',
-    auDownload: 'Télécharger ({size})', auDownloading: 'Téléchargement de ByOS Desktop {v}… {done} sur {total}',
-    auReady: 'ByOS Desktop {v} est téléchargé et vérifié. Redémarrez pour l\'utiliser : la fenêtre se ferme et se rouvre.',
-    auRestart: 'Redémarrer pour mettre à jour', auRestarting: 'Redémarrage de ByOS Desktop…',
+    auUpToDate: 'ByOS {v} est la dernière version.', auAvailable: 'ByOS {v} est disponible.',
+    auDownload: 'Télécharger ({size})', auDownloading: 'Téléchargement de ByOS {v}… {done} sur {total}',
+    auReady: 'ByOS {v} est téléchargé et vérifié. Redémarrez pour l\'utiliser : la fenêtre se ferme et se rouvre.',
+    auRestart: 'Redémarrer pour mettre à jour', auRestarting: 'Redémarrage de ByOS…',
     auDemoRestart: 'Mode démo : la mise à jour est prête, mais rien ne redémarre.',
     auBusy: 'Attendez la fin de la tâche en cours, puis redémarrez.',
     auNotes: 'Nouveautés', auAuto: 'Rechercher des mises à jour une fois par jour', auLast: 'Dernière vérification {when}.',
@@ -1093,13 +1093,13 @@ const APP_UPDATE = {
     soDone: 'La compilation a été supprimée. Le firmware officiel est conservé.',
   },
   es: {
-    auAbout: 'Acerca de ByOS Desktop', auTitle: 'ByOS Desktop', auVersion: 'Versión {v}',
+    auAbout: 'Acerca de ByOS', auTitle: 'ByOS', auVersion: 'Versión {v}',
     auDev: 'Las actualizaciones llegan con el programa de Windows (ByOS.exe). Esta copia se ejecuta desde la carpeta del código.',
     auBadge: 'Actualización', auCheck: 'Buscar actualizaciones', auChecking: 'Buscando actualizaciones…',
-    auUpToDate: 'ByOS Desktop {v} es la última versión.', auAvailable: 'ByOS Desktop {v} está disponible.',
-    auDownload: 'Descargar ({size})', auDownloading: 'Descargando ByOS Desktop {v}… {done} de {total}',
-    auReady: 'ByOS Desktop {v} está descargado y comprobado. Reinicia para usarlo: la ventana se cierra y se vuelve a abrir.',
-    auRestart: 'Reiniciar para actualizar', auRestarting: 'Reiniciando ByOS Desktop…',
+    auUpToDate: 'ByOS {v} es la última versión.', auAvailable: 'ByOS {v} está disponible.',
+    auDownload: 'Descargar ({size})', auDownloading: 'Descargando ByOS {v}… {done} de {total}',
+    auReady: 'ByOS {v} está descargado y comprobado. Reinicia para usarlo: la ventana se cierra y se vuelve a abrir.',
+    auRestart: 'Reiniciar para actualizar', auRestarting: 'Reiniciando ByOS…',
     auDemoRestart: 'Modo demostración: la actualización está lista, pero no se reinicia nada.',
     auBusy: 'Espera a que termine la tarea en curso y luego reinicia.',
     auNotes: 'Novedades', auAuto: 'Buscar actualizaciones una vez al día', auLast: 'Última comprobación {when}.',

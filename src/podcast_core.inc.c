@@ -405,8 +405,8 @@ static int pd_opml_write(const char *path, const struct pd_subs *S)
 
 /* ------------------------------------------------------------------ directory (fyyd.de, gpodder.net) */
 /* fyyd.de: public read API, no key (search, "hot" lists by language); gpodder.net: search, no key,
- * used when fyyd fails or finds nothing. (iTunes Search: its terms limit it to promoting Apple's
- * store; Podcast Index: needs a key.) The tests point these at a local server. */
+ * used when fyyd fails or finds nothing. Apple's directory below (pd_itunes_*); Podcast Index needs a
+ * key. The tests point these at a local server. */
 static const char *pd_fyyd_base = "https://api.fyyd.de/0.2", *pd_gpodder_base = "https://gpodder.net";
 static void pd_fyyd_search_url(const char *q, char *o, int n) { char e[300]; fm_urlenc(q, e, sizeof e); snprintf(o, n, "%s/search/podcast?term=%s&count=40", pd_fyyd_base, e); }
 static void pd_fyyd_hot_url(const char *lang, char *o, int n)
@@ -673,5 +673,326 @@ static long long pd_stream_lead(long long size, int dur, int pos_s)
     if (bps > 200000) bps = 200000;
     long long need = bps * (pos_s + 30) + 65536;
     return need < (1 << 20) ? 1 << 20 : need;
+}
+/* ------------------------------------------------------------------ text folding (search) */
+/* lower case without accents: ASCII, Latin-1, Latin Extended-A, Greek and Cyrillic capitals; other
+ * characters (CJK, Thai...) are copied as they are. Returns the length. */
+static int pd_fold(const char *s, char *o, int cap)
+{
+    static const char L1[] = "aaaaaaaceeeeiiiidnooooo ouuuuyts" "aaaaaaaceeeeiiiidnooooo ouuuuyty";   /* U+00C0..U+00FF */
+    int n = 0;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p && n < cap - 4) {
+        unsigned c = *p;
+        if (c < 0x80) { o[n++] = (char)tolower((int)c); p++; continue; }
+        unsigned cp = 0; int k = 0;
+        if ((c & 0xE0) == 0xC0 && (p[1] & 0xC0) == 0x80) { cp = ((c & 0x1F) << 6) | (p[1] & 0x3F); k = 2; }
+        if (k == 2 && cp >= 0xC0 && cp <= 0xFF && L1[cp - 0xC0] != ' ') { o[n++] = L1[cp - 0xC0]; p += 2; continue; }
+        if (k == 2 && cp >= 0x100 && cp <= 0x17F) {           /* Latin Extended-A: pairs, most map to the plain letter */
+            static const char LA[] = "aaaaaaccccccccddddeeeeeeeeeegggggggghhhhiiiiiiiiiiiijjkkkllllllllllnnnnnnnnnoooooooorrrrrrssssssssttttttuuuuuuuuuuuuwwyyyzzzzzzs";
+            o[n++] = cp - 0x100 < sizeof LA - 1 ? LA[cp - 0x100] : '?'; p += 2; continue;
+        }
+        if (k == 2 && cp >= 0x410 && cp <= 0x42F) cp += 0x20;   /* Cyrillic capitals */
+        else if (k == 2 && cp >= 0x400 && cp <= 0x40F) cp += 0x50;
+        else if (k == 2 && cp >= 0x391 && cp <= 0x3A9) cp += 0x20;   /* Greek */
+        if (k == 2) { o[n++] = (char)(0xC0 | (cp >> 6)); o[n++] = (char)(0x80 | (cp & 0x3F)); p += 2; continue; }
+        o[n++] = (char)c; p++;
+    }
+    o[n] = 0;
+    return n;
+}
+
+/* ------------------------------------------------------------------ the catalog that ships with ByOS */
+/* shell/podcasts/catalog.tsv (tools/podcast_catalog.py): "#byos-podcasts 1 date rows", then
+ * "title author lang cat feed image" rows, ranked per language. Read whole (~140 KB) while the app
+ * is open; search and lists are in memory, at once and without Wi-Fi. */
+#define PD_CATMAX 2000
+struct pd_cate { const char *t, *a, *u, *img, *f; char lang[4]; char cat; uint16_t rk; };
+struct pd_cat { char *buf, *fold; int n; struct pd_cate *e; char date[12]; };
+static void pd_cat_free(struct pd_cat *c) { free(c->buf); free(c->fold); free(c->e); memset(c, 0, sizeof *c); }
+static int pd_cat_parse(char *buf, long len, struct pd_cat *c)
+{
+    memset(c, 0, sizeof *c);
+    if (strncmp(buf, "#byos-podcasts\t", 15)) return -1;
+    int lines = 0; for (long i = 0; i < len; i++) lines += buf[i] == '\n';
+    if (lines > PD_CATMAX + 1) lines = PD_CATMAX + 1;
+    c->e = calloc((size_t)lines + 1, sizeof *c->e); c->fold = malloc((size_t)len + 16);
+    if (!c->e || !c->fold) { free(c->e); free(c->fold); c->e = 0; c->fold = 0; return -1; }
+    c->buf = buf;
+    char *fp = c->fold, *fe = c->fold + len + 16;
+    int rk[16] = { 0 }; char rl[16][4] = { { 0 } }; int nl = 0;
+    char *p = buf, *end = buf + len;
+    { char *nl0 = memchr(p, '\n', (size_t)(end - p)); if (!nl0) return -1; *nl0 = 0; char *t = p; for (int k = 0; k < 2 && t; k++) t = strchr(t + 1, '\t'); if (t) fm_cpy(c->date, sizeof c->date, t + 1); char *tt = strchr(c->date, '\t'); if (tt) *tt = 0; p = nl0 + 1; }
+    while (p < end && c->n < lines) {
+        char *nlp = memchr(p, '\n', (size_t)(end - p)); if (!nlp) nlp = end; *nlp = 0;
+        char *fl[6]; int k = 0; fl[k++] = p;
+        for (char *q = p; *q && k < 6; q++) if (*q == '\t') { *q = 0; fl[k++] = q + 1; }
+        p = nlp + 1;
+        if (k < 6 || !fl[0][0] || strncmp(fl[4], "http", 4)) continue;
+        struct pd_cate *e = &c->e[c->n];
+        e->t = fl[0]; e->a = fl[1]; e->u = fl[4]; e->img = fl[5]; fm_cpy(e->lang, sizeof e->lang, fl[2]); e->cat = fl[3][0];
+        int li = 0; while (li < nl && strcmp(rl[li], e->lang)) li++;
+        if (li == nl && nl < 16) { fm_cpy(rl[nl], sizeof rl[nl], e->lang); nl++; }
+        e->rk = (uint16_t)(li < 16 ? rk[li]++ : 9999);
+        if (fe - fp < 8) break;
+        e->f = fp; int m = pd_fold(e->t, fp, (int)(fe - fp)); fp += m; *fp++ = '\x01';
+        m = pd_fold(e->a, fp, (int)(fe - fp)); fp += m + 1;
+        c->n++;
+    }
+    return c->n;
+}
+static int pd_cat_load(const char *path, struct pd_cat *c)
+{
+    FILE *f = fopen(path, "rb"); memset(c, 0, sizeof *c); if (!f) return -1;
+    fseek(f, 0, SEEK_END); long n = ftell(f); rewind(f);
+    char *b = n > 16 && n < (4L << 20) ? malloc((size_t)n + 1) : 0;
+    if (b && fread(b, 1, (size_t)n, f) != (size_t)n) { free(b); b = 0; }
+    fclose(f);
+    if (!b) return -1;
+    b[n] = 0;
+    int r = pd_cat_parse(b, n, c);
+    if (r <= 0) { if (c->buf != b) free(b); pd_cat_free(c); return -1; }
+    return r;
+}
+/* "~221/<uuid>/<file>": Apple's 100 px artwork, rebuilt (the file keeps only what changes) */
+static void pd_cat_img(const char *s, char *o, int n)
+{
+    if (s[0] != '~') { fm_cpy(o, n, s); return; }
+    char a[400]; fm_cpy(a, sizeof a, s + 1);
+    char *u = strchr(a, '/'); char *f = u ? strchr(u + 1, '/') : 0;
+    if (!u || !f || f - u < 8) { *o = 0; return; }
+    *u++ = 0; *f++ = 0;
+    snprintf(o, n, "https://is1-ssl.mzstatic.com/image/thumb/Podcasts%s/v4/%.2s/%.2s/%.2s/%s/%s/100x100bb.jpg", a, u, u + 2, u + 4, u, f);
+}
+static void pd_cat_dir(const struct pd_cate *e, struct pd_dir *d)
+{
+    memset(d, 0, sizeof *d);
+    fm_cpy(d->title, sizeof d->title, e->t); fm_cpy(d->author, sizeof d->author, e->a); fm_cpy(d->url, sizeof d->url, e->u);
+    pd_cat_img(e->img, d->img, sizeof d->img); fm_cpy(d->lang, sizeof d->lang, e->lang);
+    if (!d->author[0]) fm_url_host(d->url, d->author, sizeof d->author);
+}
+/* languages the UI offers in Discover, in the catalog's codes */
+static const char *const PD_LANGS[] = { "es", "en", "fr", "de", "it", "ja", "ko", "pl", "ru", "zh", "th", "uk" };
+static const char *const PD_LANG_NAMES[] = { "Español", "English", "Français", "Deutsch", "Italiano", "日本語", "한국어", "Polski", "Русский", "中文", "ไทย", "Українська" };
+#define PD_NLANGS 12
+static int pd_lang_rank(const char *l, const char *pref) { if (pref && *pref && !strcmp(l, pref)) return 0; for (int i = 0; i < PD_NLANGS; i++) if (!strcmp(l, PD_LANGS[i])) return 1 + i; return 20; }
+/* the catalog's categories (one letter each; Apple's genres) */
+static const char PD_CATS[] = "nschtbxkelamfvirop";
+/* indices of the rows of a language ("" all: the rankings interleaved, pref's first) and a
+ * category (0 all); returns how many */
+static int pd_cat_list(const struct pd_cat *c, const char *lang, char cat, const char *pref, int *o, int max)
+{
+    int n = 0;
+    for (int i = 0; i < c->n && n < max; i++) {
+        const struct pd_cate *e = &c->e[i];
+        if ((lang && *lang && strcmp(e->lang, lang)) || (cat && e->cat != cat)) continue;
+        o[n++] = i;
+    }
+    if (!lang || !*lang) {                                   /* insertion sort by (rank, language) */
+        for (int i = 1; i < n; i++) {
+            int v = o[i], j = i; const struct pd_cate *x = &c->e[v];
+            while (j > 0) {
+                const struct pd_cate *y = &c->e[o[j - 1]];
+                if (y->rk < x->rk || (y->rk == x->rk && pd_lang_rank(y->lang, pref) <= pd_lang_rank(x->lang, pref))) break;
+                o[j] = o[j - 1]; j--;
+            }
+            o[j] = v;
+        }
+    }
+    return n;
+}
+/* rows matching every word of q (title or author, folded); best first: the title starts with the
+ * query, a title word starts with it, every word in the title, then by author; the user's language
+ * first, then the ranking */
+static int pd_cat_search(const struct pd_cat *c, const char *q, const char *pref, int *o, int max)
+{
+    char fq[200]; pd_fold(q, fq, sizeof fq);
+    char *w[8]; int nw = 0; char wb[200]; fm_cpy(wb, sizeof wb, fq);
+    for (char *t = strtok(wb, " "); t && nw < 8; t = strtok(0, " ")) w[nw++] = t;
+    if (!nw) return 0;
+    int n = 0; int *sc = malloc(sizeof *sc * (size_t)(max > 0 ? max : 1)); if (!sc) return 0;
+    for (int i = 0; i < c->n; i++) {
+        const char *f = c->e[i].f; const char *sep = strchr(f, '\x01'); int tl = sep ? (int)(sep - f) : (int)strlen(f);
+        int all = 1, intitle = 1;
+        for (int k = 0; k < nw && all; k++) { const char *h = strstr(f, w[k]); if (!h) all = 0; else if (h - f >= tl) intitle = 0; }
+        if (!all) continue;
+        int s;
+        size_t ql = strlen(fq);
+        if (!strncmp(f, fq, ql)) s = 0;
+        else { const char *h = strstr(f, fq); s = h && h - f < tl && (h == f || h[-1] == ' ') ? 1 : intitle ? 2 : 3; }
+        s = s * 64 + (pd_lang_rank(c->e[i].lang, pref) ? 32 : 0);
+        s = s * 4096 + (c->e[i].rk < 4095 ? c->e[i].rk : 4095);
+        int at = n; while (at > 0 && sc[at - 1] > s) at--;
+        if (at >= max) continue;
+        if (n < max) n++;
+        memmove(&o[at + 1], &o[at], sizeof *o * (size_t)(n - 1 - at)); memmove(&sc[at + 1], &sc[at], sizeof *sc * (size_t)(n - 1 - at));
+        o[at] = i; sc[at] = s;
+    }
+    free(sc);
+    return n;
+}
+
+/* ------------------------------------------------------------------ more directories, merging */
+/* Apple's podcast directory (itunes.apple.com/search, no key; the country of the UI language):
+ * used, like other podcast apps do, only to find a show's feed address. It can be turned off in
+ * Discover › Sources. */
+static const char *pd_itunes_base = "https://itunes.apple.com";
+static const char *pd_itunes_cc(const char *lang)
+{
+    static const char *const L[][2] = { { "es", "es" }, { "en", "us" }, { "fr", "fr" }, { "de", "de" }, { "it", "it" }, { "ja", "jp" }, { "ko", "kr" }, { "pl", "pl" }, { "ru", "ru" }, { "zh", "tw" }, { "th", "th" }, { "uk", "ua" } };
+    for (unsigned i = 0; i < sizeof L / sizeof L[0]; i++) if (lang && !strcmp(lang, L[i][0])) return L[i][1];
+    return "us";
+}
+static void pd_itunes_search_url(const char *q, const char *lang, char *o, int n)
+{
+    char e[300]; fm_urlenc(q, e, sizeof e);
+    snprintf(o, n, "%s/search?media=podcast&entity=podcast&limit=40&country=%s&term=%s", pd_itunes_base, pd_itunes_cc(lang), e);
+}
+/* {"resultCount":N,"results":[{"collectionName","artistName","feedUrl","artworkUrl100","trackCount"}]} */
+static int pd_dir_parse_itunes(const char *js, struct pd_dir *o, int max)
+{
+    const char *r = fj_get(js, "results"); if (!r) return -1;
+    int n = 0;
+    for (const char *it = fj_first(r); it && n < max; it = fj_next(it)) {
+        struct pd_dir *x = &o[n]; memset(x, 0, sizeof *x);
+        fj_gs(it, "feedUrl", x->url, sizeof x->url);
+        if (!fm_url_ok(x->url)) continue;
+        fj_gs(it, "collectionName", x->title, sizeof x->title); fj_gs(it, "artistName", x->author, sizeof x->author);
+        fj_gs(it, "artworkUrl100", x->img, sizeof x->img); x->neps = (int)fj_gl(it, "trackCount");
+        pd_dir_fix(x);
+        if (!x->title[0]) continue;
+        int dup = 0; for (int k = 0; k < n; k++) dup |= !strcmp(o[k].url, x->url);
+        if (!dup) n++;
+    }
+    return n;
+}
+/* the same show from two directories: the same address (scheme, "www." and the last "/" aside) or
+ * the same title and author */
+static void pd_url_key(const char *u, char *o, int n)
+{
+    const char *p = strstr(u, "://"); p = p ? p + 3 : u;
+    if (!strncasecmp(p, "www.", 4)) p += 4;
+    int k = 0; for (; *p && k < n - 1; p++) o[k++] = (char)tolower((unsigned char)*p);
+    while (k > 0 && o[k - 1] == '/') k--;
+    o[k] = 0;
+}
+static int pd_dir_same(const struct pd_dir *a, const struct pd_dir *b)
+{
+    char x[PD_URL], y[PD_URL]; pd_url_key(a->url, x, sizeof x); pd_url_key(b->url, y, sizeof y);
+    if (!strcmp(x, y)) return 1;
+    char t1[300], t2[300]; pd_fold(a->title, t1, sizeof t1); pd_fold(b->title, t2, sizeof t2);
+    if (strcmp(t1, t2)) return 0;
+    pd_fold(a->author, t1, sizeof t1); pd_fold(b->author, t2, sizeof t2);
+    return !strcmp(t1, t2);
+}
+/* appends what is new of add[0..m) to it[0..n) (capacity max); returns the new count */
+static int pd_dir_merge(struct pd_dir *it, int n, int max, const struct pd_dir *add, int m)
+{
+    for (int i = 0; i < m && n < max; i++) {
+        int dup = 0; for (int k = 0; k < n && !dup; k++) dup = pd_dir_same(&it[k], &add[i]);
+        if (!dup) it[n++] = add[i];
+    }
+    return n;
+}
+
+/* ------------------------------------------------------------------ sources (Discover › Sources) */
+/* sources.tsv in the app's data (it goes into backups with subs.tsv):
+ *   #byos-podcast-sources 1
+ *   dir <name> 0|1          the directories: catalog, apple, fyyd, gpodder
+ *   list <name> <url>       a source the user added: the address of an OPML, a list of feed
+ *                           addresses (one per line) or a directory's JSON (gpodder, iTunes, fyyd)
+ *   filter <lang> <cat>     Discover's language ("-" all) and category ("-" all) */
+enum { PDS_CATALOG, PDS_APPLE, PDS_FYYD, PDS_GPODDER, PDS_NDIR };
+static const char *const PD_DIRNAMES[PDS_NDIR] = { "catalog", "apple", "fyyd", "gpodder" };
+#define PD_MAXSRC 16
+struct pd_src { char name[80], url[PD_URL]; };
+struct pd_srcs { uint8_t on[PDS_NDIR]; int n, filt; char lang[8], cat; struct pd_src s[PD_MAXSRC]; };
+static void pd_srcs_default(struct pd_srcs *S) { memset(S, 0, sizeof *S); for (int i = 0; i < PDS_NDIR; i++) S->on[i] = 1; }
+static void pd_srcs_w(FILE *f, const void *u)
+{
+    const struct pd_srcs *S = u;
+    fprintf(f, "#byos-podcast-sources 1\n");
+    for (int i = 0; i < PDS_NDIR; i++) fprintf(f, "dir\t%s\t%d\n", PD_DIRNAMES[i], S->on[i] ? 1 : 0);
+    for (int i = 0; i < S->n; i++) { fputs("list\t", f); pd_tsv(f, S->s[i].name, 0); pd_tsv(f, S->s[i].url, 1); }
+    if (S->filt) fprintf(f, "filter\t%s\t%c\n", S->lang[0] ? S->lang : "-", S->cat ? S->cat : '-');
+}
+static int pd_srcs_save(const char *path, const struct pd_srcs *S) { return pd_save_atomic(path, pd_srcs_w, S); }
+static int pd_srcs_load(const char *path, struct pd_srcs *S)
+{
+    pd_srcs_default(S);
+    FILE *f = fopen(path, "rb"); if (!f) return 0;
+    char l[1024];
+    while (fgets(l, sizeof l, f)) {
+        if (l[0] == '#') continue;
+        char *fl[4]; int k = pd_split(l, fl, 4);
+        if (k >= 3 && !strcmp(fl[0], "dir")) { for (int i = 0; i < PDS_NDIR; i++) if (!strcmp(fl[1], PD_DIRNAMES[i])) S->on[i] = atoi(fl[2]) != 0; }
+        else if (k >= 3 && !strcmp(fl[0], "list") && S->n < PD_MAXSRC && fm_url_ok(fl[2])) { fm_cpy(S->s[S->n].name, sizeof S->s[0].name, fl[1]); fm_cpy(S->s[S->n].url, sizeof S->s[0].url, fl[2]); S->n++; }
+        else if (k >= 3 && !strcmp(fl[0], "filter")) { S->filt = 1; fm_cpy(S->lang, sizeof S->lang, strcmp(fl[1], "-") ? fl[1] : ""); S->cat = fl[2][0] && fl[2][0] != '-' ? fl[2][0] : 0; }
+    }
+    fclose(f);
+    return 1;
+}
+/* adds a source; -1 bad address, -2 already there, -3 full */
+static int pd_src_add(struct pd_srcs *S, const char *name, const char *url)
+{
+    char u[PD_URL]; if (pd_url_norm(url, u, sizeof u)) return -1;
+    char a[PD_URL], b[PD_URL]; pd_url_key(u, a, sizeof a);
+    for (int i = 0; i < S->n; i++) { pd_url_key(S->s[i].url, b, sizeof b); if (!strcmp(a, b)) return -2; }
+    if (S->n >= PD_MAXSRC) return -3;
+    struct pd_src *s = &S->s[S->n++];
+    fm_cpy(s->url, sizeof s->url, u);
+    if (name && *name) fm_cpy(s->name, sizeof s->name, name); else fm_url_host(u, s->name, sizeof s->name);
+    return S->n - 1;
+}
+static void pd_src_del(struct pd_srcs *S, int i) { if (i < 0 || i >= S->n) return; memmove(&S->s[i], &S->s[i + 1], sizeof S->s[0] * (size_t)(S->n - i - 1)); S->n--; }
+
+/* what a source's address returned: a list of shows. OPML (<outline xmlUrl>), a directory's JSON
+ * (gpodder, iTunes, fyyd), or text with one feed address per line ("address title" allowed).
+ * Returns the count, -2 if it is a single podcast's feed (open it as a show), -1 if unreadable. */
+struct pd_lp { struct pd_dir *o; int n, max; };
+static void pd_lp_cb(void *u, const char *url, const char *title)
+{
+    struct pd_lp *l = u; if (l->n >= l->max) return;
+    struct pd_dir *x = &l->o[l->n]; memset(x, 0, sizeof *x);
+    fm_cpy(x->url, sizeof x->url, url); fm_cpy(x->title, sizeof x->title, title && *title ? title : "");
+    if (!x->title[0]) fm_url_host(url, x->title, sizeof x->title);
+    pd_dir_fix(x);
+    for (int k = 0; k < l->n; k++) if (!strcmp(l->o[k].url, x->url)) return;
+    l->n++;
+}
+static int pd_list_parse(const char *path, struct pd_dir *o, int max)
+{
+    FILE *f = fopen(path, "rb"); if (!f) return -1;
+    char head[4096]; int hn = (int)fread(head, 1, sizeof head - 1, f); fclose(f);
+    if (hn <= 0) return -1;
+    head[hn] = 0;
+    const char *h = head; while (*h == ' ' || *h == '\n' || *h == '\r' || *h == '\t' || (unsigned char)*h == 0xEF || (unsigned char)*h == 0xBB || (unsigned char)*h == 0xBF) h++;
+    if (strstr(head, "<opml") || strstr(head, "<outline")) { struct pd_lp l = { o, 0, max }; int r = pd_opml_read(path, pd_lp_cb, &l); return r < 0 ? -1 : l.n; }
+    if (strstr(head, "<rss") || strstr(head, "<feed") || strstr(head, "<channel")) return -2;
+    if (*h == '{' || *h == '[') {
+        f = fopen(path, "rb"); if (!f) return -1;
+        fseek(f, 0, SEEK_END); long n = ftell(f); rewind(f);
+        char *js = n > 0 && n < (4L << 20) ? malloc((size_t)n + 1) : 0;
+        if (js && fread(js, 1, (size_t)n, f) != (size_t)n) { free(js); js = 0; }
+        fclose(f);
+        if (!js) return -1;
+        js[n] = 0;
+        int r = *fj_w(js) == '[' ? pd_dir_parse_gpodder(js, o, max) : fj_get(js, "results") ? pd_dir_parse_itunes(js, o, max) : pd_dir_parse_fyyd(js, o, max);
+        free(js);
+        return r;
+    }
+    if (*h == '<') return -1;                                /* some other page (HTML) */
+    f = fopen(path, "rb"); if (!f) return -1;
+    struct pd_lp l = { o, 0, max }; char line[1024];
+    while (fgets(line, sizeof line, f) && l.n < max) {
+        char *p = line; while (*p == ' ' || *p == '\t') p++;
+        p[strcspn(p, "\r\n")] = 0;
+        if (!*p || *p == '#') continue;
+        char *sp = p + strcspn(p, " \t"); char *title = ""; if (*sp) { *sp = 0; title = sp + 1; while (*title == ' ' || *title == '\t') title++; }
+        char u[PD_URL]; if (pd_url_norm(p, u, sizeof u)) continue;
+        pd_lp_cb(&l, u, title);
+    }
+    fclose(f);
+    return l.n;
 }
 #endif

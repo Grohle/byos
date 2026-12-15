@@ -1,7 +1,9 @@
 /* podcast_render.c - frames of the Podcasts app (src/podcast_ui.inc.c) on the PC, as PNG, to review the
  * design without the device: empty Library, Library (new episodes, shows, the now-playing card),
  * Discover, search results, a show page with episodes in every state, an episode page (resume, and
- * while it streams), Downloads; es and en (+ de, ja for the long texts). The state (shows, covers,
+ * while it streams), Downloads; Discover from the shipped catalog (by language and category), the
+ * language and category pickers, a search with the catalog's rows while the directories answer,
+ * Sources, a source's list; es and en (+ de, ja for the long texts). The state (shows, covers,
  * episode states, queue, files on the card) is set up for real through the engine; the player and
  * the network are stubs. Also checks the touch zones and the 13 languages of PDTR.
  *   bash tests/podcast_render.sh  ->  out/podcast_render/ (or $PD_OUT) */
@@ -80,6 +82,16 @@ static void save(const char *name)
 }
 static void status_bar(void) { for (int i = 0; i < 30 * W; i++) fr1[i] = 0; draw_text(fr1, 20, 21, "9:41", 15, 0xFFFF, 0, 0, H); draw_text(fr1, 270, 21, "87 %", 13, 0xFFFF, 0, 0, H); }
 static void frame(int pg, const char *name) { pd_sp = pg == PG_ROOT ? 0 : 1; pd_stack[0] = PG_ROOT; pd_stack[1] = pg; pd_render(); save(name); }
+static void cover(const char *url, int k);
+/* Discover from the catalog that ships (what podcast.inc.c's pd_disc_load does) */
+static void disc_from_catalog(const char *lang, char cat)
+{
+    pd_cat_open();
+    int *ci = malloc(sizeof *ci * (size_t)(pd_C.n + 1));
+    int n = pd_cat_list(&pd_C, lang, cat, pd_ulang, ci, pd_C.n);
+    pd_list_begin(1, "", 2); pd_ls[1].ci = ci; pd_ls[1].n = n;
+    for (int i = 0; i < n && i < 10; i++) { struct pd_dir x; pd_cat_dir(&pd_C.e[ci[i]], &x); if (i != 3) cover(x.img, i); }
+}
 
 /* covers: a few colourful 96x96 pictures, written where the engine looks for them */
 static void cover(const char *url, int k)
@@ -145,6 +157,7 @@ int main(void)
     char tmp[] = "/dev/shm/podcast_render.XXXXXX"; if (!mkdtemp(tmp)) return 2;
     snprintf(pd_root, sizeof pd_root, "%s/sd", tmp); snprintf(pd_data, sizeof pd_data, "%s/data", tmp); snprintf(pd_cint, sizeof pd_cint, "%s/cache", tmp);
     pd_mkdir_p(pd_root); pd_netbin = "/nonexistent";
+    snprintf(pd_catpath, sizeof pd_catpath, "shell/podcasts/catalog.tsv");
     pd_load(); pd_dirs(); pd_threads = 1;                      /* no worker threads: nothing is fetched */
     status_bar();
     /* the directory */
@@ -230,6 +243,51 @@ int main(void)
         memset(&pd_cur, 0, sizeof pd_cur);
         snprintf(n, sizeof n, "%s_10_downloads", lc[li]); if (li < 2) frame(PG_DLS, n);
         pd_nq = 0;
+        /* the catalog, sources, pickers (es, en; de for the long help texts) */
+        if (li < 3) {
+            static struct pd_dir keep0[4], keep1[8]; memcpy(keep0, pd_ls[0].it, sizeof keep0); memcpy(keep1, pd_ls[1].it, sizeof keep1);
+            memset(&pd_cur, 0, sizeof pd_cur); pd_sp = 0; memset(pd_pos, 0, sizeof pd_pos);
+            snprintf(pd_ulang, sizeof pd_ulang, "%s", lc[li]);
+            pd_SR_ok = 1; pd_srcs_default(&pd_SR);
+            pd_src_add(&pd_SR, "Radio France", "https://www.radiofrance.fr/podcasts.opml");
+            pd_src_add(&pd_SR, "", "https://lists.example.org/mis-podcasts.txt");
+            if (li < 2) {
+                disc_from_catalog(lc[li], 0);
+                pd_tab = 1; snprintf(n, sizeof n, "%s_11_discover_catalog", lc[li]); frame(PG_ROOT, n);
+                pd_pos[PG_ROOT] = 330; snprintf(n, sizeof n, "%s_12_discover_catalog_rows", lc[li]); frame(PG_ROOT, n);
+                pd_pos[PG_ROOT] = 0;
+                pd_SR.filt = 1; snprintf(pd_SR.lang, sizeof pd_SR.lang, "fr"); pd_SR.cat = 'h'; disc_from_catalog("fr", 'h');
+                snprintf(n, sizeof n, "%s_13_discover_french_history", lc[li]); frame(PG_ROOT, n);
+                pd_pick_mode = 0; snprintf(n, sizeof n, "%s_14_pick_language", lc[li]); frame(PG_DPICK, n);
+                pd_pick_mode = 1; snprintf(n, sizeof n, "%s_15_pick_category", lc[li]); frame(PG_DPICK, n);
+                pd_pos[PG_DPICK] = 400; snprintf(n, sizeof n, "%s_16_pick_category_end", lc[li]); if (li == 0) frame(PG_DPICK, n);
+                pd_pos[PG_DPICK] = 0; pd_SR.filt = 0;
+                /* search: the catalog's rows at once, the directories still answering */
+                pd_tab = 0; pd_edit_e = 1; snprintf(pd_sq, sizeof pd_sq, "%s", li ? "history" : "historia");
+                { unsigned g = pd_list_begin(0, pd_sq, 1); (void)g; int idx[40]; int m = pd_cat_search(&pd_C, pd_sq, pd_ulang, idx, 40); for (int i = 0; i < m; i++) { pd_cat_dir(&pd_C.e[idx[i]], &pd_ls[0].it[i]); if (i % 3) cover(pd_ls[0].it[i].img, i); } pd_ls[0].n = m; }
+                snprintf(n, sizeof n, "%s_17_search_catalog", lc[li]); frame(PG_ROOT, n);
+                pd_pos[PG_ROOT] = 64 * pd_ls[0].n - 200; if (pd_pos[PG_ROOT] < 0) pd_pos[PG_ROOT] = 0;
+                snprintf(n, sizeof n, "%s_18_search_catalog_more", lc[li]); frame(PG_ROOT, n);
+                pd_pos[PG_ROOT] = 0; pd_edit_e = 0; pd_sq[0] = 0;
+            }
+            /* Sources */
+            pd_SR.on[PDS_APPLE] = 0;
+            snprintf(n, sizeof n, "%s_19_sources", lc[li]); frame(PG_SOURCES, n);
+            pd_pos[PG_SOURCES] = 220; snprintf(n, sizeof n, "%s_20_sources_scrolled", lc[li]); frame(PG_SOURCES, n);
+            pd_pos[PG_SOURCES] = 0;
+            /* a source's list: loading, then its shows */
+            snprintf(pd_list_name, sizeof pd_list_name, "Radio France");
+            pd_list_begin(2, pd_SR.s[0].url, 1);
+            snprintf(n, sizeof n, "%s_21_source_loading", lc[li]); if (li == 0) frame(PG_SRCLIST, n);
+            { static const char *const RF[][2] = { { "Les Pieds sur terre", "France Culture" }, { "Affaires sensibles", "France Inter" }, { "Le Masque et la Plume", "France Inter" }, { "La Méthode scientifique", "France Culture" }, { "Les Odyssées", "France Inter" }, { "Superfail", "France Culture" } };
+              for (int i = 0; i < 6; i++) { struct pd_dir *x = &pd_ls[2].it[i]; memset(x, 0, sizeof *x); snprintf(x->title, sizeof x->title, "%s", RF[i][0]); snprintf(x->author, sizeof x->author, "%s", RF[i][1]); snprintf(x->url, sizeof x->url, "https://radiofrance.example/%d.xml", i); snprintf(x->img, sizeof x->img, "https://radiofrance.example/%d.jpg", i); if (i != 2) cover(x->img, i + 3); }
+              pd_ls[2].n = 6; pd_ls[2].state = 2; }
+            snprintf(n, sizeof n, "%s_22_source_list", lc[li]); frame(PG_SRCLIST, n);
+            pd_SR.n = 0; pd_cat_close();
+            /* the fixtures of the frames above, for the next language */
+            free(pd_ls[1].ci); pd_ls[1].ci = 0; memcpy(pd_ls[1].it, keep1, sizeof keep1); pd_ls[1].n = 8; pd_ls[1].state = 2;
+            memcpy(pd_ls[0].it, keep0, sizeof keep0); pd_ls[0].n = 4; pd_ls[0].state = 2; pd_tab = 0;
+        }
     }
     char cmd[300]; snprintf(cmd, sizeof cmd, "rm -rf %s", tmp); if (system(cmd)) {}
     printf("%d frames in %s; %d layout problems; %d i18n problems\n", frames, outdir(), lfails, nfail);

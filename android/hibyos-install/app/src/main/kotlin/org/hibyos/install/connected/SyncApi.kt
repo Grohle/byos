@@ -201,6 +201,14 @@ interface SyncSession : Closeable {
      */
     fun libRescan(paths: List<String>?)
 
+    /**
+     * DB_STAGE (section 13.2) of the `staged.db` just sent to NS_DB: the player checks it and
+     * keeps it for its next start. [baseSha256] is the revision of the snapshot it was built
+     * from (DB_SNAPSHOT); the player refuses with E_DB_STALE when its library changed since.
+     * True when the player staged it.
+     */
+    fun dbStage(baseSha256: ByteArray?, force: Boolean): Boolean = throw SyncException(SyncException.E_UNSUPPORTED)
+
     fun updateStage(allowDowngrade: Boolean): StagedUpdate
     fun updateInstall(allowDowngrade: Boolean)
     fun updateStatus(): UpdateProgress
@@ -256,6 +264,8 @@ class SyncException(val code: Int, message: String? = null, cause: Throwable? = 
         const val E_BATTERY = 67
         const val E_NEEDS_FIRMWARE = 68
         const val E_NOT_STAGED = 69
+        const val E_DB_INVALID = 80
+        const val E_DB_STALE = 81
     }
 
     /** The connection is gone: the next request needs a new session. */

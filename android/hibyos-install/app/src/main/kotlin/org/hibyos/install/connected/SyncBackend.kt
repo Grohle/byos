@@ -29,7 +29,7 @@ object SyncBackend {
             broadcasts = { Net.broadcasts(app) },
             neighbours = { Net.neighbours(app) },
         )
-        return CoreSync(keyDir, "ByOS Install $version",
+        return CoreSync(keyDir, "ByOS $version",
             beforeDiscovery = { try { lock?.acquire() } catch (e: Exception) {} },
             afterDiscovery = { try { lock?.release() } catch (e: Exception) {} },
             net = net)

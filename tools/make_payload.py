@@ -307,6 +307,8 @@ def main():
     ap.add_argument("--expect", help="for tests: also write here the full files that the player will "
                                      "build from derive/ (they contain HiBy's text: never publish them)")
     ap.add_argument("--edits", help=argparse.SUPPRESS)       # another vendor_edits.json (tests)
+    ap.add_argument("--channel", choices=("stable", "beta"), default="stable",
+                    help="update channel the player follows until the user changes it (shell/channel)")
     a = ap.parse_args()
 
     if not os.path.isdir(STOCK):
@@ -354,6 +356,13 @@ def main():
     if os.path.isdir(aeq):
         for f in sorted(os.listdir(aeq)):
             copy(os.path.join(aeq, f), os.path.join(pl, "shell", "autoeq", f))
+    if a.channel == "beta":                          # ota.conf without a "beta" line follows this (src/ota_net.inc.c)
+        os.makedirs(os.path.join(pl, "shell"), exist_ok=True)
+        with open(os.path.join(pl, "shell", "channel"), "w", newline="\n") as f:
+            f.write("beta\n")
+    pod = os.path.join(sh, "podcasts")               # the podcast catalog that ships inside ByOS (tools/podcast_catalog.py)
+    if os.path.isfile(os.path.join(pod, "catalog.tsv")):
+        copy(os.path.join(pod, "catalog.tsv"), os.path.join(pl, "shell", "podcasts", "catalog.tsv"))
     for f in ("wall.raw", "home.sig", "home_btn.ov", "hibyos_logo.ov"):
         if not os.path.isfile(os.path.join(pl, "shell", f)):
             sys.exit(f"ERROR: shell/{f} is missing (python tools/shell_assets.py)")

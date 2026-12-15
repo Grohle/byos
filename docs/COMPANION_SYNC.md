@@ -200,6 +200,74 @@ spotify-export ID --which W --format F [--to-hiby]  spotify-send-token --yes    
 Tokens are kept in `<config>/spotify.json`, readable by the owner only (Config.restrict). The
 match, choices, memory, missing lists and exports are in `<config>/cache/spotify/`.
 
+## 5b. Backups (owner request 15-12)
+
+> "guardar mis ajustes, repositorios desde los que se baja musica, ajustes, filtros, orden de las
+> cosas etc en una copia de seguridad en Drive o en local, en el hiby, en el desktop o android app"
+
+A **ByOS backup** is the whole set-up of a HiBy in one file. The settings bundle of section 2 stays
+for moving single sections (or a PEQ filter) between devices; a backup is for keeping everything.
+
+**The file.** `SD:/ByOS/backup/byos-backup[-auto|-before-restore]-YYYYMMDD-HHMM.tar`, a plain
+ustar archive (any tar tool opens it):
+
+| Entry | What |
+|---|---|
+| `byos-backup.info` (first) | `#BYOS-BACKUP 1`, `created` (UTC), `version`, `model`, `secrets 0/1` |
+| `settings.byos-settings` | the player settings ('S' API values: sound, EQ curve, MSEB, battery mode), the bundle of section 2 |
+| `data/<path>` | files of `/usr/data` from the list below only |
+| `MANIFEST` (last) | the info lines, `files N`, `bytes N` and `f <size> <crc32> <name>` per entry |
+
+What `data/` may hold (`BAK_ITEMS` in `src/backup_core.inc.c`, `ByosBackup.ITEMS` in the core):
+`hibymod/shell/launcher.conf` (Home and its order, dock, widgets, Control Center with the wide
+player, gestures, language, keyboards, wallpaper choice), `shell/keyboard.conf`,
+`shell/wall_custom.raw` (own wallpaper), `power.conf`, `audio.conf`, `vlim.state`, `override/`,
+`mseb_presets.txt`, `store_repos.conf` (app-store repositories), `history.tsv`, `listen.dat`,
+`scrobble.q`, `backup.conf`, `buds/` (headphones), `appdata/` (free-music sources and settings,
+radio stations and sources, podcast subscriptions and sources, book positions, installed apps'
+data), `fondos/`, and `/usr/data/peq` (PEQ and AutoEq presets). Never: binaries, caches, `*.tmp`,
+`*.log`, links, files over 2 MB; at most 16 MB and 800 entries in all.
+
+**Accounts.** Last.fm/ListenBrainz sessions (`scrobble.conf`), the user's API keys
+(`lastfm_api.txt`, the Jamendo key), saved passwords of music sources (`appdata/freemusic/pw_*`) and
+the Spotify sign-in (`spotify/`) only go in when the user turns on **Include Accounts and Keys** on
+the HiBy. Backups asked for by the apps never include them.
+
+**On the HiBy** (Settings › General › Backup, `src/backup.inc.c`): Back Up Now, a weekly automatic
+backup (the last 4 are kept), Include Accounts and Keys, and the list of the card's backups with
+Restore and Delete. Restore checks the whole archive first (every entry against the manifest's size
+and CRC-32, allowed names only, limits), keeps a copy of what is there now
+(`byos-backup-before-restore-…`, the last 2), writes each file tmp + fsync + rename, applies the
+player settings and starts the shell again. Files that are not in the backup are left as they are.
+
+**From the apps** (through the Companion inbox of section 1):
+
+- `<id>.backup-create` → the HiBy makes one (never with accounts) and answers
+  `created <name> <bytes>` (or `invalid <why>`).
+- `<id>.backup-restore` with `file <name>` (a backup of `ByOS/backup`) → the HiBy checks it, asks
+  its user, answers `applied`, `partial <why>`, `declined` or `invalid <why>`, restores and starts
+  again.
+- Listing, downloading, uploading and deleting are plain ByOS Sync file operations on
+  `ByOS/backup`. The apps check a file with `ByosBackup.check` (the same rules) before sending it.
+
+**Drive or local.** Windows: the card in Settings & Sound saves copies to a folder the user picks
+(remembered; choosing the Google Drive for desktop folder keeps them in Drive). Android: Device ›
+Backups saves with the system's "Save as" (Google Drive, Files…), shares, and restores a file
+opened with the system's picker (Drive too). No Google sign-in or client id is involved.
+
+CLI (`BackupCommands.kt`):
+
+```
+backup-list                                   backup-create [--pull] [--out DIR] [--wait-max MS]
+backup-pull NAME [--out DIR|FILE]             backup-show FILE
+backup-push FILE [--restore] [--no-wait]      backup-restore NAME [--no-wait]      backup-delete NAME
+```
+
+Tests: `tests/backup_test.sh` (the C code on the PC: make, read with `tar`, restore, refuse damaged
+and hostile archives, secrets, pruning; `BAK_FIXTURE=…` writes the sample the Kotlin tests read),
+`tests/backup_render.sh` (the page, 13 languages), `ByosBackupTest`, `BackupCliTest`,
+`BackupModelTest`, `desktop/test/backup.test.mjs`.
+
 ## 6. Mixes made on the computer or the phone (`Recommender.kt`)
 
 Mixes are built from the HiBy's library index (tags: genre, year, artist, album, track) and,

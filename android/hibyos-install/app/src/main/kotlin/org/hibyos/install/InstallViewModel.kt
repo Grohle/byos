@@ -169,6 +169,44 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
         }
     })
 
+    /** The companion features of the ByOS app (Library kinds, Organize, mixes, Spotify, sound). */
+    private val netWorker = Executors.newSingleThreadExecutor { r -> Thread(r, "hibyos-companion-net") }
+    val companion = org.hibyos.install.connected.CompanionModel(object : org.hibyos.install.connected.CompanionEnv {
+        override val http = org.hibyos.install.core.companion.Http.DEFAULT
+        override val filesDir: File = app.filesDir
+        override val cacheDir: File = app.cacheDir
+        override val userAgent = "ByOS-Android/${BuildConfig.VERSION_NAME} (https://github.com/Grohle/hibyos)"
+        override val fromName = "ByOS Android · " + (android.os.Build.MODEL ?: "Android").take(40)
+        override fun post(f: () -> Unit) {
+            main.post(f)
+        }
+        override fun network(f: () -> Unit) {
+            try {
+                netWorker.execute(f)
+            } catch (e: java.util.concurrent.RejectedExecutionException) {
+                // the view model is gone
+            }
+        }
+        override fun openUrl(url: String) {
+            host?.open(url)
+        }
+        override fun share(files: List<File>) {
+            host?.share(files)
+        }
+    }, connected)
+
+    /** The browser came back from Spotify's sign-in (byos-companion://spotify-callback). */
+    fun spotifyRedirect(uri: String) {
+        companion.loadSpotify()
+        companion.spotifyRedirect(uri)
+        if (!state.busy && !connected.state.busy) state = state.copy(stack = listOf(Screen.PLAYLISTS, Screen.SPOTIFY))
+    }
+
+    /** The phone joined a network or changed it: the remembered HiBy is looked for again. */
+    fun networkChanged() {
+        connected.networkChanged()
+    }
+
     fun syncFilesPicked(uris: List<Uri>) {
         val app = getApplication<Application>()
         connected.addPicked { Picked.files(app, uris) }
@@ -186,7 +224,7 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
         val app = getApplication<Application>()
         connected.addPicked { Picked.files(app, uris) }
         if (state.busy || connected.state.busy) return
-        state = state.copy(stack = listOf(Screen.HOME, Screen.SYNC, Screen.SYNC_SEND))
+        state = state.copy(stack = listOf(Screen.SYNC, Screen.SYNC_SEND))
     }
 
     /** The document created for "Save to phone": the card file is copied into it. */
@@ -214,9 +252,12 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
             ""
         }
         val auto = prefs.getBoolean("auto", true)
-        state = state.copy(appVersion = version, appUpdateAuto = auto)
+        // a phone that paired with a HiBy opens on its library; otherwise on Device, where ByOS is installed and paired
+        val first = if (connected.state.paired.isNotEmpty()) Tab.LIBRARY else Tab.DEVICE
+        state = state.copy(appVersion = version, appUpdateAuto = auto, stack = listOf(first.root))
         worker.execute { start() }
         quietAppCheck()
+        connected.autoConnect(force = true)
     }
 
     // ---- small tools ------------------------------------------------------------------------
@@ -375,6 +416,17 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
         val at = s.stack.indexOf(screen)
         val stack = if (at >= 0) s.stack.subList(0, at + 1).toList() else s.stack + screen
         state = s.copy(stack = stack, delivered = s.delivered || screen == Screen.INSTALL)
+    }
+
+    override fun tab(tab: Tab) {
+        val s = state
+        if (s.busy || connected.state.busy || companion.state.busy) return
+        // the tab that is open already goes back to its first screen, as on iOS
+        state = s.copy(stack = listOf(tab.root))
+        when (tab) {
+            Tab.PLAYLISTS -> companion.loadSpotify()
+            else -> {}
+        }
     }
 
     /** False when there is nowhere to go back to (the activity then closes). */
@@ -1015,6 +1067,7 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
 
     /** The activity is back in front (for example from the "install unknown apps" setting). */
     fun resumed() {
+        connected.autoConnect()
         val s = state.appUpdate
         if (s is AppUpdateState.NeedsPermission && host?.canInstallPackages() == true) handOff(s.version, s.notes)
     }
@@ -1029,6 +1082,8 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
         appStop = true
         appWorker.shutdown()
         connected.close()
+        companion.cancel()
+        netWorker.shutdownNow()
         syncWorker.shutdown()
         worker.shutdown()
         host = null

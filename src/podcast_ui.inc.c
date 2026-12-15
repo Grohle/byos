@@ -9,11 +9,15 @@
 #define PDC_ACC rgb(191, 90, 242)          /* the app's tint (iOS purple) */
 #define PDC_ACCP rgb(110, 50, 140)
 #define PDC_DIM rgb(110, 110, 116)
-enum { PG_ROOT, PG_SHOW, PG_EP, PG_DLS, PG_N };
+enum { PG_ROOT, PG_SHOW, PG_EP, PG_DLS, PG_SOURCES, PG_SRCLIST, PG_DPICK, PG_N };
 enum { PH_SUB = 100, PH_UP, PH_UPPLAY, PH_DIR, PH_DIRADD, PH_TAB, PH_CARD, PH_EMPTYGO, PH_FOLLOW, PH_MORE, PH_EP, PH_EPPLAY,
-       PH_RETRY, PH_BIGPLAY, PH_DLBTN, PH_MARK, PH_QROW, PH_FILEROW, PH_MINI, PH_MPLAY, PH_DLS, PH_REFRESH };
+       PH_RETRY, PH_BIGPLAY, PH_DLBTN, PH_MARK, PH_QROW, PH_FILEROW, PH_MINI, PH_MPLAY, PH_DLS, PH_REFRESH,
+       PH_FILT, PH_PICK, PH_SRCSW, PH_MYSRC, PH_SRCROW, PH_ADDSRC };
+#define PD_DEPTH 6
 
-static int pd_stack[4], pd_sp, pd_ch[PG_N], pd_tab, pd_editing;
+static int pd_stack[PD_DEPTH], pd_sp, pd_ch[PG_N], pd_tab, pd_editing;
+static int pd_pick_mode;                         /* PG_DPICK: 0 language, 1 category */
+static char pd_list_name[80];                    /* PG_SRCLIST: the source's name */
 static float pd_pos[PG_N], pd_vel, pd_edit_e;
 static char pd_sq[96], pd_sq_sent[96]; static double pd_sq_typed, pd_tab_t0;
 static int pd_clip0, pd_clip1;
@@ -29,6 +33,21 @@ static struct pd_file *pd_files; static int pd_nfiles;
 /* ------------------------------------------------------------------ measures */
 static int pd_bottom(void) { return pd_cur.key && !pd_cur.ended ? PD_MINI_TOP : H; }
 static int pd_top0(int pg) { return pg == PG_ROOT ? (pd_edit_e > .5f ? 82 : 170) : 74; }
+/* Discover's filter (sources.tsv) and the names of languages and categories */
+static const char *pd_fl_lang(void) { return pd_SR.filt ? pd_SR.lang : pd_ulang; }
+static char pd_fl_cat(void) { return pd_SR.filt ? pd_SR.cat : 0; }
+static const char *pd_lang_name(const char *l)
+{
+    for (int i = 0; l && *l && i < PD_NLANGS; i++) if (!strcmp(l, PD_LANGS[i])) return PD_LANG_NAMES[i];
+    return tr("Todos los idiomas");
+}
+static const char *pd_cat_name(char c)
+{
+    static const char *const N[] = { "Noticias", "Sociedad y cultura", "Comedia", "Historia", "Crímenes reales", "Negocios", "Ciencia", "Tecnología",
+        "Educación", "Salud y bienestar", "Arte", "Música", "Niños y familia", "Cine y televisión", "Ficción", "Religión y espiritualidad", "Ocio", "Deportes" };
+    const char *p = c ? strchr(PD_CATS, c) : 0;
+    return p ? tr(N[p - PD_CATS]) : tr("Todas");
+}
 static float pd_maxpos(int pg) { float m = (float)(pd_ch[pg] - (pd_bottom() - pd_top0(pg))); return m > 0 ? m : 0; }
 static void pd_hit(int x0, int y0, int x1, int y1, int kind, int idx)
 {
@@ -176,6 +195,18 @@ static void pd_show_row(uint16_t *d, int y, const struct pd_sub *s, int idx)
     fm_hline(d, 80, W, y + PD_RH - 1, FMC_SEP);
     pd_hit(0, y, W, y + PD_RH, PH_SUB, idx);
 }
+/* row i of list slot (id = slot << 16 | i): its own rows, or the catalog's */
+static int pd_dir_get(int id, struct pd_dir *o)
+{
+    int slot = id >> 16, i = id & 0xffff, ok = 0;
+    pthread_mutex_lock(&pd_mu);
+    if (slot >= 0 && slot < PD_NLIST && i < pd_ls[slot].n) {
+        if (pd_ls[slot].ci) { if (pd_C_st == 1 && pd_ls[slot].ci[i] < pd_C.n) { pd_cat_dir(&pd_C.e[pd_ls[slot].ci[i]], o); ok = 1; } }
+        else if (pd_ls[slot].it) { *o = pd_ls[slot].it[i]; ok = 1; }
+    }
+    pthread_mutex_unlock(&pd_mu);
+    return ok;
+}
 static int pd_is_sub(const char *url) { pthread_mutex_lock(&pd_mu); int r = pd_S && pd_sub_find(pd_S, pd_hash(url)) >= 0; pthread_mutex_unlock(&pd_mu); return r; }
 static void pd_dir_row(uint16_t *d, int y, const struct pd_dir *x, int idx)
 {
@@ -308,8 +339,16 @@ static int pd_dir_rows(uint16_t *d, int y, int slot)
 {
     int y0 = y;
     pthread_mutex_lock(&pd_mu); struct pd_list l = pd_ls[slot]; pthread_mutex_unlock(&pd_mu);
-    for (int i = 0; i < l.n; i++, y += PD_RH) { pthread_mutex_lock(&pd_mu); struct pd_dir x = pd_ls[slot].it && i < pd_ls[slot].n ? pd_ls[slot].it[i] : (struct pd_dir){ 0 }; pthread_mutex_unlock(&pd_mu); pd_dir_row(d, y, &x, (slot << 16) | i); }
-    if (l.state == 1) { if (pd_vis(y, 70)) fm_spinner_at(d, W / 2, y + 34); y += 70; }
+    for (int i = 0; i < l.n; i++, y += PD_RH) {
+        if (!pd_vis(y, PD_RH)) continue;
+        struct pd_dir x;
+        if (!pd_dir_get((slot << 16) | i, &x)) continue;
+        pd_dir_row(d, y, &x, (slot << 16) | i);
+    }
+    if (l.state == 1) {
+        if (pd_vis(y, 70)) { fm_spinner_at(d, W / 2, y + 30); if (l.n) pd_center(d, y + 62, tr("Buscando más en Internet…"), 12, PDC_DIM); }
+        y += 76;
+    }
     else if (l.state == 3) {
         if (pd_vis(y, 110)) {
             pd_center(d, y + 44, tr("No se pudo cargar"), 15, FMC_GREY);
@@ -319,20 +358,37 @@ static int pd_dir_rows(uint16_t *d, int y, int slot)
         { const char *t = tr("Reintentar"); int w = tw_n(t, 15, -1); pd_hit(W / 2 - w / 2 - 24, y + 52, W / 2 + w / 2 + 24, y + 92, PH_RETRY, slot); }
         y += 110;
     } else if (l.state == 2 && !l.n) { if (pd_vis(y, 90)) pd_center(d, y + 50, tr("Sin resultados"), 15, FMC_GREY); y += 90; }
+    else if (l.state == 4) { if (pd_vis(y, 90)) pd_center(d, y + 50, tr("No es un podcast"), 15, FMC_GREY); y += 90; }
     return y - y0;
 }
+static int pd_cat_on(void) { return pd_SR.on[PDS_CATALOG] && pd_C_st == 1; }
 static int pd_draw_discover(uint16_t *d, int y)
 {
     int y0 = y;
-    pd_card(d, y, 3);
-    pd_card_row(d, y, 3, 0, tr("Añadir por dirección…"), 0, PDC_ACC, 0, PH_CARD, 0);
-    pd_card_row(d, y, 3, 1, tr("Importar OPML…"), 0, PDC_ACC, 0, PH_CARD, 1);
-    pd_card_row(d, y, 3, 2, tr("Exportar OPML"), 0, PDC_ACC, 0, PH_CARD, 2);
-    y += 3 * 44 + 6;
-    y += pd_section(d, y, tr("Populares"));
+    /* the catalog's filter, then Sources (directories, the user's sources, adding by address, OPML) */
+    int nc = pd_cat_on() ? 3 : 1, r = 0;
+    pd_card(d, y, nc);
+    if (pd_cat_on()) {
+        pd_card_row(d, y, nc, r++, tr("Idioma"), pd_lang_name(pd_fl_lang()), 0xFFFF, 1, PH_FILT, 0);
+        pd_card_row(d, y, nc, r++, tr("Categoría"), pd_cat_name(pd_fl_cat()), 0xFFFF, 1, PH_FILT, 1);
+    }
+    pd_card_row(d, y, nc, r, tr("Fuentes"), 0, 0xFFFF, 1, PH_CARD, 3);
+    y += nc * 44 + 6;
+    if (pd_SR.n) {
+        y += pd_section(d, y, tr("Mis fuentes"));
+        pd_card(d, y, pd_SR.n);
+        for (int i = 0; i < pd_SR.n; i++) pd_card_row(d, y, pd_SR.n, i, pd_SR.s[i].name, 0, 0xFFFF, 1, PH_MYSRC, i);
+        y += pd_SR.n * 44 + 6;
+    }
+    y += pd_section(d, y, pd_cat_on() && pd_fl_cat() ? pd_cat_name(pd_fl_cat()) : tr("Populares"));
     y += pd_dir_rows(d, y, 1);
     y += 8;
-    if (pd_vis(y, 40)) pd_center(d, y + 16, tr("Directorio: fyyd.de y gpodder.net"), 12, PDC_DIM);
+    if (pd_vis(y, 40)) {
+        char b[120];
+        if (pd_cat_on()) snprintf(b, sizeof b, tr("PD_CAT_FOOT"), pd_C.n);
+        else snprintf(b, sizeof b, "%s", tr("Directorio: fyyd.de y gpodder.net"));
+        pd_center(d, y + 16, b, 12, PDC_DIM);
+    }
     return y + 36 - y0;
 }
 static int pd_draw_search(uint16_t *d, int y)
@@ -537,6 +593,114 @@ static void pd_render_dls(uint16_t *d)
     draw_toast(d);
 }
 
+/* ------------------------------------------------------------------ Sources, a source's list, pickers */
+static const char *pd_page_title(int pg)
+{
+    switch (pg) {
+    case PG_SHOW: return pd_sf.title[0] ? pd_sf.title : pd_spre.title;
+    case PG_DLS: return tr("Descargas");
+    case PG_SOURCES: return tr("Fuentes");
+    case PG_SRCLIST: return pd_list_name;
+    default: return tr("Podcasts");
+    }
+}
+static const char *pd_back_title(void) { return pd_sp > 0 ? pd_page_title(pd_stack[pd_sp - 1]) : tr("Podcasts"); }
+static void pd_switch(uint16_t *d, int x, int y, int on)
+{
+    fill_rrect(d, x, y, 50, 30, 15, on ? rgb(52, 199, 89) : rgb(57, 57, 61), 255);
+    fill_circle(d, on ? x + 35 : x + 15, y + 15, 13, 0xFFFF, 255);
+}
+/* a large title page: returns the y under the title */
+static int pd_big_title(uint16_t *d, int y, const char *t)
+{
+    if (pd_vis(y, 52)) draw_text(d, 16, y + 34, t, 28, 0xFFFF, W - 32, pd_clip0, pd_clip1);
+    return y + 52;
+}
+static int pd_help(uint16_t *d, int y, const char *key)
+{
+    int hh = draw_wrapped(0, 32, y, W - 64, tr(key), 12, 0, 16, 0);
+    if (pd_vis(y, hh + 4)) draw_wrapped(d, 32, y + 4, W - 64, tr(key), 12, PDC_DIM, 16, 1);
+    return hh + 12;
+}
+static void pd_render_src(uint16_t *d)
+{
+    float pos = pd_pos[PG_SOURCES];
+    for (int i = 30 * W; i < W * H; i++) d[i] = 0;
+    int y0 = 74 - (int)pos, y = y0;
+    pd_clip0 = 74; pd_clip1 = pd_bottom();
+    y = pd_big_title(d, y, tr("Fuentes"));
+    pd_card(d, y, 3);
+    pd_card_row(d, y, 3, 0, tr("Añadir por dirección…"), 0, PDC_ACC, 0, PH_CARD, 0);
+    pd_card_row(d, y, 3, 1, tr("Importar OPML…"), 0, PDC_ACC, 0, PH_CARD, 1);
+    pd_card_row(d, y, 3, 2, tr("Exportar OPML"), 0, PDC_ACC, 0, PH_CARD, 2);
+    y += 3 * 44 + 8;
+    y += pd_section(d, y, tr("Directorios"));
+    static const char *const DN[PDS_NDIR] = { "Catálogo de ByOS", "Apple Podcasts", "fyyd.de", "gpodder.net" };
+    pd_card(d, y, PDS_NDIR);
+    for (int i = 0; i < PDS_NDIR; i++) {
+        const char *t = i == PDS_CATALOG ? tr(DN[i]) : DN[i];
+        int ry = y + i * 44;
+        pd_card_row(d, y, PDS_NDIR, i, t, 0, 0xFFFF, 0, PH_SRCSW, i);
+        if (pd_vis(ry, 44)) pd_switch(d, W - 16 - 12 - 50, ry + 7, pd_SR.on[i]);
+    }
+    y += PDS_NDIR * 44;
+    y += pd_help(d, y, "PD_DIR_HELP");
+    y += pd_section(d, y, tr("Mis fuentes"));
+    int n = pd_SR.n;
+    pd_card(d, y, n + 1);
+    for (int i = 0; i < n; i++) {
+        char host[96]; fm_url_host(pd_SR.s[i].url, host, sizeof host);
+        pd_card_row(d, y, n + 1, i, pd_SR.s[i].name, strcmp(host, pd_SR.s[i].name) ? host : 0, 0xFFFF, 1, PH_SRCROW, i);
+    }
+    pd_card_row(d, y, n + 1, n, tr("Añadir fuente…"), 0, PDC_ACC, 0, PH_ADDSRC, 0);
+    y += (n + 1) * 44;
+    y += pd_help(d, y, "PD_SRC_HELP");
+    pd_ch[PG_SOURCES] = y - y0 + 20;
+    fm_chrome_status(d);
+    fm_navbar(d, pd_back_title(), tr("Fuentes"), pos > 44 ? 1 : pos > 24 ? (pos - 24) / 20 : 0);
+    pd_mini(d);
+    draw_toast(d);
+}
+static void pd_render_list(uint16_t *d)
+{
+    float pos = pd_pos[PG_SRCLIST];
+    for (int i = 30 * W; i < W * H; i++) d[i] = 0;
+    int y0 = 74 - (int)pos, y = y0;
+    pd_clip0 = 74; pd_clip1 = pd_bottom();
+    y = pd_big_title(d, y, pd_list_name);
+    y += pd_dir_rows(d, y, 2);
+    pd_ch[PG_SRCLIST] = y - y0 + 20;
+    fm_chrome_status(d);
+    fm_navbar(d, pd_back_title(), pd_list_name, pos > 44 ? 1 : pos > 24 ? (pos - 24) / 20 : 0);
+    pd_mini(d);
+    draw_toast(d);
+}
+static int pd_pick_n(void) { return pd_pick_mode ? 1 + (int)strlen(PD_CATS) : 1 + PD_NLANGS; }
+static void pd_render_pick(uint16_t *d)
+{
+    float pos = pd_pos[PG_DPICK];
+    for (int i = 30 * W; i < W * H; i++) d[i] = 0;
+    int y0 = 74 - (int)pos, y = y0;
+    pd_clip0 = 74; pd_clip1 = pd_bottom();
+    const char *t = pd_pick_mode ? tr("Categoría") : tr("Idioma");
+    y = pd_big_title(d, y, t);
+    int n = pd_pick_n();
+    pd_card(d, y, n);
+    for (int i = 0; i < n; i++) {
+        const char *o; int sel;
+        if (pd_pick_mode) { char c = i ? PD_CATS[i - 1] : 0; o = pd_cat_name(c); sel = pd_fl_cat() == c; }
+        else { const char *l = i ? PD_LANGS[i - 1] : ""; o = i ? PD_LANG_NAMES[i - 1] : tr("Todos los idiomas"); sel = !strcmp(pd_fl_lang(), l); }
+        pd_card_row(d, y, n, i, o, 0, 0xFFFF, 0, PH_PICK, i);
+        if (sel && pd_vis(y + i * 44, 44)) fm_glyph_check(d, W - 40, y + i * 44 + 22, PDC_ACC);
+    }
+    y += n * 44 + 10;
+    pd_ch[PG_DPICK] = y - y0 + 20;
+    fm_chrome_status(d);
+    fm_navbar(d, pd_back_title(), t, pos > 44 ? 1 : pos > 24 ? (pos - 24) / 20 : 0);
+    pd_mini(d);
+    draw_toast(d);
+}
+
 /* ------------------------------------------------------------------ now-playing card */
 static void pd_mini(uint16_t *d)
 {
@@ -569,6 +733,9 @@ static void pd_render_page(uint16_t *d, int pg, int rec)
     case PG_SHOW: pd_render_show(d); break;
     case PG_EP: pd_render_ep(d); break;
     case PG_DLS: pd_render_dls(d); break;
+    case PG_SOURCES: pd_render_src(d); break;
+    case PG_SRCLIST: pd_render_list(d); break;
+    case PG_DPICK: pd_render_pick(d); break;
     }
     fm_rec = keep;
 }

@@ -165,7 +165,7 @@ static int sl_value(const struct srow *rw, int v0, int dx)      /* arrastre rela
 
 /* ------------------------------------------------------------------ iconos de las filas (iOS) */
 enum { IC_NONE, IC_WIFI, IC_BT, IC_STREAM, IC_USB, IC_GENERAL, IC_DISPLAY, IC_SOUND, IC_BATTERY, IC_LIBRARY,
-       IC_HOME, IC_GESTURE, IC_CC, IC_KB, IC_DEV, IC_SYNC, IC_SCROB, IC_N };
+       IC_HOME, IC_GESTURE, IC_CC, IC_KB, IC_DEV, IC_SYNC, IC_SCROB, IC_BUDS, IC_N };
 static struct sprite ic_spr[IC_N]; static int ic_loaded;
 static void ic_load(void)
 {
@@ -209,7 +209,7 @@ static void sp_icon(uint16_t *d, int x, int y, int ic)
 {
     static const uint8_t col[IC_N][3] = { { 0, 0, 0 }, { 10, 132, 255 }, { 10, 132, 255 }, { 52, 199, 89 }, { 88, 86, 214 }, { 142, 142, 147 },
         { 10, 132, 255 }, { 255, 45, 85 }, { 52, 199, 89 }, { 252, 61, 57 }, { 88, 86, 214 }, { 255, 149, 0 }, { 142, 142, 147 },
-        { 120, 120, 126 }, { 99, 99, 102 }, { 48, 176, 199 }, { 213, 16, 7 } };
+        { 120, 120, 126 }, { 99, 99, 102 }, { 48, 176, 199 }, { 213, 16, 7 }, { 142, 142, 147 } };
     if (ic <= 0 || ic >= IC_N) return;
     if (!ic_loaded) ic_load();
     uint16_t bg = rgb(col[ic][0], col[ic][1], col[ic][2]), w = 0xFFFF;
@@ -251,6 +251,9 @@ static void sp_icon(uint16_t *d, int x, int y, int ic)
         for (int sd = -1; sd <= 1; sd += 2) for (int rg = 1; rg <= 2; rg++) for (int a = -45; a <= 45; a += 9) {
             float t = a * 0.01745f, r = 2.5f + rg * 3.6f; fill_circle(d, cx + sd * cosf(t) * r, cy + sinf(t) * r, 0.85f, w, 255); }
         break;
+    case IC_BUDS:                                              /* auriculares: diadema y dos almohadillas */
+        for (int a = 180; a <= 360; a += 6) { float t = a * 0.01745f; fill_circle(d, cx + cosf(t) * 7.5f, cy + 1 + sinf(t) * 7.5f, 0.95f, w, 255); }
+        fill_rrect(d, (int)cx - 10, (int)cy, 5, 8, 2, w, 255); fill_rrect(d, (int)cx + 5, (int)cy, 5, 8, 2, w, 255); break;
     case IC_DEV:                                               /* </> */
         sp_line(d, cx - 4, cy - 5, cx - 8.5f, cy, 0.95f, w); sp_line(d, cx - 8.5f, cy, cx - 4, cy + 5, 0.95f, w);
         sp_line(d, cx + 4, cy - 5, cx + 8.5f, cy, 0.95f, w); sp_line(d, cx + 8.5f, cy, cx + 4, cy + 5, 0.95f, w);
@@ -605,6 +608,7 @@ static void nav_cc(void), nav_power(void), nav_ota(void);
 
 #define ROW(t, ty, iv, op, no, f, v, g) (struct srow){ t, ty, iv, op, no, f, v, g }
 static void page_root(struct spage *p);   /* raiz y General: sysset.inc.c */
+static void page_ota(struct spage *p); static void ota_prep(void);   /* ota.inc.c */
 /* idiomas por su propio nombre (como iOS); los 13 del firmware de HiBy */
 static void page_lang(struct spage *p)
 {
@@ -1052,15 +1056,17 @@ static void settings_run(int ix, int iy, int mode)
     int a = last_app >= 0 && last_app < NAPPS ? last_app : app_by_id("settings");
     sp_self = a; sp_gone = 0;
     void (*root_fn)(struct spage *) = mode == 1 ? page_usb_root : mode == 2 ? page_pers
-        : mode == 3 ? page_power : mode == 4 ? page_sound : mode == 5 ? page_display : mode == 6 ? page_cc : page_root;
+        : mode == 3 ? page_power : mode == 4 ? page_sound : mode == 5 ? page_display : mode == 6 ? page_cc
+        : mode == 7 ? page_ota : page_root;
     /* paginas abiertas directamente (mantener pulsado en el Centro de control): lo mismo que
      * hace su fila de Ajustes antes de abrirla */
     if (mode == 3) { set_nocharge = pw_nocharge; chglim_sync(); }
     if (mode == 4) audio_sync();
+    if (mode == 7) ota_prep();                       /* la tienda: ACTUALIZAR una app incluida */
     if (mode == 5) { int b = sysfs_get(BL_PATH, -1); ui_bright = b < 0 ? (ps_ok[PS_BRIGHT] ? ps_v[PS_BRIGHT] : 50) : b * 100 / 101;
                      if (ui_bright < 1) ui_bright = 1; if (ui_bright > 100) ui_bright = 100; }
     sp_root_name = mode == 2 ? "Personalizar" : "Ajustes";
-    int deep = mode >= 3 && mode <= 6;               /* pagina concreta: debajo, la raiz de Ajustes */
+    int deep = mode >= 3 && mode <= 7;               /* pagina concreta: debajo, la raiz de Ajustes */
     struct spage root; root_fn(&root);
     sp_scroll = 0;
     sp_render(img_app, &root, -1, deep ? sp_root_name : 0);

@@ -1456,6 +1456,8 @@ static int bu_tap(struct bpage *pg, const struct brow *r, int x, int y, int rowy
 /* ------------------------------------------------------------------ page loop */
 static struct bpage bu_pages[6];
 static int bu_depth;
+static uint16_t *bu_ext_under;   /* abierta desde Ajustes: la pagina de Ajustes, para volver a ella */
+static int bu_self = -1;           /* tarjeta de multitarea del gesto de inicio (-1: la app Auriculares) */
 static void bu_present(const struct bpage *pg, int sel) { bu_render(fr0, pg, sel); present(); }
 static unsigned bu_err_seen;
 static void bu_events(void)
@@ -1491,7 +1493,7 @@ static void bu_page(int kind, const char *addr, int p1, int p2, const char *back
         if (sy >= 456) {                                     /* from the bottom bar: home / multitasking */
             int up = 0; double tw = now_ms();
             while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); if (sy - cur_y > 12) up = 1; }
-            if (up) { bu_render(fr0, pg, -1); if (own_home_gesture(sx, sy, app_by_id("headphones"))) { bu_gone = 1; break; } bu_present(pg, -1); continue; }
+            if (up) { bu_render(fr0, pg, -1); if (own_home_gesture(sx, sy, bu_self >= 0 ? bu_self : app_by_id("headphones"))) { bu_gone = 1; break; } bu_present(pg, -1); continue; }
             while (cur_down && read_pkt(&p, 1000)) {}
             continue;
         }
@@ -1559,7 +1561,12 @@ static void bu_page(int kind, const char *addr, int p1, int p2, const char *back
         if (bu_gone) break;
         bu_snap(); bu_build(pg); bu_present(pg, -1);
     }
-    if (pg->back && !bu_gone) {                              /* the previous page comes back from the left */
+    if (pg->back && !bu_gone && bu_depth < 2 && bu_ext_under) {   /* back to Settings */
+        bu_render(img_under, pg, -1);
+        memcpy(img_base, bu_ext_under, HM_FRAME_BYTES);
+        fs_transition(img_under, img_base, -1, 0);
+        have_under = 0;
+    } else if (pg->back && !bu_gone && bu_depth >= 2) {      /* the previous page comes back from the left */
         bu_render(img_under, pg, -1);
         struct bpage *prev = &bu_pages[bu_depth - 2];
         bu_scroll = scroll0;
@@ -1611,6 +1618,31 @@ static void buds_app_at(int ix, int iy)
     launcher_present();
 }
 static void buds_app(void) { buds_app_at((W - L.icon) / 2, (H - L.icon) / 2); }
+
+/* ------------------------------------------------------------------ inside Settings */
+#ifndef BUDS_NO_SETTINGS   /* the PC renders include this file without Settings */
+/* Ajustes > Auriculares: la misma app, como una pagina mas de Ajustes ("< Ajustes" vuelve) */
+static const char *v_buds(void)
+{
+    static char b[40]; struct buds_st s;
+    if (!buds_status(&s)) return "";
+    buds_cpy(b, sizeof b, bu_display_name(&s)); return b;
+}
+static void buds_settings_open(void)
+{
+    uint16_t *under = malloc(HM_FRAME_BYTES);
+    if (!under) { buds_app(); return; }
+    memcpy(under, fr0, HM_FRAME_BYTES);
+    buds_preload();
+    have_under = 0; bu_gone = 0; bu_depth = 0; bu_scroll = 0;
+    bv_gen = ~0u; bu_snap(); bu_err_seen = bu_err_n;
+    bu_ext_under = under; bu_self = sp_self;
+    bu_page(BP_LIST, "", 0, 0, "Ajustes");
+    bu_ext_under = 0; bu_self = -1; free(under);
+    if (bu_gone) { bu_gone = 0; sp_gone = 1; }       /* gesto de inicio: se cierra Ajustes entero */
+    drain_until_up();
+}
+#endif
 
 /* ------------------------------------------------------------------ connect popup */
 /* iOS AirPods-style card. Static parts (sheet, name, product drawing, close button, ring tracks and

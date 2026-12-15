@@ -12,6 +12,7 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="stylesheet" href="/app.css">
   <link rel="stylesheet" href="/companion.css">
+  <link rel="stylesheet" href="/hub.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -34,7 +35,24 @@
 
     <aside class="sidebar" aria-label="Sidebar">
       <nav>
-        <h2 data-i18n="library"></h2>
+        <h2 data-i18n="hbSideLibrary"></h2>
+        <ul class="side-list" id="hub-side">
+          <li><button class="side-item side-hub" data-hub="music"><span class="ico ico-note"></span><span data-i18n="hbMusic"></span></button></li>
+          <li><button class="side-item side-hub" data-hub="podcasts"><span class="ico ico-podcast"></span><span data-i18n="hbPodcasts"></span></button></li>
+          <li><button class="side-item side-hub" data-hub="audiobooks"><span class="ico ico-headphones"></span><span data-i18n="hbAudiobooks"></span></button></li>
+          <li><button class="side-item side-hub" data-hub="ebooks"><span class="ico ico-book"></span><span data-i18n="hbEbooks"></span></button></li>
+          <li><button class="side-item side-hub" data-hub="videos"><span class="ico ico-video"></span><span data-i18n="hbVideos"></span></button></li>
+        </ul>
+        <h2 data-i18n="hbSidePlaylists"></h2>
+        <ul class="side-list">
+          <li><button class="side-item side-hub" data-hub="playlists"><span class="ico ico-list"></span><span data-i18n="hbPlaylists"></span></button></li>
+        </ul>
+        <h2 data-i18n="hbSideTools"></h2>
+        <ul class="side-list">
+          <li><button class="side-item side-hub" data-hub="organize"><span class="ico ico-wand"></span><span data-i18n="hbOrganize"></span><span class="side-count" id="hub-org-count" hidden></span></button></li>
+          <li><button class="side-item side-hub" data-hub="send"><span class="ico ico-send"></span><span data-i18n="hbSend"></span></button></li>
+        </ul>
+        <h2 data-i18n="hbSideComputer"></h2>
         <ul class="side-list">
           <li><button class="side-item side-lib" data-libview="recent"><span class="ico ico-clock"></span><span data-i18n="recentlyAdded"></span></button></li>
           <li><button class="side-item side-lib" data-libview="artists"><span class="ico ico-mic"></span><span data-i18n="artists"></span></button></li>
@@ -75,6 +93,22 @@
           </div>
         </div>
         <div class="tab-panel pc-panel" id="pc-slot"></div>
+      </section>
+
+      <section class="hub-view" id="hub-view" hidden>
+        <div class="device-header hub-header">
+          <div class="hub-thumb" id="hub-thumb" aria-hidden="true"></div>
+          <div class="device-title">
+            <h1 id="hub-title"></h1>
+            <p class="muted" id="hub-sub"></p>
+          </div>
+          <div class="hub-actions" id="hub-actions"></div>
+        </div>
+        <div class="banner" id="hub-banner" hidden>
+          <span id="hub-banner-text"></span>
+          <button class="btn" id="hub-banner-action" hidden></button>
+        </div>
+        <div class="hub-body" id="hub-body"></div>
       </section>
 
       <section class="device-view" id="device-view" hidden>
@@ -249,7 +283,7 @@
 
   <dialog class="sheet preview" id="sync-preview" aria-label="Sync preview"></dialog>
 
-  <!-- About ByOS Desktop: its version and its own updates (lib/app-update.mjs) -->
+  <!-- About ByOS: its version and its own updates (lib/app-update.mjs) -->
   <dialog class="sheet about" id="about" aria-labelledby="au-title">
     <div class="about-body">
       <div class="about-head">

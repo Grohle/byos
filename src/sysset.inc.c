@@ -985,6 +985,7 @@ static void page_memory(struct spage *p)
 }
 static void nav_memory(void) { mm_read(); open_page(page_memory, "General"); }
 
+static void nav_backup(void); static const char *v_backup(void);   /* backup.inc.c */
 static void page_general(struct spage *p)
 {
     ss_derive();
@@ -998,16 +999,18 @@ static void page_general(struct spage *p)
     p->secs[3] = (struct ssec){ "CON LA PANTALLA APAGADA", "SCREENOFF_KEYS_HELP", {
         ROWT("Botones de reproducción", &ps_v[PS_LOCKKEYS], ssa_lockkeys, ps_dis(PS_LOCKKEYS)),
         ROWT("Rueda de volumen", &ps_v[PS_LOCKVOL], ssa_volkeys, ps_dis(PS_LOCKVOL)) }, 2 };
-    p->secs[4] = (struct ssec){ 0, 0, { ROWI("Restablecer", nav_reset, 0, 0) }, 1 };
+    p->secs[4] = (struct ssec){ 0, 0, { ROWI("Copia de seguridad", nav_backup, v_backup, 0), ROWI("Restablecer", nav_reset, 0, 0) }, 2 };
     p->nsec = 5;
 }
 
 /* ------------------------------------------------------------------ raiz */
+static void buds_settings_open(void); static const char *v_buds(void);   /* buds.inc.c: Auriculares dentro de Ajustes */
 static void page_root(struct spage *p)
 {
     *p = (struct spage){ "Ajustes" };
     p->secs[0] = (struct ssec){ 0, 0, { ROWI("Wi-Fi", nav_wifi, v_wifi, IC_WIFI), ROWI("Bluetooth", nav_bt, v_bt, IC_BT),
-                                        ROWI("Streaming", nav_stream, 0, IC_STREAM), ROWI("USB", nav_usb, v_usbmode, IC_USB) }, 4 };
+                                        ROWI("Auriculares", buds_settings_open, v_buds, IC_BUDS),
+                                        ROWI("Streaming", nav_stream, 0, IC_STREAM), ROWI("USB", nav_usb, v_usbmode, IC_USB) }, 5 };
     /* como iOS: conexiones / sistema / personalizacion (lo que era la app "Personalizar") / contenido */
     p->secs[1] = (struct ssec){ 0, 0, { ROWI("General", nav_general, 0, IC_GENERAL), ROWI("Sonido", nav_sound, 0, IC_SOUND),
                                         ROWI("Pantalla y brillo", nav_display, 0, IC_DISPLAY), ROWI("Batería y energía", nav_power, 0, IC_BATTERY) }, 4 };

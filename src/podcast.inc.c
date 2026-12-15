@@ -45,7 +45,7 @@ static void podcast_bg_tick(void) { pd_bg_tick(); }
 /* ------------------------------------------------------------------ pages */
 static void pd_push(int pg)
 {
-    if (pd_sp >= 3) return;
+    if (pd_sp >= PD_DEPTH - 1) return;
     memcpy(fm_pa, fr0, HM_FRAME_BYTES);
     fm_press_kind = 0; fm_press_idx = -1;
     pd_stack[++pd_sp] = pg; pd_pos[pg] = 0; pd_vel = 0;
@@ -66,12 +66,80 @@ static void pd_pop_from(int x0)
 static const char *pd_lang(void)
 {
     static const char *const L2[LANG_N] = { "es", "en", "fr", "de", "it", "ja", "ko", "pl", "ru", "zh", "th", "zh", "uk" };
-    return L2[lang_ok(ui_lang) ? ui_lang : LANG_EN];
+    const char *l = L2[lang_ok(ui_lang) ? ui_lang : LANG_EN];
+    snprintf(pd_ulang, sizeof pd_ulang, "%s", l);            /* Apple's country, the catalog's order */
+    return l;
 }
-static void pd_dir_fetch(int slot, const char *arg)
+/* search: the catalog's matches at once, then each directory's as it answers (podcast_net.inc.c) */
+static void pd_search_start(const char *q)
 {
-    pthread_mutex_lock(&pd_mu); pd_ls[slot].state = 1; unsigned g = ++pd_lgen[slot]; snprintf(pd_ls[slot].q, sizeof pd_ls[slot].q, "%s", arg); pthread_mutex_unlock(&pd_mu);
-    pd_job_add(PJ_DIR, slot, g, arg, 0);
+    pd_srcs_get();
+    int online = pd_SR.on[PDS_APPLE] || pd_SR.on[PDS_FYYD] || pd_SR.on[PDS_GPODDER];
+    unsigned g = pd_list_begin(0, q, online ? 1 : 2);
+    if (pd_SR.on[PDS_CATALOG]) {
+        pd_cat_open();
+        int idx[40], n = pd_C_st == 1 ? pd_cat_search(&pd_C, q, pd_lang(), idx, 40) : 0;
+        pthread_mutex_lock(&pd_mu);
+        if (pd_lgen[0] == g && pd_ls[0].it) { for (int i = 0; i < n; i++) pd_cat_dir(&pd_C.e[idx[i]], &pd_ls[0].it[i]); pd_ls[0].n = n; pd_gen++; }
+        pthread_mutex_unlock(&pd_mu);
+    }
+    if (online) pd_job_add(PJ_DIR, 0, g, q, 0);
+}
+/* Discover: the catalog's shows of the chosen language and category; fyyd's without the catalog */
+static void pd_disc_load(void)
+{
+    pd_srcs_get();
+    if (pd_SR.on[PDS_CATALOG]) pd_cat_open();
+    if (pd_SR.on[PDS_CATALOG] && pd_C_st == 1) {
+        int *ci = malloc(sizeof *ci * (size_t)(pd_C.n + 1));
+        int n = ci ? pd_cat_list(&pd_C, pd_fl_lang(), pd_fl_cat(), pd_lang(), ci, pd_C.n) : 0;
+        if (!n && pd_SR.filt == 0 && ci) n = pd_cat_list(&pd_C, "", 0, pd_lang(), ci, pd_C.n);   /* nothing in the UI language: all of them */
+        pd_list_begin(1, "", 2);
+        pthread_mutex_lock(&pd_mu); pd_ls[1].ci = ci; pd_ls[1].n = n; pd_gen++; pthread_mutex_unlock(&pd_mu);
+        return;
+    }
+    unsigned g = pd_list_begin(1, pd_lang(), 1);
+    pd_job_add(PJ_DIR, 1, g, pd_lang(), 0);
+}
+/* a source the user added: its list on its own page */
+static void pd_src_open(int i)
+{
+    if (i < 0 || i >= pd_SR.n) return;
+    fm_cpy(pd_list_name, sizeof pd_list_name, pd_SR.s[i].name);
+    unsigned g = pd_list_begin(2, pd_SR.s[i].url, 1);
+    pd_job_add(PJ_DIR, 2, g, pd_SR.s[i].url, 0);
+    pd_push(PG_SRCLIST);
+}
+static void pd_src_add_ui(void)
+{
+    char in[PD_URL] = "";
+    if (!fm_edit_plain(tr("Dirección de la fuente"), "https://", in, sizeof in - 1)) return;
+    pthread_mutex_lock(&pd_mu); int r = pd_src_add(&pd_SR, "", in); pthread_mutex_unlock(&pd_mu);
+    if (r == -1) { toast(tr("Dirección no válida")); return; }
+    if (r == -2) { toast(tr("Esa fuente ya está en la lista")); return; }
+    if (r == -3) { toast(tr("No caben más fuentes")); return; }
+    if (pd_srcs_put()) toast(tr("No se pudo guardar"));
+    pd_src_open(r);
+}
+static void pd_src_menu(int i)
+{
+    if (i < 0 || i >= pd_SR.n) return;
+    const char *o[2] = { tr("Abrir"), tr("Eliminar fuente") };
+    int a = action_sheet(pd_SR.s[i].name, o, 2, 1);
+    if (a == 0) pd_src_open(i);
+    else if (a == 1 && confirm(tr("¿Eliminar esta fuente?"), tr("Eliminar"))) { pthread_mutex_lock(&pd_mu); pd_src_del(&pd_SR, i); pthread_mutex_unlock(&pd_mu); pd_srcs_put(); }
+}
+static void pd_pick(int i)
+{
+    pthread_mutex_lock(&pd_mu);
+    if (!pd_SR.filt) { pd_SR.filt = 1; fm_cpy(pd_SR.lang, sizeof pd_SR.lang, pd_ulang); pd_SR.cat = 0; }
+    if (pd_pick_mode) pd_SR.cat = i > 0 && i <= (int)strlen(PD_CATS) ? PD_CATS[i - 1] : 0;
+    else fm_cpy(pd_SR.lang, sizeof pd_SR.lang, i > 0 && i <= PD_NLANGS ? PD_LANGS[i - 1] : "");
+    pthread_mutex_unlock(&pd_mu);
+    pd_srcs_put();
+    pd_disc_load(); pd_pos[PG_ROOT] = 0;
+    pd_render(); present();
+    pd_pop_from(0);
 }
 
 /* ------------------------------------------------------------------ the show and its episodes */
@@ -247,8 +315,8 @@ static void pd_import_opml(void)
 {
     if (!pd_sd_ok()) { toast(tr("No hay tarjeta SD")); return; }
     char found[8][300]; const char *o[8]; int n = 0;
-    const char *dirs[2] = { "", "/Podcasts" };
-    for (int k = 0; k < 2 && n < 8; k++) {
+    const char *dirs[3] = { "", "/Podcasts", "/ByOS/podcasts" };
+    for (int k = 0; k < 3 && n < 8; k++) {
         char d[240]; snprintf(d, sizeof d, "%s%s", pd_root, dirs[k]);
         DIR *dp = opendir(d); struct dirent *e;
         while (dp && (e = readdir(dp)) && n < 8) { const char *x = strrchr(e->d_name, '.'); if (e->d_name[0] != '.' && x && !strcasecmp(x, ".opml")) { snprintf(found[n], sizeof found[n], "%s/%s", d, e->d_name); o[n] = strrchr(found[n], '/') + 1; n++; } }
@@ -281,7 +349,7 @@ static void pd_search_now(void)
     pd_pos[PG_ROOT] = 0; pd_vel = 0;
     const char *q = pd_sq; while (*q == ' ') q++;
     if (strlen(q) < 2) { pthread_mutex_lock(&pd_mu); pd_ls[0].state = 0; pd_ls[0].n = 0; pd_lgen[0]++; pthread_mutex_unlock(&pd_mu); return; }
-    pd_dir_fetch(0, q);
+    pd_search_start(q);
 }
 static void pd_edit_redraw(uint16_t *d, int pressed) { pd_render_page(d, PG_ROOT, 1); kb_draw(d, pressed); }
 static void pd_edit_anim(int on)
@@ -303,6 +371,10 @@ static int pd_poll(void)
     if (pd_gen != seen) { seen = pd_gen; ch = 1; }
     if (pd_shw.id == pd_sid && pd_shw.gen != pd_show_gen_seen) { pd_show_gen_seen = pd_shw.gen; pd_show_reload(); ch = 1; }
     if (pd_tick()) ch = 1;
+    if (pd_ls[2].state == 4 && pd_stack[pd_sp] == PG_SRCLIST && !pd_editing) {    /* the source is one podcast: open it */
+        char u[PD_URL]; pthread_mutex_lock(&pd_mu); snprintf(u, sizeof u, "%s", pd_ls[2].q); pd_ls[2].state = 5; pthread_mutex_unlock(&pd_mu);
+        pd_open_show(u, pd_list_name, "", ""); ch = 1;
+    }
     if (pd_opml_result >= -1) { int r = pd_opml_result; pd_opml_result = -2; char b[96]; if (r < 0) snprintf(b, sizeof b, "%s", tr("No se pudo leer el OPML")); else snprintf(b, sizeof b, tr("%d podcasts añadidos"), r); toast(b); ch = 1; }
     return ch;
 }
@@ -348,12 +420,6 @@ static void pd_search_edit(int *rk, int *ri)
 /* ------------------------------------------------------------------ taps */
 static void pd_tap(int k, int i);
 static void pd_search_ui(void) { int k, i; pd_search_edit(&k, &i); if (k >= PH_SUB) pd_tap(k, i); }
-static int pd_dir_get(int id, struct pd_dir *o)
-{
-    int slot = id >> 16, i = id & 0xffff, ok = 0;
-    pthread_mutex_lock(&pd_mu); if (slot >= 0 && slot < 2 && pd_ls[slot].it && i < pd_ls[slot].n) { *o = pd_ls[slot].it[i]; ok = 1; } pthread_mutex_unlock(&pd_mu);
-    return ok;
-}
 static void pd_tap(int k, int i)
 {
     struct pd_dir x;
@@ -362,9 +428,20 @@ static void pd_tap(int k, int i)
     case FH_BAR: pd_search_ui(); break;
     case FH_CLEAR: pd_sq[0] = 0; pd_search_ui(); break;
     case FH_CANCEL: pd_search_close(); break;
-    case PH_TAB: if (pd_tab != i) { pd_tab = i; pd_tab_t0 = now_ms(); pd_pos[PG_ROOT] = 0; pd_vel = 0; if (i == 1 && !pd_ls[1].state) pd_dir_fetch(1, pd_lang()); } break;
-    case PH_EMPTYGO: pd_tab = 1; pd_tab_t0 = now_ms(); if (!pd_ls[1].state) pd_dir_fetch(1, pd_lang()); break;
-    case PH_CARD: if (i == 0) pd_add_url(); else if (i == 1) pd_import_opml(); else pd_export_opml(); break;
+    case PH_TAB: if (pd_tab != i) { pd_tab = i; pd_tab_t0 = now_ms(); pd_pos[PG_ROOT] = 0; pd_vel = 0; if (i == 1 && !pd_ls[1].state) pd_disc_load(); } break;
+    case PH_EMPTYGO: pd_tab = 1; pd_tab_t0 = now_ms(); if (!pd_ls[1].state) pd_disc_load(); break;
+    case PH_CARD: if (i == 0) pd_add_url(); else if (i == 1) pd_import_opml(); else if (i == 2) pd_export_opml(); else pd_push(PG_SOURCES); break;
+    case PH_FILT: pd_pick_mode = i; pd_push(PG_DPICK); break;
+    case PH_PICK: pd_pick(i); break;
+    case PH_SRCSW:
+        if (i < 0 || i >= PDS_NDIR) break;
+        pthread_mutex_lock(&pd_mu); pd_SR.on[i] = !pd_SR.on[i]; pthread_mutex_unlock(&pd_mu);
+        pd_srcs_put();
+        if (i == PDS_CATALOG || pd_ls[1].state) pd_disc_load();
+        break;
+    case PH_MYSRC: pd_src_open(i); break;
+    case PH_SRCROW: pd_src_menu(i); break;
+    case PH_ADDSRC: pd_src_add_ui(); break;
     case PH_DIR: if (pd_dir_get(i, &x)) pd_open_show(x.url, x.title, x.author, x.img); break;
     case PH_DIRADD:
         if (!pd_dir_get(i, &x)) break;
@@ -372,7 +449,12 @@ static void pd_tap(int k, int i)
         pthread_mutex_lock(&pd_mu); { int had = pd_S->n; struct pd_sub *s = pd_sub_add(pd_S, x.url, x.title, x.author, x.img); if (s && pd_S->n > had) { pd_dirty_subs = 1; pd_save_locked(); } else if (!s) i = -1; } pthread_mutex_unlock(&pd_mu);
         if (i < 0) toast(tr("No caben más podcasts")); else pd_job_add(PJ_FEED, 1, pd_hash(x.url), x.url, 0);
         break;
-    case PH_RETRY: if (i == 9) { pthread_mutex_lock(&pd_mu); pd_shw.id = pd_sid; pd_shw.state = 1; pthread_mutex_unlock(&pd_mu); pd_job_add(PJ_FEED, 0, pd_sid, pd_surl, 0); } else pd_dir_fetch(i, i == 1 ? pd_lang() : pd_ls[0].q); break;
+    case PH_RETRY:
+        if (i == 9) { pthread_mutex_lock(&pd_mu); pd_shw.id = pd_sid; pd_shw.state = 1; pthread_mutex_unlock(&pd_mu); pd_job_add(PJ_FEED, 0, pd_sid, pd_surl, 0); }
+        else if (i == 0) { char q[PD_URL]; fm_cpy(q, sizeof q, pd_ls[0].q); pd_search_start(q); }
+        else if (i == 1) pd_disc_load();
+        else { char u[PD_URL]; fm_cpy(u, sizeof u, pd_ls[2].q); unsigned g = pd_list_begin(2, u, 1); pd_job_add(PJ_DIR, 2, g, u, 0); }
+        break;
     case PH_SUB: { pthread_mutex_lock(&pd_mu); struct pd_sub s = i < pd_S->n ? pd_S->s[i] : (struct pd_sub){ 0 }; pthread_mutex_unlock(&pd_mu); if (s.url[0]) pd_open_show(s.url, s.title, s.author, s.img); break; }
     case PH_UP: case PH_UPPLAY: {
         pthread_mutex_lock(&pd_mu); struct pd_up u = i < pd_nup ? pd_upv[i] : (struct pd_up){ 0 }; int si = pd_sub_find(pd_S, u.sub); struct pd_sub s = si >= 0 ? pd_S->s[si] : (struct pd_sub){ 0 }; pthread_mutex_unlock(&pd_mu);
@@ -403,10 +485,10 @@ static void pd_tap(int k, int i)
 static void podcasts_app_at(int ix, int iy)
 {
     if (!pd_load()) { toast(tr("No hay memoria suficiente")); double t = now_ms(); while (now_ms() - t < 1700) launcher_present(); launcher_present(); return; }
-    pd_dirs(); pd_q_load(); pd_threads_start();
+    pd_dirs(); pd_q_load(); pd_threads_start(); pd_srcs_get(); pd_lang();
     { pthread_mutex_lock(&pd_mu); int ns = pd_S->n; int64_t newest = 0; for (int i = 0; i < ns; i++) if (pd_S->s[i].checked > newest) newest = pd_S->s[i].checked; pthread_mutex_unlock(&pd_mu);
       if (ns && time(0) - newest > 1800) pd_job_add(PJ_REFRESH, 0, 0, "", 0); else if (ns) pd_job_add(PJ_UPNEXT, 0, 0, "", 0);
-      pd_tab = ns ? 0 : 1; if (!ns) pd_dir_fetch(1, pd_lang()); }
+      pd_tab = ns ? 0 : 1; if (!ns) pd_disc_load(); }
     fm_pa = img_under; fm_pb = img_sheet; have_under = 0;
     pd_sp = 0; pd_stack[0] = PG_ROOT; memset(pd_pos, 0, sizeof pd_pos); pd_vel = 0;
     pd_editing = 0; pd_edit_e = 0; pd_sq[0] = pd_sq_sent[0] = 0; pd_sq_typed = 0; pd_tab_t0 = 0;
@@ -443,7 +525,7 @@ static void podcasts_app_at(int ix, int iy)
             dirty = 1;
         }
         int anim = moving || now < toast_until + 40 || now - pd_tab_t0 < 240;
-        int busy = pd_ls[0].state == 1 || pd_ls[1].state == 1 || pd_refreshing || (pd_cur.key && (pd_cur.waiting || pd_is_playing_key(pd_cur.key))) || (pd_shw.id == pd_sid && pd_shw.state == 1);
+        int busy = pd_ls[0].state == 1 || pd_ls[1].state == 1 || pd_ls[2].state == 1 || pd_refreshing || (pd_cur.key && (pd_cur.waiting || pd_is_playing_key(pd_cur.key))) || (pd_shw.id == pd_sid && pd_shw.state == 1);
         if (busy && now - tbusy > 95) dirty = 1;
         if (dirty || anim) { pd_render(); present(); dirty = 0; tbusy = now; }
         int wait = anim ? 0 : busy ? 60 : 250;
@@ -510,7 +592,7 @@ static void podcasts_app_at(int ix, int iy)
     pd_save();
     pd_thumbs_free();
     free(pd_se); pd_se = 0; pd_sn = -1; free(pd_files); pd_files = 0; pd_nfiles = 0;
-    pthread_mutex_lock(&pd_mu); for (int s = 0; s < 2; s++) { free(pd_ls[s].it); pd_ls[s].it = 0; pd_ls[s].n = 0; pd_ls[s].state = 0; pd_lgen[s]++; } pthread_mutex_unlock(&pd_mu);
+    pthread_mutex_lock(&pd_mu); for (int s = 0; s < PD_NLIST; s++) { free(pd_ls[s].it); pd_ls[s].it = 0; free(pd_ls[s].ci); pd_ls[s].ci = 0; pd_ls[s].n = 0; pd_ls[s].state = 0; pd_lgen[s]++; } pd_cat_close(); pthread_mutex_unlock(&pd_mu);
     pd_sp = 0; pd_editing = 0; pd_edit_e = 0;
     have_under = 0;
     if (gone) { launcher_present(); return; }

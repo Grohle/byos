@@ -1487,6 +1487,7 @@ static void mem_trim(const char *why);
 #include "syspop.inc.c"                /* avisos del sistema sobre cualquier pantalla */
 #include "sync.inc.c"                  /* ByOS Sync: demonio hibysync, pagina de Ajustes y avisos de emparejamiento */
 #include "cfgsync.inc.c"               /* Companion inbox: settings, audio content and the Spotify hand-off from the apps (docs/COMPANION_SYNC.md) */
+#include "backup.inc.c"                /* Ajustes > General > Copia de seguridad: ByOS backups on the card (backup_core.inc.c) */
 
 /* ------------------------------------------------------------------ volumen de la barra */
 /* Lee la cifra del volumen de la barra de estado del reproductor (fondo negro): cada
@@ -2146,6 +2147,14 @@ int main(int argc, char **argv)
     }
     lg("hibyshell activo (firma inicio %d puntos, fuente %s, launcher %s)", home_sig_n, font_ok ? "ok" : "NO", launcher_enabled ? "si" : "no");
     hd_poll();                                  /* the dialogs ByOS draws itself, for the library (dlg_watch) */
+    {   /* toques hechos durante el arranque (animacion, carga de iconos y fondo): fuera. Llegaban de
+         * golpe al primer bucle y abrian la multitarea antes de que el inicio estuviera listo; el
+         * arranque se quedaba un rato pillado. Si el dedo sigue puesto, se espera a que se suelte */
+        struct pkt bp; int nd = 0; double tb = now_ms();
+        while (read_pkt(&bp, 0)) nd++;
+        while (cur_down && now_ms() - tb < 8000) { if (read_pkt(&bp, 200)) nd++; else if (cur_down) touch_resync(); }
+        if (nd) lg("arranque: %d paquetes tactiles del arranque descartados", nd);
+    }
 
     double next_poll = 0, home_t = 1;
     uint32_t home_hits_seen = st->home_hits;
@@ -2235,7 +2244,7 @@ int main(int argc, char **argv)
             if (k == 1) cc_open_app(pend_id); else cc_open_settings(pend_start);
             continue;
         }
-        if (pr <= 0 || !(pf[0].revents & POLLIN)) { if (!cur_down) { if (!hud_active) lazy_release(); if (!hud_active) { mem_guard(); wifi_tcpack_off(); first_setup_tick(); guard_tick(); sync_tick(); podcast_bg_tick(); cfg_tick(); } } continue; }
+        if (pr <= 0 || !(pf[0].revents & POLLIN)) { if (!cur_down) { if (!hud_active) lazy_release(); if (!hud_active) { mem_guard(); wifi_tcpack_off(); first_setup_tick(); guard_tick(); sync_tick(); podcast_bg_tick(); cfg_tick(); bak_tick(); } } continue; }
         struct pkt p;
         if (!read_pkt(&p, 300)) continue;
         player_poke();

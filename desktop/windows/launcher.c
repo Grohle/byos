@@ -35,10 +35,10 @@
 #ifndef BYOS_VERSION
 #define BYOS_VERSION L"dev"
 #endif
-#define TITLE L"ByOS Desktop"
+#define TITLE L"ByOS"
 
 static HWND splash;
-static const wchar_t *splash_text = L"Opening ByOS Desktop\x2026";
+static const wchar_t *splash_text = L"Opening ByOS\x2026";
 
 static void fail(const wchar_t *msg)
 {
@@ -149,19 +149,19 @@ static void ensure_unpacked(const wchar_t *self, const wchar_t *base, const wcha
     wchar_t mark[MAX_PATH], tmp[MAX_PATH], zip[MAX_PATH], sys[MAX_PATH], cmd[4 * MAX_PATH];
     swprintf(mark, MAX_PATH, L"%ls\\installed.ok", appdir);
     if (exists(mark)) return;
-    splash_text = L"Preparing ByOS Desktop (first start)\x2026";
+    splash_text = L"Preparing ByOS (first start)\x2026";
     splash_show(inst);
     swprintf(tmp, MAX_PATH, L"%ls.unpacking", appdir);
     swprintf(zip, MAX_PATH, L"%ls\\payload.zip", base);
     remove_tree(tmp); remove_tree(appdir);
-    if (!CreateDirectoryW(tmp, 0)) fail(L"Could not create the ByOS Desktop folder in your user profile.");
-    if (!extract_payload(self, zip)) { DeleteFileW(zip); fail(L"This copy of ByOS Desktop.exe is damaged. Please download it again."); }
+    if (!CreateDirectoryW(tmp, 0)) fail(L"Could not create the ByOS folder in your user profile.");
+    if (!extract_payload(self, zip)) { DeleteFileW(zip); fail(L"This copy of ByOS.exe is damaged. Please download it again."); }
     GetSystemDirectoryW(sys, MAX_PATH);
     swprintf(cmd, 4 * MAX_PATH, L"\"%ls\\tar.exe\" -xf \"%ls\" -C \"%ls\"", sys, zip, tmp);
     int rc = run_hidden(cmd, tmp);
     DeleteFileW(zip);
-    if (rc != 0) fail(L"Could not unpack ByOS Desktop (Windows 10 version 1803 or newer is needed).");
-    if (!MoveFileExW(tmp, appdir, 0)) fail(L"Could not finish unpacking ByOS Desktop.");
+    if (rc != 0) fail(L"Could not unpack ByOS (Windows 10 version 1803 or newer is needed).");
+    if (!MoveFileExW(tmp, appdir, 0)) fail(L"Could not finish unpacking ByOS.");
     HANDLE m = CreateFileW(mark, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
     if (m != INVALID_HANDLE_VALUE) CloseHandle(m);
     /* older versions */
@@ -263,13 +263,14 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR args, int show)
     (void)prev; (void)args; (void)show;
     HANDLE once = CreateMutexW(0, TRUE, L"Local\\ByOSDesktop");
     if (once && GetLastError() == ERROR_ALREADY_EXISTS) {
-        MessageBoxW(0, L"ByOS Desktop is already open.", TITLE, MB_OK | MB_ICONINFORMATION);
+        MessageBoxW(0, L"ByOS is already open.", TITLE, MB_OK | MB_ICONINFORMATION);
         return 0;
     }
 
     wchar_t self[MAX_PATH], local[MAX_PATH], base[MAX_PATH], appdir[MAX_PATH];
     GetModuleFileNameW(0, self, MAX_PATH);
     if (!GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH)) fail(L"LOCALAPPDATA is not set.");
+    /* the folder keeps its old name: unpacked versions and downloaded updates live there */
     swprintf(base, MAX_PATH, L"%ls\\ByOS Desktop", local);
     CreateDirectoryW(base, 0);
     /* an older copy (for example the one first downloaded) hands over to the newer one the app
@@ -286,7 +287,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR args, int show)
     swprintf(logf, MAX_PATH, L"%ls\\server.log", base);
     swprintf(java, MAX_PATH, L"%ls\\runtime\\java", appdir);
     if (!exists(node)) { wchar_t mark[MAX_PATH]; swprintf(mark, MAX_PATH, L"%ls\\installed.ok", appdir); DeleteFileW(mark);
-                         fail(L"ByOS Desktop is incomplete. Start it again to unpack it again."); }
+                         fail(L"ByOS is incomplete. Start it again to unpack it again."); }
     SetEnvironmentVariableW(L"JAVA_HOME", java);
     DeleteFileW(urlf);
     /* --app-version and --app-home: the app checks for its own updates and keeps them in
@@ -310,7 +311,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR args, int show)
     si.dwFlags = STARTF_USESTDHANDLES;
     si.hStdInput = GetStdHandle(STD_INPUT_HANDLE); si.hStdOutput = log; si.hStdError = log;
     if (!CreateProcessW(0, cmd, 0, 0, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED, 0, appdir, &si, &pi))
-        fail(L"Could not start ByOS Desktop's server.");
+        fail(L"Could not start ByOS's server.");
     if (job) AssignProcessToJobObject(job, pi.hProcess);
     ResumeThread(pi.hThread);
     if (log != INVALID_HANDLE_VALUE) CloseHandle(log);
@@ -320,13 +321,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR args, int show)
     for (int i = 0; i < 300 && !url[0]; i++) {
         if (pump_wait(pi.hProcess, 100) == WAIT_OBJECT_0) {
             wchar_t m[MAX_PATH + 120];
-            swprintf(m, MAX_PATH + 120, L"ByOS Desktop's server stopped at start. Details: %ls", logf);
+            swprintf(m, MAX_PATH + 120, L"ByOS's server stopped at start. Details: %ls", logf);
             fail(m);
         }
         FILE *f = _wfopen(urlf, L"rb");
         if (f) { size_t n = fread(url, 1, sizeof url - 1, f); fclose(f); url[n] = 0; char *e = strpbrk(url, "\r\n"); if (e) *e = 0; else url[0] = 0; }
     }
-    if (!url[0]) { if (job) TerminateJobObject(job, 1); fail(L"ByOS Desktop's server did not answer."); }
+    if (!url[0]) { if (job) TerminateJobObject(job, 1); fail(L"ByOS's server did not answer."); }
     wchar_t wurl[600]; MultiByteToWideChar(CP_UTF8, 0, url, -1, wurl, 600);
 
     wchar_t edge[MAX_PATH];
@@ -364,7 +365,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR args, int show)
     }
     if (splash) { DestroyWindow(splash); splash = 0; }
     ShellExecuteW(0, L"open", wurl, 0, 0, SW_SHOWNORMAL);
-    MessageBoxW(0, L"ByOS Desktop is open in your web browser.\n\nPress OK to close ByOS Desktop.", TITLE, MB_OK | MB_ICONINFORMATION);
+    MessageBoxW(0, L"ByOS is open in your web browser.\n\nPress OK to close ByOS.", TITLE, MB_OK | MB_ICONINFORMATION);
 done:
     if (job) TerminateJobObject(job, 0); else TerminateProcess(pi.hProcess, 0);
     DeleteFileW(urlf);

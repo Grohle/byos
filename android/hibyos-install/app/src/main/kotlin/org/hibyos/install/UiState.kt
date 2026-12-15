@@ -8,6 +8,27 @@ enum class Screen {
 
     // ByOS connected: a player that already runs ByOS, over BTP/1
     SYNC, SYNC_SEND, SYNC_FILES, SYNC_LIBRARY, SYNC_UPDATE, SYNC_INSTALL,
+
+    // the ByOS app's tabs (Library, Playlists, Organize; Device is SYNC) and their screens
+    LIBRARY, MEDIA, PLAYLISTS, MIXES, SPOTIFY, SPOTIFY_PLAYLIST, ORGANIZE, SOUND,
+
+    // Device › Backups (ui/BackupScreen.kt)
+    BACKUP,
+}
+
+/** The tabs of the ByOS app, each with its first screen. */
+enum class Tab(val root: Screen) {
+    LIBRARY(Screen.LIBRARY), PLAYLISTS(Screen.PLAYLISTS), ORGANIZE(Screen.ORGANIZE), DEVICE(Screen.SYNC);
+
+    companion object {
+        /** The tab a screen belongs to (the install steps are under Device). */
+        fun of(screen: Screen): Tab = when (screen) {
+            Screen.LIBRARY, Screen.MEDIA, Screen.SYNC_LIBRARY -> LIBRARY
+            Screen.PLAYLISTS, Screen.MIXES, Screen.SPOTIFY, Screen.SPOTIFY_PLAYLIST -> PLAYLISTS
+            Screen.ORGANIZE -> ORGANIZE
+            else -> DEVICE
+        }
+    }
 }
 
 /** An error ready to show: a headline and an advice from the resources, and the technical detail. */
@@ -130,6 +151,9 @@ data class UiState(
     val licenseText: List<String> = emptyList(),
 ) {
     val screen: Screen get() = stack.last()
+
+    /** The tab of the screen on top (the tab bar shows it selected). */
+    val tab: Tab get() = Tab.of(stack.first())
     val previous: Screen? get() = stack.getOrNull(stack.size - 2)
 
     /** Work is running: leaving the screen is held back until it ends or is cancelled. */
@@ -153,6 +177,9 @@ data class UiState(
 /** Everything the screens can ask for. */
 interface Actions {
     fun go(screen: Screen)
+
+    /** Opens a tab at its first screen (refused while work runs). */
+    fun tab(tab: Tab) {}
     fun back()
     fun cancel()
     fun openUrl(url: String)

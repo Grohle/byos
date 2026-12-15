@@ -47,7 +47,7 @@ class CompanionCommands(private val cli: Cli) {
 
     private fun now() = Instant.now().toString().substringBefore('.') + "Z"
     private fun fromName(): String = (a.opt("--name") ?: try { InetAddress.getLocalHost().hostName } catch (e: Exception) { "computer" })
-        .let { "ByOS Desktop · $it" }
+        .let { "ByOS · $it" }
     private fun reqId(): String = java.lang.Long.toHexString(System.currentTimeMillis()) + "-" + (1000 + java.util.Random().nextInt(9000))
 
     private fun put(c: Conn, path: String, data: ByteArray) {

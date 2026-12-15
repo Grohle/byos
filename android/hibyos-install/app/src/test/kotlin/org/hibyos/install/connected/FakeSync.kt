@@ -66,6 +66,13 @@ class FakeCard {
      * session does): the listener hears attempt 1, this runs, then the session's cancel is asked.
      */
     var duringReconnect: (() -> Unit)? = null
+
+    // ---- the library database (sections 13.1 and 13.2) ----
+    /** What DB_SNAPSHOT sends (when set: every session of this card). */
+    var db: ByteArray? = null
+    /** NS_DB: the last staged.db received, and the DB_STAGE requests (base revision, force). */
+    var dbIncoming: ByteArray? = null
+    val dbStages = ArrayList<Pair<ByteArray?, Boolean>>()
 }
 
 fun sha256(b: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(b)
@@ -198,6 +205,14 @@ class FakeSession(private val card: FakeCard, override val info: SyncDeviceInfo)
         live()
         checkPath(path)
         card.puts++
+        if (ns == Ns.DB) {
+            if (path != "staged.db") throw SyncException(SyncException.E_BAD_PATH)
+            val data = open(0).use { it.readBytes() }
+            if (data.size.toLong() != size || !sha256(data).contentEquals(sha256)) throw SyncException(SyncException.E_HASH_MISMATCH)
+            progress(size)
+            card.dbIncoming = data
+            return PutResult(false, size)
+        }
         if (ns == Ns.UPDATE) {
             if (path != "hibyos-update.json" && !(path.startsWith("hibyos-payload-") && path.endsWith(".tar"))) throw SyncException(SyncException.E_BAD_PATH)
             if (mode != PutMode.REPLACE) throw SyncException(SyncException.E_NOT_ALLOWED)
@@ -294,9 +309,19 @@ class FakeSession(private val card: FakeCard, override val info: SyncDeviceInfo)
 
     override fun dbSnapshot(out: OutputStream, cancelled: () -> Boolean, progress: (done: Long, total: Long) -> Unit): ByteArray {
         live()
-        out.write(snapshot)
-        progress(snapshot.size.toLong(), snapshot.size.toLong())
-        return sha256(snapshot)
+        val db = card.db ?: snapshot
+        out.write(db)
+        progress(db.size.toLong(), db.size.toLong())
+        return sha256(db)
+    }
+
+    override fun dbStage(baseSha256: ByteArray?, force: Boolean): Boolean {
+        live()
+        if (card.dbIncoming == null) throw SyncException(SyncException.E_NOT_STAGED)
+        val live = card.db ?: snapshot
+        if (!force && baseSha256 != null && !sha256(live).contentEquals(baseSha256)) throw SyncException(SyncException.E_DB_STALE)
+        card.dbStages += baseSha256 to force
+        return true
     }
 
     override fun libRescan(paths: List<String>?) {

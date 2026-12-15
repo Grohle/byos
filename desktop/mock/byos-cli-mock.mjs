@@ -11,6 +11,7 @@
 //                       offline (firmware download fails) | build_fail | low_battery |
 //                       reinstall_refused (the HiBy's own checks say no) |
 //                       snapshot_io (lib-index: the HiBy cannot share its database, scan instead) |
+//                       remembered_offline (only the paired HiBy, out of reach) |
 //                       sync_partial (sync-apply: three files fail) | card_full (sync-plan: no room)
 //                       and the Sync tab's scenarios of sync-mock.mjs (sync_unavailable, sync_mass_delete,
 //                       sync_locked, sync_pause, sync_usb_pause, sync_db_pending, sync_battery, ask_policy)
@@ -31,6 +32,7 @@ import readline from 'node:readline';
 import { coverPng, hibyIndex, localCatalog, playlistItems } from './library-fixture.mjs';
 import { installSync } from './sync-mock.mjs';
 import { installCompanion } from './companion-mock.mjs';
+import { installOrganize } from './organize-mock.mjs';
 
 // The real CLI takes a card path ("Playlists/Road trip.m3u8"), a file name or a bare name; the
 // mock keeps its playlists by bare name (all of them are Playlists/<name>.m3u8).
@@ -195,6 +197,9 @@ function usbDevice(extra = {}) {
 }
 
 function connect() {
+  if (SCENARIO === 'remembered_offline') {
+    throw new Fail('no_device', 'no HiBy found on the Wi-Fi network: turn on Wi-Fi sync in Settings > ByOS Sync');
+  }
   if (SCENARIO === 'no_device') {
     throw new Fail('no_device', 'No HiBy found. Connect it with a USB cable or pair it over Wi-Fi.');
   }
@@ -273,10 +278,18 @@ const commands = {
   async devices() {
     if (SCENARIO === 'no_device') return { count: 0 };
     await tick(80);
+    if (SCENARIO === 'remembered_offline') {
+      // only the HiBy this computer remembers, out of reach (the app keeps showing it)
+      emit('device', {
+        id: 'fedcba9876543210', name: 'HiBy R3 II (bedroom)', transport: 'wifi', address: '192.168.1.40:7340', paired: true,
+        pairing_open: false, reachable: false, last_seen: Math.floor(Date.now() / 1000) - 3 * 86400,
+      });
+      return { count: 1 };
+    }
     emit('device', usbDevice({ reachable: true }));
     emit('device', {
       id: 'fedcba9876543210', name: 'HiBy R3 II (bedroom)', transport: 'wifi',
-      address: '', paired: true, pairing_open: false, reachable: false,
+      address: '192.168.1.40:7340', paired: true, pairing_open: false, reachable: false, last_seen: Math.floor(Date.now() / 1000) - 3 * 86400,
       sd_state: 'unknown', byos_version: '0.8.0', firmware: '0.8.0',
     });
     return { count: 2 };
@@ -971,7 +984,8 @@ const VALUE_OPTS = new Set(['--device', '--adb', '--local-port', '--config', '--
   '--from', '--dir', '--out', '--bundle', '--firmware', '--wait-max', '--size', '--max', '--db', '--catalog', '--select', '--dest',
   '--layout', '--covers', '--then', '--root', '--kind', '--card-root', '--player-only', '--label', '--local', '--decisions',
   '--device-id', '--select', '--exclude',
-  '--sections', '--title', '--choices', '--missing-out', '--index', '--port', '--peq', '--eq', '--mseb', '--which', '--format', '--history', '--date']);
+  '--sections', '--title', '--choices', '--missing-out', '--index', '--port', '--peq', '--eq', '--mseb', '--which', '--format', '--history', '--date',
+  '--items', '--plan', '--threshold']);
 // Options that may be given more than once.
 const MULTI_OPTS = { '--select': 'selectList', '--exclude': 'excludeList' };
 const opts = {};
@@ -1013,6 +1027,7 @@ const positional = [];
 }
 
 installCompanion(commands, { opts, emit, Fail, tick, connect, requireSd, SCENARIO, configDir, cachePath });
+installOrganize(commands, { opts, emit, Fail, tick, connect, requireSd, SCENARIO, DEVICE_ID, cachePath });
 
 async function main() {
   const command = positional.shift();

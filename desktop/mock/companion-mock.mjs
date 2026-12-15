@@ -37,7 +37,53 @@ export function installCompanion(commands, ctx) {
     return SCENARIO === 'companion_declined' ? 'declined' : 'applied';
   }
 
+  // ByOS backups (BackupCommands.kt): a made-up ByOS/backup folder kept in the mock's config
+  const bkFile = () => path.join(configDir(), 'backups-mock.json');
+  const bkList = () => { try { return JSON.parse(readFileSync(bkFile(), 'utf8')); } catch {
+    return [
+      { name: 'byos-backup-20261215-1042.tar', size: 331264, origin: 'user', stamp: '20261215-1042', created: '2026-12-15T09:42:00Z', version: 'ByOS 1.2.0', secrets: false, valid: true },
+      { name: 'byos-backup-auto-20261208-2100.tar', size: 327680, origin: 'automatic', stamp: '20261208-2100', created: '2026-12-08T20:00:00Z', version: 'ByOS 1.1.1', secrets: false, valid: true },
+    ];
+  } };
+  const bkSave = (l) => { mkdirSync(configDir(), { recursive: true }); writeFileSync(bkFile(), JSON.stringify(l)); };
+  const BK_CONTENTS = { home: 3, sound: 2, filters: 4, music_sources: 2, radio: 1, podcasts: 2, store: 1, headphones: 1, history: 2, wallpaper: 1 };
+  const bkPull = (name) => {
+    const file = path.join(opts.out || path.join(configDir(), 'backups'), name);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, 'mock backup');
+    return { file: file.replace(/\\/g, '/'), bytes: 331264, created: '2026-12-15T09:42:00Z', version: 'ByOS 1.2.0', model: 'HiBy R3 II', secrets: false, files: 24, contents: BK_CONTENTS };
+  };
   Object.assign(commands, {
+    async 'backup-list'() { connect(); requireSd(); await tick(200); return { dir: 'ByOS/backup', backups: bkList() }; },
+    async 'backup-create'() {
+      connect(); requireSd();
+      emit('notice', { kind: 'device', message: 'The HiBy is making a backup' });
+      await tick(700);
+      const d = new Date(); const p2 = (n) => String(n).padStart(2, '0');
+      const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}`;
+      const name = `byos-backup-${stamp}.tar`;
+      bkSave([{ name, size: 331264, origin: 'user', stamp, created: d.toISOString(), version: 'ByOS 1.2.0', secrets: false, valid: true }, ...bkList().filter((b) => b.name !== name)]);
+      const res = { name, size: 331264, path: `ByOS/backup/${name}` };
+      return opts.pull ? { ...res, ...bkPull(name) } : res;
+    },
+    async 'backup-pull'(args) { connect(); await tick(400); if (!bkList().some((b) => b.name === args[0])) throw new Fail('not_found', `ByOS/backup/${args[0]} is not on the HiBy`); return { name: args[0], ...bkPull(args[0]) }; },
+    async 'backup-show'(args) {
+      const text = readFileSync(args[0], 'utf8');
+      if (!text.startsWith('mock backup')) throw new Fail('invalid', `${path.basename(args[0])} is not a usable ByOS backup: not a ByOS backup`);
+      return { file: args[0], created: '2026-12-15T09:42:00Z', version: 'ByOS 1.2.0', model: 'HiBy R3 II', secrets: false, files: 24, bytes: 331264, contents: BK_CONTENTS };
+    },
+    async 'backup-push'(args) {
+      connect(); requireSd();
+      const text = readFileSync(args[0], 'utf8');
+      if (!text.startsWith('mock backup')) throw new Fail('invalid', `${path.basename(args[0])} is not a usable ByOS backup: damaged archive`);
+      await tick(500);
+      const name = 'byos-backup-20261201-0915.tar';
+      bkSave([...bkList().filter((b) => b.name !== name), { name, size: 320000, origin: 'user', stamp: '20261201-0915', created: '2026-12-01T08:15:00Z', version: 'ByOS 1.1.1', secrets: false, valid: true }]);
+      const res = { name, path: `ByOS/backup/${name}`, contents: BK_CONTENTS };
+      return opts.restore ? { ...res, id: 'm9', state: await deviceAnswer('m9') } : res;
+    },
+    async 'backup-restore'(args) { connect(); requireSd(); return { id: 'm8', name: args[0], state: await deviceAnswer('m8') }; },
+    async 'backup-delete'(args) { connect(); bkSave(bkList().filter((b) => b.name !== args[0])); return { name: args[0], deleted: true }; },
     async 'settings-backup'() {
       connect(); requireSd();
       emit('notice', { kind: 'device', message: 'The HiBy is preparing its settings' });

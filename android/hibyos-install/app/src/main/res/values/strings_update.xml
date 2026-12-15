@@ -3,17 +3,17 @@
      Translated in values-es and values-fr (TranslationsTest checks that every text is there). -->
 <resources>
     <!-- the app's own updates (About, and the notice on the home screen) -->
-    <string name="appupd_h">ByOS Install app</string>
+    <string name="appupd_h">ByOS app</string>
     <string name="appupd_check">Check for App Updates</string>
     <string name="appupd_checking">Checking for app updates</string>
-    <string name="appupd_uptodate">ByOS Install %1$s is the latest version.</string>
-    <string name="appupd_available">ByOS Install %1$s is available</string>
+    <string name="appupd_uptodate">ByOS %1$s is the latest version.</string>
+    <string name="appupd_available">ByOS %1$s is available</string>
     <string name="appupd_available_sub">You have %1$s. Tap to see what is new.</string>
     <string name="appupd_download">Download and Install · %1$s</string>
-    <string name="appupd_downloading">Downloading ByOS Install %1$s</string>
-    <string name="appupd_install">Install ByOS Install %1$s</string>
+    <string name="appupd_downloading">Downloading ByOS %1$s</string>
+    <string name="appupd_install">Install ByOS %1$s</string>
     <string name="appupd_ready_sub">Downloaded and checked. Android asks you to confirm the update.</string>
-    <string name="appupd_permission">Allow ByOS Install to Install Updates</string>
+    <string name="appupd_permission">Allow ByOS to Install Updates</string>
     <string name="appupd_permission_sub">Android asks for this once: turn on “Allow from this source”, then come back to this screen.</string>
     <string name="appupd_auto">Check once a day</string>
     <string name="appupd_footer">App updates come from the project\'s releases on GitHub. One is installed only if its description is signed with the project\'s release key and the file matches its size and SHA-256. Android then checks that it comes from the same developer.</string>
@@ -25,7 +25,7 @@
     <string name="err_appupd_limit">GitHub asks to wait before the next check</string>
     <string name="hint_appupd_limit">Try again later.</string>
     <string name="err_appupd_os">This update needs a newer version of Android</string>
-    <string name="hint_appupd_os">ByOS Install keeps working with the version you have.</string>
+    <string name="hint_appupd_os">ByOS keeps working with the version you have.</string>
     <string name="err_appupd_open">The installer could not be opened</string>
     <string name="hint_appupd_open">Try again. If it keeps failing, download the app from the project page.</string>
 

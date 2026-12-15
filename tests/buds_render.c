@@ -70,6 +70,7 @@ static volatile int wg_fresh;
 #include "i18n.inc.c"
 #include "text.inc.c"
 #include "buds_render_extract.inc"       /* fill_rrect, fill_circle, draw_wrapped (from the shell, as is) */
+#define BUDS_NO_SETTINGS 1
 #include "buds.inc.c"
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION

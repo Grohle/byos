@@ -3,11 +3,12 @@
 // Names from Spotify, AutoEq or the HiBy are only ever inserted with textContent.
 
 import { STRINGS } from '/i18n.js';
+import { demoBackup, renderBackupCard } from '/backup.js';
 
 const S = {
   en: {
     tabCompanion: 'Settings & Sound', tabSpotify: 'Spotify', compCopy: 'Copy',
-    cbTitle: 'Back up and restore', cbBody: "Keep a copy of the HiBy's settings on this computer, put them back later, or copy them to another HiBy.",
+    cbTitle: 'Sound and system settings', cbBody: "Keep only the HiBy's settings on this computer, put them back later, or copy them to another HiBy.",
     cbBackup: 'Back Up Now', cbRestore: 'Restore from a File…', cbBacking: 'The HiBy is preparing its settings…',
     cbSaved: 'Backed up {when}', cbSaveCopy: 'Save a Copy…', cbNoSecret: 'Backups never include your Spotify sign-in.',
     cbChoose: 'Choose what to restore', cbSend: 'Send to the HiBy', cbConfirm: 'Confirm on the HiBy…',
@@ -48,7 +49,7 @@ const S = {
   },
   es: {
     tabCompanion: 'Ajustes y sonido', tabSpotify: 'Spotify', compCopy: 'Copiar',
-    cbTitle: 'Copia de seguridad', cbBody: 'Guarda una copia de los ajustes del HiBy en este ordenador, recupérala más tarde o cópiala a otro HiBy.',
+    cbTitle: 'Ajustes de sonido y sistema', cbBody: 'Guarda solo los ajustes del HiBy en este ordenador, recupéralos más tarde o cópialos a otro HiBy.',
     cbBackup: 'Hacer copia ahora', cbRestore: 'Restaurar desde un archivo…', cbBacking: 'El HiBy está preparando sus ajustes…',
     cbSaved: 'Copia hecha {when}', cbSaveCopy: 'Guardar una copia…', cbNoSecret: 'Las copias nunca incluyen tu sesión de Spotify.',
     cbChoose: 'Elige qué restaurar', cbSend: 'Enviar al HiBy', cbConfirm: 'Confirma en el HiBy…',
@@ -89,7 +90,7 @@ const S = {
   },
   fr: {
     tabCompanion: 'Réglages et son', tabSpotify: 'Spotify', compCopy: 'Copier',
-    cbTitle: 'Sauvegarde', cbBody: 'Gardez une copie des réglages du HiBy sur cet ordinateur, remettez-les plus tard ou copiez-les sur un autre HiBy.',
+    cbTitle: 'Réglages du son et du système', cbBody: 'Gardez seulement les réglages du HiBy sur cet ordinateur, remettez-les plus tard ou copiez-les sur un autre HiBy.',
     cbBackup: 'Sauvegarder maintenant', cbRestore: 'Restaurer depuis un fichier…', cbBacking: 'Le HiBy prépare ses réglages…',
     cbSaved: 'Sauvegardé {when}', cbSaveCopy: 'Enregistrer une copie…', cbNoSecret: 'Les sauvegardes n\'incluent jamais votre connexion Spotify.',
     cbChoose: 'Choisissez quoi restaurer', cbSend: 'Envoyer au HiBy', cbConfirm: 'Confirmez sur le HiBy…',
@@ -289,6 +290,7 @@ function renderCompanionTab(body) {
         el('button', { class: 'btn primary', text: t('cbSend'), disabled: offline || !cs.restore.chosen.size || cs.restore.sending, onclick: sendRestore }))));
   }
   bk.append(cs.restoreMsg ? msgNode(cs.restoreMsg) : note(t('cbNoSecret'), 'muted small-text'));
+  body.append(renderBackupCard(C, render));   // ByOS backups: the whole set-up in one file (backup.js)
   body.append(bk);
 
   // AutoEq
@@ -583,6 +585,7 @@ function renderSpotifyTab(body) {
 // ---- tab plumbing -----------------------------------------------------------------------
 
 function render() {
+  if (C.appState.view === 'hub') C.hubRedraw?.(); // Library › Playlists shows the mixes too
   const a = $('comp-body'); const b = $('spot-body');
   if (a && C.appState.tab === 'companion') { a.replaceChildren(); renderCompanionTab(a); }
   if (b && C.appState.tab === 'spotify') { b.replaceChildren(); renderSpotifyTab(b); }
@@ -590,6 +593,8 @@ function render() {
 
 export function initCompanion(ctx, media) { C = ctx; M = media; }
 export function renderCompanion() { if (C) render(); }
+// The mixes card, for the sidebar's Playlists page (hub.js).
+export function renderMixesCard(body) { renderMixes(body); }
 export function companionTabOpened(tab) {
   if (tab === 'spotify' && !cs.sp) spLoad();
   render();
@@ -607,6 +612,9 @@ export async function demoCompanion(name) {
       cs.aeResults = [['Sennheiser HD 650', 'oratory1990'], ['Sennheiser HD 650', 'crinacle', 'GRAS 43AG-7'], ['Sennheiser HD 650', 'Rtings'], ['Sennheiser HD 660 S', 'oratory1990']].map(pick);
       cs.aeSel = cs.aeResults[0].path; cs.aeProfile = { curve, preamp: -6.1, filters: 10, title: 'Sennheiser HD 650 (oratory1990)' };
       cs.aeMsg = { kind: 'ok', text: t('aeSent', { name: 'Sennheiser HD 650 (oratory1990)' }) };
+      return 'companion';
+    case 'comp-backup':
+      demoBackup(C);
       return 'companion';
     case 'comp-restore':
       cs.restore = { token: 'x', name: 'HiBy 2026-12-01.byos-settings', meta: {}, sections: ['home', 'widgets', 'control_center', 'gestures', 'keyboard', 'sound', 'peq_presets', 'mseb_presets'].map((id) => ({ id, detail: id === 'peq_presets' ? 'HD 650, Moondrop Aria' : id === 'mseb_presets' ? 'Warm, Vocal' : '' })), chosen: new Set(['home', 'control_center', 'sound', 'peq_presets']) };

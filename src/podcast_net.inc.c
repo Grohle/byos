@@ -44,12 +44,17 @@
 #define PD_NTH 40                /* thumbnails kept in memory while the app is open */
 #define PD_REFRESH_S (6 * 3600)  /* background refresh period */
 #define PD_STREAM_CAP (400LL << 20)   /* listening cache on the card */
-#define PD_MAXDIR 60
+#define PD_MAXDIR 100            /* directory rows of one list (search: the catalog's, then the directories') */
+#ifndef PD_CATALOG
+#define PD_CATALOG "/usr/data/hibymod/shell/podcasts/catalog.tsv"   /* tools/podcast_catalog.py */
+#endif
 extern char **environ;
 
 static char pd_root[160] = "/usr/data/mnt/sd_0";   /* the card (tests: a folder) */
 static char pd_data[160] = PD_DATA, pd_cint[160] = PD_CACHE_INT;
 static const char *pd_netbin = "/usr/data/hibymod/shell/hibynet";
+static char pd_catpath[200] = PD_CATALOG;
+static char pd_ulang[8] = "es";                      /* the UI language (catalog codes): Apple's country */
 #ifdef PD_HOST
 static int pd_sd_ok(void) { return !access(pd_root, W_OK); }
 #else
@@ -57,7 +62,7 @@ static int pd_sd_ok(void) { return sd_present(); }
 #endif
 
 static pthread_mutex_t pd_mu = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t pd_ncv = PTHREAD_COND_INITIALIZER, pd_dcv = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t pd_ncv = PTHREAD_COND_INITIALIZER, pd_dcv = PTHREAD_COND_INITIALIZER, pd_icv = PTHREAD_COND_INITIALIZER;
 static volatile unsigned pd_gen;                     /* something visible changed */
 static struct pd_subs *pd_S;                         /* subscriptions (loaded once, kept: ~110 KB) */
 static struct pd_states *pd_T;                       /* episode states (~40 KB) */
@@ -205,10 +210,20 @@ enum { PJ_DIR, PJ_FEED, PJ_IMG, PJ_REFRESH, PJ_OPML, PJ_UPNEXT };
 struct pd_job { int type, slot, bg; uint32_t id; char arg[PD_URL]; struct pd_job *next; };
 static struct pd_job *pd_jq;
 static int pd_threads;
-/* directory lists: 0 = search results, 1 = popular */
-struct pd_list { int state /* 0 nothing, 1 loading, 2 done, 3 error */, n; unsigned gen; char q[96]; struct pd_dir *it; };
-static struct pd_list pd_ls[2];
-static unsigned pd_lgen[2];
+/* directory lists: 0 = search results (the catalog's at once, the directories' merged as they
+ * answer), 1 = Discover (rows of the catalog: ci; or fyyd's popular shows without it), 2 = a source
+ * the user added (Discover › Sources) */
+#define PD_NLIST 3
+struct pd_list { int state /* 0 nothing, 1 loading (rows may be there already), 2 done, 3 error, 4 it is a feed */, n; unsigned gen; char q[PD_URL]; struct pd_dir *it; int *ci; };
+static struct pd_list pd_ls[PD_NLIST];
+static unsigned pd_lgen[PD_NLIST];
+/* covers: their own thread and queue (newest first: what is on screen now), so a search or a show
+ * never waits behind a screenful of pictures */
+struct pd_ij { struct pd_ij *next; char url[PD_URL]; };
+static struct pd_ij *pd_iq; static int pd_iqn; static volatile int pd_img_busy;
+/* the catalog that ships with ByOS (read while the app is open) and the sources */
+static struct pd_cat pd_C; static int pd_C_st;           /* 0 not read, 1 read, -1 none */
+static struct pd_srcs pd_SR; static int pd_SR_ok;
 /* the show the UI shows: its feed is (re)read into the index, the UI reloads it on show_gen */
 static struct { uint32_t id; int state /* 0, 1 loading, 2 ok, 3 error, 4 not a feed */; unsigned gen; char url[PD_URL]; } pd_shw;
 static volatile int pd_refreshing, pd_ref_done, pd_ref_total;
@@ -220,61 +235,131 @@ static struct pd_up *pd_upv; static int pd_nup, pd_up_state; static unsigned pd_
 
 static void *pd_net_main(void *a);
 static void *pd_dl_main(void *a);
+static void *pd_img_main(void *a);
 static void pd_threads_start(void)
 {
     if (pd_threads) return;
     pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 256 << 10); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
     pthread_t t;
-    if (!pthread_create(&t, &at, pd_net_main, 0) && !pthread_create(&t, &at, pd_dl_main, 0)) pd_threads = 1;
+    if (!pthread_create(&t, &at, pd_net_main, 0) && !pthread_create(&t, &at, pd_dl_main, 0) && !pthread_create(&t, &at, pd_img_main, 0)) pd_threads = 1;
     pthread_attr_destroy(&at);
 }
+static void pd_img_add(const char *url)
+{
+    pthread_mutex_lock(&pd_mu);
+    for (struct pd_ij *j = pd_iq; j; j = j->next) if (!strcmp(j->url, url)) { pthread_mutex_unlock(&pd_mu); return; }
+    struct pd_ij *j = calloc(1, sizeof *j);
+    if (j) {
+        snprintf(j->url, sizeof j->url, "%s", url); j->next = pd_iq; pd_iq = j;
+        if (++pd_iqn > 120) {                                  /* long gone from the screen: forget the oldest */
+            struct pd_ij **q = &pd_iq; while ((*q)->next) q = &(*q)->next;
+            free(*q); *q = 0; pd_iqn--;
+        }
+        pthread_cond_signal(&pd_icv);
+    }
+    pthread_mutex_unlock(&pd_mu);
+}
+/* user jobs (a search, a show) before the rest (refresh, OPML, up next), background work last */
+static int pd_job_prio(const struct pd_job *j) { return j->bg ? 2 : j->type == PJ_DIR || j->type == PJ_FEED ? 0 : 1; }
 static void pd_job_add(int type, int slot, uint32_t id, const char *arg, int bg)
 {
+    pd_threads_start();
+    if (type == PJ_IMG) { if (arg && *arg) pd_img_add(arg); return; }
     struct pd_job *j = calloc(1, sizeof *j); if (!j) return;
     j->type = type; j->slot = slot; j->id = id; j->bg = bg; snprintf(j->arg, sizeof j->arg, "%s", arg ? arg : "");
-    pd_threads_start();
     pthread_mutex_lock(&pd_mu);
-    struct pd_job **q = &pd_jq;
-    if (bg) while (*q) q = &(*q)->next;               /* background work after what the user asked */
-    else while (*q && !(*q)->bg) q = &(*q)->next;
+    struct pd_job **q = &pd_jq; int pr = pd_job_prio(j);
+    while (*q && pd_job_prio(*q) <= pr) q = &(*q)->next;
     j->next = *q; *q = j;
     pthread_cond_signal(&pd_ncv);
+    pthread_mutex_unlock(&pd_mu);
+}
+/* the catalog and the sources */
+static void pd_cat_open(void) { if (!pd_C_st) pd_C_st = pd_cat_load(pd_catpath, &pd_C) > 0 ? 1 : -1; }
+static void pd_cat_close(void) { pd_cat_free(&pd_C); pd_C_st = 0; }
+static void pd_srcs_path(char *o, int n) { snprintf(o, n, "%s/sources.tsv", pd_data); }
+static void pd_srcs_get(void) { if (!pd_SR_ok) { char p[240]; pd_srcs_path(p, sizeof p); pd_srcs_load(p, &pd_SR); pd_SR_ok = 1; } }
+static int pd_srcs_put(void) { char p[240]; pd_mkdir_p(pd_data); pd_srcs_path(p, sizeof p); pthread_mutex_lock(&pd_mu); int r = pd_srcs_save(p, &pd_SR); pthread_mutex_unlock(&pd_mu); return r; }
+static int pd_dir_on(int k) { pthread_mutex_lock(&pd_mu); int r = pd_SR_ok ? pd_SR.on[k] : 1; pthread_mutex_unlock(&pd_mu); return r; }
+/* a new list for slot: empties it, returns its generation (the job that fills it carries it) */
+static unsigned pd_list_begin(int slot, const char *q, int state)
+{
+    pthread_mutex_lock(&pd_mu);
+    struct pd_list *l = &pd_ls[slot];
+    if (!l->it) l->it = malloc(sizeof *l->it * PD_MAXDIR);
+    free(l->ci); l->ci = 0;
+    l->n = 0; l->state = state; snprintf(l->q, sizeof l->q, "%s", q ? q : "");
+    unsigned g = ++pd_lgen[slot]; pd_gen++;
+    pthread_mutex_unlock(&pd_mu);
+    return g;
+}
+/* one directory request into it[] (capacity max); -1 no answer */
+static int pd_dir_get_json(const char *url, const char *tmp, int (*parse)(const char *, struct pd_dir *, int), struct pd_dir *it, int max)
+{
+    int n = -1;
+    if (!pd_get(url, tmp)) { char *js = pd_slurp(tmp, 2 << 20); if (js) n = parse(js, it, max); free(js); }
+    unlink(tmp);
+    return n;
+}
+/* merges rows into list slot if it is still the one the UI wants; final: the last source */
+static void pd_list_publish(int slot, unsigned g, const struct pd_dir *add, int m, int final, int any_ok)
+{
+    pthread_mutex_lock(&pd_mu);
+    struct pd_list *l = &pd_ls[slot];
+    if ((unsigned)g == pd_lgen[slot] && l->it) {
+        if (m > 0) l->n = pd_dir_merge(l->it, l->n, PD_MAXDIR, add, m);
+        if (final) l->state = l->n > 0 || any_ok ? 2 : 3;
+        pd_gen++;
+    }
     pthread_mutex_unlock(&pd_mu);
 }
 static void pd_run_dir(struct pd_job *j)
 {
     struct pd_dir *it = malloc(sizeof *it * PD_MAXDIR); int n = -1;
-    char u[600], tmp[240]; snprintf(tmp, sizeof tmp, "%s/q.json", pd_cint); pd_mkdir_p(pd_cint);
+    char u[PD_URL + 200], tmp[240]; snprintf(tmp, sizeof tmp, "%s/q.json", pd_cint); pd_mkdir_p(pd_cint);
     /* the cache lives on the card: without it (lent to a computer over USB, measured 15-12) the
      * answer goes to RAM, it is a few KB and is read at once */
     if (access(pd_cint, W_OK)) { mkdir("/tmp/hibymod", 0755); snprintf(tmp, sizeof tmp, "/tmp/hibymod/pd_q.json"); }
-    if (it) {
-        if (j->slot == 0) {
-            pd_fyyd_search_url(j->arg, u, sizeof u);
-            if (!pd_get(u, tmp)) { char *js = pd_slurp(tmp, 2 << 20); if (js) n = pd_dir_parse_fyyd(js, it, PD_MAXDIR); free(js); }
-            if (n <= 0) {                                    /* fyyd down or nothing: gpodder.net */
-                pd_gpodder_search_url(j->arg, u, sizeof u);
-                if (!pd_get(u, tmp)) { char *js = pd_slurp(tmp, 2 << 20); if (js) { int m = pd_dir_parse_gpodder(js, it, PD_MAXDIR); if (m > n) n = m; } free(js); }
-            }
-        } else {
-            pd_fyyd_hot_url(j->arg, u, sizeof u);
-            if (!pd_get(u, tmp)) { char *js = pd_slurp(tmp, 2 << 20); if (js) n = pd_dir_parse_fyyd(js, it, PD_MAXDIR); free(js); }
-            if (n < 8 && j->arg[0]) {                        /* few shows in this language: the whole directory */
-                pd_fyyd_hot_url("", u, sizeof u);
-                if (!pd_get(u, tmp)) { char *js = pd_slurp(tmp, 2 << 20); if (js) { struct pd_dir *b = malloc(sizeof *b * PD_MAXDIR); int m = b ? pd_dir_parse_fyyd(js, b, PD_MAXDIR) : -1;
-                    for (int i = 0; i < m && n < PD_MAXDIR; i++) { int dup = 0; for (int k = 0; k < (n > 0 ? n : 0); k++) dup |= !strcmp(it[k].url, b[i].url); if (!dup) { if (n < 0) n = 0; it[n++] = b[i]; } }
-                    free(b); } free(js); }
-            }
+    if (!it) { pd_list_publish(j->slot, j->id, 0, 0, 1, 0); return; }
+    if (j->slot == 0) {
+        /* search: Apple's directory and fyyd, each merged as it answers (the catalog's rows are
+         * there already); gpodder.net when both found nothing */
+        int any = 0, found = 0;
+        if (pd_dir_on(PDS_APPLE)) {
+            pd_itunes_search_url(j->arg, pd_ulang, u, sizeof u);
+            n = pd_dir_get_json(u, tmp, pd_dir_parse_itunes, it, PD_MAXDIR);
+            if (n >= 0) { any = 1; found += n; pd_list_publish(0, j->id, it, n, 0, 1); }
         }
+        if (pd_dir_on(PDS_FYYD)) {
+            pd_fyyd_search_url(j->arg, u, sizeof u);
+            n = pd_dir_get_json(u, tmp, pd_dir_parse_fyyd, it, PD_MAXDIR);
+            if (n >= 0) { any = 1; found += n; pd_list_publish(0, j->id, it, n, 0, 1); }
+        }
+        if (!found && pd_dir_on(PDS_GPODDER)) {
+            pd_gpodder_search_url(j->arg, u, sizeof u);
+            n = pd_dir_get_json(u, tmp, pd_dir_parse_gpodder, it, PD_MAXDIR);
+            if (n >= 0) { any = 1; pd_list_publish(0, j->id, it, n, 0, 1); }
+        }
+        pd_list_publish(0, j->id, 0, 0, 1, any);
+    } else if (j->slot == 1) {
+        /* Discover without the catalog: fyyd's popular shows in the language */
+        pd_fyyd_hot_url(j->arg, u, sizeof u);
+        n = pd_dir_get_json(u, tmp, pd_dir_parse_fyyd, it, PD_MAXDIR);
+        if (n >= 0) pd_list_publish(1, j->id, it, n, 0, 1);
+        if (n < 8 && j->arg[0]) {                           /* few shows in this language: the whole directory */
+            pd_fyyd_hot_url("", u, sizeof u);
+            int m = pd_dir_get_json(u, tmp, pd_dir_parse_fyyd, it, PD_MAXDIR);
+            if (m >= 0) { pd_list_publish(1, j->id, it, m, 0, 1); if (n < 0) n = m; }
+        }
+        pd_list_publish(1, j->id, 0, 0, 1, n >= 0);
+    } else {
+        /* a source the user added: OPML, a list of addresses or a directory's JSON */
+        char lp[240]; snprintf(lp, sizeof lp, "%s.list", tmp);
+        int r = pd_get(j->arg, lp) ? -1 : pd_list_parse(lp, it, PD_MAXDIR);
+        unlink(lp);
+        if (r == -2) { pthread_mutex_lock(&pd_mu); if (j->id == pd_lgen[2]) { pd_ls[2].state = 4; pd_gen++; } pthread_mutex_unlock(&pd_mu); }
+        else { if (r > 0) pd_list_publish(2, j->id, it, r, 0, 1); pd_list_publish(2, j->id, 0, 0, 1, r >= 0); }
     }
-    unlink(tmp);
-    pthread_mutex_lock(&pd_mu);
-    struct pd_list *l = &pd_ls[j->slot];
-    if ((unsigned)j->id == pd_lgen[j->slot]) {              /* still the list the UI wants */
-        free(l->it); l->it = n >= 0 ? it : 0; l->n = n > 0 ? n : 0; l->state = n >= 0 ? 2 : 3; it = 0;
-        pd_gen++;
-    }
-    pthread_mutex_unlock(&pd_mu);
     free(it);
 }
 /* fetch + parse one feed into its index; for a subscription, update it. Returns 1 ok, 0 no
@@ -331,6 +416,7 @@ static void pd_run_upnext(void)
     free(e);
     pthread_mutex_lock(&pd_mu); free(pd_upv); pd_upv = v; pd_nup = v ? n : 0; pd_up_state = 2; pd_up_gen++; pd_gen++; pthread_mutex_unlock(&pd_mu);
 }
+static void pd_run_urgent(void);
 static void pd_run_refresh(int bg)
 {
     uint32_t *ids = malloc(sizeof *ids * PD_MAXSUB); char (*urls)[PD_URL] = malloc(PD_URL * PD_MAXSUB);
@@ -342,6 +428,7 @@ static void pd_run_refresh(int bg)
     int news = 0, fails = 0;
     for (int i = 0; i < ns; i++) {
         if (bg && !pd_wifi_up()) break;
+        pd_run_urgent();
         int nn = 0, r = pd_fetch_feed(urls[i], ids[i], &nn);
         news += nn; fails += r <= 0; pd_ref_done = i + 1; pd_gen++;
     }
@@ -371,6 +458,42 @@ static void pd_opml_cb(void *u, const char *url, const char *title)
     pthread_mutex_unlock(&pd_mu);
 }
 static volatile int pd_opml_result = -2;              /* last import: shows added (-1 unreadable) */
+static void pd_run_job(struct pd_job *j)
+{
+    switch (j->type) {
+    case PJ_DIR: pd_run_dir(j); break;
+    case PJ_FEED: {
+        int r = pd_fetch_feed(j->arg, j->id, 0);
+        pthread_mutex_lock(&pd_mu);
+        if (pd_shw.id == j->id) { pd_shw.state = r > 0 ? 2 : r < 0 ? 4 : 3; pd_shw.gen++; }
+        pd_gen++; pd_save_locked();
+        pthread_mutex_unlock(&pd_mu);
+        if (r > 0 && j->slot) pd_run_upnext();
+        break; }
+    case PJ_REFRESH: pd_run_refresh(j->bg); break;
+    case PJ_UPNEXT: pd_run_upnext(); break;
+    case PJ_OPML: {
+        int added = 0, n = pd_opml_read(j->arg, pd_opml_cb, &added);
+        pd_opml_result = n < 0 ? -1 : added;
+        pd_save();
+        lg("podcasts: OPML %s: %d programas, %d nuevos", j->arg, n, added);
+        if (added) pd_run_refresh(0); else { pthread_mutex_lock(&pd_mu); pd_gen++; pthread_mutex_unlock(&pd_mu); }
+        break; }
+    }
+}
+/* while a refresh goes through the shows: what the user asks meanwhile (a search, a show) runs
+ * between two feeds instead of after all of them */
+static void pd_run_urgent(void)
+{
+    for (;;) {
+        pthread_mutex_lock(&pd_mu);
+        struct pd_job *j = pd_jq;
+        if (!j || pd_job_prio(j) != 0) { pthread_mutex_unlock(&pd_mu); return; }
+        pd_jq = j->next;
+        pthread_mutex_unlock(&pd_mu);
+        pd_run_job(j); free(j);
+    }
+}
 static void *pd_net_main(void *a)
 {
     (void)a; pd_lowprio(5);
@@ -381,28 +504,22 @@ static void *pd_net_main(void *a)
         pthread_mutex_unlock(&pd_mu);
         if (j->bg) pd_lowprio(19);
         pd_dirs();                                    /* the card may have come back since the app opened (15-12: no folders = no feed, no covers) */
-        switch (j->type) {
-        case PJ_DIR: pd_run_dir(j); break;
-        case PJ_FEED: {
-            int r = pd_fetch_feed(j->arg, j->id, 0);
-            pthread_mutex_lock(&pd_mu);
-            if (pd_shw.id == j->id) { pd_shw.state = r > 0 ? 2 : r < 0 ? 4 : 3; pd_shw.gen++; }
-            pd_gen++; pd_save_locked();
-            pthread_mutex_unlock(&pd_mu);
-            if (r > 0 && j->slot) pd_run_upnext();
-            break; }
-        case PJ_IMG: pd_img_fetch(j->arg); pthread_mutex_lock(&pd_mu); pd_gen++; pthread_mutex_unlock(&pd_mu); break;
-        case PJ_REFRESH: pd_run_refresh(j->bg); break;
-        case PJ_UPNEXT: pd_run_upnext(); break;
-        case PJ_OPML: {
-            int added = 0, n = pd_opml_read(j->arg, pd_opml_cb, &added);
-            pd_opml_result = n < 0 ? -1 : added;
-            pd_save();
-            lg("podcasts: OPML %s: %d programas, %d nuevos", j->arg, n, added);
-            if (added) pd_run_refresh(0); else { pthread_mutex_lock(&pd_mu); pd_gen++; pthread_mutex_unlock(&pd_mu); }
-            break; }
-        }
+        pd_run_job(j);
         if (j->bg) pd_lowprio(5);
+        free(j);
+    }
+    return 0;
+}
+static void *pd_img_main(void *a)
+{
+    (void)a; pd_lowprio(7);
+    for (;;) {
+        pthread_mutex_lock(&pd_mu);
+        while (!pd_iq) pthread_cond_wait(&pd_icv, &pd_mu);
+        struct pd_ij *j = pd_iq; pd_iq = j->next; pd_iqn--; pd_img_busy = 1;
+        pthread_mutex_unlock(&pd_mu);
+        pd_img_fetch(j->url);
+        pthread_mutex_lock(&pd_mu); pd_img_busy = 0; pd_gen++; pthread_mutex_unlock(&pd_mu);
         free(j);
     }
     return 0;

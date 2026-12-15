@@ -76,6 +76,7 @@ static int pw_mode = PW_NORMAL, lcd_hz = 45, pw_nocharge;
 static const char *pw_name(int m) { return m == PW_SAVE ? "Ahorro" : m == PW_PERF ? "Rendimiento" : "Normal"; }
 #define WG_RENDER_ONLY 1
 #include "widgets.inc.c"
+#define BUDS_NO_SETTINGS 1
 #include "buds.inc.c"
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION

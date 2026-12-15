@@ -11,6 +11,9 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -57,6 +60,15 @@ const val PROJECT_URL = "https://github.com/Grohle/hibyos"
 /** The whole app: the screen on top of the stack, sliding like the screens of ByOS do. */
 @Composable
 fun App(state: UiState, actions: Actions) {
+    Column(Modifier.fillMaxSize().background(C.bg)) {
+        // the tab bar keeps the system navigation bar's space below it: the pages above do not pad for it again
+        Box(Modifier.weight(1f).fillMaxWidth().consumeWindowInsets(WindowInsets.navigationBars)) { Screens(state, actions) }
+        TabBar(state.tab) { actions.tab(it) }
+    }
+}
+
+@Composable
+private fun Screens(state: UiState, actions: Actions) {
     AnimatedContent(
         targetState = state.stack.size to state.screen,
         modifier = Modifier.fillMaxSize().background(C.bg),
@@ -93,6 +105,15 @@ fun ScreenContent(screen: Screen, s: UiState, a: Actions) {
         Screen.SYNC_LIBRARY -> SyncLibrary(s, a)
         Screen.SYNC_UPDATE -> SyncUpdate(s, a)
         Screen.SYNC_INSTALL -> SyncInstall(s, a)
+        Screen.LIBRARY -> LibraryHome(s, a)
+        Screen.MEDIA -> MediaScreen(s, a)
+        Screen.PLAYLISTS -> PlaylistsHome(s, a)
+        Screen.MIXES -> MixesScreen(s, a)
+        Screen.SPOTIFY -> SpotifyScreen(s, a)
+        Screen.SPOTIFY_PLAYLIST -> SpotifyPlaylistScreen(s, a)
+        Screen.ORGANIZE -> OrganizeHome(s, a)
+        Screen.SOUND -> SoundScreen(s, a)
+        Screen.BACKUP -> BackupScreen(s, a)
     }
 }
 
@@ -110,6 +131,8 @@ private fun titleRes(screen: Screen): Int = when (screen) {
     Screen.LICENSE_TEXT -> R.string.licenses_title
     Screen.SYNC, Screen.SYNC_SEND, Screen.SYNC_FILES, Screen.SYNC_LIBRARY, Screen.SYNC_UPDATE,
     Screen.SYNC_INSTALL -> syncTitleRes(screen)
+    Screen.LIBRARY, Screen.MEDIA, Screen.PLAYLISTS, Screen.MIXES, Screen.SPOTIFY, Screen.SPOTIFY_PLAYLIST, Screen.ORGANIZE,
+    Screen.SOUND, Screen.BACKUP -> companionTitle(screen)
 }
 
 private fun stepScreen(n: Int): Screen = when (n) {
@@ -161,7 +184,9 @@ private fun Home(s: UiState, a: Actions) {
     val bottom = if (b == null) null else buttons {
         PrimaryButton(stringResource(if (next == 1) R.string.home_start else R.string.go_on)) { a.go(stepScreen(next)) }
     }
-    Page(title = wordmark(), trailing = { NavAction(stringResource(R.string.about_open)) { a.go(Screen.ABOUT) } }, bottom = bottom) {
+    val first = s.stack.firstOrNull() == Screen.HOME
+    Page(title = wordmark(), back = if (first) null else stringResource(R.string.byos_tab_device), onBack = if (first || s.busy) null else a::back,
+        trailing = { NavAction(stringResource(R.string.about_open)) { a.go(Screen.ABOUT) } }, bottom = bottom) {
         if (b != null) {
             Txt(stringResource(R.string.home_subtitle, b.hibyosVersion), T.lead, Modifier.padding(start = 20.dp, end = 20.dp, bottom = 22.dp))
         } else if (s.startError != null) {

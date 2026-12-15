@@ -105,7 +105,7 @@ class CompanionCliTest {
         assertEquals("applied", r.last["state"])
         val sent = SettingsBundle.parse(received.get()!!)
         assertEquals(listOf("control_center", "sound"), sent.sectionIds())
-        assertEquals("ByOS Desktop · TESTPC", sent.meta["from"])
+        assertEquals("ByOS · TESTPC", sent.meta["from"])
         assertTrue(r.events("prompt_device").isNotEmpty())
         answer = "declined"
         assertEquals("declined", run("settings-restore", f.path).last["state"])

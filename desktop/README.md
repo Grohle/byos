@@ -1,6 +1,13 @@
-# ByOS desktop: scaffold
+# ByOS for Windows (the ByOS app)
 
-This folder is the first, working step of the ByOS desktop app described in
+The app is simply called **ByOS** (window title, program, About). Its sidebar has the HiBy's
+**Library** (Music, Podcasts, Audiobooks, Ebooks, Videos), **Playlists** (the HiBy's lists, the
+mixes made on this computer, Spotify imports), **Organize** (artist names to unify, missing
+covers, missing lyrics) and **Send to HiBy** (see "Library, Organize and Send to HiBy" below),
+then the music **On This Computer** and the **Devices**. Internal names stay as they were
+(`%LOCALAPPDATA%\ByOS Desktop`, `desktop-vX.Y.Z` releases), so updates keep working.
+
+This folder started as the first, working step of the ByOS desktop app described in
 [docs/DESKTOP_APP.md](../docs/DESKTOP_APP.md) (milestone M0). It is a small web UI in the
 iTunes/iOS style plus a local runner that starts `byos-cli` for it. It lists HiBy players,
 shows a device summary, browses, creates, renames, deletes and uploads files on the SD card,
@@ -29,7 +36,7 @@ anyway** the first time.
 
 ### Updating the app
 
-**About ByOS Desktop** (bottom of the sidebar) shows the version and **Check for Updates**. When a
+**About ByOS** (bottom of the sidebar) shows the version and **Check for Updates**. When a
 newer ByOS Desktop is published, it shows what is new, **Download** (with progress) and then
 **Restart to Update**: the window closes and the new version opens. The app also checks quietly
 once a day when its window opens (switch in the same window); a badge "Update" appears when there
@@ -65,6 +72,8 @@ Demo scenarios, set before starting:
 | `BYOS_MOCK_SCENARIO` | What you see |
 |---|---|
 | `ok` (default) | One HiBy over USB, one paired over Wi-Fi but out of reach |
+| `remembered_offline` | Only the remembered (paired) HiBy, out of reach: it stays selected, with **Try Again** |
+| `org_stale` | Send to HiBy: the HiBy's library changed meanwhile (E_DB_STALE) |
 | `usb_storage` | The card is connected to the computer as a USB drive |
 | `no_device` | No HiBy found |
 | `daemon_not_running` | ByOS Sync is not open on the HiBy (the banner offers **Start ByOS Sync**) |
@@ -134,6 +143,44 @@ Library tab: `demo=lib-unavailable`, `lib-scanning`, `lib-empty`, `lib-stale`, `
 (an open album; add `&menu=1`, `&info=1` or `&delete=1`), `lib-view` with `#library/songs`,
 `/artists`, `/books` or `/playlists` (and `&q=TEXT`). `BYOS_MOCK_SCENARIO=snapshot_io` makes the
 real flow fall back to a card scan.
+
+### Library, Organize and Send to HiBy
+
+The sidebar's pages work on the selected HiBy, or on the **remembered** one when it is out of
+reach (they then show what was last read from it, and say so). byos-cli commands: `media-ls`,
+`org-scan`, `org-fetch`, `org-apply` ([docs/BYOS_CLI.md](../docs/BYOS_CLI.md), "Library,
+organize and send"); the page is `ui/hub.js`.
+
+- **Podcasts, Ebooks, Videos**: what is on the card (`media-ls`), read again after 10 minutes or
+  with **Refresh**. Podcasts are grouped by show, with the subscribed shows of the HiBy's
+  Podcasts app (its OPML export). **Music** and **Audiobooks** open the library panel.
+- **All Playlists**: the HiBy's playlists (a click opens them in the library panel), **Mixes for
+  you** (recs-build, as in the Spotify tab) and **Import from Spotify**.
+- **Organize Library**: three tabs. *Artist Names*: spellings of one artist with their % of
+  likeness and why (capital letters, accents, punctuation, "The", "feat.", similar spelling);
+  pick the name to show and tick the spellings to show under it (**Select Suggested** ticks the
+  certain ones; "feat." and similar spellings are left for you). *Covers* and *Lyrics*: **Find
+  Covers** / **Find Lyrics** look them up (iTunes, MusicBrainz + Cover Art Archive; LRCLIB) and
+  show what was found; tick what to use. Choices are kept per HiBy on this computer.
+- **Send to HiBy**: puts the covers and `.lrc` files next to the songs, takes a copy of the
+  HiBy's library database (kept on this computer, the last 5), regenerates it here with the
+  names, covers and lyrics, and stages it on the HiBy, which uses it after a restart. Song files
+  are never changed. If the HiBy changed its library meanwhile (a scan), nothing is replaced and
+  the page says to try again.
+
+Fixed pictures in demo mode: `demo=hub-podcasts` (`&show=NAME` opens one), `hub-ebooks`,
+`hub-videos`, `hub-playlists`, `hub-organize` (`&tab=covers|lyrics`, `&found=1` looks things up,
+`&chosen=1` ticks the found and suggested ones), `hub-send` (`&found=1&chosen=1`, `&sent=1`
+sends). Screenshots of all of them: `out/desktop_shots/`.
+
+### The remembered HiBy ("ByOS link")
+
+The HiBy this computer paired with stays in the sidebar and stays selected while it is out of
+reach; when it comes back (USB, or Wi-Fi at the same or a new address, or ByOS Sync started)
+the app reads it again by itself (`lib/device-pick.mjs`, tested in `test/hub.test.mjs`). byos-cli
+lists it once by its id even when ByOS Sync is not running over USB (and starts ByOS Sync for
+it), checks its last Wi-Fi address when discovery gets no answer, and searches the network for
+it by its id when its address changed.
 
 ### The Sync tab and the computer's library
 

@@ -3,7 +3,9 @@
  * popular, subscribe + feed index, cover thumbnail, download (+ the show's cover.jpg), a cut
  * download resumed with Range, streaming (the player gets the file at the lead while it still
  * grows; complete mark), position saving and "played", a new episode found by the refresh (also
- * from the background tick), Up Next, OPML import/export, delete. The player is a stub.
+ * from the background tick), Up Next, OPML import/export, delete; Apple's directory merged with
+ * fyyd's and turned off, sources (a text list, an OPML, a feed, nothing), a search that does not wait
+ * for a refresh of slow feeds. The player is a stub.
  *   bash tests/podcast_test.sh */
 #define _GNU_SOURCE
 #define PD_HOST 1
@@ -34,13 +36,14 @@ static int list1_done(void) { pthread_mutex_lock(&pd_mu); int s = pd_ls[1].state
 static int show_done(void) { pthread_mutex_lock(&pd_mu); int s = pd_shw.state; pthread_mutex_unlock(&pd_mu); return s >= 2; }
 static uint32_t wkey; static int dl_state(void) { struct pd_dl q; return pd_q_get(wkey, &q) ? q.state : -1; }
 static int dl_finished(void) { int s = dl_state(); return s == PQ_DONE || s == PQ_FAIL || s == PQ_CANCEL; }
-static int jobs_idle(void) { pthread_mutex_lock(&pd_mu); int b = pd_jq != 0 || pd_refreshing; pthread_mutex_unlock(&pd_mu); return !b; }
+static int jobs_idle(void) { pthread_mutex_lock(&pd_mu); int b = pd_jq != 0 || pd_refreshing || pd_iq != 0 || pd_img_busy; pthread_mutex_unlock(&pd_mu); return !b; }
+static int list2_done(void) { pthread_mutex_lock(&pd_mu); int s = pd_ls[2].state; pthread_mutex_unlock(&pd_mu); return s >= 2; }
 static int sent_cond(void) { pd_tick(); return nsent > 0 || pd_cur.ended; }
 static void search(int slot, const char *q)
 {
-    pthread_mutex_lock(&pd_mu); pd_ls[slot].state = 1; unsigned g = ++pd_lgen[slot]; pthread_mutex_unlock(&pd_mu);
+    unsigned g = pd_list_begin(slot, q, 1);
     pd_job_add(PJ_DIR, slot, g, q, 0);
-    wait_for(slot ? list1_done : list0_done, 10000);
+    wait_for(slot == 2 ? list2_done : slot ? list1_done : list0_done, 10000);
 }
 static int same_bytes(const char *path, const char *name, long long size)
 {
@@ -64,7 +67,8 @@ int main(void)
     if (!base || !nb) { printf("PD_BASE / PD_NETBIN\n"); return 2; }
     pd_netbin = nb;
     static char fy[200], gp[200]; snprintf(fy, sizeof fy, "%s/fyyd", base); snprintf(gp, sizeof gp, "%s/gp", base);
-    pd_fyyd_base = fy; pd_gpodder_base = gp;
+    static char it[200]; snprintf(it, sizeof it, "%s/itunes", base);
+    pd_fyyd_base = fy; pd_gpodder_base = gp; pd_itunes_base = it;
     char tmp[] = "/dev/shm/podcast_e2e.XXXXXX"; if (!mkdtemp(tmp)) return 2;
     snprintf(pd_root, sizeof pd_root, "%s/sd", tmp); snprintf(pd_data, sizeof pd_data, "%s/data", tmp); snprintf(pd_cint, sizeof pd_cint, "%s/cache", tmp);
     pd_mkdir_p(pd_root); pd_mkdir_p(pd_cint);
@@ -72,12 +76,25 @@ int main(void)
     pd_dirs();
 
     printf("1. directory\n");
+    search(0, "ciencia");                                    /* Apple's answer, then fyyd's merged (the same show once) */
+    CHECK(pd_ls[0].state == 2 && pd_ls[0].n == 2 && !strcmp(pd_ls[0].it[0].title, "Ciencia de Prueba") && !strcmp(pd_ls[0].it[1].title, "Ciencia Apple"), "search %d %d", pd_ls[0].state, pd_ls[0].n);
+    pd_SR_ok = 1; pd_srcs_default(&pd_SR); pd_SR.on[PDS_APPLE] = 0;          /* Apple turned off in Sources */
     search(0, "ciencia");
-    CHECK(pd_ls[0].state == 2 && pd_ls[0].n == 1 && !strcmp(pd_ls[0].it[0].title, "Ciencia de Prueba"), "search %d %d", pd_ls[0].state, pd_ls[0].n);
+    CHECK(pd_ls[0].state == 2 && pd_ls[0].n == 1 && !strcmp(pd_ls[0].it[0].title, "Ciencia de Prueba"), "search without Apple %d", pd_ls[0].n);
+    pd_SR.on[PDS_APPLE] = 1;
     search(0, "nada");                                       /* fyyd finds nothing: gpodder.net */
     CHECK(pd_ls[0].state == 2 && pd_ls[0].n == 1 && !strcmp(pd_ls[0].it[0].title, "Tech Test (gpodder)") && !strcmp(pd_ls[0].it[0].author, "GP"), "gpodder fallback %d '%s'", pd_ls[0].n, pd_ls[0].n ? pd_ls[0].it[0].title : "");
     search(1, "es");                                         /* popular in Spanish: 1 show (< 8): the whole list joins */
     CHECK(pd_ls[1].state == 2 && pd_ls[1].n == 2 && !strcmp(pd_ls[1].it[0].title, "Ciencia de Prueba") && pd_ls[1].it[1].author[0], "popular %d", pd_ls[1].n);
+
+    { char u[300]; snprintf(u, sizeof u, "%s/list.txt", base); search(2, u);        /* a source the user added: a text list */
+      CHECK(pd_ls[2].state == 2 && pd_ls[2].n == 2 && !strcmp(pd_ls[2].it[0].title, "Ciencia") && !strncmp(pd_ls[2].it[1].title, "127.0.0.1", 9), "source list %d %d '%s'", pd_ls[2].state, pd_ls[2].n, pd_ls[2].n > 1 ? pd_ls[2].it[1].title : "");
+      snprintf(u, sizeof u, "%s/list.opml", base); search(2, u);
+      CHECK(pd_ls[2].state == 2 && pd_ls[2].n == 1, "source OPML %d", pd_ls[2].n);
+      snprintf(u, sizeof u, "%s/feed/a.xml", base); search(2, u);
+      CHECK(pd_ls[2].state == 4, "source that is a feed %d", pd_ls[2].state);
+      snprintf(u, sizeof u, "%s/nothing", base); search(2, u);
+      CHECK(pd_ls[2].state == 3, "source that does not answer %d", pd_ls[2].state); }
 
     printf("2. subscribe and read the feed\n");
     char fa[300]; snprintf(fa, sizeof fa, "%s/feed/a.xml", base);
@@ -162,7 +179,20 @@ int main(void)
     char ex[300]; snprintf(ex, sizeof ex, "%s/Podcasts/ByOS.opml", pd_root);
     CHECK(pd_opml_write(ex, pd_S) == 2, "opml export");
 
-    printf("9. delete\n");
+    printf("9. a search while the shows refresh runs between two feeds\n");
+    { pthread_mutex_lock(&pd_mu);
+      for (int k = 0; k < 4; k++) { char u[300]; snprintf(u, sizeof u, "%s/feed/slow%d.xml", base, k); pd_sub_add(pd_S, u, "Slow", "", ""); }
+      pthread_mutex_unlock(&pd_mu);
+      pd_job_add(PJ_REFRESH, 0, 0, "", 0); usleep(300000);
+      double t0 = now_ms();
+      unsigned g = pd_list_begin(0, "ciencia", 1); pd_job_add(PJ_DIR, 0, g, "ciencia", 0);
+      wait_for(list0_done, 20000);
+      double ts = now_ms() - t0; int still = pd_refreshing;
+      CHECK(pd_ls[0].n == 2 && still && ts < 3000, "search during a refresh: %.0f ms, refreshing %d", ts, still);
+      wait_for(jobs_idle, 30000);
+      pthread_mutex_lock(&pd_mu); while (pd_S->n > 2) pd_sub_del(pd_S, pd_S->n - 1); pd_dirty_subs = 1; pthread_mutex_unlock(&pd_mu); }
+
+    printf("10. delete\n");
     pd_delete(F.title, &E[1]); pd_paths(F.title, &E[1], dl, 0, sizeof dl);
     CHECK(access(dl, F_OK) && !pd_is_downloaded(F.title, &E[1]), "deleted");
     pd_save();
