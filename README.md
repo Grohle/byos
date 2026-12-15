@@ -729,6 +729,9 @@ This is a work in progress, tested on one player. What is known not to work well
   writes to the player, the DAC app's meters (they need the computer's audio to go through the
   path ByOS watches), Podcasts playing while downloading, and the charge limit. Each can be
   turned off or falls back to HiBy's own screen; their documents list how to check them.
+- **USB cable and the SD card:** in HiBy's storage mode the player lends the card to the computer,
+  so while HiBy's USB screen is up the apps that use the card (Podcasts, Music, installs from the
+  card) can't see it. Leave that screen with the back arrow. Install ByOS with the cable unplugged.
 - **Sound features that need our own audio engine** (crossfeed, soundfield, mono, NOS/DRE,
   USB audio out) are not possible while ByOS runs on top of HiBy's player
   ([research_sonix_gap.md](docs/research_sonix_gap.md)).
