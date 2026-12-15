@@ -1450,6 +1450,7 @@ static const char *v_sync_root(void);
 #include "tageditor.inc.c"
 #include "nowplaying.inc.c"
 #include "playctl.inc.c"
+#include "history.inc.c"               /* sonix gap (15-12): historial y Mas escuchadas (lo anota el hilo de nowplay) */
 #include "nowplay.inc.c"
 #include "files.inc.c"
 #include "gestures.inc.c"
@@ -1473,6 +1474,7 @@ static void mem_trim(const char *why);
 #include "freemusic.inc.c"
 #include "radio.inc.c"                 /* app Radio (emisoras por internet; ayudante hibynet radio) */
 #include "buds.inc.c"                  /* app Auriculares (headphones; daemon hibybudsd) */
+#include "autoeq.inc.c"                /* sonix gap (15-12): PEQ > Buscar en AutoEq (perfil por modelo de auriculares) */
 #include "dacamp.inc.c"                /* dac app (15-12): el modo DAC USB como un ampli de valvulas */
 #include "ccbt.inc.c"                  /* modulo de Bluetooth del centro de control */
 #include "ccair.inc.c"                 /* modo avion y control de ruido del centro de control */

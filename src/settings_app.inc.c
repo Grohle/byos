@@ -796,6 +796,11 @@ static void apply_cc(void)
 static void apply_power(void) { pw_apply(); }
 static int set_nocharge;
 static void apply_nocharge(void) { pw_set_nocharge(set_nocharge); }
+/* limite de carga (power.inc.c): Desactivado / 80 / 85 / 90 % */
+static const char *const O_CHGLIM[] = { "Desactivado", "80 %", "85 %", "90 %" };
+static int set_chglim;
+static void apply_chglim(void) { pw_set_limit(set_chglim ? 75 + 5 * set_chglim : 0); }
+static void chglim_sync(void) { set_chglim = pw_limit == 80 ? 1 : pw_limit == 85 ? 2 : pw_limit == 90 ? 3 : 0; }
 static const char *const O_POWER[] = { "Ahorro", "Normal", "Rendimiento" };
 static void page_cc(struct spage *p)
 {
@@ -821,11 +826,12 @@ static void page_power(struct spage *p)
     *p = (struct spage){ "Batería y energía" };
     p->secs[0] = (struct ssec){ 0, "POWER_HELP", { ROW("Modo de energía", R_CHOICE, &pw_mode, O_POWER, 3, apply_power, 0, 0) }, 1 };
     p->secs[1] = (struct ssec){ 0, "NOCHARGE_HELP", { ROW("Solo USB (no cargar)", R_TOGGLE, &set_nocharge, 0, 0, apply_nocharge, 0, 0) }, 1 };
-    p->nsec = 2;
+    p->secs[2] = (struct ssec){ 0, "CHGLIM_HELP", { ROW("Límite de carga", R_CHOICE, &set_chglim, O_CHGLIM, 4, apply_chglim, 0, 0) }, 1 };
+    p->nsec = 3;
     (void)set_hz_i; (void)O_HZ; (void)apply_hz;
 }
 static void nav_cc(void) { cc_sync(); open_page(page_cc, sp_root_name); }
-static void nav_power(void) { set_nocharge = pw_nocharge; set_hz_i = lcd_hz == 60; open_page(page_power, "Ajustes"); }
+static void nav_power(void) { set_nocharge = pw_nocharge; chglim_sync(); set_hz_i = lcd_hz == 60; open_page(page_power, "Ajustes"); }
 
 static const char *v_apps(void) { int n = 0; DIR *d = opendir("/usr/data/hibymod/apps"); struct dirent *e; while (d && (e = readdir(d))) if (e->d_name[0] != '.') n++; if (d) closedir(d); snprintf(sv_buf[3], 64, "%d", n); return sv_buf[3]; }
 /* sp_gone: se salio al inicio con el gesto de la barra; sp_self: app (launcher) que somos */
@@ -1044,7 +1050,7 @@ static void settings_run(int ix, int iy, int mode)
         : mode == 3 ? page_power : mode == 4 ? page_sound : mode == 5 ? page_display : mode == 6 ? page_cc : page_root;
     /* paginas abiertas directamente (mantener pulsado en el Centro de control): lo mismo que
      * hace su fila de Ajustes antes de abrirla */
-    if (mode == 3) set_nocharge = pw_nocharge;
+    if (mode == 3) { set_nocharge = pw_nocharge; chglim_sync(); }
     if (mode == 4) audio_sync();
     if (mode == 5) { int b = sysfs_get(BL_PATH, -1); ui_bright = b < 0 ? (ps_ok[PS_BRIGHT] ? ps_v[PS_BRIGHT] : 50) : b * 100 / 101;
                      if (ui_bright < 1) ui_bright = 1; if (ui_bright > 100) ui_bright = 100; }

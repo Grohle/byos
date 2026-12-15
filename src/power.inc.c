@@ -9,7 +9,11 @@
  * Solo USB: el AXP2101 deja de cargar (axp_battery/charger = 0) y el aparato se alimenta
  * del USB. El driver vuelve a activar la carga ~5 s despues de cada enchufado, y "cat
  * charger" no es fiable, asi que el estado deseado vive aqui y se reafirma: 7 s despues de
- * enchufar y cada 30 s mientras siga enchufado. Configuracion: /usr/data/hibymod/power.conf */
+ * enchufar y cada 30 s mientras siga enchufado. Configuracion: /usr/data/hibymod/power.conf
+ *
+ * Limite de carga (como Sonix / la carga optimizada de iOS, 15-12): enchufado, la carga se corta
+ * al llegar a pw_limit (80/85/90 %) y vuelve por debajo de pw_limit - 5 (histeresis: no abre y
+ * cierra el cargador cada minuto). Mismo mecanismo que Solo USB (charger = 0), reafirmado igual. */
 #define POWER_CONF "/usr/data/hibymod/power.conf"
 #define BL_PATH "/sys/class/backlight/backlight_pwm0/brightness"
 #define CHG_PATH "/sys/class/power_supply/axp_battery/charger"
@@ -25,6 +29,10 @@ static double lcd_last_input;
 static void lcd_boost(void);
 static double pw_plug_t, pw_chg_t, pw_tick_t;
 static int pw_online = -1;
+static int pw_limit;                      /* 0 = sin limite; 80, 85 o 90 % */
+static int pw_lim_hold;                   /* el limite tiene la carga cortada ahora */
+static int pw_chg_cut;                    /* el shell escribio charger = 0 (hay que devolverlo) */
+#define BATT_CAP "/sys/class/power_supply/battery/capacity"
 
 static int sysfs_get(const char *p, int def)
 {
@@ -39,7 +47,7 @@ static int sysfs_put(const char *p, int v)
 static void pw_save(void)
 {
     FILE *f = fopen(POWER_CONF ".tmp", "w"); if (!f) return;
-    fprintf(f, "mode %d\nnocharge %d\nuser_bl %d\n", pw_mode, pw_nocharge, pw_user_bl);
+    fprintf(f, "mode %d\nnocharge %d\nuser_bl %d\nlimit %d\n", pw_mode, pw_nocharge, pw_user_bl, pw_limit);
     fclose(f); rename(POWER_CONF ".tmp", POWER_CONF);
 }
 static void pw_apply(void)
@@ -59,8 +67,8 @@ static void pw_apply(void)
 static void pw_set_nocharge(int on)
 {
     pw_nocharge = on;
-    if (!on) sysfs_put(CHG_PATH, 1);
-    else if (sysfs_get(USB_ONLINE, 0)) { sysfs_put(CHG_PATH, 0); pw_chg_t = now_ms(); }
+    if (!on && !pw_lim_hold) { sysfs_put(CHG_PATH, 1); pw_chg_cut = 0; }
+    else if (on && sysfs_get(USB_ONLINE, 0)) { sysfs_put(CHG_PATH, 0); pw_chg_t = now_ms(); pw_chg_cut = 1; }
     pw_save();
 }
 static void pw_load(void)
@@ -70,6 +78,7 @@ static void pw_load(void)
         if (!strcmp(k, "mode") && v >= 0 && v <= 2) pw_mode = v;
         else if (!strcmp(k, "nocharge")) pw_nocharge = v != 0;
         else if (!strcmp(k, "user_bl")) pw_user_bl = v;
+        else if (!strcmp(k, "limit")) pw_limit = v == 80 || v == 85 || v == 90 ? v : 0;
         else if (!strcmp(k, "lcd_hz")) lcd_hz = v == 60 ? 60 : 45;
     }
     if (f) fclose(f);
@@ -77,6 +86,22 @@ static void pw_load(void)
     if (pw_mode == PW_SAVE) pw_apply();
     lcd_apply();
 }
+/* limite de carga: cortar o no (histeresis de 5 puntos). La capacidad es la del CW2015 (1 % de
+ * resolucion, docs/research_overclock_power.md); sin dato no se corta nunca. */
+static int pw_limit_decide(int limit, int cap, int hold)
+{
+    if (!limit || cap < 0) return 0;
+    if (cap >= limit) return 1;
+    if (cap <= limit - 5) return 0;
+    return hold;
+}
+static void pw_limit_tick(int online)
+{
+    int was = pw_lim_hold;
+    pw_lim_hold = online ? pw_limit_decide(pw_limit, sysfs_get(BATT_CAP, -1), pw_lim_hold) : 0;
+    if (pw_lim_hold != was) { lg("bateria: limite de carga %d %%: %s", pw_limit, pw_lim_hold ? "carga cortada" : "carga reanudada"); if (pw_lim_hold) pw_chg_t = 0; }
+}
+static void pw_set_limit(int v) { pw_limit = v == 80 || v == 85 || v == 90 ? v : 0; pw_tick_t = 0; pw_save(); }
 /* llamado en cada vuelta del bucle principal (barato: lee sysfs como mucho 1 vez/s) */
 static void pw_tick(void)
 {
@@ -84,7 +109,10 @@ static void pw_tick(void)
     lcd_apply();                                /* reposo o el driver lo restauro al encender la pantalla */
     int on = sysfs_get(USB_ONLINE, 0);
     if (on != pw_online) { pw_online = on; pw_plug_t = t; pw_chg_t = 0; }
-    if (pw_nocharge && on && t - pw_plug_t > 7000 && (!pw_chg_t || t - pw_chg_t > 30000)) { sysfs_put(CHG_PATH, 0); pw_chg_t = t; }
+    pw_limit_tick(on);
+    int cut = pw_nocharge || pw_lim_hold;
+    if (cut && on && t - pw_plug_t > 7000 && (!pw_chg_t || t - pw_chg_t > 30000)) { sysfs_put(CHG_PATH, 0); pw_chg_t = t; pw_chg_cut = 1; }
+    else if (!cut && pw_chg_cut) { sysfs_put(CHG_PATH, 1); pw_chg_cut = 0; pw_chg_t = 0; }   /* bajo el limite (o quitado): vuelve a cargar */
     /* el reproductor reescribe el brillo al despertar: mantener el tope de Ahorro */
     if (pw_mode == PW_SAVE && ((int)(t / 1000) % 5) == 0) { int bl = sysfs_get(BL_PATH, -1); if (bl > 40) { pw_user_bl = bl; sysfs_put(BL_PATH, 40); } }
 }
