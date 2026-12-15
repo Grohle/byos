@@ -705,7 +705,9 @@ static const uint16_t *sb_source(void)
 static void compose_statusbar_on(uint16_t *dst, const uint16_t *bg)
 {
     if (bg != dst) memcpy(dst, bg, 30 * W * 2);
-    const uint16_t *src = sb_source();
+    static uint16_t sb_tmp[30 * W];                     /* the bar + the headphone battery (buds.inc.c) */
+    memcpy(sb_tmp, sb_source(), sizeof sb_tmp); buds_sb_draw(sb_tmp);
+    const uint16_t *src = sb_tmp;
     for (int y = 0; y < 30; y++) {
         uint16_t *d = dst + y * W; const uint16_t *s = src + y * W;
         int k = 22 + y * 10 / 30;

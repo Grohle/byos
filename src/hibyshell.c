@@ -172,11 +172,13 @@ static void perf_frame(double t_in, double t_out, int rows)
 static int hb_apps, hb_block; static double hb_k, hb_lt, hb_after;
 static void homebar_layer(uint16_t *shm_dst, const uint16_t *src, int *dy0, int *dy1);
 static int homebar_moving(void);
+static void buds_sb_draw(uint16_t *bar);   /* buds.inc.c: headphone battery in the bar */
 static void statusbar_tint(uint16_t *d)
 {
     int dark = 0;
     for (int y = 2; y < 30; y += 3) for (int x = 1; x < W; x += 5) { uint16_t q = d[y * W + x]; if ((q >> 11) < 2 && ((q >> 5) & 63) < 4 && (q & 31) < 2) dark++; }
     if (dark < 10 * 64 * 80 / 100) return;                      /* no es la barra negra del reproductor */
+    buds_sb_draw(d);                                            /* bateria de los auriculares (hueco del codec) */
     const uint16_t *ref = d + 31 * W;
     int lum = 0; for (int x = 0; x < W; x += 8) { uint16_t q = ref[x]; lum += (q >> 11) * 2 + ((q >> 5) & 63) + (q & 31) * 2 / 2; }
     lum /= W / 8;                                               /* ~0..157 */

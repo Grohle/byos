@@ -5,7 +5,7 @@
 #   3. docs/HEADPHONES.md matrix == the capability tables (hibybudsd --matrix)
 #   4. every tr() key of the app in the 13 languages (keys, %s, glyphs of the firmware font)
 set -e
-H=/mnt/c/Users/alber/Downloads/Hiby/hibymod
+H=$(cd "$(dirname "$0")/.." && pwd)
 F=$HOME/hiby/rootfs/usr/resource/fonts/
 gcc -O1 -g -Wall -Wextra -Wno-unused-function -fsanitize=address,undefined -o /tmp/buds_test $H/tests/buds_test.c
 /tmp/buds_test
@@ -27,6 +27,16 @@ echo "3 $S noise 1 0 0" > $D/hibybuds.cmd; echo "4 $S eq 3 0 0" > $D/hibybuds.cm
 ok '^noise=1,7' $S "Galaxy ANC"; ok '^eq=3,6' $S "Galaxy EQ"; ok '^gestl=-1,-1,-1,8' $S "Galaxy touch and hold = volume"
 echo "6 $S noise 3 0 0" > $D/hibybuds.cmd; sleep 0.4
 grep -q '^err=6,-4' $D/hibybuds.state && echo "  ok: adaptive refused on Buds2 Pro" || { echo "FAIL: range error"; exit 1; }
+# Soundcore (simulated over the real module): Life Q30 (writable sound modes and EQ), P40i (case, read-only)
+Q=F0:5C:77:A1:30:28; P4=F0:5C:77:A1:39:55
+echo "7 $Q connect 0 0 0" > $D/hibybuds.cmd; sleep 2.5
+ok '^conn=3' $Q "Soundcore Life Q30 ready"; ok '^batt=80,-1,-1' $Q "Q30 battery from the 01 01 state"; ok '^eq=2,22' $Q "Q30 EQ preset Bass Booster"
+echo "8 $Q eq 5 0 0" > $D/hibybuds.cmd; echo "9 $Q noise 2 0 0" > $D/hibybuds.cmd; sleep 0.6
+ok '^eq=5,22' $Q "Q30 EQ set (Podcast)"; ok '^noise=2,7' $Q "Q30 transparency"; ok '^bands=8,-3,2,4,4,3,2,0,-2' $Q "Q30 bands of the preset"
+echo "10 $P4 connect 0 0 0" > $D/hibybuds.cmd; sleep 2.5
+ok '^conn=3' $P4 "Soundcore P40i ready"; ok '^batt=80,80,60' $P4 "P40i L R case"; ok '^modelno=\|^model=Soundcore P40i' $P4 "P40i model"
+echo "11 $P4 eq 3 0 0" > $D/hibybuds.cmd; sleep 0.4
+grep -q '^err=11,-1' $D/hibybuds.state && echo "  ok: EQ write refused on the unverified P40i" || { echo "FAIL: P40i EQ not refused"; exit 1; }
 kill $P; wait $P 2>/dev/null || true
 # the doc's matrix is generated from the tables
 /tmp/hibybudsd_x86 --matrix > /tmp/buds_matrix.md

@@ -20,6 +20,7 @@
  *   buds_popup_hit(x, y, progress)    1 = close button, 2 = card (open the app), 0 = outside
  *   buds_popup_ack() / _dismiss()     the coordinator showed / closed it
  *   buds_wg_items(...), buds_wg_gen(), buds_glyph()  Batteries widget items (widgets.inc.c)
+ *   buds_sb_draw(bar)                 headphone battery in the player's status bar (rows 0-29)
  *   buds_draw_product(d, cx, cy, s, family, color)  product drawing (any size)
  * Strings: tr() keys, translations in src/lang/buds_tr.inc.c. */
 #include <spawn.h>
@@ -275,11 +276,13 @@ static int buds_set_mode(int mode)
 }
 /* Batteries widget items (connected headphones). part: 1 left, 2 right, 3 case, 4 both / single.
  * max_hp 1: one merged item per device (small widget); otherwise L/R/case of the first device. */
-static int buds_wg_items(int *pct, int *chg, int *fam, int *part, int max, int split)
+static const char *bu_display_name(const struct buds_st *s);
+/* name: the device's name for each item (may be 0); the model name if it has none */
+static int buds_wg_items_n(int *pct, int *chg, int *fam, int *part, char (*name)[32], int max, int split)
 {
     struct buds_st v[BUDS_MAXDEV]; int n = bu_view(v, BUDS_MAXDEV, 0), k = 0;
     for (int i = 0; i < n && k < max; i++) {
-        const struct buds_st *s = &v[i];
+        const struct buds_st *s = &v[i]; int k0 = k;
         if (s->conn == BS_NONE || (s->batt[0] < 0 && s->batt[1] < 0 && s->batt[2] < 0)) continue;
         int single = (s->caps & BC_BATT_ONE) || s->batt[1] < 0 || s->batt[0] < 0;
         if (!split || single || max - k < 2) {
@@ -289,10 +292,91 @@ static int buds_wg_items(int *pct, int *chg, int *fam, int *part, int max, int s
             for (int j = 0; j < 2 && k < max; j++) { pct[k] = s->batt[j]; chg[k] = s->chg[j] == 1; fam[k] = s->family; part[k++] = 1 + j; }
         }
         if (split && s->batt[2] >= 0 && k < max) { pct[k] = s->batt[2]; chg[k] = s->chg[2] == 1; fam[k] = s->family; part[k++] = 3; }
+        if (name) for (int j = k0; j < k; j++) buds_cpy(name[j], 32, bu_display_name(s));
     }
     return k;
 }
+static int buds_wg_items(int *pct, int *chg, int *fam, int *part, int max, int split) { return buds_wg_items_n(pct, chg, fam, part, 0, max, split); }
+/* the status bar's headphone battery: the lowest bud (or the single battery) of the first
+ * connected headphones the app talks to; returns 0 if there is none */
+static int buds_sb_level(int *pct, int *chg, int *fam)
+{
+    int p[1], c[1], f[1], k[1];
+    if (buds_wg_items(p, c, f, k, 1, 0) < 1 || p[0] < 0) return 0;
+    *pct = p[0]; *chg = c[0]; *fam = f[0];
+    return 1;
+}
 static unsigned buds_wg_gen(void) { return bu_wgen; }
+
+/* ------------------------------------------------------------------ status bar: headphone battery
+ * Drawn into the player's status bar (black, with the icons in white: their brightness is their
+ * coverage, see compose_statusbar_on / statusbar_tint) wherever the shell shows it: Home, the
+ * widgets page, ByOS's apps. It takes the Bluetooth codec slot (x 89..125, between HiBy Link and
+ * the speaker; theme/topbar.py), which only shows while headphones play, so nothing else moves:
+ * a headphones glyph and an iOS 16 battery, the level as a white fill (green charging, red at 20 %
+ * or less) and the number knocked out of it. Only for headphones the Headphones app talks to. */
+#define BU_SB_X0 90
+#define BU_SB_X1 126
+static void bu_sb_px(uint16_t *bar, int x, int y, uint16_t col, int a)
+{
+    if (x < BU_SB_X0 || x >= BU_SB_X1 || y < 0 || y >= 30 || a <= 0) return;
+    uint16_t *p = &bar[y * W + x];
+    *p = a >= 255 ? col : mix565(col, *p, (unsigned)a);
+}
+static void buds_sb_draw(uint16_t *bar)
+{
+    static double t; static int ok, pct, chg, fam;
+    static uint8_t *num; static int nw, nh, nb, num_pct = -2;
+    double n = now_ms();
+    if (!t || n - t > 1000) { t = n; ok = buds_sb_level(&pct, &chg, &fam); }
+    if (!ok || pct < 0) return;
+    (void)fam;
+    for (int y = 3; y < 28; y++) for (int x = BU_SB_X0; x < BU_SB_X1; x++) bar[y * W + x] = 0;   /* the codec pill */
+    /* headphones: headband (upper half ring) and the two cups */
+    const float hx = 96.5f, hy = 15.f, R = 4.3f, th = 1.4f;
+    for (int y = 9; y < 22; y++) for (int x = 90; x < 103; x++) {
+        float a = 0;
+        for (int s = 0; s < 4; s++) {
+            float px = x + (s & 1 ? .75f : .25f), py = y + (s & 2 ? .75f : .25f), dx = px - hx, dy = py - hy;
+            float d = sqrtf(dx * dx + dy * dy);
+            if (py <= hy + .6f && fabsf(d - R) <= th / 2) a += .25f;
+            else if (py > hy - .2f && py < hy + 5.6f && ((px > hx - R - 1.5f && px < hx - R + 1.6f) || (px > hx + R - 1.6f && px < hx + R + 1.5f))) a += .25f;
+        }
+        bu_sb_px(bar, x, y, 0xFFFF, (int)(a * 255));
+    }
+    /* battery: body 19 x 11 at (104, 10), nub, fill to the level, the number knocked out */
+    const int bx = 103, by = 10, bw = 18, bh = 11;
+    uint16_t fillc = chg ? rgb(52, 199, 89) : pct <= 20 ? rgb(255, 69, 58) : 0xFFFF;
+    int fx = bx + (int)lroundf(bw * (pct > 100 ? 100 : pct) / 100.f);
+    for (int y = by; y < by + bh; y++) for (int x = bx; x < bx + bw; x++) {
+        /* rounded corners (r = 3): coverage of the corner pixel */
+        float cx = x < bx + 3 ? bx + 3 : x >= bx + bw - 3 ? bx + bw - 3 : x + .5f, cy = y < by + 3 ? by + 3 : y >= by + bh - 3 ? by + bh - 3 : y + .5f;
+        float dx = x + .5f - cx, dy = y + .5f - cy, e = 3.5f - sqrtf(dx * dx + dy * dy);
+        int a = e >= 1 ? 255 : e <= 0 ? 0 : (int)(e * 255);
+        if (!a) continue;
+        if (x < fx) bu_sb_px(bar, x, y, fillc, a); else bu_sb_px(bar, x, y, 0xFFFF, a * 90 / 255);
+    }
+    for (int y = by + 4; y < by + bh - 4; y++) { bu_sb_px(bar, bx + bw + 1, y, 0xFFFF, 150); bu_sb_px(bar, bx + bw + 2, y, 0xFFFF, 60); }
+    if (num_pct != pct) {
+        free(num); num = 0; num_pct = pct;
+        char s[8]; snprintf(s, sizeof s, "%d", pct);
+        num = text_mask(s, pct >= 100 ? 9.f : 10.5f, &nw, &nh, &nb);
+    }
+    if (num) {
+        /* centred on the ink (the mask has the font's whole line height) */
+        int r0 = nh, r1 = -1, c0 = nw, c1 = -1;
+        for (int y = 0; y < nh; y++) for (int x = 0; x < nw; x++) if (num[y * nw + x] > 40) { if (y < r0) r0 = y; if (y > r1) r1 = y; if (x < c0) c0 = x; if (x > c1) c1 = x; }
+        if (r1 < 0) return;
+        int ox = bx + (bw - (c1 - c0 + 1) + 1) / 2 - c0, oy = by + (bh - (r1 - r0 + 1) + 1) / 2 - r0;
+        for (int y = 0; y < nh; y++) for (int x = 0; x < nw; x++) {
+            int a = num[y * nw + x]; if (!a) continue;
+            int X = ox + x, Y = oy + y;
+            if (X < bx || X >= bx + bw || Y < by || Y >= by + bh) continue;
+            /* on the fill: knocked out (black = transparent in the bar); on the empty part: white */
+            if (X < fx) bu_sb_px(bar, X, Y, 0, a); else bu_sb_px(bar, X, Y, 0xFFFF, a);
+        }
+    }
+}
 static int buds_popup_needed(void)
 {
     if (!bu_pop_on) return 0;
@@ -921,13 +1005,15 @@ static void bu_build(struct bpage *pg)
         struct brow *r = bu_row(pg, BR_EQVIS, 0, 0); r->h = 118; r->val = s->eq;
         bu_sec(pg, "PREAJUSTES");
         int n; buds_eq_names(s->eq_set, &n); if (s->eq_n < n) n = s->eq_n;
-        for (int i = 0; i < n; i++) { r = bu_row(pg, BR_CHECK, BI_EQ0 + i, bu_eq_name(s, i)); r->on = s->eq == i; r->flags |= dim; }
+        int edim = dim | (s->caps & BC_EQ_RO ? BFL_DIM : 0);
+        for (int i = 0; i < n; i++) { r = bu_row(pg, BR_CHECK, BI_EQ0 + i, bu_eq_name(s, i)); r->on = s->eq == i; r->flags |= edim; }
+        if ((s->caps & BC_EQ_RO) && !(s->caps & BC_RO)) bu_foot(pg, tr("BUDS_EQ_RO_HELP"));
         if ((s->caps & BC_EQ_BANDS) && s->brand == BB_NOTHING) {
             bu_sec(pg, "PERSONALIZADO");
             static const char *const bn[3] = { "Graves", "Medios", "Agudos" };
             for (int i = 0; i < 3; i++) { r = bu_row(pg, BR_SLIDER, BI_BAND0 + i, tr(bn[i])); r->h = 66; r->mn = s->band_min; r->mx = s->band_max; r->val = s->nbands >= 3 ? s->bands[i] : 0; r->flags |= dim; }
             bu_foot(pg, tr("BUDS_BANDS_HELP"));
-        } else if (s->nbands > 0) {
+        } else if (s->nbands > 0 && s->eq_set != ES_SOUNDCORE) {   /* Soundcore: the curve shows its 8 bands */
             bu_sec(pg, "BANDAS");
             for (int i = 0; i < s->nbands; i++) { struct brow *x = bu_row(pg, BR_INFO, 0, 0); snprintf(x->t, sizeof x->t, "%d", i + 1); snprintf(x->v, sizeof x->v, "%+d dB", s->bands[i]); }
         }
@@ -1003,6 +1089,12 @@ static void bu_eqvis(uint16_t *d, int x, int y, int w, int h, const struct buds_
     float g[5]; for (int i = 0; i < 5; i++) g[i] = shapes[set][e][i];
     int custom = (s->brand == BB_NOTHING && s->nbands >= 3 && ((set == ES_NOTHING && e == 4) || (set == ES_CMF && e == 5)));
     if (custom) { g[0] = (float)s->bands[0]; g[1] = (s->bands[0] + s->bands[1]) / 2.f; g[2] = (float)s->bands[1]; g[3] = (s->bands[1] + s->bands[2]) / 2.f; g[4] = (float)s->bands[2]; }
+    if (set == ES_SOUNDCORE) {   /* 8 bands 100 Hz..12.8 kHz -> the 5 points (60, 250, 1k, 4k, 12k) */
+        float b8[8] = { 0 };
+        if (s->nbands >= 8) for (int i = 0; i < 8; i++) b8[i] = (float)s->bands[i];
+        else if (s->eq >= 0 && s->eq < SC_EQ_N) for (int i = 0; i < 8; i++) b8[i] = SC_EQ_PRESETS[s->eq][i] / 10.f;
+        g[0] = b8[0]; g[1] = (b8[1] + b8[2]) / 2; g[2] = (b8[3] + b8[4]) / 2; g[3] = (b8[5] + b8[6]) / 2; g[4] = b8[7];
+    }
     float my = y + (h - 14) / 2.f, sc = ((h - 14) / 2.f - 10) / 6.f;
     for (int k = -1; k <= 1; k++) for (int xx = x + 16; xx < x + w - 16; xx += 3) bu_px(d, xx, (int)(my + k * 6 * sc), rgb(70, 70, 74), 1);
     float px = 0, py = 0;
@@ -1312,8 +1404,9 @@ static int bu_tap(struct bpage *pg, const struct brow *r, int x, int y, int rowy
             if (!bu_can_set(s, 0)) break;
             if (s->gest[pg->p1][pg->p2] != id - BI_PICK0) bu_send(s->addr, BCMD_GEST, pg->p1, pg->p2, id - BI_PICK0, 0);
             return 1;
-        } else if (id >= BI_EQ0 && id < BI_EQ0 + 16) {
+        } else if (id >= BI_EQ0 && id < BI_EQ0 + 32) {
             if (!bu_can_set(s, 0)) break;
+            if (s->caps & BC_EQ_RO) { toast(tr("Solo lectura: aún no verificado con este modelo")); break; }
             if (s->eq != id - BI_EQ0) bu_send(s->addr, BCMD_EQ, id - BI_EQ0, 0, 0, 0);
         }
         break;
