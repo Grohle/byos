@@ -111,8 +111,9 @@ static void syspop_after_present(void);
 /* pildora de volumen (mas abajo): se mueve desde read_pkt y se pinta encima en present() */
 static int hud_active, hud_in;
 /* inside Tidal or Qobuz (HiBy's own apps), from the ByOS icon until the home screen: ByOS keeps
- * out of them for now (owner 13-11: "leave them as the originals"): HiBy's keyboard, every touch
- * straight to the app (only the bottom-edge home swipe stays, to leave), no home bar drawn over */
+ * out of them for now (owner 13-11: "leave them as the originals"): every touch straight to the
+ * app (only the bottom-edge home swipe stays, to leave), no home bar drawn over. The keyboard is
+ * still ByOS's (owner 15-12): the theme makes HiBy's T9 invisible, so it is the only one there is */
 static int stream_orig;
 static void hud_after_present(void);
 static int syspop_owns_frame(void), hud_owns_frame(void);   /* present(): el aviso o la pildora componen el fotograma entero */
@@ -2195,7 +2196,7 @@ int main(int argc, char **argv)
                 home_t = 0;
                 const uint16_t *vv = visible();
                 if (is_home(vv)) { launcher_enter(); last_cap = st->cap_frames; }
-                else if (is_hiby_kb(vv) && !stream_orig) { hk_session(); home_frames = st->frames; last_cap = st->cap_frames; }   /* Qobuz, Tidal, contrasenas */
+                else if (is_hiby_kb(vv)) { hk_session(); home_frames = st->frames; last_cap = st->cap_frames; }   /* Qobuz, Tidal, contrasenas: the ByOS theme hides HiBy's T9 (e68fded), so ours must come up in Tidal/Qobuz too (without it the keyboard area stayed empty) */
                 else if (stream_launched && is_stream_page(vv)) {
                     /* volviendo de Tidal/Qobuz: saltar la pagina intermedia hasta el inicio */
                     stream_launched = 0;

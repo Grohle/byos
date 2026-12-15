@@ -18,12 +18,17 @@ static const char *const ct_name[CT_N] = { "Solo USB", "Modo de energía", "DAC 
 /* por defecto: modo avion y control de ruido en la columna derecha, junto a los modulos grandes */
 static int cc_tiles[CT_N] = { CT_AIRPLANE, CT_NOISE, CT_BT, CT_NOCHARGE, CT_POWER, CT_DAC, CT_WIRELESS, CT_FILTER, CT_FILES, CT_SETTINGS };
 static int cc_ntiles = 10;                 /* los de antes; los nuevos se anaden a mano */
+/* Reproduciendo ancho (3x2, owner 15-12): ocupa los dos huecos de la columna derecha; el brillo
+ * pasa alli y esos dos botones bajan a las filas (caben los mismos: CC_CELLS). Se cambia en
+ * Ajustes > Centro de control o manteniendo pulsado el modulo. launcher.conf: "cc v2 npwide ..." */
+static int cc_np_wide;
 
 static void cc_conf_line(char *rest)      /* "cc id id id..." de launcher.conf */
 {
-    cc_ntiles = 0; char *t; int v2 = 0;
+    cc_ntiles = 0; cc_np_wide = 0; char *t; int v2 = 0;
     while ((t = strtok(rest, " \t\r\n"))) { rest = 0;
         if (!strcmp(t, "v2")) { v2 = 1; continue; }
+        if (!strcmp(t, "npwide")) { cc_np_wide = 1; continue; }
         if (!strcmp(t, "hiby")) t = "bt";        /* el boton del panel antiguo de HiBy ya no existe */
         for (int i = 0; i < CT_N; i++) if (!strcmp(t, ct_id[i])) { int dup = 0; for (int k = 0; k < cc_ntiles; k++) dup |= cc_tiles[k] == i; if (!dup) cc_tiles[cc_ntiles++] = i; } }
     /* una configuracion anterior a "v2" no conocia el modo avion ni el control de ruido: entran
@@ -33,7 +38,7 @@ static void cc_conf_line(char *rest)      /* "cc id id id..." de launcher.conf *
         if (!have && cc_ntiles < CT_N) { memmove(cc_tiles + 1, cc_tiles, sizeof(int) * (size_t)cc_ntiles); cc_tiles[0] = n; cc_ntiles++; }
     }
 }
-static void cc_conf_save(FILE *f) { fprintf(f, "cc v2"); for (int i = 0; i < cc_ntiles; i++) fprintf(f, " %s", ct_id[cc_tiles[i]]); fprintf(f, "\n"); }
+static void cc_conf_save(FILE *f) { fprintf(f, cc_np_wide ? "cc v2 npwide" : "cc v2"); for (int i = 0; i < cc_ntiles; i++) fprintf(f, " %s", ct_id[cc_tiles[i]]); fprintf(f, "\n"); }
 
 /* ---- geometria ---- */
 #define CC_M 14
@@ -43,12 +48,12 @@ static void cc_conf_save(FILE *f) { fprintf(f, "cc v2"); for (int i = 0; i < cc_
 /* posicion y ancho del control i: huecos 0 y 1 en la columna derecha junto a los modulos grandes;
  * despues filas de 4. El modulo de Bluetooth ocupa 2 celdas (nunca en la columna derecha ni
  * partido entre dos filas). */
-static void cc_tile_geom(int idx, int *x, int *y, int *w)
+static void cc_geom_of(const int *tl, int n, int npwide, int idx, int *x, int *y, int *w)
 {
     int right = 0, cell = 0;
-    for (int i = 0; i <= idx && i < cc_ntiles; i++) {
-        int wide = cc_tiles[i] == CT_BT, c;
-        if (!wide && right < 2) { c = -1 - right; right++; }
+    for (int i = 0; i <= idx && i < n; i++) {
+        int wide = tl[i] == CT_BT, c;
+        if (!wide && right < (npwide ? 0 : 2)) { c = -1 - right; right++; }
         else { if (wide && cell % 4 == 3) cell++; c = cell; cell += wide ? 2 : 1; }
         if (i == idx) {
             if (c < 0) { *x = CC_M + 3 * (CC_T + CC_G); *y = CC_Y + (-1 - c) * (CC_T + CC_G); *w = CC_T; }
@@ -56,10 +61,18 @@ static void cc_tile_geom(int idx, int *x, int *y, int *w)
         }
     }
 }
+static void cc_tile_geom(int idx, int *x, int *y, int *w) { cc_geom_of(cc_tiles, cc_ntiles, cc_np_wide, idx, x, y, w); }
+/* caben? (la ultima fila termina antes de la barra de inicio). Con el reproductor ancho las filas
+ * tienen 12 celdas, y el modulo de Bluetooth no se parte entre filas: puede saltar una */
+static int cc_layout_fits(const int *tl, int n, int npwide)
+{
+    for (int i = 0; i < n; i++) { int x, y, w; cc_geom_of(tl, n, npwide, i, &x, &y, &w); if (y + CC_T > CC_Y + 5 * (CC_T + CC_G) - CC_G) return 0; }
+    return 1;
+}
 static void cc_tile_rect(int slot, int *x, int *y) { int w; cc_tile_geom(slot, x, y, &w); }
 #define NP_X CC_M
-#define NP_W (2 * CC_T + CC_G)
-#define BR_X (CC_M + 2 * (CC_T + CC_G))
+#define NP_W (cc_np_wide ? 3 * CC_T + 2 * CC_G : 2 * CC_T + CC_G)
+#define BR_X (CC_M + (cc_np_wide ? 3 : 2) * (CC_T + CC_G))
 #define BR_H (2 * CC_T + CC_G)
 
 static struct sprite cc_ic[16]; static int cc_ic_ok;
@@ -219,6 +232,49 @@ static int cc_playing(const struct np_info *ni)
 }
 /* zona del modulo de reproduccion bajo (x, y): 1 play/pausa, 2 anterior, 3 siguiente, 0 nada */
 static int cc_np_zone(int x, int y);
+/* Reproduciendo ancho (3x2, como el modulo ancho de iOS): caratula grande, titulo, artista y
+ * calidad a su derecha, barra de progreso y los tres controles centrados abajo */
+#define CCW_BAR_Y (CC_Y + 90)
+#define CCW_CTL_Y (CC_Y + BR_H - 24)
+static int cc_prog_drawn = -2;                                /* lo que muestra el panel (para avanzar la barra) */
+static int cc_np_prog_px(const struct np_info *ni)            /* pixeles llenos de la barra (-1 sin barra) */
+{
+    int bw = NP_W - 28;
+    if (!ni->source || ni->duration_ms <= 0 || ni->position_ms < 0) return -1;
+    long long p = ni->position_ms > ni->duration_ms ? ni->duration_ms : ni->position_ms;
+    return (int)(p * bw / ni->duration_ms);
+}
+static void cc_np_wide_draw(uint16_t *dst, const struct np_info *ni, const uint16_t *cov, int cok)
+{
+    const int x = NP_X, y = CC_Y, cs = 64, tx = x + 14 + cs + 12, tw = NP_W - (tx - x) - 12;
+    if (cok) npx_blit_cover(dst, cov, x + 14, y + 14, cs, 11);
+    else { int a = app_by_id("nowplaying"); if (a >= 0) blit_scaled(dst, &apps[a].icon[2], x + 14, y + 14, cs, cs, 255); }
+    const char *ti = ni->source && ni->title[0] ? ni->title : tr("Reproduciendo");
+    const char *ar = ni->source && ni->artist[0] ? ni->artist : tr(cc_playing(ni) ? "Sonando" : "En pausa");
+    { int sz = 15; while (sz > 12 && tw_n(ti, sz, -1) > tw) sz--; draw_text(dst, tx, y + 34, ti, sz, 0xFFFF, tw, 0, H); }
+    draw_text(dst, tx, y + 53, ar, 13, rgb(200, 200, 206), tw, 0, H);
+    if (ni->source && ni->rate > 0) {                  /* calidad: "FLAC · 24 bit · 96 kHz" (o lo que quepa) */
+        char ext[8] = "", q[48], khz[16]; const char *dot = strrchr(ni->path, '.');
+        if (dot && strlen(dot + 1) < sizeof ext) { int i = 0; for (const char *c = dot + 1; *c; c++) ext[i++] = (char)toupper((unsigned char)*c); ext[i] = 0; }
+        if (ni->rate % 1000) snprintf(khz, sizeof khz, "%.1f kHz", ni->rate / 1000.0); else snprintf(khz, sizeof khz, "%d kHz", ni->rate / 1000);
+        if (ni->bits > 0) snprintf(q, sizeof q, "%s%s%d bit · %s", ext, ext[0] ? " · " : "", ni->bits, khz); else snprintf(q, sizeof q, "%s%s%s", ext, ext[0] ? " · " : "", khz);
+        if (tw_n(q, 11, -1) > tw && ni->bits > 0) snprintf(q, sizeof q, "%d bit · %s", ni->bits, khz);
+        draw_text(dst, tx, y + 72, q, 11, rgb(150, 150, 158), tw, 0, H);
+    }
+    /* progreso (iOS: pista tenue, relleno blanco) */
+    int fp = cc_np_prog_px(ni), bx = x + 14, bw = NP_W - 28;
+    cc_prog_drawn = fp;
+    fill_rrect(dst, bx, CCW_BAR_Y, bw, 4, 2, 0xFFFF, 60);
+    if (fp > 0) fill_rrect(dst, bx, CCW_BAR_Y, fp < 4 ? 4 : fp, 4, 2, 0xFFFF, 235);
+    /* anterior, play/pausa, siguiente */
+    int cx = x + NP_W / 2, cy = CCW_CTL_Y, gap = 62; uint16_t c = 0xFFFF;
+    if (cc_np_pressed) { int px = cc_np_pressed == 1 ? cx : cc_np_pressed == 2 ? cx - gap : cx + gap; fill_circle(dst, px, cy, 22, 0xFFFF, 60); }
+    if (cc_playing(ni)) { fill_rrect(dst, cx - 9, cy - 12, 6, 24, 2, c, 255); fill_rrect(dst, cx + 3, cy - 12, 6, 24, 2, c, 255); }
+    else cc_tri(dst, cx - 8, cy, 20, 12, 1);
+    int lx = cx - gap, rx = cx + gap;
+    cc_tri(dst, lx - 1, cy, 10, 8, -1); cc_tri(dst, lx + 9, cy, 10, 8, -1);
+    cc_tri(dst, rx - 9, cy, 10, 8, 1); cc_tri(dst, rx + 1, cy, 10, 8, 1);
+}
 static void cc_render(uint16_t *dst, const uint16_t *blur, int pressed)
 {
     memcpy(dst, blur, HM_FRAME_BYTES);
@@ -236,6 +292,8 @@ static void cc_render(uint16_t *dst, const uint16_t *blur, int pressed)
         static uint16_t cov[128 * 128]; struct np_info ni; int cok = 0;
         npx_snapshot(&ni, cov, &cok);
         cc_rrect(dst, NP_X, CC_Y, NP_W, BR_H, 22, rgb(255, 255, 255), pressed == 100 ? 80 : 46);
+        if (cc_np_wide) cc_np_wide_draw(dst, &ni, cov, cok);
+        else {
         if (cok) npx_blit_cover(dst, cov, NP_X + 14, CC_Y + 14, 48, 9);
         else { int a = app_by_id("nowplaying"); if (a >= 0) blit_scaled(dst, &apps[a].icon[2], NP_X + 14, CC_Y + 14, 48, 48, 255); }
         const char *ti = ni.source && ni.title[0] ? ni.title : tr("Reproduciendo");
@@ -258,6 +316,7 @@ static void cc_render(uint16_t *dst, const uint16_t *blur, int pressed)
         cc_tri(dst, lx - 2, cy, 7, 6, -1); cc_tri(dst, lx + 5, cy, 7, 6, -1);
         cc_tri(dst, rx - 5, cy, 7, 6, 1); cc_tri(dst, rx + 2, cy, 7, 6, 1);
         fill_rrect(dst, rx + 10, cy - 6, 2, 12, 1, c, 255);
+        }
     }
     /* brillo: el mismo dibujo que durante el arrastre */
     { float lv = cc_bl_level() / 101.f; cc_slider_paint(dst, blur, lv > 1 ? 1 : lv, 1, 0); }
@@ -368,6 +427,10 @@ static void cc_pc_async(int n)
 static int cc_np_zone(int x, int y)
 {
     if (x < NP_X || x >= NP_X + NP_W || y < CC_Y || y >= CC_Y + BR_H) return 0;
+    if (cc_np_wide) {                 /* ancho: la franja de abajo en tercios; el resto abre el reproductor */
+        if (y < CCW_BAR_Y + 8) return 0;
+        return x < NP_X + NP_W / 3 ? 2 : x >= NP_X + NP_W * 2 / 3 ? 3 : 1;
+    }
     if (y > CC_Y + BR_H - 44) return x < NP_X + NP_W / 2 ? 2 : 3;
     return x > NP_X + 68 && y < CC_Y + 72 ? 1 : 0;
 }
@@ -739,6 +802,13 @@ static void cc_session_body(uint16_t *under, uint16_t *panel, uint16_t *blur, do
             int ext = cc_ext_poll();              /* puede dejar un rotulo (error de los auriculares) */
             if (cc_pp_until && now_ms() >= cc_pp_until) npx_changed = 1;   /* fin del estado optimista: repintar con el real */
             if (ext || (cc_caption && now_ms() - cc_caption_t >= 1800) || npx_changed) { npx_changed = 0; if (cc_caption && now_ms() - cc_caption_t >= 1800) cc_caption = 0; cc_render(panel, blur, -1); cc_mask_build(panel, blur); memcpy(fr0, panel, HM_FRAME_BYTES); present(); }
+            else if (cc_np_wide) {                /* la barra de progreso avanza: solo las filas del modulo */
+                struct np_info ni; npx_snapshot(&ni, 0, 0);
+                if (cc_np_prog_px(&ni) != cc_prog_drawn) {
+                    cc_render(panel, blur, -1); cc_mask_build(panel, blur);
+                    memcpy(fr0 + CC_Y * W, panel + CC_Y * W, (size_t)BR_H * W * 2); present_rows(CC_Y, CC_Y + BR_H);
+                }
+            }
             continue;
         }
         if (!p.down) continue;
@@ -758,7 +828,7 @@ static void cc_session_body(uint16_t *under, uint16_t *panel, uint16_t *blur, do
         /* decidir pronto: toque, pagina horizontal o subir al inicio */
         int dir = 0; double tdown = now_ms();
         while (cur_down) {
-            if (!dir && hit >= 0 && hit != 100 && now_ms() - tdown > 550) { dir = 4; break; }   /* mantener pulsado */
+            if (!dir && hit >= 0 && now_ms() - tdown > 550) { dir = hit == 100 ? 5 : 4; break; }   /* mantener pulsado (el reproductor: cambia de tamano) */
             if (!read_pkt(&p, 50)) continue;
             int dx = cur_x - sx, dy = cur_y - sy;
             if (dx < -14 && -dx > abs(dy)) { dir = 1; break; }        /* izquierda: reproductor */
@@ -766,6 +836,23 @@ static void cc_session_body(uint16_t *under, uint16_t *panel, uint16_t *blur, do
             if (abs(dx) > 14 || dy > 14) { dir = 3; }
         }
         if (dir) cc_np_pressed = 0;          /* arrastre o mantener: sin circulo de pulsado */
+        if (dir == 5) {
+            /* mantener pulsado el reproductor: normal <-> ancho (fundido entre los dos paneles) */
+            int nw = !cc_np_wide;
+            if (!cc_layout_fits(cc_tiles, cc_ntiles, nw)) cc_set_caption(tr("No caben más controles: quita alguno"));
+            else {
+                memcpy(img_app, panel, HM_FRAME_BYTES);           /* libre durante el panel (solo lo usa el cierre) */
+                cc_np_wide = nw; lconf_save();
+                cc_set_caption(tr(nw ? "Reproductor ancho" : "Reproductor compacto"));
+                cc_render(panel, blur, -1); cc_mask_build(panel, blur);
+                double t0 = now_ms();
+                for (;;) { double t = (now_ms() - t0) / 240.0; if (t > 1) t = 1; cc_mix(img_app, panel, ease_out(t)); dirty_y0 = dirty_y1 = 0; present(); if (t >= 1) break; }
+                lg("cc: reproductor %s", nw ? "ancho" : "compacto");
+            }
+            while (cur_down && read_pkt(&p, 3000)) {}
+            cc_render(panel, blur, -1); cc_mask_build(panel, blur); memcpy(fr0, panel, HM_FRAME_BYTES); present();
+            continue;
+        }
         if (dir == 4) {
             /* mantener pulsado: la pagina de Ajustes de ese control (como en iOS) */
             int tl = hit == 101 ? -1 : cc_tiles[hit >= 200 ? hit - 200 : hit];

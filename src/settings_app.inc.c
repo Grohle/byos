@@ -773,6 +773,13 @@ static void act_reboot(void)
 
 /* ------------------------------------------------------------------ Centro de control (configurable) */
 static int cc_on[CT_N];
+static int cc_np_wide;                    /* definido en cc.inc.c: Reproduciendo ancho (3x2) */
+static int cc_layout_fits(const int *tl, int n, int npwide);
+static void apply_cc_np(void)
+{
+    if (!cc_layout_fits(cc_tiles, cc_ntiles, cc_np_wide)) { cc_np_wide = !cc_np_wide; toast(tr("No caben más controles: quita alguno")); return; }
+    lconf_save();
+}
 static void cc_sync(void) { memset(cc_on, 0, sizeof cc_on); for (int i = 0; i < cc_ntiles; i++) cc_on[cc_tiles[i]] = 1; }
 static void apply_cc(void)
 {
@@ -781,7 +788,7 @@ static void apply_cc(void)
     for (int i = 0; i < cc_ntiles; i++) if (cc_on[cc_tiles[i]]) keep[n++] = cc_tiles[i];
     for (int t = 0; t < CT_N; t++) if (cc_on[t]) { int have = 0; for (int i = 0; i < n; i++) have |= keep[i] == t; if (!have) keep[n++] = t; }
     for (int i = 0; i < n; i++) cells += keep[i] == CT_BT ? 2 : 1;
-    if (cells > CC_CELLS) {                      /* no cabe: se deshace el ultimo cambio */
+    if (cells > CC_CELLS || !cc_layout_fits(keep, n, cc_np_wide)) {   /* no cabe: se deshace el ultimo cambio */
         cc_sync(); toast(tr("No caben más controles: quita alguno")); return;
     }
     memcpy(cc_tiles, keep, sizeof(int) * (size_t)n); cc_ntiles = n; lconf_save();
@@ -793,6 +800,7 @@ static const char *const O_POWER[] = { "Ahorro", "Normal", "Rendimiento" };
 static void page_cc(struct spage *p)
 {
     *p = (struct spage){ "Centro de control" };
+    p->secs[3] = (struct ssec){ 0, "CC_WIDE_HELP", { ROW("Reproductor ancho", R_TOGGLE, &cc_np_wide, 0, 0, apply_cc_np, 0, 0) }, 1 };
     p->secs[0] = (struct ssec){ "CONTROLES", 0, {
         ROW("Modo avión", R_TOGGLE, &cc_on[8], 0, 0, apply_cc, 0, 0), ROW("Control de ruido", R_TOGGLE, &cc_on[9], 0, 0, apply_cc, 0, 0),
         ROW("Bluetooth", R_TOGGLE, &cc_on[3], 0, 0, apply_cc, 0, 0), ROW("Wi-Fi", R_TOGGLE, &cc_on[4], 0, 0, apply_cc, 0, 0),
@@ -803,7 +811,7 @@ static void page_cc(struct spage *p)
     p->secs[2] = (struct ssec){ "SONIDO", "CC_SOUND_HELP", {
         ROW("Ganancia", R_TOGGLE, &cc_on[CT_GAIN], 0, 0, apply_cc, 0, 0), ROW("MSEB", R_TOGGLE, &cc_on[CT_MSEB], 0, 0, apply_cc, 0, 0),
         ROW("Ecualizador", R_TOGGLE, &cc_on[CT_EQ], 0, 0, apply_cc, 0, 0), ROW("Temporizador", R_TOGGLE, &cc_on[CT_SLEEP], 0, 0, apply_cc, 0, 0) }, 4 };
-    p->nsec = 3;
+    p->nsec = 4;
 }
 static const char *const O_HZ[] = { "45 Hz (de serie)", "60 Hz" };
 static int set_hz_i;
