@@ -579,6 +579,7 @@ static void comp_log(const char *fmt, ...)
     r_close(f);
 }
 static uint32_t comp_now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint32_t)(t.tv_sec * 1000000u + t.tv_nsec / 1000u); }
+static uint32_t dlg_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint32_t)(t.tv_sec * 1000u + t.tv_nsec / 1000000u); }   /* dlg_pend_ms */
 
 /* Primer FBIOGET_*SCREENINFO del reproductor (hgl_fb los pide al abrir fb0): se decide una vez. */
 static void comp_decide(int fd)
@@ -714,6 +715,7 @@ static void comp_take_player(const unsigned char *b)
     if (d == pl_priv) pl_priv_used = 1;
 }
 
+static void comp_cmd(char c);
 /* FBIOPAN_DISPLAY del reproductor con el compositor activo */
 static int comp_player_pan(const struct fb_var_screeninfo *pv)
 {
@@ -733,6 +735,17 @@ static int comp_player_pan(const struct fb_var_screeninfo *pv)
         int r = r_ioctl(fb_fd, FBIOPAN_DISPLAY, (void *)pv);   /* sin memoria del fb: como de fabrica */
         pthread_mutex_unlock(&mu);
         return r;
+    }
+    if (st->dlg_pend_ms) {
+        /* the player just opened a dialog ByOS draws itself (note_view): freeze the panel on what
+         * it shows now, before this frame (the dialog's first) reaches it; the shell takes it from
+         * here (its sheet, or 'R' to let HiBy's through). Only with the shell connected. */
+        uint32_t age = dlg_ms() - st->dlg_pend_ms;
+        st->dlg_pend_ms = 0;
+        if (age < 1000 && !st->capture && st->input_mode == 2 && st->shell_pid) {
+            comp_cmd('C');
+            if (st->capture) st->dlg_holds++;
+        }
     }
     comp_frames();
     comp_take_player(buf_at(pv->yoffset));
@@ -1143,6 +1156,10 @@ static void note_view(const char *path)
         snprintf(st->vlog[s % HM_VLOG], sizeof st->vlog[0], "%s", b);
         __sync_synchronize();
         st->vlog_seq = s + 1;
+        if (st->dlg_watch[0] && st->input_mode == 2) {     /* a dialog the shell draws itself */
+            char k[48]; snprintf(k, sizeof k, "|%s|", b);
+            if (strstr((const char *)st->dlg_watch, k)) st->dlg_pend_ms = dlg_ms() | 1;
+        }
     }
 }
 

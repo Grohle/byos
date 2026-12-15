@@ -504,5 +504,19 @@ static const struct trp TR_KO[] = {
     { "SYNC_PEERS_HELP", "Wi-Fi로 연결할 수 있는 전화입니다. 지우려면 탭하십시오." },
     { "SYNC_USB_HELP", "USB 케이블로 HiBy를 컴퓨터에 연결하고 ByOS 데스크탑 앱을 여십시오. 이 페이지가 열려 있는 동안(그리고 나간 후 10분 동안) 자동으로 연결됩니다. USB에서는 페어링이 필요 없습니다." },
     { "SYNC_PAIR_HELP", "전화(같은 Wi-Fi 네트워크)에서 ByOS 앱을 열고 이 HiBy를 선택하십시오. 두 화면에 6자리 코드가 나타납니다. 일치하면 허용을 탭하십시오. 이 페이지를 열어 두십시오. 5분 동안 대기합니다." },
+    /* dialogs (15-12) */
+    { "Apagado por inactividad", "자동 전원 끄기" },
+    { "El HiBy lleva un rato sin usarse y se apagará para ahorrar batería.", "HiBy를 한동안 사용하지 않아 배터리를 절약하기 위해 전원이 꺼집니다." },
+    { "Apagar", "끄기" },
+    { "No apagar", "켜 두기" },
+    { "¿Usar la salida de línea?", "라인 아웃을 사용하시겠습니까?" },
+    { "La salida de línea da el volumen al máximo. Quita los auriculares y conecta un amplificador antes de seguir.", "라인 아웃은 최대 음량으로 출력됩니다. 계속하기 전에 헤드폰을 빼고 앰프를 연결하세요." },
+    { "Continuar", "계속" },
+    { "No se puede reproducir", "재생할 수 없음" },
+    { "El formato no es compatible o el archivo está dañado.", "지원되지 않는 형식이거나 파일이 손상되었습니다." },
+    { "Batería baja", "배터리 부족" },
+    { "Queda un %d %% de batería. Conecta el cargador.", "배터리가 %d %% 남았습니다. 충전기를 연결하세요." },
+    { "Batería agotada", "배터리 방전" },
+    { "El HiBy se va a apagar. Conéctalo para cargarlo.", "HiBy가 꺼집니다. 충전하려면 연결하세요." },
     { 0, 0 }
 };

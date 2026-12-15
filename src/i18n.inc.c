@@ -554,6 +554,20 @@ static const char *const TR[][3] = {
     { "SYNC_PEERS_HELP", "Phones that can connect over Wi-Fi. Tap one to forget it.", "Téléphones pouvant se connecter en Wi-Fi. Touchez-en un pour l'oublier." },
     { "SYNC_USB_HELP", "Connect the HiBy to the computer with the USB cable and open the ByOS desktop app: it connects by itself while this page is open (and for 10 minutes after you leave it). No pairing is needed over USB.", "Branchez le HiBy à l'ordinateur avec le câble USB et ouvrez l'app ByOS pour ordinateur : elle se connecte toute seule tant que cette page est ouverte (et 10 minutes après l'avoir quittée). Aucune association n'est nécessaire en USB." },
     { "SYNC_PAIR_HELP", "On the phone (same Wi-Fi network), open the ByOS app and choose this HiBy. A 6-digit code will appear on both screens: if they match, tap Allow. Keep this page open; it stays ready for 5 minutes.", "Sur le téléphone (même réseau Wi-Fi), ouvrez l'app ByOS et choisissez ce HiBy. Un code à 6 chiffres s'affichera sur les deux écrans : s'ils sont identiques, touchez Autoriser. Gardez cette page ouverte ; elle reste prête 5 minutes." },
+    /* dialogs (15-12) */
+    { "Apagado por inactividad", "Auto Power Off", "Arrêt automatique" },
+    { "El HiBy lleva un rato sin usarse y se apagará para ahorrar batería.", "The HiBy hasn't been used for a while and will turn off to save battery.", "Le HiBy n'a pas été utilisé depuis un moment et va s'éteindre pour économiser la batterie." },
+    { "Apagar", "Turn Off", "Éteindre" },
+    { "No apagar", "Keep On", "Rester allumé" },
+    { "¿Usar la salida de línea?", "Use Line Out?", "Utiliser la sortie ligne ?" },
+    { "La salida de línea da el volumen al máximo. Quita los auriculares y conecta un amplificador antes de seguir.", "Line Out plays at full volume. Unplug your headphones and connect an amplifier before you continue.", "La sortie ligne fonctionne au volume maximal. Débranchez le casque et branchez un amplificateur avant de continuer." },
+    { "Continuar", "Continue", "Continuer" },
+    { "No se puede reproducir", "Can't Play This File", "Lecture impossible" },
+    { "El formato no es compatible o el archivo está dañado.", "The format isn't supported or the file is damaged.", "Le format n'est pas pris en charge ou le fichier est endommagé." },
+    { "Batería baja", "Low Battery", "Batterie faible" },
+    { "Queda un %d %% de batería. Conecta el cargador.", "%d %% battery remaining. Connect the charger.", "Il reste %d %% de batterie. Branchez le chargeur." },
+    { "Batería agotada", "Battery Empty", "Batterie vide" },
+    { "El HiBy se va a apagar. Conéctalo para cargarlo.", "The HiBy is turning off. Connect it to charge.", "Le HiBy va s'éteindre. Branchez-le pour le recharger." },
 };
 /* textos largos en espanol (la clave no es el texto) */
 static const char *tr_es_long(const char *k)
