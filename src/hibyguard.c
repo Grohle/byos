@@ -251,6 +251,31 @@ static void wd_reboot(const char *why)
     for (;;) pause();                         /* not fed any more: the hardware restarts the device */
 }
 
+/* ADB over USB (Settings > Developer > ADB: USB). On unplug the player unbinds the USB device
+ * controller and on re-plug it never binds it again: the gadget (mass storage + ADB) stays
+ * configured, adbd stays alive, but the controller is "powered" and the PC sees nothing until
+ * the mode is chosen again by hand (owner 15-12; measured with a 0.5 s log: on=1, UDC empty,
+ * state "powered" for minutes). Bind it again after 2 s in that state. Never in USB DAC mode
+ * (uac function present) nor when adbd is not ready (hibymod_adb.sh handles that). */
+#define GADGET "/sys/kernel/config/usb_gadget/android0"
+static void adb_usb_keep(void)
+{
+    static int n;
+    char b[64];
+    if (read_file("/data/.hibymod_adbmode", b, sizeof b) <= 0 || strncmp(b, "usb", 3)) { n = 0; return; }
+    if (read_file("/sys/class/power_supply/usb/online", b, sizeof b) <= 0 || b[0] != '1') { n = 0; return; }
+    if (access(GADGET "/configs/c.1/ffs.adb", F_OK) || !access(GADGET "/functions/uac_sa.a", F_OK) || access("/dev/usb-ffs/adb/ep1", F_OK)) { n = 0; return; }
+    if (read_file(GADGET "/UDC", b, sizeof b) > 0 && (unsigned char)b[0] > ' ') { n = 0; return; }
+    if (++n < 2) return;
+    n = -8;                                   /* then wait before trying again */
+    char udc[64] = ""; DIR *d = opendir("/sys/class/udc"); struct dirent *e;
+    while (d && (e = readdir(d))) if (e->d_name[0] != '.') { snprintf(udc, sizeof udc, "%s", e->d_name); break; }
+    if (d) closedir(d);
+    if (!udc[0]) return;
+    if (write_str(GADGET "/UDC", udc) > 0) logl(0, "adb usb: USB controller bound again after plug-in (%s)", udc);
+    else logl(0, "adb usb: could not bind %s (%s)", udc, strerror(errno));
+}
+
 static int run(void)
 {
     mkdir(DIR_TMP, 0755);
@@ -291,6 +316,7 @@ static int run(void)
         if (s.avail >= CALM_KB && rr < PRESS_RR / 2) { press_s = 0; sev_s = 0; }
         else { if (press) press_s++; else if (press_s > 0) press_s--; if (sev) sev_s++; else if (sev_s > 0) sev_s--; }
 
+        adb_usb_keep();                       /* ADB over USB back after a re-plug (also during boot) */
         if (t - last_protect > 10) { last_protect = t; for_procs(protect, 0); }
         /* boot: everything is loading (many normal re-reads); no action in the first 90 s */
         { struct timespec up; clock_gettime(CLOCK_MONOTONIC, &up); if (up.tv_sec < 90) { press_s = sev_s = 0; continue; } }
