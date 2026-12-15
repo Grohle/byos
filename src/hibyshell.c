@@ -68,7 +68,12 @@ static uint16_t *fb;                 /* los dos bufers de pantalla */
 static int fifo = -1, sock = -1, ts = -1, keys = -1;
 static pthread_mutex_t sock_mu = PTHREAD_MUTEX_INITIALIZER;
 
-static void cmd(char c) { if (write(fifo, &c, 1) != 1) lg("fifo: %s", strerror(errno)); }
+static int hd_held;                  /* dlgpop.inc.c: the library froze the panel for a HiBy dialog */
+static void cmd(char c)
+{
+    if (c == 'C' || c == 'R' || c == 'H') hd_held = 0;   /* the shell decides the panel again */
+    if (write(fifo, &c, 1) != 1) lg("fifo: %s", strerror(errno));
+}
 static uint16_t *visible(void) { return fb + (size_t)st->yoffset * W; }
 /* Rows [y0,y1) of HiBy's last frame (fr1) into the same rows of d, never half written: the library
  * writes frames[1] between odd/even fr1_seq (hm_shared.h). Copying the volume strip or the status
@@ -1470,6 +1475,7 @@ static void mem_trim(const char *why);
 #include "libpop.inc.c"                /* aviso "Actualizando la biblioteca" (lo presenta syspop) */
 #include "vollimit.inc.c"              /* limite de volumen seguro de la UE y su aviso */
 #include "pwrpop.inc.c"                /* el boton de encendido mantenido: ventana "Apagando" */
+#include "dlgpop.inc.c"                /* HiBy's dialogs as ByOS sheets (presented by syspop) */
 #include "syspop.inc.c"                /* avisos del sistema sobre cualquier pantalla */
 #include "sync.inc.c"                  /* ByOS Sync: demonio hibysync, pagina de Ajustes y avisos de emparejamiento */
 
@@ -1986,6 +1992,7 @@ static int hiby_modal_tick(void)
 {
     const uint16_t *v = st->capture ? fr1 : visible();
     if (!hiby_modal) {
+        if (hd_busy()) return 0;                      /* one ByOS draws itself (dlgpop.inc.c) */
         if (!is_hiby_modal(v)) return 0;
         hiby_modal = 1; hiby_modal_clear = 0;
         hud_active = 0; hud_cap = 0;
@@ -2128,6 +2135,7 @@ int main(int argc, char **argv)
         st->home_sub_on = 1;
     }
     lg("hibyshell activo (firma inicio %d puntos, fuente %s, launcher %s)", home_sig_n, font_ok ? "ok" : "NO", launcher_enabled ? "si" : "no");
+    hd_poll();                                  /* the dialogs ByOS draws itself, for the library (dlg_watch) */
 
     double next_poll = 0, home_t = 1;
     uint32_t home_hits_seen = st->home_hits;
@@ -2177,7 +2185,7 @@ int main(int argc, char **argv)
                 /* su dialogo de volumen tapa la firma; al aparecer y desaparecer (fundido) no es ni
                  * inicio ni dialogo: salir ahi mostraba un fotograma del inicio de HiBy (barra negra) */
                 int vol_band = now_ms() - vol_key_t < 2500 && is_home_below(fr1, VS_Y + VS_H);
-                if (!is_home(fr1) && !vs_visible() && !vol_band && !st->lib_scan) { lg("el reproductor cambio de pantalla"); launcher_leave(); }
+                if (!is_home(fr1) && !vs_visible() && !vol_band && !st->lib_scan && !hd_busy()) { lg("el reproductor cambio de pantalla"); launcher_leave(); }
                 else launcher_statusbar();
             } else if (now_ms() < toast_until + 40 || V.edit) launcher_present();   /* aviso o temblor */
             else if (widgets_on && (wg_fresh || npx_changed || now_ms() - WD.t > 10000 || (int)(time(0) / 60) != wg_cache_min)) launcher_present();

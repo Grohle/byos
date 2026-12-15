@@ -102,6 +102,14 @@ struct hm_state {
     /* cerrojo de secuencia de frames[1] (impar = la libreria lo esta escribiendo). Una libreria
      * anterior lo deja a 0: el shell copia como siempre. Ver fr1_copy() en hibyshell.c. */
     volatile uint32_t fr1_seq;
+    /* HiBy dialogs that ByOS draws as its own sheets (dlgpop.inc.c). The shell lists the files it
+     * handles ("|confirm.dlg|notice.dlg|"); when the player opens one of them (dlg_pend_ms = when,
+     * CLOCK_MONOTONIC ms | 1) the library freezes the panel like 'C' at the player's next frame
+     * (within 1 s), so the dialog's first frame never reaches it, and counts dlg_holds. The shell
+     * then shows its sheet over the frozen screen, or gives the screen back ('R') if the dialog is
+     * not there. An older shell leaves dlg_watch empty: nothing changes. */
+    char dlg_watch[240];
+    volatile uint32_t dlg_pend_ms, dlg_holds;
 };
 #define HM_NP_MAGIC 0x3550504eu   /* "NPP5" */
 #define HM_NP_SLOTS 8

@@ -504,5 +504,19 @@ static const struct trp TR_ZHS[] = {
     { "SYNC_PEERS_HELP", "可以通过无线局域网连接的手机。轻点一台即可忘记它。" },
     { "SYNC_USB_HELP", "使用 USB 线将 HiBy 连接到电脑，然后打开电脑版 ByOS App：此页面打开期间（以及离开后 10 分钟内）它会自动连接。通过 USB 无需配对。" },
     { "SYNC_PAIR_HELP", "在手机上（同一无线局域网）打开 ByOS App 并选择此 HiBy。两个屏幕上都会显示 6 位数代码：如果一致，请轻点“允许”。请保持此页面打开；它会保持就绪 5 分钟。" },
+    /* dialogs (15-12) */
+    { "Apagado por inactividad", "自动关机" },
+    { "El HiBy lleva un rato sin usarse y se apagará para ahorrar batería.", "HiBy 已有一段时间未使用，将自动关机以节省电量。" },
+    { "Apagar", "关机" },
+    { "No apagar", "保持开机" },
+    { "¿Usar la salida de línea?", "使用线路输出？" },
+    { "La salida de línea da el volumen al máximo. Quita los auriculares y conecta un amplificador antes de seguir.", "线路输出会以最大音量输出。继续之前，请拔下耳机并连接放大器。" },
+    { "Continuar", "继续" },
+    { "No se puede reproducir", "无法播放" },
+    { "El formato no es compatible o el archivo está dañado.", "格式不受支持或文件已损坏。" },
+    { "Batería baja", "电量不足" },
+    { "Queda un %d %% de batería. Conecta el cargador.", "剩余电量 %d %%。请连接充电器。" },
+    { "Batería agotada", "电量耗尽" },
+    { "El HiBy se va a apagar. Conéctalo para cargarlo.", "HiBy 即将关机。请连接电源充电。" },
     { 0, 0 }
 };
