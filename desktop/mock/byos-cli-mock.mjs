@@ -971,7 +971,7 @@ const VALUE_OPTS = new Set(['--device', '--adb', '--local-port', '--config', '--
   '--from', '--dir', '--out', '--bundle', '--firmware', '--wait-max', '--size', '--max', '--db', '--catalog', '--select', '--dest',
   '--layout', '--covers', '--then', '--root', '--kind', '--card-root', '--player-only', '--label', '--local', '--decisions',
   '--device-id', '--select', '--exclude',
-  '--sections', '--title', '--choices', '--missing-out', '--index', '--port', '--peq', '--eq', '--mseb']);
+  '--sections', '--title', '--choices', '--missing-out', '--index', '--port', '--peq', '--eq', '--mseb', '--which', '--format', '--history', '--date']);
 // Options that may be given more than once.
 const MULTI_OPTS = { '--select': 'selectList', '--exclude': 'excludeList' };
 const opts = {};

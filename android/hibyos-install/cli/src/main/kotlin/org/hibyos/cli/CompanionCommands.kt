@@ -401,7 +401,7 @@ class CompanionCommands(private val cli: Cli) {
         val (dev, idx) = deviceAndIndex()
         val lib = libTracks(idx)
         val tracks = api().tracks(pl) { d, t -> out.progress("spotify_tracks", null, d.toLong(), t.toLong(), unit = "tracks") }
-        val results = Matcher(lib).matchAll(tracks)
+        val results = Matcher(lib, memory()).matchAll(tracks)
         val f = matchFile(dev, pl); f.parentFile.mkdirs()
         cli.writeJson(f, linkedMapOf("playlist" to pl, "time" to now(), "index" to idx.path, "results" to results.map { it.toMap() }))
         for (r in results) out.event("entry", r.toMap())                 // every track, in Spotify's order (the apps list them)
@@ -419,16 +419,8 @@ class CompanionCommands(private val cli: Cli) {
         val pl = a.pos[0]
         val name = a.opt("--title") ?: throw CliError("usage", "spotify-import needs --title NAME (the playlist's name on the HiBy)")
         val (dev, _) = deviceAndIndex()
-        val mf = matchFile(dev, pl)
-        if (!mf.isFile) throw CliError("usage", "match the playlist first (spotify-match $pl)")
-        val mm = Json.obj(Json.parse(mf.readText()))
-        val results = Json.arr(mm["results"]).map { r -> r as Map<String, Any?>
-            val t = r["track"] as Map<String, Any?>
-            MatchResult(SpotifyTrack(t["id"] as String?, t["name"] as String, (t["artists"] as List<*>).map { it as String }, t["album"] as String,
-                (t["duration"] as Number).toLong(), t["isrc"] as String?, t["local"] == true, (t["pos"] as Number).toInt()),
-                r["status"] as String, r["path"] as String?, (r["score"] as Number).toDouble(), emptyList())
-        }
-        val choices = a.opt("--choices")?.let { f -> Json.obj(Json.parse(File(f).readText())).mapValues { it.value as String } } ?: emptyMap()
+        val results = lastMatch(dev, pl)
+        val choices = choicesOpt()
         val paths = PlaylistImport.paths(results, choices)
         val counts = PlaylistImport.counts(results, choices)
         if (paths.isEmpty()) throw CliError("usage", "none of this playlist's songs is on the HiBy: nothing to import")
@@ -446,9 +438,104 @@ class CompanionCommands(private val cli: Cli) {
         val csv = PlaylistImport.missingCsv(results, choices)
         val miss = a.opt("--missing-out")?.let { File(it) } ?: File(File(cli.config.cache, "spotify"), "missing-${M3uWriter.pathFor(name).substringAfterLast('/').removeSuffix(".m3u8")}.csv")
         miss.absoluteFile.parentFile?.mkdirs(); miss.writeText(csv)
-        imp[pl] = linkedMapOf("name" to name, "path" to target, "time" to now(), "matched" to counts["matched"], "missing" to counts["missing"])
+        imp[pl] = linkedMapOf("name" to name, "path" to target, "time" to now(), "matched" to counts["matched"], "missing" to counts["missing"], "choices" to choices)
         cli.writeJson(impF, linkedMapOf("format" to 1, "device" to dev, "playlists" to imp))
+        // accepted and rejected pairs are remembered: a re-import does not ask again
+        val mem = LinkedHashMap(memory()); mem.putAll(PlaylistImport.memoryUpdates(results, choices)); saveMemory(mem)
         return res + counts + linkedMapOf("missing_csv" to miss.path.replace('\\', '/'))
+    }
+
+    // ---- remembered decisions (cache/spotify/memory.json: memory key -> card path | "skip")
+    private val memFile get() = File(File(cli.config.cache, "spotify"), "memory.json")
+    private fun memory(): Map<String, String> = try {
+        if (memFile.isFile) Json.obj(Json.parse(memFile.readText()))["pairs"].let { Json.obj(it).mapValues { e -> e.value as String } } else emptyMap()
+    } catch (e: Exception) { emptyMap() }
+    private fun saveMemory(m: Map<String, String>) { memFile.parentFile.mkdirs(); cli.writeJson(memFile, linkedMapOf("format" to 1, "pairs" to m)) }
+
+    private fun choicesOpt(): Map<String, String> = a.opt("--choices")?.let { f -> Json.obj(Json.parse(File(f).readText())).mapValues { it.value as String } } ?: emptyMap()
+
+    /** The results of the last spotify-match of [pl] on [dev] (the candidates are not needed after it). */
+    private fun lastMatch(dev: String, pl: String): List<MatchResult> {
+        val mf = matchFile(dev, pl)
+        if (!mf.isFile) throw CliError("usage", "match the playlist first (spotify-match $pl)")
+        val mm = Json.obj(Json.parse(mf.readText()))
+        return Json.arr(mm["results"]).map { r -> r as Map<String, Any?>
+            val t = r["track"] as Map<String, Any?>
+            MatchResult(SpotifyTrack(t["id"] as String?, t["name"] as String, (t["artists"] as List<*>).map { it as String }, t["album"] as String,
+                (t["duration"] as Number).toLong(), t["isrc"] as String?, t["local"] == true, (t["pos"] as Number).toInt()),
+                r["status"] as String, r["path"] as String?, (r["score"] as Number).toDouble(), emptyList(), r["remembered"] == true)
+        }
+    }
+
+    /**
+     * spotify-export PLAYLIST_ID --which missing|present|all --format m3u8|csv [--choices FILE]
+     * [--out FILE] [--to-hiby --title NAME]: the last match as a file on this computer and/or on the
+     * HiBy (Playlists/NAME.m3u8 or .csv). Choices default to those of the last import.
+     */
+    fun spotifyExport(): Map<String, Any?> {
+        if (a.pos.size != 1) throw CliError("usage", "spotify-export needs PLAYLIST_ID")
+        val pl = a.pos[0]
+        val which = when (a.opt("--which") ?: "all") { "missing" -> PlaylistImport.Which.MISSING; "present" -> PlaylistImport.Which.PRESENT; "all" -> PlaylistImport.Which.ALL
+            else -> throw CliError("usage", "--which is missing, present or all") }
+        val fmt = a.opt("--format") ?: "m3u8"
+        if (fmt != "m3u8" && fmt != "csv") throw CliError("usage", "--format is m3u8 or csv")
+        val (dev, _) = deviceAndIndex()
+        val results = lastMatch(dev, pl)
+        val prev = ((Json.obj(Json.parse(importsFile(dev).takeIf { it.isFile }?.readText() ?: "{}"))["playlists"] as? Map<*, *>)?.get(pl) as? Map<*, *>)
+        val choices = if (a.opt("--choices") != null) choicesOpt() else (prev?.get("choices") as? Map<*, *>)?.entries?.associate { it.key as String to it.value as String } ?: emptyMap()
+        val title = a.opt("--title") ?: (prev?.get("name") as? String) ?: "Spotify $pl"
+        val suffix = when (which) { PlaylistImport.Which.MISSING -> " (missing)"; PlaylistImport.Which.PRESENT -> " (on the HiBy)"; else -> " (all)" }
+        val cardPath = M3uWriter.pathFor(title + suffix).let { if (fmt == "csv") it.removeSuffix(".m3u8") + ".csv" else it }
+        val text = if (fmt == "csv") PlaylistImport.exportCsv(results, choices, which) else PlaylistImport.exportM3u8(results, choices, which, cardPath)
+        val res = linkedMapOf<String, Any?>("which" to which.name.lowercase(), "format" to fmt, "lines" to text.lines().count { it.isNotBlank() } - 1)
+        val outF = a.opt("--out")?.let { File(it) } ?: if (!a.has("--to-hiby")) File(File(cli.config.cache, "spotify"), cardPath.substringAfterLast('/')) else null
+        outF?.let { it.absoluteFile.parentFile?.mkdirs(); it.writeText(text); res["file"] = it.path.replace('\\', '/') }
+        if (a.has("--to-hiby")) cli.withConn { c -> c.session.mkdir(M3uWriter.DIR, parents = true); put(c, cardPath, text.toByteArray(Charsets.UTF_8)); res["playlist"] = cardPath }
+        return res
+    }
+
+    // ------------------------------------------------------------------ recommendations (on this computer)
+
+    /**
+     * recs-build [--index FILE] [--history FILE] [--device-id ID] [--date YYYY-MM-DD] [--push]:
+     * mixes from the HiBy's library index and, when there is one, its play history (a file, or
+     * the HiBy's ByOS/Companion/outbox/history.tsv). --push writes them to the HiBy as
+     * "Playlists/ByOS · TITLE.m3u8", replacing the ones made last time.
+     */
+    fun recsBuild(): Map<String, Any?> {
+        val (dev, idx) = deviceAndIndex()
+        if (!idx.isFile) throw CliError("usage", "the HiBy's library index is missing: run lib-index first", extra = mapOf("hint" to "lib-index"))
+        val m = Json.obj(Json.parse(idx.readText()))
+        val lib = Json.arr(m["tracks"] ?: emptyList<Any?>()).mapNotNull { x ->
+            val t = x as? Map<String, Any?> ?: return@mapNotNull null
+            if (t["book"] == true) return@mapNotNull null
+            org.hibyos.install.core.companion.RecTrack(t["path"] as? String ?: return@mapNotNull null, t["title"] as? String ?: "",
+                (t["albumArtist"] as? String)?.ifEmpty { null } ?: t["artist"] as? String ?: "", t["album"] as? String ?: "", t["genre"] as? String ?: "",
+                (t["year"] as? Number)?.toInt() ?: 0, (t["track"] as? Number)?.toInt() ?: 0, (t["duration"] as? Number)?.toLong() ?: 0)
+        }
+        val hist = when {
+            a.opt("--history") != null -> File(a.opt("--history")!!).readText()
+            a.opt("--index") == null -> try { cli.withConn { c -> readCard(c, "$OUTBOX/history.tsv")?.toString(Charsets.UTF_8) } } catch (e: CliError) { null }
+            else -> null
+        } ?: ""
+        val plays = org.hibyos.install.core.companion.Recommender.parseHistory(hist)
+        val date = a.opt("--date") ?: java.time.LocalDate.now().toString()
+        val mixes = org.hibyos.install.core.companion.Recommender(lib, plays, System.currentTimeMillis() / 1000, date).all()
+        for (x in mixes) out.event("entry", x.toMap())
+        val res = linkedMapOf<String, Any?>("mixes" to mixes.size, "library" to lib.size, "plays" to plays.size, "date" to date)
+        if (a.has("--push")) {
+            val f = File(File(cli.config.cache, "spotify"), "mixes-$dev.json")
+            val old = try { Json.arr(Json.obj(Json.parse(f.readText()))["paths"]).map { it as String } } catch (e: Exception) { emptyList() }
+            val written = ArrayList<String>()
+            cli.withConn { c ->
+                c.session.mkdir(M3uWriter.DIR, parents = true)
+                for (x in mixes) { val p = M3uWriter.pathFor("ByOS · ${x.title}"); put(c, p, M3uWriter.write(p, x.paths).toByteArray(Charsets.UTF_8)); written += p }
+                for (p in old) if (p !in written) try { c.session.delete(p, false) } catch (e: BtpException) { }
+            }
+            f.parentFile.mkdirs(); cli.writeJson(f, linkedMapOf("format" to 1, "paths" to written))
+            res["pushed"] = written
+        }
+        return res
     }
 
     /**

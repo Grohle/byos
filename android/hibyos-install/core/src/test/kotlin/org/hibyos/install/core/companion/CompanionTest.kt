@@ -157,7 +157,7 @@ class CompanionTest {
         assertEquals(2, PlaylistImport.paths(r, choices).size)
         assertEquals(mapOf("matched" to 3, "uncertain" to 0, "missing" to 1, "total" to 4), PlaylistImport.counts(r, choices))
         val csv = PlaylistImport.missingCsv(r, choices)
-        assertTrue(csv.contains("3,\"Nope, Nothing\",Nobody,None,1:40,,https://open.spotify.com/track/id-Nope, Nothing"))
+        assertTrue(csv, csv.contains("3,\"Nope, Nothing\",Nobody,None,1:40,,https://open.spotify.com/track/id-Nope, Nothing,missing,"))
         assertFalse(csv.contains("Dreams"))
     }
 

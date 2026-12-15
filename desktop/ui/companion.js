@@ -40,6 +40,11 @@ const S = {
     spDone: '"{name}" is on the HiBy with {n} songs.', spDoneMissing: '{n} songs are not on the HiBy.', spSaveMissing: 'Save the Missing List (CSV)',
     spSendToken: 'Use This Account on the HiBy', spSendTokenBody: 'For Spotify on the HiBy: it gets read-only access to your playlists. The HiBy asks first.',
     spScore: '{pct} % match', spOn: 'on the HiBy:', spBack: 'All Playlists', spNeedLib: 'Reading the HiBy\'s library…',
+    spRemembered: 'you chose it before', spExport: 'Export', spExMissing: 'Only missing', spExPresent: 'Only on the HiBy', spExAll: 'All',
+    spExSave: 'Save on This Computer', spExHiby: 'Put on the HiBy', spExDone: 'On the HiBy: {path}', spExReady: 'Ready: {n} songs.',
+    mxTitle: 'Mixes for you', mxBody: 'Playlists made on this computer from the HiBy\'s library and what you play on it, each with the reason. The HiBy does no work for them.',
+    mxMake: 'Make Mixes', mxPush: 'Put Mixes on the HiBy', mxPushing: 'Making the mixes and putting them on the HiBy…', mxPushed: '{n} mixes are on the HiBy (Playlists › "ByOS · …"). They are replaced the next time.',
+    mxNoHistory: 'Made from your library only: the HiBy has not shared what you play yet.',
   },
   es: {
     tabCompanion: 'Ajustes y sonido', tabSpotify: 'Spotify', compCopy: 'Copiar',
@@ -76,6 +81,11 @@ const S = {
     spDone: '«{name}» ya está en el HiBy con {n} canciones.', spDoneMissing: 'Faltan {n} canciones en el HiBy.', spSaveMissing: 'Guardar la lista de las que faltan (CSV)',
     spSendToken: 'Usar esta cuenta en el HiBy', spSendTokenBody: 'Para Spotify en el HiBy: tendrá acceso de solo lectura a tus listas. El HiBy pregunta antes.',
     spScore: '{pct} % de coincidencia', spOn: 'en el HiBy:', spBack: 'Todas las listas', spNeedLib: 'Leyendo la biblioteca del HiBy…',
+    spRemembered: 'lo elegiste antes', spExport: 'Exportar', spExMissing: 'Solo las que faltan', spExPresent: 'Solo las del HiBy', spExAll: 'Todas',
+    spExSave: 'Guardar en este ordenador', spExHiby: 'Poner en el HiBy', spExDone: 'En el HiBy: {path}', spExReady: 'Listo: {n} canciones.',
+    mxTitle: 'Mezclas para ti', mxBody: 'Listas hechas en este ordenador con la biblioteca del HiBy y lo que escuchas en él, cada una con su motivo. El HiBy no hace ningún trabajo.',
+    mxMake: 'Hacer mezclas', mxPush: 'Poner mezclas en el HiBy', mxPushing: 'Haciendo las mezclas y poniéndolas en el HiBy…', mxPushed: 'Hay {n} mezclas en el HiBy (Listas › «ByOS · …»). Se sustituyen la próxima vez.',
+    mxNoHistory: 'Hechas solo con tu biblioteca: el HiBy aún no ha compartido lo que escuchas.',
   },
   fr: {
     tabCompanion: 'Réglages et son', tabSpotify: 'Spotify', compCopy: 'Copier',
@@ -112,6 +122,11 @@ const S = {
     spDone: '« {name} » est sur le HiBy avec {n} titres.', spDoneMissing: '{n} titres ne sont pas sur le HiBy.', spSaveMissing: 'Enregistrer la liste des manquants (CSV)',
     spSendToken: 'Utiliser ce compte sur le HiBy', spSendTokenBody: 'Pour Spotify sur le HiBy : il aura un accès en lecture seule à vos playlists. Le HiBy demande d\'abord.',
     spScore: '{pct} % de correspondance', spOn: 'sur le HiBy :', spBack: 'Toutes les playlists', spNeedLib: 'Lecture de la bibliothèque du HiBy…',
+    spRemembered: 'choisi auparavant', spExport: 'Exporter', spExMissing: 'Seulement les manquants', spExPresent: 'Seulement ceux du HiBy', spExAll: 'Tous',
+    spExSave: 'Enregistrer sur cet ordinateur', spExHiby: 'Mettre sur le HiBy', spExDone: 'Sur le HiBy : {path}', spExReady: 'Prêt : {n} titres.',
+    mxTitle: 'Mix pour vous', mxBody: 'Des playlists faites sur cet ordinateur à partir de la bibliothèque du HiBy et de ce que vous y écoutez, chacune avec sa raison. Le HiBy ne fait aucun calcul.',
+    mxMake: 'Créer des mix', mxPush: 'Mettre les mix sur le HiBy', mxPushing: 'Création des mix et envoi au HiBy…', mxPushed: '{n} mix sont sur le HiBy (Playlists › « ByOS · … »). Ils sont remplacés la prochaine fois.',
+    mxNoHistory: 'Faits uniquement à partir de votre bibliothèque : le HiBy n\'a pas encore partagé ce que vous écoutez.',
   },
 };
 for (const l of Object.keys(S)) Object.assign(STRINGS[l], S[l]);
@@ -237,7 +252,7 @@ async function eqSend(key) {
 }
 
 function msgNode(m) {
-  if (!m) return null;
+  if (!m) return document.createDocumentFragment();   // append(null) would print "null"
   return el('div', { class: `comp-msg ${m.kind}` }, m.kind === 'wait' ? el('span', { class: 'spinner' }) : null,
     el('div', {}, el('p', { text: m.text }), m.sub ? el('p', { class: 'muted small-text', text: m.sub }) : null));
 }
@@ -273,7 +288,7 @@ function renderCompanionTab(body) {
       el('div', { class: 'comp-row' }, el('button', { class: 'btn', text: t('cancel'), onclick: () => { cs.restore = null; render(); } }),
         el('button', { class: 'btn primary', text: t('cbSend'), disabled: offline || !cs.restore.chosen.size || cs.restore.sending, onclick: sendRestore }))));
   }
-  bk.append(msgNode(cs.restoreMsg) ?? note(t('cbNoSecret'), 'muted small-text'));
+  bk.append(cs.restoreMsg ? msgNode(cs.restoreMsg) : note(t('cbNoSecret'), 'muted small-text'));
   body.append(bk);
 
   // AutoEq
@@ -305,6 +320,7 @@ function renderCompanionTab(body) {
   }
   eq.append(grid, msgNode(cs.eqMsg));
   body.append(eq);
+  renderMixes(body);
 }
 
 // ---- Spotify ---------------------------------------------------------------------------
@@ -422,18 +438,20 @@ function matchRow(r) {
   const tr = r.track;
   const k = keyOf(r);
   const c = cs.choices[k];
-  const pct = Math.round((r.score ?? 0) * 100);
+  const pct = r.pct ?? Math.round((r.score ?? 0) * 100);
   const li = el('li', { class: `comp-m ${r.status}` });
   li.append(el('div', { class: 'comp-m-sp' }, el('strong', { text: tr.name }), el('span', { class: 'muted', text: `${tr.artists.join(', ')} · ${tr.album}` })));
   if (r.status === 'uncertain' && r.candidates?.length) {
     const cand = r.candidates.find((x) => x.path === c) ?? r.candidates[0];
-    li.append(el('div', { class: 'comp-m-lib' }, el('span', { class: `comp-pct p${pct >= 80 ? 'hi' : pct >= 70 ? 'mid' : 'lo'}`, text: t('spScore', { pct: Math.round(cand.score * 100) }) }),
+    const cp = cand.pct ?? Math.round(cand.score * 100);
+    li.append(el('div', { class: 'comp-m-lib' }, el('span', { class: `comp-pct p${cp >= 80 ? 'hi' : cp >= 70 ? 'mid' : 'lo'}`, text: t('spScore', { pct: cp }) }),
       el('span', { text: `${t('spOn')} ${cand.title} — ${cand.artist} · ${cand.album}` })));
     li.append(el('div', { class: 'segmented small comp-m-seg' },
       el('button', { 'aria-selected': c && c !== 'skip' ? 'true' : 'false', text: t('spUse'), onclick: () => { cs.choices[k] = cand.path; render(); } }),
       el('button', { 'aria-selected': c === 'skip' ? 'true' : 'false', text: t('spSkip'), onclick: () => { cs.choices[k] = 'skip'; render(); } })));
   } else if (r.status === 'matched') {
-    li.append(el('div', { class: 'comp-m-lib' }, el('span', { class: 'comp-pct phi', text: `${Math.max(pct, 90)} %` }), el('span', { class: 'muted', text: r.path.split('/').slice(-1)[0] })));
+    li.append(el('div', { class: 'comp-m-lib' }, el('span', { class: 'comp-pct phi', text: `${pct} %` }),
+      el('span', { class: 'muted', text: (r.remembered ? `${t('spRemembered')} · ` : '') + r.path.split('/').slice(-1)[0] })));
   }
   return li;
 }
@@ -453,8 +471,14 @@ function renderMatch(body) {
     el('span', { class: 'ok', text: `${t('spMatched')} ${groups.matched.length}` }), el('span', { class: 'mid', text: `${t('spUncertain')} ${groups.uncertain.length}` }),
     el('span', { class: 'lo', text: `${t('spMissing')} ${groups.missing.length}` })));
   if (groups.uncertain.length) {
+    const lim = cs.acceptPct ?? 80;
+    const slider = el('input', { type: 'range', min: '60', max: '89', step: '1', value: String(lim), class: 'comp-slider', 'aria-label': t('spAcceptAll', { pct: lim }),
+      oninput: (e) => { cs.acceptPct = Number(e.target.value); const b = e.target.nextSibling; if (b) b.textContent = t('spAcceptAll', { pct: cs.acceptPct }); } });
     c.append(el('div', { class: 'comp-group-head' }, el('h4', { text: t('spUncertain') }),
-      el('button', { class: 'btn', text: t('spAcceptAll', { pct: 75 }), onclick: () => { for (const r of groups.uncertain) if (r.candidates?.[0]?.score >= 0.75) cs.choices[keyOf(r)] = r.candidates[0].path; render(); } })));
+      el('div', { class: 'comp-row' }, slider, el('button', { class: 'btn', text: t('spAcceptAll', { pct: lim }), onclick: () => {
+        for (const r of groups.uncertain) { const cd = r.candidates?.[0]; if (cd && (cd.pct ?? Math.round(cd.score * 100)) >= (cs.acceptPct ?? 80)) cs.choices[keyOf(r)] = cd.path; }
+        render();
+      } }))));
     const ul = el('ul', { class: 'comp-mlist' }); for (const r of groups.uncertain) ul.append(matchRow(r)); c.append(ul);
   }
   if (groups.missing.length) {
@@ -474,7 +498,59 @@ function renderMatch(body) {
       cs.done.missing ? el('p', { class: 'muted small-text', text: t('spDoneMissing', { n: cs.done.missing }) }) : null,
       miss && cs.done.missing ? el('a', { class: 'btn', href: `/api/companion/file?kind=missing&name=${encodeURIComponent(miss)}`, download: miss, text: t('spSaveMissing') }) : null)));
   }
+  // exports: only missing / only on the HiBy / all, as .m3u8 or .csv, here or on the HiBy
+  const ex = cs.export ?? (cs.export = { which: 'missing', format: 'csv' });
+  const sel = (v, opts, set) => el('select', { class: 'comp-select', onchange: (e) => { set(e.target.value); } },
+    ...opts.map(([val, label]) => el('option', { value: val, selected: val === v, text: label })));
+  c.append(el('div', { class: 'comp-export' }, el('span', { class: 'muted', text: t('spExport') }),
+    sel(ex.which, [['missing', t('spExMissing')], ['present', t('spExPresent')], ['all', t('spExAll')]], (v) => { ex.which = v; }),
+    sel(ex.format, [['csv', 'CSV'], ['m3u8', 'M3U8']], (v) => { ex.format = v; }),
+    el('button', { class: 'btn', text: t('spExSave'), disabled: !m.pl.imported && !cs.done, onclick: () => spExport(false) }),
+    el('button', { class: 'btn', text: t('spExHiby'), disabled: !m.pl.imported && !cs.done, onclick: () => spExport(true) })));
+  if (cs.exMsg) c.append(cs.exMsg.file
+    ? el('div', { class: 'comp-msg ok' }, el('div', {}, el('p', { text: cs.exMsg.text }), el('a', { class: 'btn', href: `/api/companion/file?kind=missing&name=${encodeURIComponent(cs.exMsg.file)}`, download: cs.exMsg.file, text: t('spExSave') })))
+    : msgNode(cs.exMsg));
   if (cs.err) c.append(note(cs.err, 'err'));
+  body.append(c);
+}
+
+async function spExport(toHiby) {
+  const d = dev(); if (!d || !cs.match) return;
+  const final = await C.runCli('spotify-export', { device: C.deviceSpec(d), playlist: cs.match.pl.id, which: cs.export.which, format: cs.export.format, toHiby }, { title: t('spExport') });
+  if (!final.ok) cs.exMsg = { kind: 'err', text: C.errorMessage(final) };
+  else if (toHiby) cs.exMsg = { kind: 'ok', text: t('spExDone', { path: final.playlist }) };
+  else cs.exMsg = { kind: 'ok', text: t('spExReady', { n: final.lines }), file: String(final.file).split('/').pop() };
+  render();
+}
+
+// ---- mixes made on this computer (recs-build) ----
+async function mixesBuild(push) {
+  const d = dev(); if (!d) return;
+  cs.mixBusy = true; cs.mixMsg = push ? { kind: 'wait', text: t('mxPushing') } : null; render();
+  await C.runCli('lib-index', { device: C.deviceSpec(d) }, { quiet: true });
+  const mixes = [];
+  const final = await C.runCli('recs-build', { device: C.deviceSpec(d), push }, { title: t('mxTitle'), onEvent: (ev) => { if (ev.event === 'entry') mixes.push(ev); } });
+  cs.mixBusy = false;
+  if (final.ok) { cs.mixes = mixes; cs.mixMsg = push ? { kind: 'ok', text: t('mxPushed', { n: (final.pushed ?? []).length }) } : (final.plays ? null : { kind: '', text: t('mxNoHistory') }); }
+  else cs.mixMsg = { kind: 'err', text: C.errorMessage(final) };
+  render();
+}
+
+function renderMixes(body) {
+  const d = dev(); const offline = !d || d.reachable === false;
+  const c = card(t('mxTitle'), t('mxBody'), el('div', { class: 'comp-row' },
+    el('button', { class: 'btn', text: t('mxMake'), disabled: offline || cs.mixBusy, onclick: () => mixesBuild(false) }),
+    el('button', { class: 'btn primary', text: t('mxPush'), disabled: offline || cs.mixBusy, onclick: () => mixesBuild(true) })));
+  if (cs.mixes?.length) {
+    const g = el('div', { class: 'comp-mix-grid' });
+    for (const mx of cs.mixes) {
+      const hue = [...mx.id].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) % 360, 11);
+      g.append(el('div', { class: 'comp-mix' }, el('div', { class: 'comp-pl-art', style: `--h:${hue}` }, el('span', { text: mx.title.replace(/^Daily Mix /, '').slice(0, 1) })),
+        el('strong', { text: mx.title }), el('span', { class: 'muted', text: mx.reason }), el('span', { class: 'muted small-text', text: t('spSongs', { n: mx.tracks }) })));
+    }
+    c.append(g);
+  }
+  c.append(msgNode(cs.mixMsg));
   body.append(c);
 }
 
@@ -568,7 +644,20 @@ export async function demoCompanion(name) {
     case 'spot-done':
       await demoCompanion('spot-match');
       cs.done = { tracks: 50, missing: 3, missing_csv: 'cache/spotify/missing-Road Trip.csv' };
+      cs.export = { which: 'missing', format: 'csv' };
+      cs.exMsg = { kind: 'ok', text: t('spExReady', { n: 3 }), file: 'Road Trip (missing).csv' };
       return 'spotify';
+    case 'comp-mixes':
+      cs.mixes = [
+        { id: 'daily-1', title: 'Daily Mix 1 · Jazz', reason: 'Because you listen to Jazz: Miles Davis, Bill Evans and more', tracks: 40 },
+        { id: 'daily-2', title: 'Daily Mix 2 · Alternative Rock', reason: 'Because you listen to Alternative Rock: Radiohead, Muse and more', tracks: 40 },
+        { id: 'similar', title: 'Similar to Radiohead', reason: 'Because you play Radiohead: Muse, Arcade Fire, Portishead', tracks: 32 },
+        { id: 'rediscover', title: 'Rediscover', reason: 'Songs you played a lot, not in the last 3 months', tracks: 28 },
+        { id: 'deep-cuts', title: 'Deep Cuts', reason: 'Songs you have not played yet by Radiohead, Miles Davis, Muse', tracks: 30 },
+        { id: 'decade', title: 'Your 2000s', reason: 'The decade you play most', tracks: 40 },
+      ];
+      cs.mixMsg = { kind: 'ok', text: t('mxPushed', { n: 6 }) };
+      return 'companion';
     default:
       return null;
   }

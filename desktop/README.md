@@ -195,6 +195,19 @@ chooses which kinds get a demo folder. The computer's library: `demo=pc-albums#c
 `pc-open&open=3`, `#computer/songs`. For a frame-by-frame review of an animation, `&frame=MS`
 stops it MS after it starts (`&framesel=%23sync-preview` or `.sy-options` limits it to one element).
 
+### Settings & Sound and Spotify tabs
+
+**Settings & Sound** backs up, restores and copies the HiBy's settings; sends AutoEq headphone
+corrections (PEQ filters) and equalizer curves; and makes mixes on this computer, then puts them
+on the HiBy. **Spotify** walks the user through their own Spotify Client ID. It then signs in,
+lists the playlists, and reviews each match (with its % and Use/Skip). Finally it imports the
+playlist to `Playlists/` and exports the missing songs or the whole list as CSV or M3U8. The
+HiBy asks before applying anything it receives. Details: [docs/COMPANION_SYNC.md](../docs/COMPANION_SYNC.md).
+
+Fixed pictures: `demo=comp-settings`, `comp-restore`, `comp-mixes`, `spot-setup`,
+`spot-playlists`, `spot-match`, `spot-done`. `BYOS_MOCK_SCENARIO=companion_declined` makes the
+fake HiBy answer "Not now". `BYOS_MOCK_CONFIRM_MS` sets how long it takes to answer.
+
 ## How it works
 
 ```

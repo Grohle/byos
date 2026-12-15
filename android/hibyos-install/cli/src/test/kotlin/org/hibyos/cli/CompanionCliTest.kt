@@ -194,6 +194,28 @@ class CompanionCliTest {
         assertEquals(again.raw, 0, again.code)
         assertFalse(File(dev.sd, "Playlists/Road Trip.m3u8").exists())
         assertEquals(3, File(dev.sd, "Playlists/Road Trip 2026.m3u8").readLines().size - 1)
+        // the accepted pair is remembered: matching again does not ask about it
+        val m2 = run("spotify-match", "road", "--index", idx.path, "--device-id", "dev1")
+        assertEquals(4L, m2.last["matched"]); assertEquals(0L, m2.last["uncertain"])
+        assertTrue(m2.events("entry").any { it["remembered"] == true && (it["pct"] as Number).toInt() == 100 })
+        // exports: missing only as CSV on this computer, everything as .m3u8 on the HiBy
+        val ex = run("spotify-export", "road", "--which", "missing", "--format", "csv", "--device-id", "dev1", "--index", idx.path)
+        assertEquals(ex.raw, 0, ex.code)
+        assertTrue(File(ex.last["file"] as String).readText().contains("Some Song Not On The HiBy"))
+        val ex2 = run("spotify-export", "road", "--which", "all", "--format", "m3u8", "--to-hiby", "--device-id", "dev1", "--index", idx.path)
+        assertEquals(ex2.raw, 0, ex2.code)
+        val all = File(dev.sd, ex2.last["playlist"] as String).readText()
+        assertTrue(all, all.contains("../Music/Fleetwood Mac/Rumours/02 Dreams.flac") && all.contains("[not on the HiBy]"))
+        // mixes from the library (no history): on the HiBy as playlists, the old ones replaced
+        val genres = listOf("Rock", "Jazz", "Pop")
+        val big = (0 until 60).map { i -> mapOf("path" to "Music/A$i/Al/0${i % 9 + 1} S$i.flac", "title" to "S$i", "artist" to "Artist ${i % 12}", "albumArtist" to "Artist ${i % 12}",
+            "album" to "Al ${i % 6}", "genre" to genres[i % 3], "year" to 1990 + i % 20, "track" to i % 9 + 1, "duration" to 200000) }
+        val idx2 = File(dir, "index2.json").apply { writeText(org.hibyos.cli.JsonOut.encode(mapOf("tracks" to big))) }
+        val recs = run("recs-build", "--index", idx2.path, "--device-id", "dev1", "--date", "2026-12-15", "--push")
+        assertEquals(recs.raw, 0, recs.code)
+        val pushed = (recs.last["pushed"] as List<*>).map { it as String }
+        assertTrue(pushed.isNotEmpty() && pushed.all { File(dev.sd, it).isFile })
+        assertEquals(recs.events("entry").map { it["paths"] }, run("recs-build", "--index", idx2.path, "--device-id", "dev1", "--date", "2026-12-15").events("entry").map { it["paths"] })
         // the sign-in handed to the HiBy (for an on-device Spotify client)
         val tok = run("spotify-send-token", "--yes")
         assertEquals(tok.raw, "applied", tok.last["state"])

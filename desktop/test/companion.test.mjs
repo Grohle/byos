@@ -30,6 +30,10 @@ test('companion arguments are checked', () => {
     ['spotify-import', '--title', 'Road Trip', '--choices', abs, '--', '3cEYpjA9oz9GiPac4AsH4n']);
   assert.throws(() => buildArgs('spotify-import', { playlist: '3cEYpjA9oz9GiPac4AsH4n', title: 'a/b' }), UsageError);
   assert.deepEqual(buildArgs('spotify-send-token', {}), ['spotify-send-token', '--yes']);
+  assert.deepEqual(buildArgs('spotify-export', { playlist: 'liked', which: 'missing', format: 'csv' }), ['spotify-export', '--which', 'missing', '--format', 'csv', '--', 'liked']);
+  assert.deepEqual(buildArgs('spotify-export', { playlist: 'liked', toHiby: true }), ['spotify-export', '--which', 'all', '--format', 'm3u8', '--to-hiby', '--', 'liked']);
+  assert.throws(() => buildArgs('spotify-export', { playlist: 'liked', format: 'exe' }), UsageError);
+  assert.deepEqual(buildArgs('recs-build', { push: true }), ['recs-build', '--push']);
 });
 
 function mock(args, env = {}) {

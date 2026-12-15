@@ -446,6 +446,18 @@ export function buildArgs(command, params = {}, globals = {}) {
     case 'spotify-send-token':
       a.push('spotify-send-token', '--yes');
       break;
+    case 'spotify-export': {
+      const flags = ['--which', oneOf(params.which ?? 'all', ['missing', 'present', 'all'], 'which'), '--format', oneOf(params.format ?? 'm3u8', ['m3u8', 'csv'], 'format')];
+      if (params.toHiby) flags.push('--to-hiby');
+      if (params.out !== undefined) flags.push('--out', localFile(params.out, 'spotify-export'));
+      if (params.title !== undefined) flags.push('--title', playlistName(params.title));
+      a.push(...withPaths(['spotify-export', ...deviceIdFlag(params)], flags, [spotifyId(params.playlist)]));
+      break;
+    }
+    case 'recs-build':
+      a.push('recs-build', ...deviceIdFlag(params));
+      if (params.push) a.push('--push');
+      break;
     default:
       throw new UsageError(`command not allowed from the UI: ${command}`);
   }

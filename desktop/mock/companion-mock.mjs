@@ -131,6 +131,25 @@ export function installCompanion(commands, ctx) {
       if (!existsSync(csv)) writeFileSync(csv, 'position,title,artists,album,duration,isrc,spotify\r\n5,Some Song Not On The HiBy,Nobody,Nowhere,4:00,,\r\n');
       return { playlist: `Playlists/${opts.title}.m3u8`, tracks: 5, replaced: false, matched: 5, uncertain: 0, missing: 1, total: 6, missing_csv: csv.replace(/\\/g, '/') };
     },
+    async 'spotify-export'(args) {
+      await tick(200);
+      const title = opts.title ?? 'Road Trip';
+      const suffix = opts.which === 'missing' ? ' (missing)' : opts.which === 'present' ? ' (on the HiBy)' : ' (all)';
+      const name = `${title}${suffix}.${opts.format === 'csv' ? 'csv' : 'm3u8'}`;
+      if (opts['to-hiby']) { connect(); requireSd(); return { which: opts.which, format: opts.format, lines: 3, playlist: `Playlists/${name}` }; }
+      const f = cachePath('spotify', name);
+      mkdirSync(path.dirname(f), { recursive: true });
+      writeFileSync(f, opts.format === 'csv' ? 'position,title,artist\r\n5,Some Song Not On The HiBy,Nobody\r\n' : '#EXTM3U\r\n');
+      return { which: opts.which, format: opts.format, lines: 1, file: f.replace(/\\/g, '/'), playlist_id: args[0] };
+    },
+    async 'recs-build'() {
+      connect();
+      await tick(400);
+      const mixes = [['daily-1', 'Daily Mix 1 · Rock', 'From your Rock: ABBA, Queen and more'], ['similar', 'Similar to Queen', 'Because you play Queen: ABBA, Eagles'],
+        ['deep-cuts', 'Deep Cuts', 'Songs you have not played yet by Queen, ABBA'], ['decade', 'Your 70s', 'The decade you have most of']];
+      for (const [id, title, reason] of mixes) emit('entry', { id, title, reason, tracks: 30, paths: [] });
+      return { mixes: mixes.length, library: 400, plays: 0, date: '2026-12-15', ...(opts.push ? { pushed: mixes.map(([, t]) => `Playlists/ByOS · ${t}.m3u8`) } : {}) };
+    },
     async 'spotify-send-token'() {
       connect();
       return { id: 'm4', sections: summary(['spotify']), state: await deviceAnswer('m4') };

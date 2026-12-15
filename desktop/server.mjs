@@ -631,7 +631,8 @@ export function createApp(options = {}) {
     if (!dir || typeof name !== 'string' || !/^[^\\/:*?"<>|]{1,200}$/.test(name) || name.startsWith('.')) return send(res, 400, { error: 'bad name' });
     let body;
     try { body = readFileSync(path.join(dir, name)); } catch { return send(res, 404, { error: 'not found' }); }
-    res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': kind === 'backup' ? 'text/plain; charset=utf-8' : 'text/csv; charset=utf-8',
+    const type = kind === 'backup' ? 'text/plain; charset=utf-8' : name.endsWith('.m3u8') ? 'audio/x-mpegurl; charset=utf-8' : 'text/csv; charset=utf-8';
+    res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': type,
       'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}` });
     return res.end(body);
   }

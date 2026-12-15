@@ -187,6 +187,8 @@ class Cli(
             "spotify-match" to (emptySet<String>() to setOf("--index", "--device-id")),
             "spotify-import" to (emptySet<String>() to setOf("--title", "--choices", "--missing-out", "--device-id", "--index")),
             "spotify-send-token" to (setOf("--yes", "--no-wait") to setOf("--wait-max")),
+            "spotify-export" to (setOf("--to-hiby") to setOf("--which", "--format", "--choices", "--out", "--title", "--device-id", "--index")),
+            "recs-build" to (setOf("--push") to setOf("--index", "--history", "--device-id", "--date")),
         )
 
         val USAGE = """
@@ -305,6 +307,8 @@ class Cli(
                 "spotify-match" -> comp.spotifyMatch()
                 "spotify-import" -> comp.spotifyImport()
                 "spotify-send-token" -> comp.spotifySendToken()
+                "spotify-export" -> comp.spotifyExport()
+                "recs-build" -> comp.recsBuild()
                 else -> throw CliError("usage", "unknown command")
             }
             out.event("result", linkedMapOf<String, Any?>("ok" to true).apply { putAll(result) })
