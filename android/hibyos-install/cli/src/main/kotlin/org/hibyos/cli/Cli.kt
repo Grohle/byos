@@ -83,7 +83,7 @@ class Cli(
     private val stdin: InputStream = System.`in`,
     stdout: PrintStream = System.out,
     stderr: PrintStream = System.err,
-    private val env: Map<String, String> = System.getenv(),
+    internal val env: Map<String, String> = System.getenv(),
     private val runner: ProcessRunner = ProcessRunner.SYSTEM,
     private val updateKeys: List<String> = UpdatePackage.RELEASE_KEYS,
     /** Delays before the 3 upload reconnects (2, 4, 8 s by default). */
@@ -106,6 +106,7 @@ class Cli(
     private var timeoutMs = 15000
     private val lib by lazy { LibraryCommands(this) }
     private val sync by lazy { SyncCommands(this) }
+    private val comp by lazy { CompanionCommands(this) }
 
     /** Starts hibysync over adb without --start (build-send waiting for the HiBy after its restart). */
     private var forceStart = false
@@ -171,6 +172,21 @@ class Cli(
             "link-rm" to (emptySet<String>() to setOf("--device-id")),
             "cover-cache-reset" to (emptySet<String>() to emptySet()),
             "art-fix" to (setOf("--dry-run") to setOf("--root")),
+            // companion sync (CompanionCommands.kt, docs/COMPANION_SYNC.md)
+            "settings-backup" to (emptySet<String>() to setOf("--out", "--sections", "--wait-max")),
+            "settings-show" to (emptySet<String>() to emptySet()),
+            "settings-restore" to (setOf("--no-wait") to setOf("--sections", "--wait-max")),
+            "audio-send" to (setOf("--no-wait") to setOf("--peq", "--eq", "--mseb", "--title", "--wait-max")),
+            "autoeq-search" to (setOf("--refresh") to setOf("--max")),
+            "autoeq-get" to (setOf("--send", "--refresh", "--no-wait") to setOf("--out", "--title", "--wait-max")),
+            "spotify-client-id" to (setOf("--clear") to emptySet()),
+            "spotify-login" to (emptySet<String>() to setOf("--port", "--wait-max")),
+            "spotify-status" to (setOf("--check") to emptySet()),
+            "spotify-logout" to (emptySet<String>() to emptySet()),
+            "spotify-playlists" to (emptySet<String>() to emptySet()),
+            "spotify-match" to (emptySet<String>() to setOf("--index", "--device-id")),
+            "spotify-import" to (emptySet<String>() to setOf("--title", "--choices", "--missing-out", "--device-id", "--index")),
+            "spotify-send-token" to (setOf("--yes", "--no-wait") to setOf("--wait-max")),
         )
 
         val USAGE = """
@@ -275,6 +291,20 @@ class Cli(
                 "link-rm" -> sync.linkRm()
                 "cover-cache-reset" -> lib.coverCacheReset()
                 "art-fix" -> lib.artFix()
+                "settings-backup" -> comp.settingsBackup()
+                "settings-show" -> comp.settingsShow()
+                "settings-restore" -> comp.settingsRestore()
+                "audio-send" -> comp.audioSend()
+                "autoeq-search" -> comp.autoEqSearch()
+                "autoeq-get" -> comp.autoEqGet()
+                "spotify-client-id" -> comp.spotifyClientId()
+                "spotify-login" -> comp.spotifyLogin()
+                "spotify-status" -> comp.spotifyStatus()
+                "spotify-logout" -> comp.spotifyLogout()
+                "spotify-playlists" -> comp.spotifyPlaylists()
+                "spotify-match" -> comp.spotifyMatch()
+                "spotify-import" -> comp.spotifyImport()
+                "spotify-send-token" -> comp.spotifySendToken()
                 else -> throw CliError("usage", "unknown command")
             }
             out.event("result", linkedMapOf<String, Any?>("ok" to true).apply { putAll(result) })
