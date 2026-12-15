@@ -1473,6 +1473,7 @@ static void mem_trim(const char *why);
 #include "freemusic.inc.c"
 #include "radio.inc.c"                 /* app Radio (emisoras por internet; ayudante hibynet radio) */
 #include "buds.inc.c"                  /* app Auriculares (headphones; daemon hibybudsd) */
+#include "dacamp.inc.c"                /* dac app (15-12): el modo DAC USB como un ampli de valvulas */
 #include "ccbt.inc.c"                  /* modulo de Bluetooth del centro de control */
 #include "ccair.inc.c"                 /* modo avion y control de ruido del centro de control */
 #include "libpop.inc.c"                /* aviso "Actualizando la biblioteca" (lo presenta syspop) */

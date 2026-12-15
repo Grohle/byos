@@ -927,7 +927,7 @@ static void cc_session_body(uint16_t *under, uint16_t *panel, uint16_t *blur, do
             cc_set_caption(tr(n == 7 ? O_FILT8[au_filt_i] : O_FILT2[au_filt_i])); break; }
         case CT_BT:                                            /* el modulo: auriculares conectados o Inalambrico */
             if (cc_bt_connected()) cc_go_app(under, panel, "headphones"); else cc_go_settings(under, panel, SET_WIRELESS); return;
-        case CT_DAC: cc_go_settings(under, panel, SET_USB); return;
+        case CT_DAC: cc_go_app(under, panel, "dac"); return;          /* dac app (15-12); mantener pulsado: Ajustes > USB */
         case CT_WIRELESS: cc_go_settings(under, panel, SET_WIRELESS); return;
         case CT_FILES: cc_go_app(under, panel, "files"); return;
         case CT_SETTINGS: cc_go_settings(under, panel, SET_ROOT); return;
