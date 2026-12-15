@@ -9,12 +9,14 @@
 #include "buds_apple.inc.c"
 #include "buds_samsung.inc.c"
 #include "buds_nothing.inc.c"
+#include "buds_soundcore.inc.c"
 
 struct bsim {
     int brand, layout, legacy;
     struct buds_st t;            /* the "truth" inside the headphones */
     uint8_t q[4096]; int qn;     /* output: Apple = [len lo][len hi][packet]..., Samsung = byte stream */
     int got_hello, got_notify, host_msgs;
+    int model_id;                /* Soundcore: which layout to answer with */
 };
 static void bsim_push(struct bsim *m, const uint8_t *p, int n)
 {
@@ -55,6 +57,8 @@ static void bsim_init(struct bsim *m, const struct buds_model *mod, const char *
     m->t.gest[0][BG_HOLD] = BA_NOISE; m->t.gest[1][BG_HOLD] = BA_VOICE;
     if (mod->layout == SL_PLUS) m->t.gest[0][BG_HOLD] = BA_AMBIENT;
     if (mod->layout == SL_LIVE) m->t.gest[0][BG_HOLD] = BA_ANC;
+    m->model_id = mod->id;
+    if (mod->brand == BB_SOUNDCORE) { m->t.eq = 2; m->t.anc_lvl = 0; m->t.chg[2] = 0; if (mod->caps & BC_BATT_ONE) { m->t.batt[0] = 80; m->t.chg[0] = 0; } }
 }
 /* ---- Apple side */
 static void bsim_ap_ctl(struct bsim *m, int id, int v)
@@ -125,6 +129,69 @@ static void bsim_sam_status(struct bsim *m)
     else p[L->st_place] = (uint8_t)(bsim_sam_place(m->t.wear[0]) << 4 | bsim_sam_place(m->t.wear[1]));
     bsim_sam_send(m, SAM_STATUS, p, 8);
 }
+/* ---- Soundcore side (09 FF frames; the state in the model's own layout, SC_LAYOUTS) */
+static void bsim_sc_send(struct bsim *m, int c0, int c1, const uint8_t *b, int n)
+{
+    uint8_t f[200]; int k = sc_packet(1, c0, c1, b, n, f, sizeof f);
+    if (k > 0) bsim_push(m, f, k);
+}
+static int bsim_sc_lvl(int pct, int max, int add) { if (pct < 0) return 0; int v = (pct * max + 50) / 100 - add; return v < 0 ? 0 : v; }
+static void bsim_sc_state(struct bsim *m)
+{
+    const struct sc_layout *L = sc_layout(m->model_id);
+    if (!L) return;
+    uint8_t b[120]; memset(b, 0, sizeof b);
+    int n = L->boff + 4;
+    if (L->boff == 2) { b[0] = 0; b[1] = 1; }               /* host = left, both buds linked */
+    switch (L->bk) {
+    case SCB_SINGLE: b[L->boff] = (uint8_t)bsim_sc_lvl(m->t.batt[0], L->bmax, L->badd); b[L->boff + 1] = m->t.chg[0] == 1; break;
+    case SCB_LEVEL: b[L->boff] = (uint8_t)bsim_sc_lvl(m->t.batt[0], L->bmax, L->badd); break;
+    case SCB_DUAL: for (int i = 0; i < 2; i++) { b[L->boff + i] = (uint8_t)bsim_sc_lvl(m->t.batt[i], L->bmax, L->badd); b[L->boff + 2 + i] = m->t.chg[i] == 1; } break;
+    default: for (int i = 0; i < 2; i++) b[L->boff + i] = (uint8_t)bsim_sc_lvl(m->t.batt[i], L->bmax, L->badd); break;
+    }
+    if (L->case_off >= 0) { b[L->case_off] = (uint8_t)bsim_sc_lvl(m->t.batt[2], L->case_max, L->case_add); if (L->case_off + 1 > n) n = L->case_off + 1; }
+    if (L->eq_off >= 0) {
+        int e = m->t.eq >= 0 && m->t.eq < SC_EQ_N ? m->t.eq : 0, k = L->eq_off;
+        b[k] = (uint8_t)e; b[k + 1] = 0;
+        for (int c = 0; c < L->eq_ch; c++) for (int i = 0; i < L->eq_bands; i++) b[k + 2 + c * L->eq_bands + i] = (uint8_t)(120 + (i < 8 ? SC_EQ_PRESETS[e][i] : 0));
+        if (k + 2 + L->eq_ch * L->eq_bands > n) n = k + 2 + L->eq_ch * L->eq_bands;
+    }
+    n += 8;                                                 /* the fields that follow (not read) */
+    bsim_sc_send(m, 0x01, 0x01, b, n);
+}
+static void bsim_sc_modes(struct bsim *m)
+{
+    uint8_t b[4] = { (uint8_t)(m->t.noise == BN_ANC ? SC_AMB_ANC : m->t.noise == BN_AMBIENT ? SC_AMB_TRANSP : SC_AMB_NORMAL),
+                     (uint8_t)sc_nc_from_lvl(m->t.anc_lvl), 1, 0 };
+    bsim_sc_send(m, 0x06, 0x01, b, 4);
+}
+static void bsim_soundcore(struct bsim *m, const uint8_t *p, int n)
+{
+    for (int i = 0; i + 10 <= n; ) {
+        if (p[i] != 0x08 || p[i + 1] != 0xEE) { i++; continue; }
+        int tot = p[i + 7] | p[i + 8] << 8; if (tot < 10 || i + tot > n) break;
+        int cmd = p[i + 5] << 8 | p[i + 6]; const uint8_t *d = p + i + 9; int dn = tot - 10;
+        const struct sc_layout *L = sc_layout(m->model_id);
+        switch (cmd) {
+        case 0x0101: bsim_sc_state(m); if (m->t.noise >= 0) bsim_sc_modes(m); break;
+        case 0x0103: {
+            uint8_t b[2] = { (uint8_t)bsim_sc_lvl(m->t.batt[0], L ? L->bmax : 5, L ? L->badd : 0), (uint8_t)bsim_sc_lvl(m->t.batt[1], L ? L->bmax : 5, L ? L->badd : 0) };
+            bsim_sc_send(m, 0x01, 0x03, b, L && L->bk <= SCB_LEVEL ? 1 : 2); break;
+        }
+        case 0x0104: { uint8_t b[2] = { m->t.chg[0] == 1, m->t.chg[1] == 1 }; bsim_sc_send(m, 0x01, 0x04, b, L && L->bk <= SCB_LEVEL ? 1 : 2); break; }
+        case 0x0105: {
+            char v[40]; snprintf(v, sizeof v, "02.6102.61%04XF05C77A1B2C3", (unsigned)m->model_id);
+            bsim_sc_send(m, 0x01, 0x05, (const uint8_t *)v, 26); break;
+        }
+        case 0x0681:
+            if (dn >= 2) { m->t.noise = d[0] == SC_AMB_ANC ? BN_ANC : d[0] == SC_AMB_TRANSP ? BN_AMBIENT : BN_OFF; m->t.anc_lvl = sc_lvl_from_nc(d[1]) < 0 ? 0 : sc_lvl_from_nc(d[1]); }
+            bsim_sc_modes(m); break;
+        case 0x0281: if (dn >= 2) { m->t.eq = d[0] | d[1] << 8; bsim_sc_state(m); } break;
+        default: break;
+        }
+        i += tot;
+    }
+}
 /* the buds were connected: what they push by themselves */
 static void bsim_connected(struct bsim *m)
 {
@@ -139,6 +206,7 @@ static void bsim_nt_battery(struct bsim *m, uint16_t cmd, uint8_t seq);
 static void bsim_changed(struct bsim *m, int single)
 {
     if (m->brand == BB_NOTHING) { bsim_nt_battery(m, 0xE001, 0); return; }
+    if (m->brand == BB_SOUNDCORE) { bsim_sc_state(m); return; }
     if (m->brand == BB_APPLE) { if (m->got_notify) { bsim_ap_battery(m, single); bsim_ap_ear(m); } }
     else bsim_sam_status(m);
 }
@@ -193,6 +261,7 @@ static void bsim_from_host(struct bsim *m, const uint8_t *p, int n, const struct
 {
     m->host_msgs++;
     if (m->brand == BB_NOTHING) { bsim_nothing(m, p, n, mod); return; }
+    if (m->brand == BB_SOUNDCORE) { bsim_soundcore(m, p, n); return; }
     if (m->brand == BB_APPLE) {
         if (n >= 16 && p[0] == 0x00 && p[4] == 0x01) { static const uint8_t ack[6] = { 0x01, 0x00, 0x04, 0x00, 0x00, 0x00 }; bsim_push(m, ack, 6); m->got_hello = 1; return; }
         if (n < 6 || p[0] != 0x04) return;

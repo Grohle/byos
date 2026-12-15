@@ -245,6 +245,48 @@ static void t_soundcore(void)
     mkbud(&b, &SOUNDCORE_MODELS[5], &BRAND_SOUNDCORE);       /* Liberty Air 2 Pro: dual battery */
     k = sc_packet(1, 0x01, 0x03, (const uint8_t *)"\x05\x02", 2, s, 60); b.br->rx(&b, s, k);
     CHECK(b.s.batt[0] == 100 && b.s.batt[1] == 40, "dual battery");
+    /* EQ write: the documented common 1-channel 8-band packet (Treble Reducer, Soundcore Signature) */
+    mkbud(&b, sc_model_by_id(0x3028), &BRAND_SOUNDCORE);
+    CHECK((b.s.caps & BC_EQ) && !(b.s.caps & (BC_EQ_RO | BC_RO)) && b.s.eq_set == ES_SOUNDCORE && b.s.eq_n == SC_EQ_N, "Q30: EQ writable");
+    c.op = BCMD_EQ; c.a = 0x15; ncap = 0;
+    CHECK(sc_cmd(&b, &c) == BE_OK && same(cap[0], capn[0], "08 EE 00 00 00 02 81 14 00 15 00 78 78 78 64 5A 50 50 3C A4"), "EQ treble reducer");
+    c.a = 0; ncap = 0;
+    CHECK(sc_cmd(&b, &c) == BE_OK && same(cap[0], capn[0], "08 EE 00 00 00 02 81 14 00 00 00 78 78 78 78 78 78 78 78 4D") && b.s.eq == 0, "EQ signature");
+    c.a = 22; CHECK(sc_cmd(&b, &c) == BE_RANGE, "custom EQ is not a preset");
+    /* 01 01 state, single battery layout: {level, charging, preset LE16, 8 gains, ...} */
+    uint8_t st[64]; memset(st, 0, sizeof st);
+    st[0] = 3; st[1] = 1; st[2] = 0x02; st[3] = 0; for (int i = 0; i < 8; i++) st[4 + i] = (uint8_t)(120 + SC_EQ_PRESETS[2][i]);
+    k = sc_packet(1, 0x01, 0x01, st, 40, s, sizeof s); feed_split(&b, s, k, 3);
+    CHECK(b.s.batt[0] == 60 && b.s.chg[0] == 1 && b.s.eq == 2 && b.s.nbands == 8 && b.s.bands[0] == 4 && b.s.bands[1] == 3, "Q30 state: 3/5, charging, Bass Booster %d %d", b.s.eq, b.s.bands[0]);
+    st[2] = 0xFE; st[3] = 0xFE; k = sc_packet(1, 0x01, 0x01, st, 40, s, sizeof s); b.br->rx(&b, s, k);
+    CHECK(b.s.eq == SC_EQ_N, "custom EQ id");
+    /* TWS with the case after the serial (P40i): {host, linked, L, R, chgL, chgR, fw 10, serial 16, case, preset...} */
+    mkbud(&b, sc_model_by_id(0x3955), &BRAND_SOUNDCORE);
+    CHECK((b.s.caps & BC_BATT_CASE) && (b.s.caps & BC_EQ) && (b.s.caps & BC_RO), "P40i: case, EQ shown, read-only");
+    memset(st, 0, sizeof st); st[0] = 0; st[1] = 1; st[2] = 5; st[3] = 4; st[4] = 0; st[5] = 1; st[32] = 2; st[33] = 9; st[34] = 0;
+    k = sc_packet(1, 0x01, 0x01, st, 60, s, sizeof s); b.br->rx(&b, s, k);
+    CHECK(b.s.batt[0] == 100 && b.s.batt[1] == 80 && b.s.chg[1] == 1 && b.s.batt[2] == 40 && b.s.eq == 9, "P40i state: L R case EQ (%d %d %d %d)", b.s.batt[0], b.s.batt[1], b.s.batt[2], b.s.eq);
+    /* levels 0..10 with +1 (Liberty 5) */
+    mkbud(&b, sc_model_by_id(0x3957), &BRAND_SOUNDCORE);
+    memset(st, 0, sizeof st); st[1] = 1; st[2] = 9; st[3] = 4; st[32] = 4;
+    k = sc_packet(1, 0x01, 0x01, st, 60, s, sizeof s); b.br->rx(&b, s, k);
+    CHECK(b.s.batt[0] == 100 && b.s.batt[1] == 50 && b.s.batt[2] == 50, "Liberty 5 scale (%d %d %d)", b.s.batt[0], b.s.batt[1], b.s.batt[2]);
+    c.op = BCMD_EQ; c.a = 1; CHECK(sc_cmd(&b, &c) == BE_NOTSUP, "unverified EQ write refused");
+    /* a renamed device known only by the UUID: the model from the serial number */
+    mkbud(&b, &SOUNDCORE_GENERIC, &BRAND_SOUNDCORE);
+    k = sc_packet(1, 0x01, 0x05, (const uint8_t *)"02.6102.613951F05C77A1B2C3", 26, s, sizeof s); b.br->rx(&b, s, k);
+    CHECK(b.m && b.m->id == 0x3951 && !strcmp(b.s.fw, "02.61") && !strcmp(b.s.serial, "3951F05C77A1B2C3"), "model from serial (%s)", b.s.model);
+    strcpy(d.name, "Soundcore R50i NC"); CHECK(sc_identify(&d)->id == 0x3959, "alias R50i NC");
+    strcpy(d.name, "Soundcore R50i"); CHECK(sc_identify(&d)->id == 0x3949, "alias R50i");
+    strcpy(d.name, "Soundcore Life Note 3S"); CHECK(sc_identify(&d)->id == 0x3945, "Life Note 3S before Life Note 3");
+    /* every model with a layout parses; every EQ-capable model has an EQ offset */
+    for (unsigned i = 0; i < sizeof SOUNDCORE_MODELS / sizeof *SOUNDCORE_MODELS; i++) {
+        const struct sc_layout *L = sc_layout(SOUNDCORE_MODELS[i].id);
+        CHECK(L != 0, "%s: layout", SOUNDCORE_MODELS[i].name);
+        mkbud(&b, &SOUNDCORE_MODELS[i], &BRAND_SOUNDCORE);
+        CHECK(!(b.s.caps & BC_EQ) || (L && L->eq_off >= 0), "%s: EQ only with its offset", SOUNDCORE_MODELS[i].name);
+        CHECK(!(b.s.caps & BC_BATT_CASE) || (L && L->case_off >= 0), "%s: case only with its offset", SOUNDCORE_MODELS[i].name);
+    }
 }
 static void t_huawei(void)
 {

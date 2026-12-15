@@ -22,7 +22,7 @@ static const struct buds_brand *const BUDS_BRANDS[] = { &BRAND_APPLE, &BRAND_SAM
 
 /* one catalog entry: the published capabilities a model gets when it connects */
 struct buds_cat { const struct buds_model *m; const struct buds_brand *br; struct buds_st s; };
-#define BUDS_CAT_MAX 128
+#define BUDS_CAT_MAX 160
 static void buds_cat_one(struct buds_cat *c, const struct buds_model *m, const struct buds_brand *br)
 {
     static struct bud b;
@@ -82,6 +82,7 @@ static void buds_matrix_md(FILE *f)
         }
         char notes[80] = "";
         if (s->caps & BC_RO) strcat(notes, "read-only until captured; ");
+        else if (s->caps & BC_EQ_RO) strcat(notes, "EQ read-only until captured; ");
         if (s->caps & BC_SPOOF) strcat(notes, "Apple-host features unavailable; ");
         if (s->caps & BC_BASS) strcat(notes, "bass; ");
         if (s->caps & BC_FIT) strcat(notes, "fit test; ");

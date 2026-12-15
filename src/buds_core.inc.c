@@ -45,7 +45,7 @@ enum { BW_OUT = 0, BW_IN = 1, BW_CASE = 2 };             /* wear state; -1 unkno
 enum { BG_TAP, BG_DOUBLE, BG_TRIPLE, BG_HOLD, BG_N };    /* gestures */
 enum { BA_NONE, BA_PLAYPAUSE, BA_NEXT, BA_PREV, BA_VOICE, BA_NOISE, BA_AMBIENT, BA_ANC, BA_VOLUME, BA_SPOTIFY, BA_VOLUP, BA_VOLDN, BA_N };
 /* EQ preset sets (struct buds_st.eq_set): the names are in buds_eq_names() */
-enum { ES_SAMSUNG, ES_NOTHING, ES_CMF, ES_SONY, ES_N };
+enum { ES_SAMSUNG, ES_NOTHING, ES_CMF, ES_SONY, ES_SOUNDCORE, ES_N };
 
 /* capabilities (struct buds_st.caps) */
 #define BC_BATT_LR (1u << 0)      /* left / right battery */
@@ -70,6 +70,7 @@ enum { ES_SAMSUNG, ES_NOTHING, ES_CMF, ES_SONY, ES_N };
 #define BC_BASS (1u << 19)        /* bass boost level 0 (off)..bass_max (Nothing "Ultra Bass", Sony "Clear Bass") */
 #define BC_FIT (1u << 20)         /* ear tip fit test */
 #define BC_RO (1u << 21)          /* protocol not verified on hardware yet: settings shown read-only */
+#define BC_EQ_RO (1u << 22)       /* EQ shown (current preset) but its write is not verified yet */
 
 /* ------------------------------------------------------------------ state of one headphone */
 struct buds_st {
@@ -207,12 +208,17 @@ static const char *const BUDS_EQ_SAMSUNG[] = { "Normal", "Graves potenciados", "
 static const char *const BUDS_EQ_NOTHING[] = { "Equilibrado", "Voz", "Más agudos", "Más graves", "Personalizado" };
 static const char *const BUDS_EQ_CMF[] = { "Rock", "Electrónica", "Pop", "Voces realzadas", "Clásica", "Personalizado", "Equilibrado" };
 static const char *const BUDS_EQ_SONY[] = { "Desactivado", "Brillante", "Animado", "Suave", "Relajado", "Voz", "Agudos potenciados", "Graves potenciados", "Habla", "Manual" };
+/* Soundcore preset ids 0x00..0x15, then the custom EQ (id 0xFEFE) */
+static const char *const BUDS_EQ_SOUNDCORE[] = { "Soundcore Signature", "Acústico", "Graves potenciados", "Menos graves", "Clásica", "Pódcast", "Dance", "Profundo",
+                                                 "Electrónica", "Plano", "Hip-hop", "Jazz", "Latina", "Lounge", "Piano", "Pop", "R&B", "Rock",
+                                                 "Altavoces pequeños", "Palabra hablada", "Agudos potenciados", "Menos agudos", "Personalizado" };
 static const char *const *buds_eq_names(int set, int *n)
 {
     switch (set) {
     case ES_NOTHING: *n = 5; return BUDS_EQ_NOTHING;
     case ES_CMF: *n = 7; return BUDS_EQ_CMF;
     case ES_SONY: *n = 10; return BUDS_EQ_SONY;
+    case ES_SOUNDCORE: *n = 23; return BUDS_EQ_SOUNDCORE;
     default: *n = 6; return BUDS_EQ_SAMSUNG;
     }
 }

@@ -93,6 +93,13 @@ static void save_sheet(const char *name)
 static void cmd(const char *c) { int f = open(BUDS_CMD, O_WRONLY | O_NONBLOCK); if (f >= 0) { if (write(f, c, strlen(c)) < 0) {} close(f); } msleep(150); }
 static void refresh(void) { bu_read_state(); bv_gen = ~0u; bu_snap(); }
 static const char *cur_lang = "";
+/* the Headphones app's items, as wg_refresh copies them (with the device names) */
+static void hp_items(struct wdata *D)
+{
+    int p[3], c[3], f[3], k[3]; char nm[3][32];
+    D->nhp = buds_wg_items_n(p, c, f, k, nm, 3, 1); for (int i = 0; i < D->nhp; i++) { D->hp[i] = (struct wg_hp){ p[i], c[i], f[i], k[i], "" }; memcpy(D->hp[i].name, nm[i], 32); }
+    D->nhps = buds_wg_items_n(p, c, f, k, nm, 1, 0); for (int i = 0; i < D->nhps; i++) { D->hps[i] = (struct wg_hp){ p[i], c[i], f[i], k[i], "" }; memcpy(D->hps[i].name, nm[i], 32); }
+}
 static int nfail;
 static void on_trunc(const char *t, int size, int maxw) { nfail++; printf("CUT [%s] \"%s\" (%d px in %d px)\n", cur_lang, t, size, maxw); }
 /* one page: wallpaper + the items in flow layout (the page's real composition, sprites included) */
@@ -141,9 +148,7 @@ int main(int argc, char **argv)
     /* data */
     struct wdata *D = &WDs;
     D->batt = 76; D->charging = 0; D->usb = 0;
-    { int p[3], c[3], f[3], k[3];
-      D->nhp = buds_wg_items(p, c, f, k, 3, 1); for (int i = 0; i < D->nhp; i++) D->hp[i] = (struct wg_hp){ p[i], c[i], f[i], k[i] };
-      D->nhps = buds_wg_items(p, c, f, k, 1, 0); for (int i = 0; i < D->nhps; i++) D->hps[i] = (struct wg_hp){ p[i], c[i], f[i], k[i] }; }
+    hp_items(D);
     printf("headphones items: %d split, %d merged\n", D->nhp, D->nhps);
     D->sd_tot = 128LL << 30; D->sd_free = 41LL << 30; D->in_tot = 45LL << 20; D->in_free = 11LL << 20;
     D->songs = 2488; D->albums = 212; D->artists = 143; D->favs = 87; D->lib_bytes = 61LL << 30;
@@ -190,6 +195,27 @@ int main(int argc, char **argv)
           static const unsigned char t9[] = { WG_NOW, WG_NEW, WG_NOW, WG_NOW }, s9[] = { 0, 0, 1, 2 }; page(0, t9, s9, 4);
           snprintf(n, sizeof n, "%s_c", LANG_CODES[l]); save_sheet(n);
           wg_ni = ni; D->nrec = WG_NREC; }
+    }
+    /* Batteries widget in every size and with every kind of device (15-12): the HiBy alone, AirPods,
+     * a Bluetooth device only BlueZ knows, Soundcore P40i (case) and Life Q30 (over-ears) */
+    {
+        ui_lang = LANG_ES; cur_lang = "es"; struct wdata sv = *D;
+        static const unsigned char tb[] = { WG_BATT, WG_BATT }, sb[] = { 0, 1 }, tl[] = { WG_BATT }, sl[] = { 2 };
+        #define BSTATE(slot) do { page(slot, tb, sb, 2); page(slot + 1, tl, sl, 1); } while (0)
+        memset(sheet, 0, sizeof sheet);
+        D->nhp = D->nhps = 0; D->nbt = 0; D->charging = 0; D->usb = 0; BSTATE(0);        /* HiBy alone */
+        *D = sv; hp_items(D); D->nbt = 0; BSTATE(2);                                      /* AirPods Pro */
+        save_sheet("batt_1_hiby_airpods");
+        memset(sheet, 0, sizeof sheet);
+        D->nhp = D->nhps = 0; D->nbt = 1; snprintf(D->bt[0].name, 40, "WH-1000XM5"); D->bt[0].pct = 70; BSTATE(0);   /* BlueZ only */
+        cmd("1 F0:5C:77:A1:39:55 connect 0 0 0\n"); msleep(1900); refresh(); hp_items(D); D->nbt = 0; BSTATE(2);       /* Soundcore P40i */
+        save_sheet("batt_2_bluez_soundcore_p40i");
+        memset(sheet, 0, sizeof sheet);
+        cmd("2 F0:5C:77:A1:30:28 connect 0 0 0\n"); msleep(1900); refresh(); hp_items(D); D->nbt = 0; BSTATE(0);       /* Soundcore Life Q30 */
+        D->charging = 1; D->usb = 1; D->nhp = D->nhps = 0; D->nbt = 0; BSTATE(2);                                      /* HiBy charging */
+        save_sheet("batt_3_soundcore_q30_charging");
+        #undef BSTATE
+        *D = sv;
     }
     printf("slowest widget render on the PC: %.2f ms (%s)\n", worst, worst_name);
     printf("%s: %d cut interface texts\n", nfail ? "FAIL" : "OK", nfail);
