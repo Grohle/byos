@@ -266,6 +266,22 @@ ICONS.radio = s => tile(s, [[0, '#cf8cff'], [1, '#7d34e0']],
    <circle cx="60" cy="69" r="3.6" fill="#b9aed6"/><circle cx="72" cy="69" r="3.6" fill="#b9aed6"/>
    <circle cx="60" cy="68.4" r="3" fill="#f4f0fb"/><circle cx="72" cy="68.4" r="3" fill="#f4f0fb"/>`);
 
+// Podcasts (15-12): microfono de estudio (capsula con rejilla, horquilla y pie) con ondas a los
+// lados, en blanco sobre un degradado coral -> frambuesa (propio: ni el lila de Radio ni el de otros)
+ICONS.podcasts = s => tile(s, [[0, '#ff9a62'], [.5, '#f35a64'], [1, '#c2266e']],
+  shadow('sh', 1.6, 1.8, .30, '#5a0a2c') + lin('cap', [[0, '#ffffff'], [1, '#ffe6e1']]) + rad('gl', [[0, '#ffffff', .20], [1, '#ffffff', 0]], .5, .15, .7),
+  `<rect width="100" height="100" fill="url(#gl)"/>
+   <g filter="url(#sh)">
+     <rect x="39" y="19" width="22" height="38" rx="11" fill="url(#cap)"/>
+     <g stroke="#f06a6a" stroke-opacity=".55" stroke-width="1.6" stroke-linecap="round"><path d="M43.5 29h13M43.5 34h13M43.5 39h13M43.5 44h13"/></g>
+     <g fill="none" stroke="#fff" stroke-linecap="round">
+       <path d="M31 46a19 19 0 0 0 38 0" stroke-width="4.6"/>
+       <path d="M50 65.5v10M40 77h20" stroke-width="4.6"/>
+       <path d="M22 30a26 26 0 0 0 0 26M78 30a26 26 0 0 1 0 26" stroke-width="3.6" stroke-opacity=".75"/>
+       <path d="M14 24a36 36 0 0 0 0 38M86 24a36 36 0 0 1 0 38" stroke-width="3.2" stroke-opacity=".42"/>
+     </g>
+   </g>`);
+
 // Personalizar: tres deslizadores verticales con relleno de color y pomos blancos
 ICONS.personalize = s => {
   const sl = [[31, 46, 'a'], [50, 64, 'b'], [69, 34, 'c']];
