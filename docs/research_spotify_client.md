@@ -1,4 +1,4 @@
-# Spotify on the HiBy ("Spohiby", working name): Phase 0
+# Spotify on the HiBy ("Wavify"): Phase 0
 
 The owner wants a Spotify app on the HiBy that plays your Spotify music and can browse and import your playlists. It should have an iOS-style icon, blue on white, with waves instead of stripes. This document records what was measured, what each mode needs, and what the owner has to decide. Date: 2026-12-15.
 
@@ -28,7 +28,7 @@ The script `tools/wsl/spotify/build_librespot.sh` (WSL) builds **librespot 0.8.0
 | Features | `rustls-tls-webpki-roots` (no OpenSSL), `with-libmdns` (pure-Rust mDNS for Connect), `passthrough-decoder`. No audio backend: `pipe` and `subprocess` only. |
 | Result | **6.88 MB** static, hard-float (`readelf -A`: "Hard float (double precision)"), stripped, with `opt-level=z` and fat LTO. Without size optimisation it was 12.9 MB. It runs from the SD card. |
 | Patch | `tools/wsl/spotify/patch_librespot.py`: the Connect HTTP server binds `[::]` (dual stack), which a kernel without IPv6 refuses (os error 124). It now falls back to `0.0.0.0`. Our QEMU kernel has no IPv6, and the HiBy's 4.4 kernel may not either. Nothing touches auth, ads or DRM. |
-| Glue | `src/spohiby_ogg.c` (66 KB static MIPS, §4), tested by `tests/spohiby_ogg_test.sh`. |
+| Glue | `src/wavify_ogg.c` (66 KB static MIPS, §4), tested by `tests/wavify_ogg_test.sh`. |
 
 ## 2. Measurements in the QEMU harness
 
@@ -84,17 +84,17 @@ So:
 
 ```
 phone/PC Spotify app ──Connect──▶ librespot (on the HiBy)
-                                   --passthrough --backend subprocess --device "spohiby_ogg DIR"
+                                   --passthrough --backend subprocess --device "wavify_ogg DIR"
                                    --tmp-dir /usr/data/mnt/sd_0/ByOS/cache/spotify/tmp   (encrypted read-ahead, SD)
                                    --cache   /usr/data/hibymod/spotify                    (reusable Connect credentials, 0600)
                                    --onevent <helper>   (track_changed/playing/paused…: NAME, ARTISTS, COVERS, DURATION_MS, POSITION_MS)
-                     Ogg Vorbis (one chained stream) ──stdin──▶ spohiby_ogg
+                     Ogg Vorbis (one chained stream) ──stdin──▶ wavify_ogg
                                    DIR/<n>.ogg per track (transient) + DIR/state
-shell (spohiby app) ── hands DIR/<n>.ogg to hiby_player as a one-song list (the Radio's growing-file handoff)
+shell (wavify app) ── hands DIR/<n>.ogg to hiby_player as a one-song list (the Radio's growing-file handoff)
 ```
 
 - **Passthrough** means librespot only fetches and decrypts, as any Premium speaker does, and **`hiby_player` decodes** with its own libvorbis. That saves the 2–5 % CPU and the RAM of decoding twice, and the audio goes through HiBy's DSP, EQ, MSEB and DAC settings.
-- **`spohiby_ogg`** splits the chained Ogg stream at each beginning-of-stream page into one file per track, byte for byte.
+- **`wavify_ogg`** splits the chained Ogg stream at each beginning-of-stream page into one file per track, byte for byte.
   - It keeps only the current and the previous track, wipes the folder at start, and never adds anything to the library.
   - The test checks: three tracks fed in random-sized pieces come out byte-exact; it resyncs after junk; a cut stream ends cleanly.
 - **Volume:** `--volume-ctrl fixed`. The phone's volume slider is mapped to the player's volume through the settings API from `--onevent volume_changed`, so there is one volume, the HiBy's.
@@ -127,18 +127,13 @@ shell (spohiby app) ── hands DIR/<n>.ogg to hiby_player as a one-song list (
 3. The missing songs go to `Spotify/<list> (faltan).txt` to look for later.
 - The companion's import (Windows/Android) uses the same rules, and the code should be shared.
 
-## 6. Owner decisions
+## 6. Owner decisions (decided 15-12)
 
-1. **The transient decrypted buffer on the SD card (mode A).**
-   - The stock engine only plays files, so the track librespot already decrypted lives for a few minutes as a file on the card, then is deleted. Only the current and the previous track exist; nothing is ever added to the library.
-   - This is what librespot's own `pipe` backend does when pointed at a file, so it adds no DRM circumvention of our own.
-   - But it is audio outside Spotify's player. **Yes or no?** The alternative is librespot decoding and writing straight to ALSA, which needs `hiby_player` to release the DAC. That is unknown, likely no.
-2. **Name.** Spotify's Developer Policy says an app's name must not begin with "Spot" or be confusingly similar in sound or spelling to Spotify. "Spohiby" starts with "Spo" and echoes "Spotify". **Proposed:** **Ondas** (matches the waves icon), **Marea**, **Eco**.
-   - Inside the app, "Spotify Connect" and "Spotify" can name the service (nominative use).
-   - Spotify's logo and attribution rules apply wherever we show their content (covers, metadata). The mock-ups show no Spotify logo.
-3. **Domain for the QR link** (`byos.link` in the mock-up is a placeholder). It is a small HTTPS page that opens the ByOS app, or Desktop, with the pairing data. A plain `byos://` custom scheme also works for Android without a domain, but not from a desktop browser.
-4. **Accept the account risk.** librespot is not an official Spotify client. Spotify's terms forbid unauthorised clients, though spotifyd, raspotify, Volumio and moOde have used librespot for years with Premium accounts. **This must be said plainly in the app and the docs.**
-5. **Policy check on importing** (mode C). The Developer Policy restricts moving Spotify content to other services. A personal, local `.m3u` that matches files you already own is a different case, but read the current policy text before release. I could not confirm the exact clause from here.
+1. **No decrypted audio on the SD card if it can be avoided (mode A).** First try handing the stream to `hiby_player` as a local stream, the way the Radio plays internet stations (a loopback HTTP server fed by librespot; nothing written to the card). Only if the stock engine cannot play that, the fallback applies: the current and the previous track live a few minutes as files under `ByOS/cache/spotify/play` and are deleted, never added to the library (what librespot's own `pipe` backend does when pointed at a file).
+2. **Name: "Wavify"** (owner's choice; Spohiby was the working name). It no longer begins with "Spot", but the "-ify" ending echoes Spotify and the Developer Policy forbids names "confusingly similar" to it: common in other brands, kept unless Spotify objects. Inside the app, "Spotify Connect" and "Spotify" may name the service (nominative use); Spotify's logo and attribution rules apply wherever their content (covers, metadata) is shown. The mock-ups show no Spotify logo.
+3. **QR link page:** a small HTTPS page on the project's GitHub Pages (no domain to buy) that opens the ByOS app or Desktop with the pairing data; `byos.link` in the mock-ups is a placeholder until it exists. Android can also use a `byos://` custom scheme.
+4. **Account risk accepted, and said plainly** in the app (first-launch sheet) and the docs: librespot is not an official Spotify client; Spotify's terms forbid unauthorised clients, though spotifyd, raspotify, Volumio and moOde have used librespot for years with Premium accounts.
+5. **Policy check on importing** (mode C) before release: the Developer Policy restricts moving Spotify content to other services; a personal, local `.m3u` matching files you already own is a different case, but read the current policy text before shipping.
 
 ## 7. Credentials: what was decided and the flows that are ready
 
@@ -175,11 +170,11 @@ Why not sign in on the HiBy directly:
 ## 8. Device test plan (in order; nothing here was run on the device)
 
 1. **CPU factor and memory baseline:**
-   - Copy `librespot`, `spohiby_ogg` and `fpcheck` (from `~/spot/out`) to `/usr/data/mnt/sd_0/ByOS/spotify/`.
+   - Copy `librespot`, `wavify_ogg` and `fpcheck` (from `~/spot/out`) to `/usr/data/mnt/sd_0/ByOS/spotify/`.
    - Run `./fpcheck`. Its integer time gives the real CPU factor for §2.
    - Check `free` with `hiby_player` running.
 2. **Connect, discovery only:**
-   - Run: `TMPDIR=… ./librespot -n "HiBy R3 II" --device-type speaker -b 320 --passthrough --backend subprocess --device "./spohiby_ogg /usr/data/mnt/sd_0/ByOS/cache/spotify/play" --tmp-dir /usr/data/mnt/sd_0/ByOS/cache/spotify/tmp --cache /usr/data/hibymod/spotify --volume-ctrl fixed -v`
+   - Run: `TMPDIR=… ./librespot -n "HiBy R3 II" --device-type speaker -b 320 --passthrough --backend subprocess --device "./wavify_ogg /usr/data/mnt/sd_0/ByOS/cache/spotify/play" --tmp-dir /usr/data/mnt/sd_0/ByOS/cache/spotify/tmp --cache /usr/data/hibymod/spotify --volume-ctrl fixed -v`
    - Does the HiBy appear in the phone's device list? Does `[::]` fail there too (the patch covers it)?
 3. **Play from the phone:**
    - `VmHWM` and `VmRSS` of librespot every 10 s, with `hiby_player` running.
@@ -197,7 +192,7 @@ Why not sign in on the HiBy directly:
 | Step | Work |
 |---|---|
 | P1 | Steps 1–6 above. Go or no-go on memory. Tune the lead time. |
-| P2 | App: Connect on/off, now playing (`--onevent` → state file → shell), cover via hibynet, volume mapping, `mem_guard` rule, 13 languages (rows to a `src/lang/` table), launcher entry and icon (already in `theme/launcher_icons.js` as `spohiby`, `.ov` in `shell/icons/`). |
+| P2 | App: Connect on/off, now playing (`--onevent` → state file → shell), cover via hibynet, volume mapping, `mem_guard` rule, 13 languages (rows to a `src/lang/` table), launcher entry and icon (already in `theme/launcher_icons.js` as `wavify`, `.ov` in `shell/icons/`). |
 | P3 | Web API with the handed-over token: lists, Liked Songs, play on the HiBy, next/previous from the HiBy, the QR pairing sheet. |
 | P4 | Import (mode C) sharing the matcher with the companion. Spotify attribution on content screens. Docs and the user-facing risk note. |
 
@@ -211,10 +206,10 @@ Why not sign in on the HiBy directly:
 | `tools/wsl/spotify/vbench/` | Vorbis decode benchmark (symphonia) |
 | `tools/wsl/spotify/fpcheck.c` | FPU check / CPU calibration |
 | `tools/wsl/spotify/vm_run.sh`, `vm_bench.sh` | VM measurements (private `~/hiby/vm_spot`) |
-| `src/spohiby_ogg.c`, `tests/spohiby_ogg_test.sh` | Chained-Ogg splitter (prototype, tested) |
-| `src/spohiby.inc.c` | App drawing (render-only prototype, not wired into the launcher) |
-| `tests/spohiby_render.c`, `.sh` | Mock-ups → `out/sims/spohiby/` |
-| `theme/launcher_icons.js` (`ICONS.spohiby`), `shell/icons/spohiby_{48,56,64}.ov` | Icon: three blue waves on a white squircle |
+| `src/wavify_ogg.c`, `tests/wavify_ogg_test.sh` | Chained-Ogg splitter (prototype, tested) |
+| `src/wavify.inc.c` | App drawing (render-only prototype, not wired into the launcher) |
+| `tests/wavify_render.c`, `.sh` | Mock-ups → `out/sims/wavify/` |
+| `theme/launcher_icons.js` (`ICONS.wavify`), `shell/icons/wavify_{48,56,64}.ov` | Icon: three blue waves on a white squircle |
 
 Sources:
 - [Updating the Criteria for Web API Extended Access (2025-04-15)](https://developer.spotify.com/blog/2025-04-15-updating-the-criteria-for-web-api-extended-access)

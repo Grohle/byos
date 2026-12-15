@@ -1,7 +1,7 @@
 #!/bin/bash
-# Spotify app mock-ups (src/spohiby.inc.c, SP_RENDER_ONLY) as PNG ($SP_OUT, default out/sims/spohiby/),
+# Spotify app mock-ups (src/wavify.inc.c, SP_RENDER_ONLY) as PNG ($SP_OUT, default out/sims/wavify/),
 # drawn with the shell's own primitives (extracted as is). Does not touch the device.
-#   bash tests/spohiby_render.sh
+#   bash tests/wavify_render.sh
 set -e
 cd "$(dirname "$0")/.."
 S=src
@@ -19,5 +19,5 @@ ext() { awk -v n="$2" '{sub(/\r$/, "")} !p && $0 ~ "^static[^(]*[ *]"n"[(]" && $
   ext $S/hibyshell.c load_sprite
 } > $D/sp_render_extract.inc
 gcc -O2 -g -Wall -Wno-unused-function -Wno-unused-variable -Wno-misleading-indentation -Wno-unused-result -Wno-format-truncation \
-  -DTEXT_FONT_DIRS="\"$F\"" -I$S -I$HOME/hiby/third -I$D -o $D/spohiby_render tests/spohiby_render.c -lm
-$D/spohiby_render
+  -DTEXT_FONT_DIRS="\"$F\"" -I$S -I$HOME/hiby/third -I$D -o $D/wavify_render tests/wavify_render.c -lm
+$D/wavify_render

@@ -1,6 +1,6 @@
-/* spohiby_ogg.c - glue between librespot (Spotify Connect, Premium) and the stock player.
+/* wavify_ogg.c - glue between librespot (Spotify Connect, Premium) and the stock player.
  *
- * librespot runs with `--passthrough --backend subprocess --device "spohiby_ogg DIR"`: it hands
+ * librespot runs with `--passthrough --backend subprocess --device "wavify_ogg DIR"`: it hands
  * the Ogg Vorbis stream it receives from Spotify (decrypted in memory by librespot itself, as for
  * any Premium speaker) to our stdin, one track after another in ONE chained Ogg stream. The stock
  * engine only plays files (docs/RADIO.md: not URLs, not /tmp), so this splits the chain at each
@@ -13,8 +13,8 @@
  * stops playing), and nothing is ever added to the library. See docs/research_spotify_client.md §6 (owner decision).
  *
  * Bounded memory: one Ogg page at a time (<= 65 307 bytes). No allocation after start.
- *   spohiby_ogg DIR            (reads stdin until EOF)
- * Built static for the HiBy like the other helpers; tests/spohiby_ogg_test.sh checks it on the PC. */
+ *   wavify_ogg DIR            (reads stdin until EOF)
+ * Built static for the HiBy like the other helpers; tests/wavify_ogg_test.sh checks it on the PC. */
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
@@ -79,7 +79,7 @@ static int next_track(void)
 
 int main(int argc, char **argv)
 {
-    if (argc < 2) { fprintf(stderr, "usage: spohiby_ogg DIR < chained.ogg\n"); return 2; }
+    if (argc < 2) { fprintf(stderr, "usage: wavify_ogg DIR < chained.ogg\n"); return 2; }
     dir = argv[1];
     mkdir(dir, 0755);
     wipe(); put_state(0);
@@ -101,11 +101,11 @@ int main(int argc, char **argv)
         uint32_t s = (uint32_t)pg[14] | (uint32_t)pg[15] << 8 | (uint32_t)pg[16] << 16 | (uint32_t)pg[17] << 24;
         int bos = pg[5] & 2;
         if (!have || (bos && s != serial)) {                         /* a new track starts here */
-            if (next_track() < 0) { perror("spohiby_ogg: open"); return 1; }
+            if (next_track() < 0) { perror("wavify_ogg: open"); return 1; }
             serial = s; have = 1; put_state(0); since = 0;
         }
         size_t len = 27 + (size_t)ns + body;
-        if (wr_full(out, pg, len) < 0) { perror("spohiby_ogg: write"); return 1; }
+        if (wr_full(out, pg, len) < 0) { perror("wavify_ogg: write"); return 1; }
         bytes += (long long)len; since += (long long)len;
         if (since >= 64 * 1024) { put_state(0); since = 0; }        /* ~1.6 s of 320 kbit/s */
     }

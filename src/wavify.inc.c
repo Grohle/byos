@@ -1,12 +1,12 @@
-/* spohiby.inc.c - Spotify on the HiBy (working name "Spohiby"; see docs/research_spotify_client.md
+/* wavify.inc.c - Spotify on the HiBy (working name "Wavify"; see docs/research_spotify_client.md
  * for the name, the measurements and the go/no-go of each mode). SPOTIFY PREMIUM ONLY: playback
  * goes through librespot as a Spotify Connect speaker (the phone or computer picks "HiBy R3 II"
  * in its own Spotify app); browsing and importing your playlists use the Spotify Web API with the
  * user's own Client ID (owner decision 15-12; a built-in ByOS Client ID path is ready for later).
  *
  * STATUS: Phase 0 prototype. Only the drawing is here (SP_RENDER_ONLY, used by
- * tests/spohiby_render.c to produce the mock-ups); the app is NOT wired into the launcher.
- * Wiring it is behind BYOS_SPOHIBY (nothing includes this file otherwise) and waits for the
+ * tests/wavify_render.c to produce the mock-ups); the app is NOT wired into the launcher.
+ * Wiring it is behind BYOS_WAVIFY (nothing includes this file otherwise) and waits for the
  * device checks of docs/research_spotify_client.md §8.
  *
  * Screens (sp_draw_*):

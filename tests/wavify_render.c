@@ -1,6 +1,6 @@
-/* spohiby_render.c - mock-ups of the Spotify app (src/spohiby.inc.c drawing, the shell's own fill_rrect,
+/* wavify_render.c - mock-ups of the Spotify app (src/wavify.inc.c drawing, the shell's own fill_rrect,
  * fill_circle, text and QR code) as 320x480 PNGs, plus the home screen icon. Does not touch the device.
- *   bash tests/spohiby_render.sh  ->  out/sims/spohiby/ (or $SP_OUT) */
+ *   bash tests/wavify_render.sh  ->  out/sims/wavify/ (or $SP_OUT) */
 #define _GNU_SOURCE
 #include <ctype.h>
 #include <fcntl.h>
@@ -24,11 +24,11 @@ static inline uint16_t dim565(uint16_t p, int k) { unsigned r = (p >> 11) * k >>
 #include "qr.inc.c"
 #include "sp_render_extract.inc"          /* fill_rrect, fill_circle, blit, load_sprite (as is) */
 #define SP_RENDER_ONLY 1
-#include "spohiby.inc.c"
+#include "wavify.inc.c"
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
-static const char *outdir(void) { return getenv("SP_OUT") ? getenv("SP_OUT") : "out/sims/spohiby"; }
+static const char *outdir(void) { return getenv("SP_OUT") ? getenv("SP_OUT") : "out/sims/wavify"; }
 static void save(const uint16_t *f, const char *name, int w, int h)
 {
     unsigned char *px = malloc((size_t)w * h * 3);
@@ -89,22 +89,22 @@ int main(int argc, char **argv)
         sp_draw_link(fr, "https://byos.link/s?h=7Q4K2M&p=482913", "482913", 1); snprintf(n, sizeof n, "%s_06_conectar_qr", lc); save(fr, n, W, H);
         memset(fr, 0, sizeof fr); sp_draw_noclient(fr); sbar(fr, 0); snprintf(n, sizeof n, "%s_07_sin_client_id", lc); save(fr, n, W, H);
     }
-    /* the home icon on the real default wallpaper (shell/icons/spohiby_64.ov, from theme/launcher_icons.js) */
+    /* the home icon on the real default wallpaper (shell/icons/wavify_64.ov, from theme/launcher_icons.js) */
     {
         static uint16_t wall[W * H]; FILE *f = fopen("out/sd/ByOS/payload/shell/wall.raw", "rb");
         if (f && fread(wall, 2, W * H, f) == W * H) {
             struct sprite s = { 0 };
-            if (load_sprite("spohiby_64", &s)) {
+            if (load_sprite("wavify_64", &s)) {
                 for (int i = 0; i < W * H; i++) fr[i] = wall[i];
                 blit(fr, &s, 128, 150, 32, 255);
-                const char *lbl = "Spohiby"; draw_text(fr, 160 - tw_n(lbl, 12, -1) / 2, 230, lbl, 12, 0xFFFF, 100, 0, H);
+                const char *lbl = "Wavify"; draw_text(fr, 160 - tw_n(lbl, 12, -1) / 2, 230, lbl, 12, 0xFFFF, 100, 0, H);
                 static uint16_t crop[160 * 120]; for (int y = 0; y < 120; y++) for (int x = 0; x < 160; x++) crop[y * 160 + x] = fr[(130 + y) * W + 80 + x];
                 static uint16_t big[480 * 360]; for (int y = 0; y < 360; y++) for (int x = 0; x < 480; x++) big[y * 480 + x] = crop[(y / 3) * 160 + x / 3];
                 save(big, "00_icono_inicio_3x", 480, 360);
-            } else printf("no spohiby_64.ov\n");
+            } else printf("no wavify_64.ov\n");
         } else printf("no wall.raw (icon shot skipped)\n");
         if (f) fclose(f);
     }
-    printf("OK: spohiby mock-ups in %s\n", outdir());
+    printf("OK: wavify mock-ups in %s\n", outdir());
     return 0;
 }

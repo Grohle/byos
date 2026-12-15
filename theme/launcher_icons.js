@@ -204,11 +204,11 @@ ICONS.tidal = s => {
      </g>`);
 };
 
-// Spotify Connect app (working name "Spohiby", docs/research_spotify_client.md): owner's brief
+// Spotify Connect app (working name "Wavify", docs/research_spotify_client.md): owner's brief
 // "blue on a white background, iOS style, waves instead of stripes". Deliberately NOT Spotify's mark:
 // no green, no circle, no arcs: three stacked SOUND WAVES (sines of different phase, thickest on
 // top, like a waveform), blue gradient on a white tile like iOS's own white-tile apps.
-ICONS.spohiby = s => {
+ICONS.wavify = s => {
   const wave = (y, amp, ph, k = 1.25) => { let d = ''; for (let x = 19; x <= 81.01; x += 1) d += (x === 19 ? 'M' : 'L') + f(x) + ' ' + f(y + amp * Math.sin((x - 19) / 62 * 2 * Math.PI * k + ph)); return d; };
   return tile(s, [[0, '#ffffff'], [1, '#edf1f7']],
     linU('wb', [[0, '#3aa6ff'], [1, '#0a50f0']], 19, 0, 81, 0) + shadow('sh', 1.3, 1.5, .2, '#06308a'),
