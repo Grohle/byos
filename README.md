@@ -28,9 +28,13 @@ HiBy's own music player and audio path exactly as they are and builds a new syst
 them:
 - an iOS-style home screen with a dock of four apps and a widgets page;
 - system-wide gestures and a multitasking switcher;
-- a Control Center with Airplane Mode, headphone noise control and Bluetooth;
-- a new Music app with synced lyrics, cover-art search and a tag editor;
-- Books (e-books and audiobooks), Vinyl (free music), Gutenberg, Radio, Headphones and Files;
+- a Control Center with Airplane Mode, headphone noise control, Bluetooth and a wide player;
+- a new Music app with synced lyrics, cover-art search, a tag editor, history and Last.fm /
+  ListenBrainz scrobbling;
+- its own sound editors (equalizer, MSEB, parametric EQ with AutoEq profiles) and a
+  tube-amp DAC app;
+- Books (e-books and audiobooks), Podcasts, Vinyl (free music), Gutenberg, Radio, Headphones
+  and Files;
 - an app store: the included apps come preinstalled and can be updated or uninstalled;
 - over-the-air updates from this project's releases;
 - a long list of fixes and hidden features unlocked from the stock firmware.
@@ -62,6 +66,7 @@ on these pages were taken on a real HiBy R3 II (2025).
 - [ADB and developer tools](#adb-and-developer-tools)
 - [Building from source](#building-from-source)
 - [How it works](#how-it-works)
+- [Porting ByOS to other players](#porting-byos-to-other-players)
 - [Known issues](#known-issues)
 - [Support the project](#support-the-project)
 - [Licence](#licence)
@@ -79,10 +84,13 @@ known limitations: see the **[app index](apps/README.md)**.
 | <img src="docs/media/apps/icons/gutenberg_64.png" width="32" alt=""> | [Gutenberg](apps/gutenberg/README.md) | Project Gutenberg books and LibriVox audiobooks, to download and read | Beta |
 | <img src="docs/media/apps/icons/freemusic_64.png" width="32" alt=""> | [Vinyl](apps/freemusic/README.md) | Free and Creative Commons music (Internet Archive, Jamendo, your own sources), with format and quality | Beta |
 | <img src="docs/media/apps/icons/radio_64.png" width="32" alt=""> | Radio ([docs/RADIO.md](docs/RADIO.md)) | Internet radio: the Radio Browser directory, a built-in list of European public radio (HLS included), your own sources and stations | Beta |
+| <img src="docs/media/apps/icons/podcasts_64.png" width="32" alt=""> | Podcasts ([docs/PODCASTS.md](docs/PODCASTS.md)) | Search (fyyd.de, gpodder.net), follow, download to the card, listen while it downloads, resume, OPML | New in 1.1 |
+| <img src="docs/media/apps/icons/dac_64.png" width="32" alt=""> | DAC ([docs/DAC_APP.md](docs/DAC_APP.md)) | USB DAC mode as a tube amp: tubes that warm up, nixie sample rate, VU needles on the real signal, gain and filter knobs | New in 1.1 |
+| <img src="docs/media/apps/icons/wavify_64.png" width="32" alt=""> | Wavify ([research](docs/research_spotify_client.md)) | The HiBy as a Spotify Connect speaker (Premium), your playlists and playlist import | Prototype (not on the home screen yet) |
 | <img src="docs/media/apps/icons/settings_64.png" width="32" alt=""> | [Settings](apps/settings/README.md) | Player and system settings, USB DAC, home screen, gestures, Control Center, keyboard, updates (the old Customize app is now part of it) | Beta |
 | <img src="docs/media/apps/icons/wireless_64.png" width="32" alt=""> | [Wireless](apps/wireless/README.md) | Wi-Fi and Bluetooth | Beta |
 | <img src="docs/media/apps/icons/appstore_64.png" width="32" alt=""> | [Apps](apps/store/README.md) | App store: repositories, `.hpk` files, SD card installs, backups | Beta |
-| <img src="docs/media/apps/icons/headphones_64.png" width="32" alt=""> | [Headphones](apps/headphones/README.md) | AirPods, Galaxy Buds, Nothing, Sony, Soundcore and Fast Pair: battery, noise control | In development |
+| <img src="docs/media/apps/icons/headphones_64.png" width="32" alt=""> | [Headphones](apps/headphones/README.md) | AirPods, Galaxy Buds, Nothing, Sony, Soundcore (38 models) and Fast Pair: battery, noise control, EQ presets | In development |
 | <img src="docs/media/apps/icons/navegador_64.png" width="32" alt=""> | [Browser](apps/navegador/README.md) | NetSurf web browser | Experimental (blocked) |
 | <img src="docs/media/apps/icons/hola_64.png" width="32" alt=""> | [Hello](apps/hola/README.md) | Example app for developers | Stable (example) |
 
@@ -329,7 +337,9 @@ The player applies the command once and renames the file to `<name>.done`.
   - **up in either of them:** back to home.
 - **Control Center (iOS 26 style).** It opens following your finger over a blurred copy of
   the screen. It has:
-  - **Now Playing** with the real track, its cover and ⏮ ⏯ ⏭;
+  - **Now Playing** with the real track, its cover and ⏮ ⏯ ⏭. Touch and hold it (or use
+    Settings › Control Center) for the **wide player**: it takes the right-hand column too,
+    with a bigger cover, the format and quality, a progress bar and bigger controls;
   - a brightness slider that behaves like iOS;
   - **Airplane Mode**: turns Wi-Fi and Bluetooth off and, when you turn it off, back on only
     the ones that were on. If you are using ADB over Wi-Fi it asks first;
@@ -346,7 +356,27 @@ The player applies the command once and renames the file to `<name>.done`.
 - **Music app.** An Apple Music-style library:
   - albums in a cover grid; artists, songs, genres and recently added;
   - album pages, search, and a mini-player;
-  - mixes and "song radio" generated from your listening.
+  - mixes and "song radio" generated from your listening;
+  - **History** grouped by day and **Most played** (new in 1.1).
+- **Scrobbling** (new in 1.1, Settings › Scrobbling) to **Last.fm** and **ListenBrainz**:
+  a play counts after half the song or 4 minutes of real listening; plays wait offline (up to
+  2000) and are sent with their original time when Wi-Fi is back. Last.fm uses your own API
+  key for now (the page shows the steps and a QR); sign-in is approved on your phone with a QR.
+  See [docs/SCROBBLING.md](docs/SCROBBLING.md).
+- **Sound editors** (new in 1.1, Settings › Sound), replacing HiBy's: the **equalizer**
+  (styles and a 10-band curve), **MSEB** (its 10 controls, range and presets) and the
+  **parametric EQ** (drag the bands on the curve, presets, Equalizer APO / AutoEq files). The
+  PEQ can **search AutoEq** by headphone name (about 8,800 profiles), starting with the
+  headphones you have connected, and apply the result in one tap.
+- **DAC app** (new in 1.1). USB DAC mode as a vacuum-tube amp: a power switch that enters
+  and leaves DAC mode, tubes that warm up, nixie digits with the sample rate and bit depth the
+  computer sends, VU needles on the real signal and knobs for gain and the digital filter.
+- **Podcasts** (new in 1.1). Search and follow shows (fyyd.de and gpodder.net, no account),
+  download episodes to the card, start MP3/AAC episodes while they download, resume where you
+  left off, new-episode badges, OPML import and export.
+- **HiBy's dialogs as ByOS sheets** (new in 1.1): auto power-off, confirmations, the Line Out
+  warning, notices, "can't play", working, shutting down and low battery. If ByOS does not
+  recognise a dialog within 1.5 s, HiBy's own shows as before.
 - **Lyrics and cover art search** from public sources (LRCLIB, iTunes, Cover Art Archive):
   - apply to the current song only or to the **whole album**;
   - covers are embedded into FLAC, MP3 and M4A files.
@@ -388,9 +418,14 @@ The player applies the command once and renames the file to `<name>.done`.
   included), station lists you add yourself and your own stations; see [docs/RADIO.md](docs/RADIO.md).
 - **Headphones.** Battery and noise control for AirPods, Galaxy Buds, Nothing, Sony,
   Soundcore and Fast Pair headphones, with an iOS-style battery card when they connect.
+  Soundcore covers 38 models (case battery and EQ presets where the model reports them). The
+  connected headphones' battery shows in the status bar, and the Batteries widget draws the
+  R3 II and your headphones' own model.
 - **App Store.** Install `.hpk` apps from online repositories (this project's by default,
-  others can be added) or from the SD card. Apps can be installed on the card or on the
-  player, backed up and uninstalled. The apps included with ByOS (Gutenberg, Vinyl,
+  others can be added) or from the SD card. Every install asks whether it goes on the card or
+  on the player, showing the free space of each, and warns before leaving less than the
+  recommended minimum free (6 MB on the player, where HiBy keeps its library, playlists and
+  settings). Apps can be moved, backed up and uninstalled. The apps included with ByOS (Gutenberg, Vinyl,
   Headphones, Hello) appear there too, so you can uninstall and reinstall them.
 - **13 languages:** English, Spanish, French, German, Italian, Polish, Russian, Ukrainian,
   Japanese, Korean, Thai, and Simplified and Traditional Chinese.
@@ -405,6 +440,7 @@ The player applies the command once and renames the file to `<name>.done`.
 | EU volume warning | Can be turned off, with a hearing-safety confirmation. It removes the prompt only and adds no power |
 | Library and cover cache on the SD card | Faster with big libraries and less wear on the internal memory |
 | USB only, no charging | The device runs from USB without charging the battery, for long sessions plugged in |
+| Charge limit (new in 1.1) | Settings › Battery & Power: stop charging at 80, 85 or 90 % and resume 5 points below, to spare the battery when the player lives on the charger |
 | Power modes | **Low power**: 30 fps animations and brightness capped at 40 %. **Normal** and **Performance**: animations at the panel's full rate |
 | Real-time audio | The player's audio thread runs with real-time priority, so the interface never interrupts playback |
 
@@ -634,6 +670,35 @@ stock interface and plays the audio. Around it:
 | [research_apps_vm.md](docs/research_apps_vm.md) | Test VM, browser, Telegram |
 | [LYRICS_AND_COVERS.md](docs/LYRICS_AND_COVERS.md) | Lyrics and cover-art search |
 | [APP_FORMAT.md](docs/APP_FORMAT.md) | The `.hpk` app format and SDK |
+| [research_settings_api.md](docs/research_settings_api.md) | The settings API, and the EQ / MSEB / PEQ calls of HiBy's own editors |
+| [research_sonix_gap.md](docs/research_sonix_gap.md) | Every Sonix feature compared with ByOS: have, missing, not possible on top of HiBy's player |
+| [research_spotify_client.md](docs/research_spotify_client.md) | Spotify Connect on the HiBy (Wavify): measurements and plan |
+| [SCROBBLING.md](docs/SCROBBLING.md), [PODCASTS.md](docs/PODCASTS.md), [DAC_APP.md](docs/DAC_APP.md) | Scrobbling, Podcasts and the DAC app |
+| [PORTING.md](docs/PORTING.md) | Porting ByOS to other players |
+
+## Porting ByOS to other players
+
+ByOS runs on one player today, but most of it is plain C over HiBy's Linux firmware, and other
+HiBy players with the same software family are natural candidates. **[docs/PORTING.md](docs/PORTING.md)**
+is the full guide, for a person or for a team of AI agents:
+
+- **Is your player a candidate?** HiBy's Linux firmware with `hiby_player`, `.upt` updates
+  from the SD card, a shell (ADB), and ideally a 320×480 screen and 8 MB or more free with the
+  player running.
+- **What is generic and what is tied to the R3 II**, layer by layer: the shell and apps are
+  generic C laid out for 320×480; the display compositor, the settings calls and the pixel
+  signatures of stock screens are tied to this player's binary, theme and panel.
+- **The order of work**, each phase with a check you can show before the next: read-only
+  inventory and a proven recovery path, a pass-through shim, owning the panel without
+  flicker, the shell, settings and sound, then everything else.
+- **How to do it with AI agents**: one person owns the device and does all flashing, agents
+  use ADB only on the serial number they are given, every firmware fact goes into a research
+  document with its proof, simulation first and the device last, one branch per area. A
+  starting prompt is included.
+
+Rule zero: never write to the bootloader, the recovery or anything the official SD updater
+cannot restore, and prove that you can go back to the official firmware **before** anything
+else.
 
 ## Known issues
 
@@ -657,9 +722,16 @@ This is a work in progress, tested on one player. What is known not to work well
   album grid in Music (while covers load) and Books runs at about 25-30 fps instead of 44.
 
 **Apps and screens**
-- **Tidal, Qobuz** and a few of HiBy's own pages (the USB connection screen, some system
-  dialogs) keep the stock look apart from the status bar and the ByOS gestures; typing in
-  Qobuz uses HiBy's keyboard.
+- **Tidal and Qobuz** keep HiBy's look (typing in them uses the ByOS keyboard), and so do
+  HiBy's USB connection screen and the "loading" and "delete song/folder" dialogs. Tidal and
+  Qobuz plays cannot be scrobbled: ByOS does not see what they play.
+- **New in 1.1, tested in simulation and still being checked on the device:** the dialog sheets, the sound editors'
+  writes to the player, the DAC app's meters (they need the computer's audio to go through the
+  path ByOS watches), Podcasts playing while downloading, and the charge limit. Each can be
+  turned off or falls back to HiBy's own screen; their documents list how to check them.
+- **Sound features that need our own audio engine** (crossfeed, soundfield, mono, NOS/DRE,
+  USB audio out) are not possible while ByOS runs on top of HiBy's player
+  ([research_sonix_gap.md](docs/research_sonix_gap.md)).
 - **The browser app** is not available yet: it needs more memory than the player leaves free,
   and stays blocked until it passes the off-device tests.
 - **YouTube Music is not included.** The research is in `docs/`.
@@ -720,3 +792,17 @@ official HiBy firmware is not part of it and is never redistributed.
   **[Cover Art Archive](https://coverartarchive.org)** for lyrics and covers.
 - **[Zig](https://ziglang.org)**, whose `zig cc` made cross-compiling for this MIPS device
   painless.
+- **[AutoEq](https://github.com/jaakkopasanen/AutoEq)** by Jaakko Pasanen and the
+  measurement community, for the headphone profiles the parametric EQ downloads (MIT).
+- **[OpenSCQ30](https://github.com/Oppzippy/OpenSCQ30)** by Oppzippy, whose documented
+  Soundcore protocol facts (models, packet layouts, presets) made 38 Soundcore models possible.
+  ByOS reimplements them; no code was copied (OpenSCQ30 is GPL-3.0).
+- **[librespot](https://github.com/librespot-org/librespot)** (MIT), the open Spotify Connect
+  library behind the Wavify prototype.
+- **[Last.fm](https://www.last.fm/api)**, **[ListenBrainz](https://listenbrainz.org)**,
+  **[fyyd](https://fyyd.de)** and **[gpodder.net](https://gpodder.net)** for their open APIs.
+- **[Sonix](https://sonix-os.dev)** ([sonix-player](https://github.com/Tartarus6/sonix-player)),
+  the replacement firmware for the HiBy R3 Pro II and R1 by Tartarus6, Jepl4r and contributors.
+  Its feature list inspired a good part of ByOS 1.1: Last.fm and ListenBrainz scrobbling,
+  podcasts, AutoEq search, the charge limit, play history and Most played. ByOS takes ideas
+  only, not code (Sonix is GPL-3.0); thank you for showing what these players can do.
