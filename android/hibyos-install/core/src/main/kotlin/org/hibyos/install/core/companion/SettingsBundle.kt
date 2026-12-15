@@ -175,7 +175,7 @@ object SettingsBundle {
                 id == "mseb_presets" -> for (l in ls) checkMsebLine(l)
                 id == "spotify" -> for (l in ls) {
                     val k = l.substringBefore(' ')
-                    if (k !in setOf("client_id", "refresh_token", "account", "scope")) throw BundleException("unknown spotify line \"$k\"")
+                    if (k !in setOf("client_id", "refresh_token", "account", "scope", "link")) throw BundleException("unknown spotify line \"$k\"")
                 }
                 id == "peq_presets" -> if (ls.isNotEmpty()) throw BundleException("PEQ filters travel as @file peq/NAME.peq")
             }
