@@ -315,6 +315,9 @@ static void app_backup(const struct hpk_info *in)
  * (ruta real). Asi el launcher y la lista de instaladas no cambian; run_ext_app() lanza desde la
  * ruta real. Sus datos (appdata/<id>) siguen en /usr/data. Ver docs/STORE.md. */
 #define SD_APPROOT SD_ROOT "/ByOS"
+/* espacio que conviene dejar siempre libre: ver st_pick_where */
+#define ST_KEEP_INT (6LL << 20)
+#define ST_KEEP_SD (256LL << 20)
 static int sd_present(void)
 {
     struct stat a, b;
@@ -430,6 +433,12 @@ static int app_move(const struct hpk_info *in, int to_sd)
     if (!on_sd) snprintf(src, sizeof src, "%s", in->path);
     long long need = hpk_du(src);
     if (free_bytes(to_sd ? SD_ROOT : "/usr/data") < need + HPK_SPACE_MARGIN) { toast(hpk_msg("err.space", ui_lang)); return -1; }
+    if (!to_sd && free_bytes("/usr/data") - need < ST_KEEP_INT) {     /* al HiBy dejando menos del minimo recomendado */
+        char lf[24], kp[24], m[320]; long long left = free_bytes("/usr/data") - need;
+        fmt_bytes(left < 0 ? 0 : left, lf, sizeof lf); fmt_bytes(ST_KEEP_INT, kp, sizeof kp);
+        snprintf(m, sizeof m, tr("Quedarían %s libres en el HiBy. Deja siempre al menos %s para que el reproductor pueda guardar la biblioteca, las listas y los ajustes."), lf, kp);
+        if (!confirm(m, tr("Mover igualmente"))) return -1;
+    }
     progress_card(0, 0, -1); move_progress(tr("Moviendo…"), 0.2);
     int r;
     if (to_sd) {
@@ -454,6 +463,54 @@ static int app_move(const struct hpk_info *in, int to_sd)
     sync();
     toast(r ? tr("No se pudo mover la app") : to_sd ? tr("Movida a la tarjeta SD") : tr("Movida al HiBy"));
     return r;
+}
+/* Espacio que conviene dejar SIEMPRE libre (owner 15-12). En /usr/data el reproductor guarda su
+ * biblioteca (crece con la musica), las listas y los ajustes, y ByOS sus caches: sin sitio, HiBy
+ * deja de guardar. Es una recomendacion (se puede instalar igualmente, avisado); el limite duro
+ * sigue siendo HPK_SPACE_MARGIN. */
+/* donde instalar una app que ocupa size bytes instalada y necesita need libres para instalarse.
+ * cur_sd: -1 app nueva (se pregunta si hay SD); 0/1 actualizacion (se queda donde esta).
+ * Devuelve 0 HiBy, 1 tarjeta SD, -1 cancelado o sin sitio (con aviso). */
+static int st_pick_where(const char *name, long long size, long long need, int cur_sd)
+{
+    int sd = sd_present(), to_sd;
+    if (size < 0) size = 0;
+    char fi[24], fs[24], sz[24], keep[24];
+    long long li = free_bytes("/usr/data"), ls = sd ? free_bytes(SD_ROOT) : -1;
+    fmt_bytes(li, fi, sizeof fi); fmt_bytes(ls, fs, sizeof fs); fmt_bytes(size, sz, sizeof sz);
+    if (cur_sd >= 0) {
+        to_sd = cur_sd;
+        if (to_sd && !sd) { toast(tr("No hay tarjeta SD")); return -1; }
+    } else if (sd) {
+        /* las dos opciones con el espacio libre; la del HiBy avisa si dejaria menos del minimo */
+        char o1[120], o2[96], t[200];
+        snprintf(o2, sizeof o2, tr("En la tarjeta SD (%s libres)"), fs);
+        if (li - size < ST_KEEP_INT) snprintf(o1, sizeof o1, tr("En el HiBy (%s libres, poco espacio)"), fi);
+        else snprintf(o1, sizeof o1, tr("En el HiBy (%s libres)"), fi);
+        snprintf(t, sizeof t, tr("¿Dónde instalar %s (%s)?"), name, sz);
+        const char *o[2] = { o2, o1 };                 /* la SD primero: la memoria interna es escasa */
+        int k = action_sheet(t, o, 2, -1);
+        if (k < 0 || k > 1) return -1;
+        to_sd = k == 0;
+    } else to_sd = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        long long fr = to_sd ? ls : li, left = fr - size, min = to_sd ? ST_KEEP_SD : ST_KEEP_INT;
+        if (need > 0 && fr >= 0 && fr < need) { toast(hpk_msg(hpk_errkey(HPK_E_SPACE), ui_lang)); return -1; }
+        if (fr < 0 || left >= min) return to_sd;
+        char lf[24], m[320]; fmt_bytes(left < 0 ? 0 : left, lf, sizeof lf); fmt_bytes(min, keep, sizeof keep);
+        if (to_sd) {
+            snprintf(m, sizeof m, tr("Quedarían %s libres en la tarjeta SD. Conviene dejar al menos %s."), lf, keep);
+            return confirm(m, tr("Instalar igualmente")) ? 1 : -1;
+        }
+        snprintf(m, sizeof m, tr("Quedarían %s libres en el HiBy. Deja siempre al menos %s para que el reproductor pueda guardar la biblioteca, las listas y los ajustes."), lf, keep);
+        if (!sd || cur_sd == 0) return confirm(m, tr("Instalar igualmente")) ? 0 : -1;
+        const char *o[2] = { tr("Instalar en la tarjeta SD"), tr("Instalar igualmente") };
+        int k = action_sheet(m, o, 2, 1);
+        if (k == 1) return 0;
+        if (k != 0) return -1;
+        to_sd = 1;                                     /* a la SD: se comprueba su espacio */
+    }
+    return to_sd;
 }
 /* restos de operaciones cortadas en la SD */
 static void sd_recover(void)
@@ -1765,25 +1822,14 @@ static void st_action_pill(int i, int *quit)
         int ai = app_by_id(xid); if (ai >= 0) { st_open_after = ai; *quit = 1; }
         return;
     }
-    int to_sd = 0;
     long long need = st_apps[i].size > 0 ? st_apps[i].size * 2 + HPK_SPACE_MARGIN : 0;
+    int cur = -1;
     if (s == S_UPDATE && in) {                       /* la actualizacion se queda donde esta la app */
-        to_sd = app_sd_path(in, 0, 0);
-        if (to_sd && app_sd_missing(in)) { toast(tr("No hay tarjeta SD")); return; }
-    } else if (sd_present()) {
-        /* elegir donde instalar, con el espacio libre de cada sitio */
-        char fi[24], fs[24], o1[96], o2[96], t[160];
-        fmt_bytes(free_bytes("/usr/data"), fi, sizeof fi); fmt_bytes(free_bytes(SD_ROOT), fs, sizeof fs);
-        snprintf(o1, sizeof o1, tr("En el HiBy (%s libres)"), fi);
-        snprintf(o2, sizeof o2, tr("En la tarjeta SD (%s libres)"), fs);
-        char sz[24]; fmt_bytes(st_apps[i].size, sz, sizeof sz);
-        snprintf(t, sizeof t, tr("¿Dónde instalar %s (%s)?"), st_apps[i].name, sz);
-        const char *o[2] = { o2, o1 };                 /* la SD primero: la memoria interna es escasa */
-        int k = action_sheet(t, o, 2, -1);
-        if (k < 0 || k > 1) return;
-        to_sd = k == 0;
+        cur = app_sd_path(in, 0, 0);
+        if (cur && app_sd_missing(in)) { toast(tr("No hay tarjeta SD")); return; }
     }
-    if (need && free_bytes(to_sd ? SD_ROOT : "/usr/data") < need) { toast(hpk_msg(hpk_errkey(HPK_E_SPACE), ui_lang)); return; }
+    int to_sd = st_pick_where(st_apps[i].name, st_apps[i].size, need, cur);
+    if (to_sd < 0) return;
     st_start_download(i, to_sd);
 }
 static void st_add_repo(void)
@@ -1835,10 +1881,18 @@ static void store_detail(int i, int *quit)
         int ai = app_by_id(xid); if (ai >= 0) { st_open_after = ai; *quit = 1; }
     } else if (a == 0) {
         char err[160] = "";
+        /* tambien aqui se elige HiBy o tarjeta SD (antes iba siempre a la memoria interna) */
+        const struct hpk_info *in = st_installed(p->id);
+        int cur = in ? app_sd_path(in, 0, 0) : -1;
+        if (cur > 0 && app_sd_missing(in)) { toast(tr("No hay tarjeta SD")); return; }
+        long long sz = (long long)p->size;
+        int to_sd = st_pick_where(pkg_name(p), sz, sz > 0 ? sz + HPK_SPACE_MARGIN : 0, cur);
+        if (to_sd < 0) return;
         progress_card(0, 0, -1); progress_card(tr("Instalando…"), 0, 0);
         double t0 = now_ms();
-        int r = hpk_install(p->path, install_progress, 0, err, sizeof err);
-        lg("tienda: instalar %s desde la SD: %d en %.0f ms", p->id, r, now_ms() - t0);
+        char pid[HPK_ID_MAX + 1]; snprintf(pid, sizeof pid, "%s", p->id);
+        int r = to_sd ? hpk_install_sd(p->path, install_progress, err, sizeof err, pid) : hpk_install(p->path, install_progress, 0, err, sizeof err);
+        lg("tienda: instalar %s desde la SD (%s): %d en %.0f ms", p->id, to_sd ? "en la SD" : "en el HiBy", r, now_ms() - t0);
         if (r) toast(hpk_msg(hpk_errkey(r), ui_lang));
         else { char id[HPK_ID_MAX + 1]; snprintf(id, sizeof id, "%s", p->id); toast(tr("Instalada")); register_installed_apps(); load_icons(); relabel_apps(); st_place_on_home(id); }
     } else if (a == 1) {
