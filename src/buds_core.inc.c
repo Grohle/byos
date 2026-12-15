@@ -29,13 +29,13 @@
 #define BUDS_CMD "/tmp/hibybuds.cmd"
 #define BUDS_EVT "/tmp/hibybuds.evt"
 #define BUDS_DATA "/usr/data/hibymod/buds"        /* known devices, preferences, log */
-#define BUDS_MAXDEV 6
+#define BUDS_MAXDEV 8
 
 /* ------------------------------------------------------------------ vocabulary */
-enum { BB_NONE, BB_APPLE, BB_SAMSUNG, BB_NOTHING, BB_SONY, BB_JBL, BB_SOUNDCORE, BB_HUAWEI, BB_OPPO, BB_GOOGLE, BB_OTHER = 15 };
+enum { BB_NONE, BB_APPLE, BB_SAMSUNG, BB_NOTHING, BB_SONY, BB_JBL, BB_SOUNDCORE, BB_HUAWEI, BB_OPPO, BB_GOOGLE, BB_BOSE, BB_OTHER = 15 };
 /* product family: decides the drawing (buds.inc.c) */
 enum { BF_NONE, BF_PODS, BF_PODS_PRO, BF_PODS_MAX, BF_BEATS_BUDS, BF_BEATS_EAR, BF_BEATS_HEAD,
-       BF_GBUDS, BF_GBUDS_LIVE, BF_GBUDS_STEM, BF_BUDS, BF_HEAD, BF_NOTHING, BF_N };
+       BF_GBUDS, BF_GBUDS_LIVE, BF_GBUDS_STEM, BF_BUDS, BF_HEAD, BF_NOTHING, BF_BOSE_HEAD, BF_BOSE_BUDS, BF_N };
 /* noise control modes (AMBIENT = Apple "Transparency" / Samsung "Ambient sound") */
 enum { BN_OFF, BN_ANC, BN_AMBIENT, BN_ADAPTIVE, BN_N };
 /* connection: NONE = not connected (known device), AUDIO = connected, vendor channel not tried

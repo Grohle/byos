@@ -12,12 +12,13 @@
 #include "buds_soundcore.inc.c"
 #include "buds_huawei.inc.c"
 #include "buds_oppo.inc.c"
+#include "buds_bose.inc.c"
 #include "buds_fastpair.inc.c"
 
 /* brand registry, in priority order: vendor modules first, Fast Pair (generic battery) last.
  * A new brand = one file with its struct buds_brand + one line here + its models below. */
 static const struct buds_brand *const BUDS_BRANDS[] = { &BRAND_APPLE, &BRAND_SAMSUNG, &BRAND_NOTHING, &BRAND_SONY, &BRAND_SOUNDCORE,
-                                                        &BRAND_HUAWEI, &BRAND_OPPO, &BRAND_FASTPAIR };
+                                                        &BRAND_HUAWEI, &BRAND_OPPO, &BRAND_BOSE, &BRAND_FASTPAIR };
 #define BUDS_NBRANDS ((int)(sizeof BUDS_BRANDS / sizeof *BUDS_BRANDS))
 
 /* one catalog entry: the published capabilities a model gets when it connects */
@@ -41,6 +42,7 @@ static int buds_catalog(struct buds_cat *out, int max)
     for (unsigned i = 0; i < sizeof SOUNDCORE_MODELS / sizeof *SOUNDCORE_MODELS && n < max; i++) buds_cat_one(&out[n++], &SOUNDCORE_MODELS[i], &BRAND_SOUNDCORE);
     for (unsigned i = 0; i < sizeof HUAWEI_MODELS / sizeof *HUAWEI_MODELS && n < max; i++) buds_cat_one(&out[n++], &HUAWEI_MODELS[i], &BRAND_HUAWEI);
     for (unsigned i = 0; i < sizeof OPPO_MODELS / sizeof *OPPO_MODELS && n < max; i++) buds_cat_one(&out[n++], &OPPO_MODELS[i], &BRAND_OPPO);
+    for (int i = 0; i < BOSE_NMODELS && n < max; i++) buds_cat_one(&out[n++], &BOSE_MODELS[i].m, &BRAND_BOSE);
     for (unsigned i = 0; i < sizeof GOOGLE_MODELS / sizeof *GOOGLE_MODELS && n < max; i++) buds_cat_one(&out[n++], &GOOGLE_MODELS[i], &BRAND_FASTPAIR);
     if (n < max) buds_cat_one(&out[n++], &FP_BUDS, &BRAND_FASTPAIR);
     return n;
@@ -64,7 +66,7 @@ static const char *buds_brand_name(int brand)
     switch (brand) {
     case BB_APPLE: return "Apple / Beats"; case BB_SAMSUNG: return "Samsung"; case BB_NOTHING: return "Nothing / CMF";
     case BB_SONY: return "Sony"; case BB_SOUNDCORE: return "Anker Soundcore"; case BB_HUAWEI: return "Huawei / Honor";
-    case BB_OPPO: return "OPPO / realme"; case BB_GOOGLE: return "Google"; default: return "Fast Pair";
+    case BB_OPPO: return "OPPO / realme"; case BB_GOOGLE: return "Google"; case BB_BOSE: return "Bose"; default: return "Fast Pair";
     }
 }
 static void buds_matrix_md(FILE *f)
@@ -88,6 +90,7 @@ static void buds_matrix_md(FILE *f)
         if (s->caps & BC_FIT) strcat(notes, "fit test; ");
         if (s->caps & BC_GAME) strcat(notes, "low latency; ");
         if (s->caps & BC_EQ_BANDS) strcat(notes, "custom EQ; ");
+        if (s->brand == BB_BOSE && (s->noise_mask & BUDS_MASK(BN_ADAPTIVE))) strcat(notes, "adaptive = Immersion; ");
         size_t nl = strlen(notes); if (nl >= 2) notes[nl - 2] = 0;
         fprintf(f, "| %s | %s | %s | %s | %s | %s | %s | %s | %s |\n", buds_brand_name(s->brand),
                 c[i].m->name[0] ? c[i].m->name : "any other (battery only)",

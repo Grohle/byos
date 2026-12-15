@@ -17,6 +17,7 @@ Evidence tags: **[V]** verified (rootfs, our tests against the documented layout
 | `src/buds_nothing.inc.c` | Nothing / CMF module (RFCOMM, CRC-16/MODBUS) |
 | `src/buds_sony.inc.c` | Sony MDR V1/V2 module, **read-only** unless `HIBYBUDS_SONY_WRITES=1` |
 | `src/buds_soundcore.inc.c`, `src/buds_huawei.inc.c`, `src/buds_oppo.inc.c` | Anker Soundcore, Huawei / Honor, OPPO / realme modules (section 10) |
+| `src/buds_bose.inc.c` | Bose module (BMAP over RFCOMM, section 11) |
 | `src/buds_fastpair.inc.c` | generic fallback: Google Fast Pair Message Stream (battery, model id, firmware) |
 | `src/buds_all.inc.c` | brand registry (priority order) + model catalog + matrix generator (single source of truth) |
 | `src/buds_sim.inc.c` | simulated headphones (Apple, Samsung, Nothing) for `--fake` and the tests |
@@ -274,6 +275,19 @@ The same tables drive the daemon, the app's "Supported Devices" page and this ma
 | OPPO / realme | OPPO Enco Air2 | L/R/case | - | - | yes | - | yes |  |
 | OPPO / realme | OPPO Enco Air | L/R/case | - | - | yes | - | yes |  |
 | OPPO / realme | realme Buds T110 | L/R/case | - | - | yes | - | yes |  |
+| Bose | Bose QC Ultra Headphones 2 | single | ANC/ambient/adaptive | - | - | - | - | adaptive = Immersion |
+| Bose | Bose QC Headphones 2 | single | ANC/ambient/adaptive | - | - | - | - | adaptive = Immersion |
+| Bose | Bose QC Ultra Headphones | single | ANC/ambient/adaptive | - | - | - | - | read-only until captured; adaptive = Immersion |
+| Bose | Bose QC Headphones | single | ANC/ambient | - | - | - | - |  |
+| Bose | Bose QuietComfort 45 | single | ANC/ambient | - | - | - | - |  |
+| Bose | Bose NC Headphones 700 | single | ANC/ambient + level | - | - | - | - |  |
+| Bose | Bose QuietComfort 35 II | single | off/ANC + level | - | - | - | - |  |
+| Bose | Bose QuietComfort 35 | single | off/ANC + level | - | - | - | - |  |
+| Bose | Bose QC Ultra Earbuds 2 | L/R/case | ANC/ambient/adaptive | - | - | - | - | adaptive = Immersion |
+| Bose | Bose QC Ultra Earbuds | L/R/case | ANC/ambient/adaptive | - | - | - | - | read-only until captured; adaptive = Immersion |
+| Bose | Bose QC Earbuds II | L/R/case | ANC/ambient | - | - | - | - | read-only until captured |
+| Bose | Bose QuietComfort Earbuds | L/R/case | ANC/ambient + level | - | - | - | - |  |
+| Bose | Bose Ultra Open Earbuds | L/R/case | - | - | - | - | - |  |
 | Google | Google Pixel Buds Pro 2 | L/R/case | - | - | - | - | - |  |
 | Google | Google Pixel Buds Pro | L/R/case | - | - | - | - | - |  |
 | Google | Google Pixel Buds A-Series | L/R/case | - | - | - | - | - |  |
@@ -374,7 +388,7 @@ Source: pbpctrl, https://github.com/qzed/pbpctrl (MIT / Apache-2.0).
 | Brand | Public documentation | Transport / framing | Status |
 |---|---|---|---|
 | Xiaomi / Redmi Buds | Gadgetbridge (Redmi Buds 5 Pro) | RFCOMM, Xiaomi framing | partial: capture needed, not implemented |
-| Bose (QC35, NC700, QC Earbuds…) | based-connect (BMAP), GPL | RFCOMM, BMAP `function block / function / operator / length` | documented for older models; not implemented (no owner hardware) |
+| Bose (QC35, NC 700, QC45, QC Earbuds, QC Ultra…) | bosectl (MIT), based-connect (GPL) | RFCOMM, BMAP `function block / function / operator / length` | **implemented**: section 11 |
 | Sennheiser Momentum | none found | — | capture needed |
 | Marshall | none found (some use Airoha) | — | capture needed |
 | Beyerdynamic | none found (some Airoha) | — | capture needed; never use Airoha RACE (factory interface, CVEs) |
@@ -388,3 +402,55 @@ Use the same steps as section 8.2 (`hibybudsd --list`, then `--probe MAC -v`).
 - **Soundcore:** send us the `01 01` state hex and the battery/sound-mode lines. On a read-only model, switch modes with the buds' own button and send the `06 01` lines; that confirms the block, and its writes can then be enabled. For the EQ: pick a preset in the official app and send the next `01 01` (the preset id must sit at the table's offset).
 - **Huawei:** if the probe cannot connect, the channel table entry is wrong; send `sdptool browse MAC`.
 - **OPPO / OnePlus:** confirm the UUID with `sdptool browse MAC`.
+
+## 11. Bose (BMAP) — `src/buds_bose.inc.c`
+
+Sources, read for **facts** (packet layouts, function blocks, value tables, product IDs, RFCOMM channels):
+- **bosectl** by aaronsb and contributors, https://github.com/aaronsb/bosectl (**MIT**): device catalog (Bose product IDs and codenames), `NOTES.md`, per-model configurations and the hardware reports of QC35, NC 700, QC45 (`docs/quietcomfort-45-duran.md`), QuietComfort Headphones (`docs/quietcomfort-headphones-prince.md`), QC Earbuds, QC Ultra Headphones (2nd Gen) and QC Ultra Earbuds (2nd Gen). The battery vector of `t_bose` is its real capture `fixtures/packets/qc-ultra2-earbuds/battery-status.hex`.
+- **based-connect** by Denton-L, https://github.com/Denton-L/based-connect (**GPL-3.0**: facts only, no code): the QC35 packets (init, product id, ANR, battery, firmware, serial).
+
+Our C code is written from those facts; nothing was copied.
+
+**Protocol.** RFCOMM. Packet `[function block, function, flags, payload length, payload]`, flags low nibble = operator: 0 SET, 1 GET, 2 SETGET, 3 STATUS, 4 ERROR, 5 START, 6 RESULT, 7 PROCESSING. No checksum, no escaping; replies may arrive back to back. One request in flight, the next after its STATUS / RESULT / ERROR / PROCESSING (or 1.5 s and one retry). **SET needs Bose's cloud-mediated ECDH authentication and is never used**; GET (all blocks), SETGET on the Settings block and START on AudioModes `[31.3]` work without it (bosectl, on hardware). The NC 700 also sends a status beacon `ff 55 02 00 ee 10`, skipped.
+
+| What | Packet (host → headphones) | Reply payload |
+|---|---|---|
+| init (QC35, QC45) | `00 01 01 00` | BMAP version (5 bytes) |
+| product id | `00 03 01 00` | `[pid hi, pid lo, variant]` (refines a model found only by name or UUID) |
+| firmware / serial | `00 05 01 00` / `00 07 01 00` | ASCII |
+| battery | `02 02 01 00` | one byte, or 4-byte records `[level, ff, ff, id]`: 0 device, 1 right, 2 left, 3 case, 4 both buds |
+| QC35 noise (ANR) | GET `01 06 01 00`, SETGET `01 06 02 01 v` | `[v, caps]`: 0 off, 1 high, 2 wind, 3 low |
+| CNC (700, QC Earbuds) | GET `01 05 01 00`, SETGET `01 05 02 02 step 01` | `[steps, step, flags]`, 11 steps, step 0 = most cancelling, flags bit 0 = on |
+| listening mode | GET `1f 03 01 00`, START `1f 03 05 02 idx 00` | `[idx]`: 0 Quiet, 1 Aware, 2 Immersion (QC Ultra), others = the user's modes |
+| NC 700 notifications | SETGET `09 02 02 05 01 00 05 02 37` on connect | `00 05 02 37`; without it the 700 applies a SETGET but never answers it |
+
+**Our mapping.** Quiet = `BN_ANC` ("Silencio"), Aware = `BN_AMBIENT` ("Consciente"), Immersion = `BN_ADAPTIVE` ("Inmersión", QC Ultra family only). QC35: off / noise cancelling, level slider 0 = low, 1 = high (wind is shown as noise cancelling without a level). NC 700 and QC Earbuds: level 0..10 = `10 − step` (10 = most cancelling); on the 700 step 10 is shown as Aware. Battery: headphones `batt[0]`; earbuds left / right / case by component id. Charging is not reported over BMAP (bosectl found no reliable charging flag), so no bolt is drawn.
+
+**Identification.** BlueZ `Modalias` with the Bose vendor id (Bluetooth `0x009E`, USB `0x05A7`) and the product id; otherwise the name (aliases per model, longer names first), otherwise the BMAP UUID `00000000-deca-fade-deca-deafdecacaff` (generic Bose, read-only, refined by `[0.3]` on connect). Bose speakers (SoundLink, S1 Pro…) are never claimed.
+
+| Model | Product id | RFCOMM | Reads | Writes | Status |
+|---|---|---|---|---|---|
+| QuietComfort 35 | 0x400C | 8 | battery, firmware, serial, ANR | ANR off / high / low | confirmed (bosectl, based-connect) |
+| QuietComfort 35 II | 0x4020 | 8 | same | same | confirmed |
+| Noise Cancelling Headphones 700 | 0x4024 | 8 (not the BMAP-UUID record: that one only sends the beacon) | battery, firmware, CNC | CNC level, Aware (step 10) | confirmed (CNC write on hardware) |
+| QuietComfort 45 | 0x4039 | 8 | battery, firmware, serial, mode | Quiet / Aware | confirmed (switch heard on hardware) |
+| QuietComfort Headphones (2023) | 0x4075 | 8 (one unit answered on 9) | same | Quiet / Aware (acked with PROCESSING) | confirmed reads; switch per bosectl config |
+| QC Ultra Headphones (2nd Gen) | 0x4082 | 2 | battery, firmware, serial, mode | Quiet / Aware / Immersion | confirmed |
+| QuietComfort Headphones (2nd Gen) | 0x4083 | 2 | same | same | layout confirmed by a device report, codename not |
+| QC Ultra Earbuds (2nd Gen) | 0x4062 | 2 | L / R / case battery, mode | Quiet / Aware / Immersion | confirmed |
+| QuietComfort Earbuds | 0x402F | 8 | battery (format unconfirmed: one value is shown on both buds), mode, CNC | Quiet / Aware, CNC level | confirmed (bosectl, fw 2.0.7) |
+| Ultra Open Earbuds | 0x4068 | 2 | battery, firmware | — (open-ear, no noise control) | confirmed reads |
+| QC Ultra Headphones (1st Gen) | 0x4066 | SDP | battery, firmware, mode | read-only | **unconfirmed** |
+| QC Ultra Earbuds (1st Gen) | 0x4072 | SDP | same | read-only | **unconfirmed** |
+| QC Earbuds II | 0x4064 | SDP | same | read-only | **unconfirmed** |
+
+Not implemented (all documented by bosectl for some models): EQ (3 bands `[1.7]`), button remapping `[1.9]`, multipoint `[1.10]`, sidetone `[1.11]`, voice prompts `[1.3]`, custom mode editing `[31.6]` / `[31.10]`, spatial audio and wind block. They need a write checked per model first.
+
+Simulated in `hibybudsd --fake` as a **QC35 II** (`F0:5C:77:B0:40:20`) and a **QC Ultra Earbuds (2nd Gen)** (`F0:5C:77:B0:40:62`): the headphone side answers every request above; `tests/buds_test.sh` drives both end to end and `t_bose` checks every packet, the channel per model, identification, the beacon resync, ERROR handling and the queue's retry.
+
+**Device test (owner):** pair the Bose, then `hibybudsd --list` (it must say the model) and `hibybudsd --probe MAC -v` for 15 s. Send us the `<` lines (hex). What they confirm:
+- the RFCOMM channel opened (`bose channel open`); if it fails on 8 or 2, send `sdptool browse MAC`;
+- `00 03 03 03 ..`: the product id (models found by name);
+- `02 02 03 ..`: the battery layout (on QC Earbuds 1st gen, whether it sends L / R records);
+- `01 06 03 ..` (QC35), `01 05 03 ..` (700, QC Earbuds) or `1f 03 03 ..` (others): the noise state;
+- on a read-only model (QC Ultra 1st gen, QC Earbuds II), change the mode with the headphones' button during the probe and send the `1f 03 03 ..` lines: the mode block is then confirmed and its writes can be enabled.
