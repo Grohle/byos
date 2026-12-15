@@ -367,7 +367,8 @@ The player applies the command once and renames the file to `<name>.done`.
   (styles and a 10-band curve), **MSEB** (its 10 controls, range and presets) and the
   **parametric EQ** (drag the bands on the curve, presets, Equalizer APO / AutoEq files). The
   PEQ can **search AutoEq** by headphone name (about 8,800 profiles), starting with the
-  headphones you have connected, and apply the result in one tap.
+  headphones you have connected, and apply the result in one tap. 60 popular profiles (Truthear,
+  Moondrop, Sennheiser, Sony, Bose QuietComfort...) ship inside ByOS and work without Wi-Fi.
 - **DAC app** (new in 1.1). USB DAC mode as a vacuum-tube amp: a power switch that enters
   and leaves DAC mode, tubes that warm up, nixie digits with the sample rate and bit depth the
   computer sends, VU needles on the real signal and knobs for gain and the digital filter.
