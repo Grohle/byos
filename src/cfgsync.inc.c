@@ -82,7 +82,7 @@ static int cf_apo(const char *b, const char *end)   /* at least one "Filter N: O
 {
     int f = 0;
     for (const char *p = b; p < end; ) {
-        const char *nl = memchr(p, '\n', end - p); if (!nl) nl = end;
+        const char *nl = p; while (nl < end && *nl != '\n' && *nl) nl++;   /* a parsed bundle ends its lines with NUL */
         char l[160]; int n = (int)(nl - p); if (n > (int)sizeof l - 1) n = sizeof l - 1; memcpy(l, p, n); l[n] = 0;
         char on[8], ty[8]; float fc;
         if (sscanf(l, "Filter %*d: %7s %7s Fc %f Hz", on, ty, &fc) == 3 && fc >= 10 && fc <= 24000) f++;

@@ -21,7 +21,15 @@ static int bak_settings_apply(char *buf, size_t n) { return cf_apply_backup(buf,
 #endif
 
 #ifndef BAK_RENDER_ONLY
-static const char *bak_version(void) { const char *v = v_version(); return v && *v ? v : HIBYOS_VERSION; }
+/* the installed ByOS (payload_version); /usr/bin/hibymod only knows the firmware build's version */
+static const char *bak_version(void)
+{
+    static char b[40]; char v[24] = "";
+    FILE *f = fopen("/usr/data/hibymod/payload_version", "r");
+    if (f) { if (fgets(v, sizeof v, f)) v[strcspn(v, "\r\n")] = 0; fclose(f); }
+    if (v[0]) { snprintf(b, sizeof b, "ByOS %s", v); return b; }
+    const char *s = v_version(); return s && *s ? s : HIBYOS_VERSION;
+}
 static void bak_restart_shell(void)
 {
     lg("copia: restaurada, se reinicia el shell");

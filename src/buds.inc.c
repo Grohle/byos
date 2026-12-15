@@ -910,7 +910,8 @@ static void bu_build(struct bpage *pg)
                 else buds_cpy(r->v, sizeof r->v, tr("Conectado"));
                 r->on = d->conn != BS_NONE;
             }
-            bu_foot(pg, tr("BUDS_LIST_HELP"));
+            int anyc = 0; for (int i = 0; i < bvn; i++) if (bv[i].conn != BS_NONE) anyc = 1;
+            if (!anyc) bu_foot(pg, tr("BUDS_LIST_HELP"));     /* solo si ninguno esta conectado */
         }
         if (!bvh.pid) { bu_sec(pg, 0); struct brow *r = bu_row(pg, BR_TEXT, 0, tr("Iniciando el servicio de auriculares…")); r->flags |= BFL_BUSY; }
         bu_sec(pg, 0); bu_row(pg, BR_NAV, BI_SUPP, tr("Dispositivos compatibles"));
