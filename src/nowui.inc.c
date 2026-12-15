@@ -941,7 +941,7 @@ static void nu_lx_render(int mode, int top, float sc, int ci, int press, int loa
             int ly = top + NLX_HDR;
             if (lc_rc == -1) lx_spinner_msg(fr0, ly + 96, tr("Buscando letras"));
             else if (!nlc) {
-                const char *m = lc_rc == 2 ? tr("No se pudo conectar. Comprueba la Wi-Fi.") : lc_rc == 99 ? tr("Falta el componente de red (hibynet)") : tr("No se encontraron letras. Prueba a cambiar la búsqueda.");
+                const char *m = lc_rc == 2 ? tr("No se pudo conectar. Comprueba la Wi-Fi.") : lc_rc == 99 ? tr("Falta el componente de red (hibynet)") : lc_rc == 98 ? tr("No hay memoria suficiente") : tr("No se encontraron letras. Prueba a cambiar la búsqueda.");
                 lx_empty(fr0, ly + 50, m, lc_rc == 2 ? tr("Reintentar") : tr("Editar búsqueda"), nlx.sub, nlx.btn);
             } else {
                 int y = ly - (int)sc;

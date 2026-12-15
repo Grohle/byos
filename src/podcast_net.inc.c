@@ -245,6 +245,9 @@ static void pd_run_dir(struct pd_job *j)
 {
     struct pd_dir *it = malloc(sizeof *it * PD_MAXDIR); int n = -1;
     char u[600], tmp[240]; snprintf(tmp, sizeof tmp, "%s/q.json", pd_cint); pd_mkdir_p(pd_cint);
+    /* the cache lives on the card: without it (lent to a computer over USB, measured 15-12) the
+     * answer goes to RAM, it is a few KB and is read at once */
+    if (access(pd_cint, W_OK)) { mkdir("/tmp/hibymod", 0755); snprintf(tmp, sizeof tmp, "/tmp/hibymod/pd_q.json"); }
     if (it) {
         if (j->slot == 0) {
             pd_fyyd_search_url(j->arg, u, sizeof u);
@@ -377,6 +380,7 @@ static void *pd_net_main(void *a)
         struct pd_job *j = pd_jq; pd_jq = j->next;
         pthread_mutex_unlock(&pd_mu);
         if (j->bg) pd_lowprio(19);
+        pd_dirs();                                    /* the card may have come back since the app opened (15-12: no folders = no feed, no covers) */
         switch (j->type) {
         case PJ_DIR: pd_run_dir(j); break;
         case PJ_FEED: {

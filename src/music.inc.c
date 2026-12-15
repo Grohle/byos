@@ -49,6 +49,7 @@ struct mu_lib {
 };
 static struct mu_lib *ML;
 static struct mu_lib *volatile mu_lib_new;
+static double mu_lib_fail_t;                       /* cuando fallo la ultima carga (se reintenta) */
 static volatile int mu_lib_state;                  /* 0 nada, 1 cargando, 2 lista para adoptar, 3 error */
 static pthread_mutex_t mu_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t mu_cv = PTHREAD_COND_INITIALIZER;
@@ -874,7 +875,7 @@ static void mu_build(struct mpg *p)
         static const unsigned char order[] = { M_PLAYLISTS, M_ARTISTS, M_ALBUMS, M_SONGS, M_GENRES, M_MIXES, M_HISTORY, M_TOP, M_HIBY, M_SOUND };
         for (int i = 0; i < 10; i++) it_add(p, IT_MENU, 46, order[i], order[i] == M_HIBY || order[i] == M_SOUND, names[order[i]]);
         it_add(p, IT_SECTION, 50, 0, 0, tr("Añadido recientemente"));
-        if (!L) { it_add(p, IT_EMPTY, 120, mu_lib_state == 3 ? 0 : 1, 0, mu_lib_state == 3 ? tr("No se pudo leer la biblioteca") : 0); }
+        if (!L) { int fl = mu_lib_state == 3 || mu_lib_state == 5; it_add(p, IT_EMPTY, 120, fl ? 0 : 1, 0, fl ? tr("No se pudo leer la biblioteca") : 0); }   /* 5 = error ya mostrado (antes: indicador de carga para siempre) */
         else if (!L->nA) it_add(p, IT_EMPTY, 120, 0, 0, tr("No hay música en la biblioteca"));
         else mu_add_grid(p, L->recent, L->nA < 12 ? L->nA : 12);
     } else if (!L && p->kind != PG_MIXES) {
@@ -1688,7 +1689,13 @@ static int mu_poll(void)
         for (int i = 0; i <= mu_sp; i++) { if (mu_st[i]->kind == PG_LIST && mu_st[i]->arg >= 0 && !mu_st[i]->tl) {} mu_build(mu_st[i]); }
         mu_np_trk = mu_np.path[0] && ML ? mu_find_sys(ML, mu_np.path) : -1;
         dirty = 1;
-    } else if (mu_lib_state == 3) { mu_lib_state = 5; for (int i = 0; i <= mu_sp; i++) mu_build(mu_st[i]); dirty = 1; }
+    } else if (mu_lib_state == 3) { mu_lib_state = 5; mu_lib_fail_t = now_ms(); for (int i = 0; i <= mu_sp; i++) mu_build(mu_st[i]); dirty = 1; }
+    else if (mu_lib_state == 5 && !ML && mu_open && now_ms() - mu_lib_fail_t > 4000) {
+        /* hibymix failed (the memory guard cuts helpers under pressure, measured 15-12 with a
+         * podcast downloading): try again while the app is open */
+        mu_lib_state = 1; pthread_t th; if (!pthread_create(&th, 0, mu_load_thread, 0)) pthread_detach(th); else { mu_lib_state = 3; }
+        for (int i = 0; i <= mu_sp; i++) mu_build(mu_st[i]); dirty = 1;
+    }
     for (int i = 0; i <= mu_sp; i++) if (mu_st[i]->job && mu_st[i]->job->done) { mu_job_done(mu_st[i]); dirty = 1; }
     if (mu_cov_new) { mu_cov_new = 0; dirty = 1; }
     if (mu_play_poll()) dirty = 1;

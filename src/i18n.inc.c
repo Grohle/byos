@@ -100,7 +100,7 @@ static const char *const TR[][3] = {
     { "Altura", "Height", "Hauteur" },
     { "Compacta", "Compact", "Compacte" },
     { "Normal", "Normal", "Normale" },
-    { "Alta", "Tall", "Haute" },
+    { "Alta", "High", "Haute" },   /* tambien la ganancia (Ajustes > Sonido): "Tall" salia ahi */
     { "Fila de números", "Number row", "Rangée de chiffres" },
     { "Distribución", "Layout", "Disposition" },
     { "Español (QWERTY)", "Spanish (QWERTY)", "Espagnol (QWERTY)" },
