@@ -609,6 +609,17 @@ static void wg_cover_blit(uint16_t *d, const uint16_t *src, int ss, int x, int y
     }
 }
 
+/* bits worth showing: none for lossy formats (MP3, AAC, Ogg, Opus...: the player reports its
+ * 32-bit decoder output, not a property of the file, measured on the device 15-12), and none
+ * for M4A above 24 bit (AAC; ALAC is 16/24) */
+static int wg_bits_shown(const char *path, int bits)
+{
+    const char *e = strrchr(path, '.'); if (!e || bits <= 0) return 0;
+    static const char *const lossy[] = { "mp3", "aac", "ogg", "oga", "opus", "wma", "mpc", "mp2", 0 };
+    for (int i = 0; lossy[i]; i++) if (!strcasecmp(e + 1, lossy[i])) return 0;
+    if ((!strcasecmp(e + 1, "m4a") || !strcasecmp(e + 1, "mp4")) && bits > 24) return 0;
+    return bits;
+}
 /* ---- glifos (todos vectoriales, mismo trazo) ---- */
 static void wg_bolt(uint16_t *d, float x, float y, float h, uint16_t col)
 {
@@ -1184,7 +1195,7 @@ static void wg_render(int type, int sz, uint16_t *d, int w, int h)
                 if (e && strlen(e) < 8) for (const char *q = e + 1; *q && k < 10; q++) fm[k++] = (char)toupper((unsigned char)*q);
                 fm[k] = 0; b[0] = 0;
                 if (fm[0]) snprintf(b, sizeof b, "%s", fm);
-                if (wg_ni.bits > 0) snprintf(b + strlen(b), sizeof b - strlen(b), "%s%d bit", b[0] ? " · " : "", wg_ni.bits);
+                { int bits = wg_bits_shown(wg_ni.path, wg_ni.bits); if (bits > 0) snprintf(b + strlen(b), sizeof b - strlen(b), "%s%d bit", b[0] ? " · " : "", bits); }
                 if (wg_ni.rate > 0) { if (wg_ni.rate % 1000) snprintf(b + strlen(b), sizeof b - strlen(b), "%s%.1f kHz", b[0] ? " · " : "", wg_ni.rate / 1000.0); else snprintf(b + strlen(b), sizeof b - strlen(b), "%s%d kHz", b[0] ? " · " : "", wg_ni.rate / 1000); }
                 if (b[0]) wtx(d, p, 268, b, 12, C_SEC, cw, W_MED, WA_C);
             }

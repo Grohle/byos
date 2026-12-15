@@ -1323,12 +1323,45 @@ static void pcm_peak(const void *buf, long n)
     st->vu_dsd = is_dop ? 2 : 0; st->vu_ms = now;
 }
 
+/* which way the player writes its PCM (once per way, to disp.log): in USB DAC mode the level was
+ * missing (15-12), so every way is measured and named */
+static void pcm_note_path(int k, const char *name)
+{
+    static int seen[8]; if (k < 0 || k >= 8 || seen[k]) return; seen[k] = 1;
+    int f = r_open("/usr/data/hibymod/disp.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (f >= 0) { char l[96]; int n = snprintf(l, sizeof l, "pcm: el reproductor escribe por %s (formato %u, %u canales)\n", name, st->pcm_fmt, st->pcm_channels); if (write(f, l, n) < 0) {} r_close(f); }
+}
+/* non-interleaved writes (one buffer per channel): same formats as pcm_peak */
+static void pcm_peak_n(void **bufs, long n)
+{
+    uint32_t now = np_now();
+    if (!bufs || n <= 0 || now - st->vu_req_ms > 3000) return;
+    int ch = (int)st->pcm_channels, fmt = (int)st->pcm_fmt - 1;
+    if (ch < 1 || ch > 8) ch = 2;
+    if (fmt >= SNDRV_PCM_FORMAT_DSD_U8 && fmt <= SNDRV_PCM_FORMAT_DSD_U32_BE) { st->vu_l = st->vu_r = 0; st->vu_dsd = 1; st->vu_ms = now; return; }
+    uint32_t pk[2] = { 0, 0 }; int step = n > 256 ? 4 : 1;
+    for (int c = 0; c < 2; c++) {
+        const void *buf = bufs[c < ch ? c : 0]; if (!buf) continue;
+        for (long i = 0; i < n; i += step) {
+            int32_t v;
+            if (fmt == SNDRV_PCM_FORMAT_S16_LE) v = ((const int16_t *)buf)[i];
+            else if (fmt == SNDRV_PCM_FORMAT_S24_LE) v = (int32_t)((uint32_t)((const int32_t *)buf)[i] << 8) >> 16;
+            else if (fmt == SNDRV_PCM_FORMAT_S24_3LE) { const uint8_t *b = (const uint8_t *)buf + i * 3; v = (int16_t)(b[1] | b[2] << 8); }
+            else if (fmt == SNDRV_PCM_FORMAT_S32_LE) v = ((const int32_t *)buf)[i] >> 16;
+            else return;
+            uint32_t a = (uint32_t)(v < 0 ? -v : v); if (a > pk[c]) pk[c] = a;
+        }
+    }
+    st->vu_l = pk[0] > 32767 ? 32767 : pk[0]; st->vu_r = pk[1] > 32767 ? 32767 : pk[1];
+    st->vu_dsd = 0; st->vu_ms = now;
+}
+
 /* ioctl de tinyalsa sobre el PCM (despues de la llamada real) */
 static void pcm_ioctl(unsigned long req, void *arg, int r)
 {
     if (r < 0 || in_alsa) return;
-    if (req == SNDRV_PCM_IOCTL_WRITEI_FRAMES && arg) { pcm_wrote(((struct snd_xferi *)arg)->result); pcm_peak(((struct snd_xferi *)arg)->buf, ((struct snd_xferi *)arg)->result); }
-    else if (req == SNDRV_PCM_IOCTL_WRITEN_FRAMES && arg) pcm_wrote(((struct snd_xfern *)arg)->result);
+    if (req == SNDRV_PCM_IOCTL_WRITEI_FRAMES && arg) { pcm_note_path(0, "ioctl WRITEI"); pcm_wrote(((struct snd_xferi *)arg)->result); pcm_peak(((struct snd_xferi *)arg)->buf, ((struct snd_xferi *)arg)->result); }
+    else if (req == SNDRV_PCM_IOCTL_WRITEN_FRAMES && arg) { pcm_note_path(1, "ioctl WRITEN"); pcm_wrote(((struct snd_xfern *)arg)->result); pcm_peak_n(((struct snd_xfern *)arg)->bufs, ((struct snd_xfern *)arg)->result); }
     else if (req == SNDRV_PCM_IOCTL_HW_PARAMS && arg) {
         struct snd_pcm_hw_params *p = arg;
         st->pcm_rate = p->intervals[SNDRV_PCM_HW_PARAM_RATE - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL].min;
@@ -1555,7 +1588,41 @@ long snd_pcm_writei(void *pcm, const void *buf, unsigned long n)
     long k = r(pcm, buf, n);
     if (active && !sv) rt_leave();
     in_alsa = sv;
-    if (active && !sv) { pcm_wrote(k); pcm_peak(buf, k); }
+    if (active && !sv) { pcm_note_path(2, "snd_pcm_writei"); pcm_wrote(k); pcm_peak(buf, k); }
+    return k;
+}
+
+/* the other libasound write calls, same treatment (USB DAC mode: which one the player uses is
+ * logged once by pcm_note_path) */
+long snd_pcm_mmap_writei(void *pcm, const void *buf, unsigned long n)
+{
+    static long (*r)(void *, const void *, unsigned long);
+    if (!r) r = dlsym(RTLD_NEXT, "snd_pcm_mmap_writei");
+    if (!r) return -38;
+    int sv = in_alsa; in_alsa = 1;
+    long k = r(pcm, buf, n);
+    in_alsa = sv;
+    if (active && !sv) { pcm_note_path(3, "snd_pcm_mmap_writei"); pcm_wrote(k); pcm_peak(buf, k); }
+    return k;
+}
+long snd_pcm_writen(void *pcm, void **bufs, unsigned long n)
+{
+    static long (*r)(void *, void **, unsigned long);
+    if (!r) r = dlsym(RTLD_NEXT, "snd_pcm_writen");
+    if (!r) return -38;
+    int sv = in_alsa; in_alsa = 1;
+    long k = r(pcm, bufs, n);
+    in_alsa = sv;
+    if (active && !sv) { pcm_note_path(4, "snd_pcm_writen"); pcm_wrote(k); pcm_peak_n(bufs, k); }
+    return k;
+}
+long snd_pcm_mmap_commit(void *pcm, unsigned long off, unsigned long n)
+{
+    static long (*r)(void *, unsigned long, unsigned long);
+    if (!r) r = dlsym(RTLD_NEXT, "snd_pcm_mmap_commit");
+    if (!r) return -38;
+    long k = r(pcm, off, n);
+    if (active && !in_alsa) pcm_note_path(5, "snd_pcm_mmap_commit (sin nivel)");
     return k;
 }
 

@@ -885,6 +885,18 @@ static double da_busy_until;
 static volatile int da_filt_busy, da_filt_res;
 static int da_bl = 1;                    /* pantalla encendida */
 /* lo que se ve, de los datos reales (sysfs como mucho cada 0,5 s) */
+/* The library sees what the player writes to the DAC, AFTER its digital volume. The VU meters show
+ * what the computer sends, so the volume is undone with the player's curve, measured on the device
+ * (15-12, a -6 dBFS 1 kHz tone from Windows, volume 0..100): 100 = 0 dB, 90 = -3.0, 60 = -12.0,
+ * 31 = -20.7, 15 = -30.0 dB: 0.3 dB a step down to 31, ~0.58 dB a step below. */
+static float da_vol_comp(void)
+{
+    if (!st->vol_now) return 1;                                        /* volumen desconocido */
+    int mx = st->vol_max > 1 ? (int)st->vol_max - 1 : 100, v = (int)st->vol_now - 1;
+    if (mx <= 0 || v <= 0) return 1;                                   /* silencio: nada que deshacer */
+    float v100 = v * 100.f / mx, att = v100 >= 31 ? .3f * (100 - v100) : 20.7f + (31 - v100) * .58f;
+    return powf(10.f, att / 20.f);
+}
 static void da_poll(struct da_in *in, int now)
 {
     static double t; static int usb, host;
@@ -910,7 +922,10 @@ static void da_poll(struct da_in *in, int now)
     else if (fmt < 0 && (st->pcm_bits == 16 || st->pcm_bits == 24)) in->bits = (int)st->pcm_bits;   /* libreria anterior */
     if (!in->dsd && st->vu_dsd == 2 && nw - st->vu_ms < 1000) { in->dsd = in->rate * 16 / 44100; in->bits = 0; }   /* DoP */
     st->vu_req_ms = nw;                                                /* que la libreria mida el pico */
-    if (in->play && nw - st->vu_ms < 250 && !st->vu_dsd) { in->lv = st->vu_l / 32767.f; in->rv = st->vu_r / 32767.f; }
+    if (in->play && nw - st->vu_ms < 250 && !st->vu_dsd) {
+        float g = da_vol_comp(); in->lv = st->vu_l / 32767.f * g; in->rv = st->vu_r / 32767.f * g;
+        if (in->lv > 1) in->lv = 1; if (in->rv > 1) in->rv = 1;
+    }
     else in->lv = in->rv = in->play && !in->dsd ? 0 : -1;
     in->gain = ps_v[PS_GAIN] != 0; in->lineout = ps_v[PS_LINEOUT] != 0;
     int n; const int *vv = filt_vals(&n);
@@ -941,6 +956,54 @@ static void da_gain_toggle(void)
     if (ps_v[PS_LINEOUT]) { toast(tr("No disponible con la salida de línea")); return; }
     ps_set_now(PS_GAIN, !ps_v[PS_GAIN]);
 }
+/* Cambio de modo USB con el cable puesto (medido en el aparato 15-12): si usbmode cambia a DAC
+ * mientras el USB esta conectado, el reproductor monta la tarjeta de sonido ~2 s y despues la
+ * desmonta, vuelve a su inicio y pone usbmode otra vez en almacenamiento. Si cambia con el
+ * controlador USB desvinculado ("desenchufado" para el reproductor) y se vincula 3 s despues, la
+ * tarjeta de sonido se queda (el PC la ve como "R3II_2025"). Ademas, con ADB por USB el gadget
+ * mezclaba ADB y audio y el PC no lo configuraba: el ADB sale del gadget mientras dura el modo
+ * DAC y vuelve al apagarlo. Todo en un hilo (esperas de segundos). */
+#define DA_GADGET "/sys/kernel/config/usb_gadget/android0"
+static int da_adb_usb(void)
+{
+    char b[16] = ""; FILE *f = fopen("/data/.hibymod_adbmode", "r");
+    if (f) { if (!fgets(b, sizeof b, f)) b[0] = 0; fclose(f); }
+    return !strncmp(b, "usb", 3);
+}
+static void da_sh(const char *cmd)
+{
+    char *argv[] = { "/bin/sh", "-c", (char *)cmd, 0 }; pid_t pid;
+    if (!posix_spawn(&pid, argv[0], 0, 0, argv, environ)) waitpid(pid, 0, 0);
+}
+static void da_udc_bind(int on)
+{
+    if (!on) { int f = open(DA_GADGET "/UDC", O_WRONLY); if (f >= 0) { if (write(f, "\n", 1) != 1) {} close(f); } return; }
+    char cur[64] = ""; int f = open(DA_GADGET "/UDC", O_RDONLY);
+    if (f >= 0) { int n = (int)read(f, cur, sizeof cur - 1); if (n > 0) cur[n] = 0; close(f); }
+    if ((unsigned char)cur[0] > ' ') return;                     /* ya vinculado */
+    char u[64] = ""; DIR *d = opendir("/sys/class/udc"); struct dirent *e;
+    while (d && (e = readdir(d))) if (e->d_name[0] != '.') { snprintf(u, sizeof u, "%s", e->d_name); break; }
+    if (d) closedir(d);
+    if (u[0] && (f = open(DA_GADGET "/UDC", O_WRONLY)) >= 0) { if (write(f, u, strlen(u)) < 0) {} close(f); }
+}
+static void *da_usb_th(void *a)
+{
+    int to = (int)(intptr_t)a;
+    if (to == 0) {                                               /* a DAC */
+        if (da_adb_usb()) da_sh("killall adbd; sleep 1; killall -9 adbd 2>/dev/null");   /* sin adbd, hibyguard no revincula */
+        da_udc_bind(0);
+        if (da_adb_usb()) da_sh("rm -f " DA_GADGET "/configs/c.1/ffs.adb; umount /dev/usb-ffs/adb 2>/dev/null; rmdir " DA_GADGET "/functions/ffs.adb 2>/dev/null");
+        msleep(4000);                                            /* el reproductor ve el USB desconectado */
+        ps_v[PS_USB] = 0; ps_apply_f(PS_USB, HS_FORCE);
+        msleep(3000);
+        da_udc_bind(1);
+    } else {                                                     /* a almacenamiento (se mantiene sin mas) */
+        ps_v[PS_USB] = 1; ps_apply_f(PS_USB, HS_FORCE);
+        if (da_adb_usb()) { msleep(6000); da_sh("/usr/bin/hibymod_adb.sh usb >/dev/null 2>&1"); }
+    }
+    lg("dac: modo USB %s aplicado", to ? "almacenamiento" : "DAC");
+    return 0;
+}
 static void da_power_toggle(void)
 {
     if (ps_api < 0) { toast(tr("No disponible")); return; }
@@ -949,8 +1012,14 @@ static void da_power_toggle(void)
     /* con el cable puesto el cambio corta la conexion USB (el ordenador pierde el disco o la tarjeta
      * de sonido): como en Ajustes > USB, se pregunta */
     if (DI.usb && !ss_alert(tr("¿Cambiar el modo USB?"), tr("USB_CONFIRM"), tr("Cambiar"), 0)) return;
-    ps_v[PS_USB] = to; ps_apply_f(PS_USB, HS_FORCE);
-    da_busy_until = now_ms() + 2500;                             /* el USB se reconfigura */
+    if (DI.usb) {                                                /* con el cable: la secuencia de arriba */
+        pthread_t th;
+        if (pthread_create(&th, 0, da_usb_th, (void *)(intptr_t)to)) da_usb_th((void *)(intptr_t)to); else pthread_detach(th);
+        da_busy_until = now_ms() + (to ? 3000 : 8500);
+    } else {
+        ps_v[PS_USB] = to; ps_apply_f(PS_USB, HS_FORCE);
+        da_busy_until = now_ms() + 2500;                         /* el USB se reconfigura */
+    }
     lg("dac: modo USB -> %s", to ? "almacenamiento" : "DAC");
 }
 /* que parte se toco: 1 interruptor, 2 ganancia, 3 filtro, 0 nada */

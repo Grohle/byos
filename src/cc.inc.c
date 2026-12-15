@@ -244,6 +244,17 @@ static int cc_np_prog_px(const struct np_info *ni)            /* pixeles llenos 
     long long p = ni->position_ms > ni->duration_ms ? ni->duration_ms : ni->position_ms;
     return (int)(p * bw / ni->duration_ms);
 }
+/* bits worth showing: none for lossy formats (MP3, AAC, Ogg, Opus...: the player reports its
+ * 32-bit decoder output, not a property of the file, measured on the device 15-12), and none
+ * for M4A above 24 bit (AAC; ALAC is 16/24) */
+static int cc_bits_shown(const char *path, int bits)
+{
+    const char *e = strrchr(path, '.'); if (!e || bits <= 0) return 0;
+    static const char *const lossy[] = { "mp3", "aac", "ogg", "oga", "opus", "wma", "mpc", "mp2", 0 };
+    for (int i = 0; lossy[i]; i++) if (!strcasecmp(e + 1, lossy[i])) return 0;
+    if ((!strcasecmp(e + 1, "m4a") || !strcasecmp(e + 1, "mp4")) && bits > 24) return 0;
+    return bits;
+}
 static void cc_np_wide_draw(uint16_t *dst, const struct np_info *ni, const uint16_t *cov, int cok)
 {
     const int x = NP_X, y = CC_Y, cs = 64, tx = x + 14 + cs + 12, tw = NP_W - (tx - x) - 12;
@@ -257,8 +268,9 @@ static void cc_np_wide_draw(uint16_t *dst, const struct np_info *ni, const uint1
         char ext[8] = "", q[48], khz[16]; const char *dot = strrchr(ni->path, '.');
         if (dot && strlen(dot + 1) < sizeof ext) { int i = 0; for (const char *c = dot + 1; *c; c++) ext[i++] = (char)toupper((unsigned char)*c); ext[i] = 0; }
         if (ni->rate % 1000) snprintf(khz, sizeof khz, "%.1f kHz", ni->rate / 1000.0); else snprintf(khz, sizeof khz, "%d kHz", ni->rate / 1000);
-        if (ni->bits > 0) snprintf(q, sizeof q, "%s%s%d bit · %s", ext, ext[0] ? " · " : "", ni->bits, khz); else snprintf(q, sizeof q, "%s%s%s", ext, ext[0] ? " · " : "", khz);
-        if (tw_n(q, 11, -1) > tw && ni->bits > 0) snprintf(q, sizeof q, "%d bit · %s", ni->bits, khz);
+        int bits = cc_bits_shown(ni->path, ni->bits);
+        if (bits > 0) snprintf(q, sizeof q, "%s%s%d bit · %s", ext, ext[0] ? " · " : "", bits, khz); else snprintf(q, sizeof q, "%s%s%s", ext, ext[0] ? " · " : "", khz);
+        if (tw_n(q, 11, -1) > tw && bits > 0) snprintf(q, sizeof q, "%d bit · %s", bits, khz);
         draw_text(dst, tx, y + 72, q, 11, rgb(150, 150, 158), tw, 0, H);
     }
     /* progreso (iOS: pista tenue, relleno blanco) */
