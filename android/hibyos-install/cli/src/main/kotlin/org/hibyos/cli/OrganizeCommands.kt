@@ -291,6 +291,7 @@ class OrganizeCommands(private val cli: Cli) {
             val failures = ArrayList<Map<String, Any?>>()
             val total = (coverKeys.size + lyricKeys.size).toLong()
             var done = 0L
+            var lyricsKept = 0
             for (k in coverKeys) {
                 cli.checkCancel()
                 val it = coverItems[k] ?: continue
@@ -314,7 +315,12 @@ class OrganizeCommands(private val cli: Cli) {
                 out.progress("put_sidecars", track, done++, total, unit = "items")
                 if (!f.isFile) { failures += linkedMapOf("key" to k, "path" to track, "reason" to "not_fetched"); continue }
                 val lrc = track.substringBeforeLast('.') + ".lrc"
-                try { putBytes(c, lrc, f.readBytes()); lyrics[track] = lrc } catch (e: BtpException) {
+                // a .lrc already next to the song (the Music app's, the user's) is kept: only the database learns it.
+                // The scan reads the library database, which may not know that file (seen on the device 16-12).
+                try {
+                    if (c.session.statOrNull(lrc) == null) putBytes(c, lrc, f.readBytes()) else lyricsKept++
+                    lyrics[track] = lrc
+                } catch (e: BtpException) {
                     failures += linkedMapOf("key" to k, "path" to track, "reason" to (e.codeName ?: e.message))
                 }
             }
@@ -322,7 +328,7 @@ class OrganizeCommands(private val cli: Cli) {
             // the renames are kept: every later rebuild (and sync --then rebuild) applies them again
             val aliases = ArtistNames.aliases(savedAliases(dev) + chosenAliases)
             cli.writeJson(aliasesFile(dev), linkedMapOf("format" to 1, "aliases" to aliases, "time" to System.currentTimeMillis() / 1000))
-            val res = linkedMapOf<String, Any?>("device" to dev, "covers_put" to covers.size, "lyrics_put" to lyrics.size,
+            val res = linkedMapOf<String, Any?>("device" to dev, "covers_put" to covers.size, "lyrics_put" to lyrics.size - lyricsKept, "lyrics_kept" to lyricsKept,
                 "aliases" to aliases.size, "failures" to failures)
             if (!rebuild) return@withConn res + ("staged" to false)
             // 1. a fresh snapshot, kept as the backup of the library as it was

@@ -65,11 +65,42 @@ object AppUpdater {
     /** The release keys built into the app (the player's own keys, src/ota_net.inc.c). */
     val KEYS: List<String> get() = org.hibyos.install.core.btp.UpdatePackage.RELEASE_KEYS
 
-    private val VERSION = Regex("[0-9]{1,6}(\\.[0-9]{1,6}){1,3}")
+    /** A release's version: 1.3.0, a beta 1.3.0-beta or 1.3.0-beta.2 (tools/app_release.py). */
+    private val VERSION = Regex("[0-9]{1,6}(\\.[0-9]{1,6}){1,3}(-beta(\\.[0-9]{1,4})?)?")
     private val NAME = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 
-    /** True if [a] is a newer version than [b]. */
-    fun isNewer(a: String, b: String): Boolean = BundleUpdater.isNewer(a, b)
+    /** True for a beta version ("1.3.0-beta", "1.3.0-beta.2"). */
+    fun isBeta(version: String): Boolean = version.trim().substringAfter('-', "").startsWith("beta")
+
+    /**
+     * Orders two versions: the numbers first, then a beta before its own release and the betas
+     * among themselves (1.3.0-beta < 1.3.0-beta.2 < 1.3.0 < 1.3.1-beta). Android's versionCode
+     * stays the authority for what may be installed over what.
+     */
+    fun compareVersions(a: String, b: String): Int {
+        fun parts(v: String): Pair<List<Int>, Int> {
+            val t = v.trim().removePrefix("v")
+            val nums = t.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
+            val suffix = t.substringAfter('-', "")
+            // no suffix: the release itself, above all its betas; "beta" is 0, "beta.N" is N
+            val pre = when {
+                suffix.isEmpty() -> Int.MAX_VALUE
+                suffix.startsWith("beta") -> suffix.removePrefix("beta").removePrefix(".").toIntOrNull() ?: 0
+                else -> -1
+            }
+            return nums to pre
+        }
+        val (x, px) = parts(a)
+        val (y, py) = parts(b)
+        for (i in 0 until maxOf(x.size, y.size)) {
+            val d = x.getOrElse(i) { 0 }.compareTo(y.getOrElse(i) { 0 })
+            if (d != 0) return d
+        }
+        return px.compareTo(py)
+    }
+
+    /** True if [a] is a newer version than [b] (betas included, see [compareVersions]). */
+    fun isNewer(a: String, b: String): Boolean = compareVersions(a, b) > 0
 
     /** The version in [tag] when it is a release tag of [app] ("install-v1.2.0" -> "1.2.0"), else null. */
     fun tagVersion(app: AppId, tag: String): String? {
@@ -78,15 +109,21 @@ object AppUpdater {
         return if (VERSION.matches(v)) v else null
     }
 
-    /** The newest published release of [app] (tag, version) that carries an index. */
-    class Candidate(val tag: String, val version: String)
+    /**
+     * A published release of an app (tag, version) that carries an index. [prerelease] is
+     * GitHub's flag; [published] the day GitHub gives ("2026-11-12"), for the list only.
+     */
+    class Candidate(val tag: String, val version: String, val prerelease: Boolean = false, val published: String? = null) {
+        /** A beta (its tag says so): listed and offered only with the Beta Versions switch on. */
+        val beta: Boolean get() = isBeta(version)
+    }
 
     /**
-     * Picks the newest release of [app] from GitHub's release list: published (not a draft, not
-     * a pre-release), a tag with the app's prefix and a plain version, and an index among its
-     * files. Null when there is none.
+     * Every published release of [app] in GitHub's release list, newest first: not a draft, a
+     * tag with the app's prefix and a version (betas included), and an index among its files.
+     * A pre-release counts only when its tag is a beta (`install-v1.3.0-beta`, `-beta.2`).
      */
-    fun newestRelease(list: ByteArray, app: AppId): Candidate? {
+    fun releases(list: ByteArray, app: AppId): List<Candidate> {
         val releases = try {
             Json.arr(Json.parse(String(list, Charsets.UTF_8)))
         } catch (e: JsonException) {
@@ -94,18 +131,28 @@ object AppUpdater {
         } catch (e: ClassCastException) {
             throw DownloadException(DownloadException.Kind.NOT_A_FILE, "GitHub's list of releases cannot be read")
         }
-        var best: Candidate? = null
+        val out = ArrayList<Candidate>()
         for (r in releases) {
             val m = r as? Map<*, *> ?: continue
-            if (m["draft"] == true || m["prerelease"] == true) continue
+            if (m["draft"] == true) continue
             val tag = m["tag_name"] as? String ?: continue
             val version = tagVersion(app, tag) ?: continue
+            val pre = m["prerelease"] == true
+            if (pre && !isBeta(version)) continue
             val assets = m["assets"] as? List<*> ?: continue
             if (assets.none { (it as? Map<*, *>)?.get("name") == INDEX_NAME }) continue
-            if (best == null || isNewer(version, best.version)) best = Candidate(tag, version)
+            if (out.any { it.version == version }) continue
+            val day = (m["published_at"] as? String)?.take(10)?.takeIf { Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}").matches(it) }
+            out += Candidate(tag, version, pre, day)
         }
-        return best
+        return out.sortedWith { a, b -> compareVersions(b.version, a.version) }
     }
+
+    /** The releases the user sees and may be offered: the betas only with [betas] on. */
+    fun visible(all: List<Candidate>, betas: Boolean): List<Candidate> = all.filter { betas || !it.beta }
+
+    /** The newest release of [app] in GitHub's list (betas only with [betas]), null when there is none. */
+    fun newestRelease(list: ByteArray, app: AppId, betas: Boolean = false): Candidate? = visible(releases(list, app), betas).firstOrNull()
 
     /**
      * Checks the signature of an index with [keys] first, then reads it. It must be the index
@@ -147,10 +194,14 @@ object AppUpdater {
         }
     }
 
+    /** The result of one look at the releases: every release of the app (for the list) and the update, if any. */
+    class Checked(val all: List<Candidate>, val newer: AppRelease?)
+
     /**
      * Asks the project's releases for a newer version of [app] than [current] (and, on Android,
      * a higher versionCode than [currentCode]). Returns null when [current] is the newest.
-     * GitHub's request limit gives an HTTP error with status 429 and the time to wait.
+     * Betas count only with [betas]. GitHub's request limit gives an HTTP error with status 429
+     * and the time to wait.
      */
     fun check(
         app: AppId,
@@ -160,13 +211,71 @@ object AppUpdater {
         api: String = RELEASES_API,
         downloads: String = DOWNLOADS,
         cancelled: () -> Boolean = { false },
+        betas: Boolean = false,
+    ): AppRelease? = checkAll(app, current, currentCode, keys, api, downloads, cancelled, betas).newer
+
+    /** [check], keeping the whole list as well: one request to GitHub's API serves both. */
+    fun checkAll(
+        app: AppId,
+        current: String,
+        currentCode: Long? = null,
+        keys: List<String> = KEYS,
+        api: String = RELEASES_API,
+        downloads: String = DOWNLOADS,
+        cancelled: () -> Boolean = { false },
+        betas: Boolean = false,
+    ): Checked {
+        val all = fetchReleases(app, api, cancelled)
+        return Checked(all, newer(all, app, current, currentCode, keys, downloads, cancelled, betas))
+    }
+
+    /** Every published release of [app] (betas included, see [releases]): one request to GitHub's API. */
+    fun fetchReleases(app: AppId, api: String = RELEASES_API, cancelled: () -> Boolean = { false }): List<Candidate> =
+        releases(apiGet(api, cancelled), app)
+
+    /**
+     * The update among [all] (a list read before): the newest release that passes [betas], when
+     * it is newer than [current] and (Android) has a higher versionCode than [currentCode]. Never
+     * an older version: that is only ever taken by an explicit choice ([pick]).
+     */
+    fun newer(
+        all: List<Candidate>,
+        app: AppId,
+        current: String,
+        currentCode: Long? = null,
+        keys: List<String> = KEYS,
+        downloads: String = DOWNLOADS,
+        cancelled: () -> Boolean = { false },
+        betas: Boolean = false,
     ): AppRelease? {
-        val newest = newestRelease(apiGet(api, cancelled), app) ?: return null
+        val newest = visible(all, betas).firstOrNull() ?: return null
         if (!isNewer(newest.version, current)) return null
-        val index = Downloader.text(downloads + newest.tag + "/" + INDEX_NAME, MAX_INDEX, cancelled)
-        val r = parseIndex(index, keys, app, newest.tag, downloads)
+        val r = pick(app, newest.tag, newest.version, keys, downloads, cancelled)
         if (!isNewer(r.version, current)) return null
         if (currentCode != null && (r.versionCode ?: 0) <= currentCode) return null
+        return r
+    }
+
+    /**
+     * Reads the signed index of exactly one release, chosen by the user in the list: [tag] is
+     * the release it was found in and [version] the version picked. The index must be signed
+     * with [keys], belong to that tag, and be that version, whether it is newer or older than
+     * the running app. Whether it may be installed is for the caller to decide (versionCode).
+     */
+    fun pick(
+        app: AppId,
+        tag: String,
+        version: String,
+        keys: List<String> = KEYS,
+        downloads: String = DOWNLOADS,
+        cancelled: () -> Boolean = { false },
+    ): AppRelease {
+        if (tagVersion(app, tag) != version) {
+            throw DownloadException(DownloadException.Kind.UNTRUSTED, "$tag is not the release of version $version")
+        }
+        val index = Downloader.text(downloads + tag + "/" + INDEX_NAME, MAX_INDEX, cancelled)
+        val r = parseIndex(index, keys, app, tag, downloads)
+        if (r.version != version) throw DownloadException(DownloadException.Kind.UNTRUSTED, "the update description is not version $version")
         return r
     }
 

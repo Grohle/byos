@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { buildArgs, cliConfigDir, DESKTOP_DIR, Job, resolveCli, UsageError } from './lib/cli.mjs';
 import { checkPath } from './lib/btp-path.mjs';
 import { AppUpdater, UpdateError } from './lib/app-update.mjs';
-import { DEMO_API, DEMO_DOWNLOADS, demoRelease } from './mock/app-update-mock.mjs';
+import { DEMO_API, DEMO_DOWNLOADS, DEMO_OTHERS, demoRelease } from './mock/app-update-mock.mjs';
 import {
   cacheFile, checkChanges, DEVICE_ID, defaultIncomingDir, defaultSettingsDir, imageType, incomingTarget, isDir, organizeFile, SESSION, Settings,
 } from './lib/media-store.mjs';
@@ -349,6 +349,20 @@ export function createApp(options = {}) {
             if (typeof body.on !== 'boolean') throw new UsageError('on must be true or false');
             updater.saveSettings({ auto: body.on });
             return send(res, 200, updater.status());
+          case '/api/app-update/betas':
+            if (typeof body.on !== 'boolean') throw new UsageError('on must be true or false');
+            return send(res, 200, updater.setBetas(body.on));
+          // the version list of About (GitHub's list, read once for the check and the list)
+          case '/api/app-update/versions':
+            return send(res, 200, await updater.listVersions());
+          // one listed version, from its signed index (the page names it only by its version)
+          case '/api/app-update/version':
+            if (typeof body.version !== 'string') throw new UsageError('version must be a string');
+            return send(res, 200, await updater.versionInfo(body.version));
+          // install exactly that version (an older one too): checked like an update, then downloaded
+          case '/api/app-update/pick':
+            if (typeof body.version !== 'string') throw new UsageError('version must be a string');
+            return send(res, 202, await updater.pick(body.version));
           case '/api/app-update/install': {
             const r = await updater.apply();
             // the demo has no launcher: the files are written, nothing restarts
@@ -879,11 +893,15 @@ function demoFolder(kind = 'music') {
   return Promise.resolve(d);
 }
 
-// The demo's app update: version 0.9.0 finds a signed 0.9.1 served from memory (no network).
-// BYOS_MOCK_APP_UPDATE=none: the demo app is already the newest.
+// The demo's app update: version 0.9.0 finds a signed 0.9.1 served from memory (no network); the
+// list also has two betas of 0.10.0 (pre-releases) and an older 0.8.0, for the Beta Versions
+// switch and the version list. BYOS_MOCK_APP_UPDATE=none: the demo app is already the newest.
+// BYOS_MOCK_APP_VERSION=0.10.0-beta: the demo app says it is that version (a beta: betas on).
 function demoUpdater() {
   const none = process.env.BYOS_MOCK_APP_UPDATE === 'none';
-  const d = demoRelease({ current: '0.9.0', latest: none ? '0.9.0' : '0.9.1' });
+  const current = /^\d+\.\d+\.\d+(-beta(\.\d+)?)?$/.test(process.env.BYOS_MOCK_APP_VERSION ?? '') ? process.env.BYOS_MOCK_APP_VERSION : '0.9.0';
+  const others = DEMO_OTHERS.filter((v) => v.version !== current);
+  const d = demoRelease({ current, latest: none ? current : '0.9.1', others });
   const home = path.join(os.tmpdir(), 'byos-desktop-mock-home');
   rmSync(path.join(home, 'updates'), { recursive: true, force: true });
   return new AppUpdater({ version: d.current, home, keys: [d.key.pub], api: DEMO_API, downloads: DEMO_DOWNLOADS, fetch: d.fetch });

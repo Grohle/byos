@@ -19,7 +19,8 @@
  *     updates\ByOS-<version>.exe and names it in updates\latest.txt. On "Restart to Update" the
  *     server writes updates\restart and ends; the launcher closes the window and starts the new
  *     program, which unpacks itself and removes the older version's folder. Any older copy of the
- *     exe started later hands over to the newest one named there (forward_to_newer).
+ *     exe started later hands over to the newest one named there, and so does a newer copy
+ *     when the user picked an older version in the app's version list (forward_to_chosen).
  *
  * Build: tools/wsl/zbuild_desktop_exe.sh (zig cc, x86_64-windows-gnu, GUI subsystem).
  */
@@ -178,49 +179,87 @@ static void ensure_unpacked(const wchar_t *self, const wchar_t *base, const wcha
     }
 }
 
-/* "1.10.2" > "1.9.0": compares dotted numbers */
-static int version_cmp(const wchar_t *a, const wchar_t *b)
+static int is_digit(wchar_t c) { return c >= L'0' && c <= L'9'; }
+
+/* "1.2.3-beta.4": up to 4 numbers, and the beta number (-1: not a beta; "-beta" alone is beta.0) */
+static void version_parse(const wchar_t *s, unsigned long n[4], long *beta)
 {
-    while (*a || *b) {
-        unsigned long x = wcstoul(a, (wchar_t **)&a, 10), y = wcstoul(b, (wchar_t **)&b, 10);
-        if (x != y) return x > y ? 1 : -1;
-        if (*a == L'.') a++;
-        if (*b == L'.') b++;
-        if ((*a && (*a < L'0' || *a > L'9')) || (*b && (*b < L'0' || *b > L'9'))) break;
+    n[0] = n[1] = n[2] = n[3] = 0; *beta = -1;
+    for (int i = 0; i < 4 && is_digit(*s); i++) {
+        for (int d = 0; is_digit(*s); s++) if (d++ < 9) n[i] = n[i] * 10 + (unsigned long)(*s - L'0');
+        if (*s == L'.' && is_digit(s[1])) s++; else break;
     }
-    return 0;
+    if (!wcsncmp(s, L"-beta", 5)) {
+        *beta = 0; s += 5;
+        if (*s == L'.') for (s++; is_digit(*s) && *beta < 100000; s++) *beta = *beta * 10 + (*s - L'0');
+    }
 }
 
-/* "ByOS-1.2.3.exe": the version part, or 0 when the name is anything else */
+/* "1.10.2" > "1.9.0"; "1.2.0-beta" < "1.2.0-beta.2" < "1.2.0" < "1.2.1-beta" (as app-update.mjs) */
+static int version_cmp(const wchar_t *a, const wchar_t *b)
+{
+    unsigned long x[4], y[4]; long bx, by;
+    version_parse(a, x, &bx); version_parse(b, y, &by);
+    for (int i = 0; i < 4; i++) if (x[i] != y[i]) return x[i] > y[i] ? 1 : -1;
+    if (bx == by) return 0;
+    if (bx < 0) return 1;          /* a release is newer than its betas */
+    if (by < 0) return -1;
+    return bx > by ? 1 : -1;
+}
+
+/* "ByOS-1.2.3.exe", "ByOS-1.2.3-beta.exe", "ByOS-1.2.3-beta.2.exe": the version part, or 0 when
+ * the name is anything else */
 static const wchar_t *update_version(const wchar_t *name, wchar_t *ver, size_t cap)
 {
     size_t n = wcslen(name);
-    if (n < 14 || n > 40 || wcsncmp(name, L"ByOS-", 5) || _wcsicmp(name + n - 4, L".exe")) return 0;
-    size_t vl = n - 9, dots = 0;
+    if (n < 14 || n > 48 || wcsncmp(name, L"ByOS-", 5) || _wcsicmp(name + n - 4, L".exe")) return 0;
+    size_t vl = n - 9, dots = 0, nl = vl;
     if (vl + 1 > cap) return 0;
-    for (size_t i = 0; i < vl; i++) {
-        wchar_t c = name[5 + i];
-        if (c == L'.') { if (!i || name[5 + i - 1] == L'.') return 0; dots++; }
-        else if (c < L'0' || c > L'9') return 0;
+    const wchar_t *v = name + 5, *beta = 0;
+    for (size_t i = 0; i + 5 <= vl; i++) if (!wcsncmp(v + i, L"-beta", 5)) { beta = v + i; nl = i; break; }
+    if (beta) {   /* "-beta" or "-beta.N" (N: 1 to 4 digits) and nothing else */
+        size_t rest = vl - nl - 5;
+        if (rest == 1 || rest > 5 || (rest && beta[5] != L'.')) return 0;
+        for (size_t i = 1; i < rest; i++) if (!is_digit(beta[5 + i])) return 0;
     }
-    if (dots < 1 || dots > 3 || name[5 + vl - 1] == L'.') return 0;
-    wcsncpy(ver, name + 5, vl); ver[vl] = 0;
+    for (size_t i = 0; i < nl; i++) {
+        wchar_t c = v[i];
+        if (c == L'.') { if (!i || v[i - 1] == L'.') return 0; dots++; }
+        else if (!is_digit(c)) return 0;
+    }
+    if (!nl || dots < 1 || dots > 3 || v[nl - 1] == L'.') return 0;
+    wcsncpy(ver, v, vl); ver[vl] = 0;
     return ver;
 }
 
-/* A newer ByOS Desktop that the app downloaded and checked (its signature, size and SHA-256:
- * desktop/lib/app-update.mjs) is named in updates\latest.txt. When it is newer than this program
- * and is not this program, it is started instead and this one ends. Returns 1 when it started. */
-static int forward_to_newer(const wchar_t *base, const wchar_t *self, HANDLE *mutex)
+/* The ByOS Desktop that the app downloaded and checked (its signature, size and SHA-256:
+ * desktop/lib/app-update.mjs) is named in updates\latest.txt, first line. It is started instead
+ * of this program (which then ends) when it is not this version and either
+ *  - it is newer: an older copy started by hand does not undo an update, or
+ *  - the user picked it in the app's version list although it is older: the second line is then
+ *    "chosen X", X the version that was running, and every copy up to X hands over to it. A newer
+ *    program started by hand runs (and its app removes latest.txt: the choice is over).
+ * Returns 1 when it started. */
+static int forward_to_chosen(const wchar_t *base, const wchar_t *self, HANDLE *mutex)
 {
-    wchar_t latest[MAX_PATH], name[64] = L"", ver[32], exe[MAX_PATH], full_self[MAX_PATH], full_exe[MAX_PATH];
+    wchar_t latest[MAX_PATH], name[64] = L"", ver[64], chosen[64] = L"", exe[MAX_PATH], full_self[MAX_PATH], full_exe[MAX_PATH];
     swprintf(latest, MAX_PATH, L"%ls\\updates\\latest.txt", base);
     FILE *f = _wfopen(latest, L"rb");
     if (!f) return 0;
-    char line[64] = ""; size_t n = fread(line, 1, sizeof line - 1, f); fclose(f); line[n] = 0;
-    char *e = strpbrk(line, "\r\n"); if (e) *e = 0;
-    MultiByteToWideChar(CP_UTF8, 0, line, -1, name, 64);
-    if (!update_version(name, ver, 32) || version_cmp(ver, BYOS_VERSION) <= 0) return 0;
+    char line[160] = ""; size_t n = fread(line, 1, sizeof line - 1, f); fclose(f); line[n] = 0;
+    char *e = strpbrk(line, "\r\n"), *second = 0;
+    if (e) { *e++ = 0; while (*e == '\r' || *e == '\n') e++; second = e; }
+    if (!MultiByteToWideChar(CP_UTF8, 0, line, -1, name, 64)) return 0;
+    if (second && !strncmp(second, "chosen ", 7)) {
+        char *c = second + 7, *ce = strpbrk(c, "\r\n"); if (ce) *ce = 0;
+        wchar_t probe[64];
+        if (!MultiByteToWideChar(CP_UTF8, 0, c, -1, chosen, 40)) chosen[0] = 0;
+        swprintf(probe, 64, L"ByOS-%ls.exe", chosen);   /* the same version rules as the file name */
+        if (!update_version(probe, ver, 64)) chosen[0] = 0;
+    }
+    if (!update_version(name, ver, 64)) return 0;
+    int cmp = version_cmp(ver, BYOS_VERSION);
+    if (cmp == 0 || (cmp < 0 && !(chosen[0] && version_cmp(BYOS_VERSION, chosen) <= 0))) return 0;
     swprintf(exe, MAX_PATH, L"%ls\\updates\\%ls", base, name);
     if (!exists(exe)) return 0;
     GetFullPathNameW(self, MAX_PATH, full_self, 0); GetFullPathNameW(exe, MAX_PATH, full_exe, 0);
@@ -274,8 +313,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR args, int show)
     swprintf(base, MAX_PATH, L"%ls\\ByOS Desktop", local);
     CreateDirectoryW(base, 0);
     /* an older copy (for example the one first downloaded) hands over to the newer one the app
-       installed, so the update is not undone by starting the old file again */
-    if (forward_to_newer(base, self, &once)) return 0;
+       installed, so the update is not undone by starting the old file again; and any copy up to
+       the version that was running hands over to an older one the user chose in the app */
+    if (forward_to_chosen(base, self, &once)) return 0;
     splash_show(inst);                 /* until the app's window is there (the server needs a few seconds) */
     swprintf(appdir, MAX_PATH, L"%ls\\%ls", base, BYOS_VERSION);
     ensure_unpacked(self, base, appdir, inst);
@@ -356,7 +396,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR args, int show)
                 CloseHandle(ep.hProcess); CloseHandle(ep.hThread);
                 if (job) TerminateJobObject(job, 0);
                 DeleteFileW(urlf);
-                forward_to_newer(base, self, &once);
+                forward_to_chosen(base, self, &once);
                 return 0;
             }
             CloseHandle(ep.hProcess); CloseHandle(ep.hThread);

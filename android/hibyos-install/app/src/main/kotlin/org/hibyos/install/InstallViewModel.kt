@@ -74,6 +74,9 @@ interface Host {
 
     /** Hands a checked APK to the system installer; false when it could not be opened. */
     fun installPackage(file: File): Boolean
+
+    /** Android 8 and 9: "save as" for the checked APK of an older version (answers with [InstallViewModel.appApkSaveTo]). */
+    fun createApkDocument(name: String)
 }
 
 /**
@@ -114,6 +117,15 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
     private var appRelease: AppRelease? = null
     private var appApk: File? = null
     private val prefs = app.getSharedPreferences("app_update", android.content.Context.MODE_PRIVATE)
+
+    /** About › All Versions: every release read with the last check (betas included), the picked one's signed index. */
+    @Volatile
+    private var appAll: List<AppUpdater.Candidate>? = null
+    private var pickRelease: AppRelease? = null
+
+    /** The checked APK of an older version, until it is saved to Downloads (never handed to the installer). */
+    private val appOlderDir = File(files, "app-older")
+    private var appSaveFile: File? = null
 
     /** What a build in [outDir] was made from: the ByOS files and this version of the app. */
     private fun stamp(b: Bundle) = ByosBuild.stamp(b, "android ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
@@ -252,9 +264,11 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
             ""
         }
         val auto = prefs.getBoolean("auto", true)
+        // Beta Versions: on by default in a beta of the app, off in a stable one, until the user flips it
+        val betas = prefs.getBoolean("betas", AppUpdater.isBeta(BuildConfig.VERSION_NAME))
         // a phone that paired with a HiBy opens on its library; otherwise on Device, where ByOS is installed and paired
         val first = if (connected.state.paired.isNotEmpty()) Tab.LIBRARY else Tab.DEVICE
-        state = state.copy(appVersion = version, appUpdateAuto = auto, stack = listOf(first.root))
+        state = state.copy(appVersion = version, appUpdateAuto = auto, appBetas = betas, stack = listOf(first.root))
         worker.execute { start() }
         quietAppCheck()
         connected.autoConnect(force = true)
@@ -346,7 +360,7 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
     /** The space "Free space" gives back: the builds and partial files (the checked firmware is kept). */
     private fun used(): Long {
         var n = 0L
-        for (d in listOf(outDir, workDir, shareDir, appUpdateDir)) d.walkTopDown().forEach { if (it.isFile) n += it.length() }
+        for (d in listOf(outDir, workDir, shareDir, appUpdateDir, appOlderDir)) d.walkTopDown().forEach { if (it.isFile) n += it.length() }
         partialFirmware().forEach { n += it.length() }
         return n
     }
@@ -921,6 +935,11 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
             for (d in listOf(outDir, workDir, shareDir)) d.deleteRecursively()
             partialFirmware().forEach { it.delete() }
             if (state.appUpdate !is AppUpdateState.Downloading) appUpdateDir.deleteRecursively()
+            val pickPhase = state.appPick?.phase
+            if (pickPhase !is AppPickPhase.Downloading && pickPhase !is AppPickPhase.Saving) {
+                appOlderDir.deleteRecursively()
+                if (pickPhase is AppPickPhase.Checked) ui { it.copy(appPick = it.appPick?.copy(phase = AppPickPhase.Shown)) }
+            }
             val usedNow = used()
             ui { it.copy(storageUsed = usedNow) }
         }
@@ -977,11 +996,22 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
         if (s is AppUpdateState.Checking || s is AppUpdateState.Downloading) return
         appStop = false
         if (!quiet) state = state.copy(appUpdate = AppUpdateState.Checking)
+        if (appAll == null) state = state.copy(appVersions = AppVersionsState.Loading)
+        val betas = state.appBetas
         try {
             appWorker.execute {
                 try {
-                    val r = AppUpdater.check(AppId.ANDROID, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE.toLong(),
-                        cancelled = { appStop })
+                    // one request to GitHub's API: the list for All Versions and the update check
+                    val all = try {
+                        AppUpdater.fetchReleases(AppId.ANDROID, cancelled = { appStop })
+                    } catch (e: Exception) {
+                        ui { it.copy(appVersions = if (appAll == null) AppVersionsState.Failed else it.appVersions) }
+                        throw e
+                    }
+                    appAll = all
+                    ui { it.copy(appVersions = AppVersionsState.Loaded(versionItems(all, it.appBetas))) }
+                    val r = AppUpdater.newer(all, AppId.ANDROID, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE.toLong(),
+                        cancelled = { appStop }, betas = betas)
                     prefs.edit().putLong("last", System.currentTimeMillis()).apply()
                     val minSdk = r?.minOs?.substringBefore('.')?.toIntOrNull()
                     when {
@@ -1024,20 +1054,25 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
                 val apk = AppUpdater.download(r, File(appUpdateDir, r.asset), { appStop }) { done, total ->
                     if (pace.due(done == total)) ui { it.copy(appUpdate = AppUpdateState.Downloading(r.version, done, if (total > 0) total else r.size, notes)) }
                 }
-                // the signed SHA-256 matched; the APK must also be this app at the signed versionCode
-                @Suppress("DEPRECATION")
-                val info = app.packageManager.getPackageArchiveInfo(apk.path, 0)
-                val code = info?.let { if (android.os.Build.VERSION.SDK_INT >= 28) it.longVersionCode else it.versionCode.toLong() }
-                if (info == null || info.packageName != app.packageName || code != r.versionCode) {
-                    apk.delete()
-                    throw DownloadException(DownloadException.Kind.MISMATCH, "the downloaded file is not ByOS Install ${r.version}")
-                }
+                checkApk(apk, r)
                 appApk = apk
                 main.post { handOff(r.version, notes) }
             } catch (e: Exception) {
                 val cancelled = e is DownloadException && e.kind == DownloadException.Kind.CANCELLED
                 ui { it.copy(appUpdate = if (cancelled) AppUpdateState.Available(r.version, r.size, notes) else AppUpdateState.Failed(appError(e))) }
             }
+        }
+    }
+
+    /** The signed SHA-256 matched; the APK must also be this app at the signed versionCode (else it is deleted). */
+    private fun checkApk(apk: File, r: AppRelease) {
+        val app = getApplication<Application>()
+        @Suppress("DEPRECATION")
+        val info = app.packageManager.getPackageArchiveInfo(apk.path, 0)
+        val code = info?.let { if (android.os.Build.VERSION.SDK_INT >= 28) it.longVersionCode else it.versionCode.toLong() }
+        if (info == null || info.packageName != app.packageName || code != r.versionCode) {
+            apk.delete()
+            throw DownloadException(DownloadException.Kind.MISMATCH, "the downloaded file is not ByOS ${r.version}")
         }
     }
 
@@ -1075,6 +1110,241 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
     override fun setAppUpdateAuto(on: Boolean) {
         prefs.edit().putBoolean("auto", on).apply()
         state = state.copy(appUpdateAuto = on)
+    }
+
+    // ---- Beta Versions and All Versions ---------------------------------------------------------
+
+    private fun versionItems(all: List<AppUpdater.Candidate>, betas: Boolean): List<AppVersionItem> =
+        AppUpdater.visible(all, betas).map { AppVersionItem(it.version, it.tag, it.beta, it.published, it.version == BuildConfig.VERSION_NAME) }
+
+    private fun minSdkOf(r: AppRelease): Int? = r.minOs?.substringBefore('.')?.toIntOrNull()
+
+    /** Changes [AppUpdateState.Available] only when nothing else is going on with the update. */
+    private fun replaceable(u: AppUpdateState) =
+        u is AppUpdateState.Idle || u is AppUpdateState.UpToDate || u is AppUpdateState.Available || u is AppUpdateState.Failed
+
+    override fun setAppBetas(on: Boolean) {
+        // the user's choice is kept from now on, whatever version of the app runs
+        prefs.edit().putBoolean("betas", on).apply()
+        val all = appAll
+        val pick = state.appPick
+        val busy = pick?.phase is AppPickPhase.Downloading || pick?.phase is AppPickPhase.Saving
+        state = state.copy(appBetas = on,
+            appVersions = if (all != null) AppVersionsState.Loaded(versionItems(all, on)) else state.appVersions,
+            appPick = if (pick != null && pick.beta && !on && !busy) null else pick)
+        // the update on offer may change: worked out again from the list already read, without asking GitHub's API again
+        if (all == null || !replaceable(state.appUpdate)) return
+        try {
+            appWorker.execute {
+                try {
+                    val r = AppUpdater.newer(all, AppId.ANDROID, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE.toLong(),
+                        cancelled = { appStop }, betas = on)
+                    val fits = r != null && (minSdkOf(r) ?: 0) <= android.os.Build.VERSION.SDK_INT
+                    ui {
+                        when {
+                            it.appBetas != on || !replaceable(it.appUpdate) -> it
+                            r != null && fits -> {
+                                appRelease = r
+                                it.copy(appUpdate = AppUpdateState.Available(r.version, r.size, r.notesFor(lang())))
+                            }
+                            it.appUpdate is AppUpdateState.Available -> it.copy(appUpdate = AppUpdateState.Idle)
+                            else -> it
+                        }
+                    }
+                } catch (e: Exception) {
+                    // quiet: the next check says what is wrong
+                }
+            }
+        } catch (e: java.util.concurrent.RejectedExecutionException) {
+            // the view model is gone
+        }
+    }
+
+    override fun toggleAppVersions() {
+        val open = !state.appVersionsOpen
+        val pick = state.appPick
+        val keep = pick?.phase is AppPickPhase.Downloading || pick?.phase is AppPickPhase.Saving
+        state = state.copy(appVersionsOpen = open, appPick = if (open || keep) pick else null)
+        if (open && appAll == null && state.appVersions !is AppVersionsState.Loading) appCheck(quiet = false)
+    }
+
+    override fun pickAppVersion(version: String) {
+        val cur = state.appPick
+        if (cur?.phase is AppPickPhase.Downloading || cur?.phase is AppPickPhase.Saving) return
+        if (cur?.version == version) {
+            state = state.copy(appPick = null)
+            return
+        }
+        val c = appAll?.firstOrNull { it.version == version } ?: return
+        state = state.copy(appPick = AppPick(version, c.beta))
+        val mine = BuildConfig.VERSION_CODE.toLong()
+        try {
+            appWorker.execute {
+                try {
+                    // exactly this version: signed with the built-in keys, from the tag it was found in
+                    val r = AppUpdater.pick(AppId.ANDROID, c.tag, c.version, cancelled = { appStop })
+                    val code = r.versionCode ?: 0
+                    val kind = when {
+                        code > mine -> AppPickKind.NEWER
+                        code == mine -> AppPickKind.INSTALLED
+                        else -> AppPickKind.OLDER
+                    }
+                    val minSdk = minSdkOf(r)
+                    ui {
+                        val p = it.appPick
+                        if (p == null || p.version != version) return@ui it
+                        val shown = p.copy(kind = kind, size = r.size, notes = r.notesFor(lang()))
+                        if (kind != AppPickKind.INSTALLED && minSdk != null && minSdk > android.os.Build.VERSION.SDK_INT) {
+                            it.copy(appPick = shown.copy(phase = AppPickPhase.Failed(ErrorInfo(R.string.err_appupd_os, "Android API $minSdk", R.string.hint_appupd_os))))
+                        } else {
+                            pickRelease = r
+                            // an older version already downloaded and checked: ready to save at once
+                            val ready = File(appOlderDir, r.asset)
+                            val phase = if (kind == AppPickKind.OLDER && appSaveFile == ready && ready.isFile) AppPickPhase.Checked(r.asset) else AppPickPhase.Shown
+                            it.copy(appPick = shown.copy(phase = phase))
+                        }
+                    }
+                } catch (e: Exception) {
+                    ui {
+                        val p = it.appPick
+                        if (p == null || p.version != version) it else it.copy(appPick = p.copy(phase = AppPickPhase.Failed(appError(e))))
+                    }
+                }
+            }
+        } catch (e: java.util.concurrent.RejectedExecutionException) {
+            // the view model is gone
+        }
+    }
+
+    override fun getAppVersion() {
+        val p = state.appPick ?: return
+        val r = pickRelease?.takeIf { it.version == p.version } ?: return
+        when (p.kind) {
+            // a newer version: the same download, checks and Android installer as an update found by the check
+            AppPickKind.NEWER -> {
+                if (state.appUpdate is AppUpdateState.Downloading) return
+                appRelease = r
+                state = state.copy(appPick = null)
+                downloadAppUpdate()
+            }
+            AppPickKind.OLDER -> if (p.phase is AppPickPhase.Shown || p.phase is AppPickPhase.Failed) downloadOlder(r)
+            else -> {}
+        }
+    }
+
+    /**
+     * An older version: Android refuses to install it over this one, so it is only downloaded,
+     * checked like an update (signed size and SHA-256, package name, versionCode) and then
+     * offered to be saved to Downloads.
+     */
+    private fun downloadOlder(r: AppRelease) {
+        fun at(f: (AppPick) -> AppPick): (UiState) -> UiState = { st ->
+            val p = st.appPick
+            if (p != null && p.version == r.version) st.copy(appPick = f(p)) else st
+        }
+        state = at { it.copy(phase = AppPickPhase.Downloading(0, r.size)) }(state)
+        appWorker.execute {
+            try {
+                appOlderDir.mkdirs()
+                appOlderDir.listFiles()?.forEach { if (!it.name.startsWith(r.asset)) it.delete() }
+                val pace = Pace()
+                val apk = AppUpdater.download(r, File(appOlderDir, r.asset), { appStop }) { done, total ->
+                    if (pace.due(done == total)) ui(at { it.copy(phase = AppPickPhase.Downloading(done, if (total > 0) total else r.size)) })
+                }
+                checkApk(apk, r)
+                appSaveFile = apk
+                ui(at { it.copy(phase = AppPickPhase.Checked(apk.name)) })
+            } catch (e: Exception) {
+                val cancelled = e is DownloadException && e.kind == DownloadException.Kind.CANCELLED
+                ui(at { it.copy(phase = if (cancelled) AppPickPhase.Shown else AppPickPhase.Failed(appError(e))) })
+            }
+        }
+    }
+
+    override fun saveAppVersion() {
+        val p = state.appPick ?: return
+        val ph = p.phase as? AppPickPhase.Checked ?: return
+        val apk = File(appOlderDir, ph.name)
+        if (!apk.isFile) {
+            state = state.copy(appPick = p.copy(phase = AppPickPhase.Shown))
+            return
+        }
+        appSaveFile = apk
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            // MediaStore: Downloads without any storage permission
+            savePicked(p.version) { saveToDownloads(apk) }
+        } else {
+            // Android 8 and 9: the system's "save as", where the user chooses the folder (no permission either)
+            host?.createApkDocument(apk.name)
+        }
+    }
+
+    /** The answer of [Host.createApkDocument]: the checked APK is copied there. */
+    fun appApkSaveTo(uri: Uri) {
+        val apk = appSaveFile ?: return
+        val p = state.appPick ?: return
+        if (p.phase !is AppPickPhase.Checked) return
+        val app = getApplication<Application>()
+        savePicked(p.version) {
+            (app.contentResolver.openOutputStream(uri, "w") ?: throw IOException("the file cannot be written")).use { out ->
+                FileInputStream(apk).use { it.copyTo(out, 1 shl 16) }
+            }
+            null
+        }
+    }
+
+    private fun savePicked(version: String, save: () -> String?) {
+        fun at(phase: AppPickPhase): (UiState) -> UiState = { st ->
+            val p = st.appPick
+            if (p != null && p.version == version) st.copy(appPick = p.copy(phase = phase)) else st
+        }
+        state = at(AppPickPhase.Saving)(state)
+        appWorker.execute {
+            try {
+                val name = save()
+                // the copy is in Downloads now: the app's own copy is not needed any more
+                appSaveFile?.delete()
+                appSaveFile = null
+                val usedNow = used()
+                ui { at(AppPickPhase.Saved(name))(it).copy(storageUsed = usedNow) }
+            } catch (e: Exception) {
+                ui(at(AppPickPhase.Failed(ErrorInfo(R.string.err_appupd_save, nice(e.message) ?: e.javaClass.simpleName, R.string.hint_appupd_save))))
+            }
+        }
+    }
+
+    /** Android 10 and later: the APK into Downloads through MediaStore; returns the name it got there. */
+    @android.annotation.TargetApi(29)
+    private fun saveToDownloads(apk: File): String {
+        val cr = getApplication<Application>().contentResolver
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, apk.name)
+            put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/vnd.android.package-archive")
+            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS)
+            put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = cr.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: throw IOException("Downloads cannot be written")
+        try {
+            (cr.openOutputStream(uri, "w") ?: throw IOException("Downloads cannot be written")).use { out ->
+                FileInputStream(apk).use { it.copyTo(out, 1 shl 16) }
+            }
+            cr.update(uri, android.content.ContentValues().apply { put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+        } catch (e: Exception) {
+            try {
+                cr.delete(uri, null, null)
+            } catch (e2: Exception) {
+                // nothing more to do
+            }
+            throw e
+        }
+        return try {
+            cr.query(uri, arrayOf(android.provider.MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use {
+                if (it.moveToFirst()) it.getString(0) else null
+            }
+        } catch (e: Exception) {
+            null
+        } ?: apk.name
     }
 
     override fun onCleared() {

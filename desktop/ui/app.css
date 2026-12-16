@@ -1037,7 +1037,52 @@ svg.i { width: 18px; height: 18px; flex: none; }
 .au-notes { background: var(--surface-2); border-radius: 10px; padding: 10px 12px; margin: 8px 0 12px; animation: rise 300ms var(--ease-out); }
 .au-notes h3 { margin: 0 0 4px; font-size: 12px; color: var(--text-2); font-weight: 600; }
 .au-notes p { margin: 0; white-space: pre-line; color: var(--text); }
-.au-auto { display: flex; align-items: center; gap: 8px; margin: 8px 0 10px; }
+/* the two switches (daily check, Beta Versions) as one grouped list, iOS-like */
+.au-settings { background: var(--surface-2); border-radius: 10px; box-shadow: inset 0 0 0 1px var(--line); margin: 8px 0 10px; overflow: hidden; }
+.au-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; min-height: 38px; box-sizing: border-box; cursor: pointer; }
+.au-row + .au-row { border-top: 1px solid var(--line); }
+.au-row > span:first-child { min-width: 0; }
+.about .au-help { margin: -2px 12px 9px; font-size: 11.5px; line-height: 1.4; color: var(--text-2); }
+/* All Versions */
+.au-versions { margin: 0 0 10px; }
+.au-versions > summary {
+  list-style: none; cursor: pointer; display: flex; align-items: center; gap: 6px; padding: 6px 2px;
+  font-weight: 600; color: var(--accent); border-radius: 6px; user-select: none;
+}
+.au-versions > summary::-webkit-details-marker { display: none; }
+.au-versions > summary::before {
+  content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 0 2px 2px 0;
+  transform: rotate(-45deg); transition: transform 200ms var(--ease-out); margin: 0 3px 0 2px;
+}
+.au-versions[open] > summary::before { transform: rotate(45deg); }
+.au-versions > summary:focus-visible { outline: 3px solid var(--accent-soft); }
+.about .au-vstatus { margin: 2px 2px 6px; font-size: 12px; color: var(--text-2); }
+.about .au-vstatus:empty { display: none; }
+.au-vlist {
+  max-height: 172px; overflow: auto; border-radius: 10px; background: var(--surface-2);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.au-vlist:empty { display: none; }
+.au-vrow {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 12px; border: 0; background: none;
+  color: var(--text); font: inherit; text-align: left; cursor: pointer; font-variant-numeric: tabular-nums;
+}
+.au-vrow + .au-vrow { border-top: 1px solid var(--line); }
+.au-vrow:hover { background: var(--line); }
+.au-vrow[aria-selected="true"] { background: var(--accent-soft); }
+.au-vrow:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.au-vrow .v { font-weight: 600; }
+.au-vrow .badge { padding: 1px 7px; font-size: 10.5px; }
+.au-vrow .inst { font-size: 11.5px; color: var(--ok); font-weight: 600; }
+.au-vrow .d { margin-left: auto; font-size: 11.5px; color: var(--text-2); white-space: nowrap; }
+.au-vdetail { background: var(--surface-2); border-radius: 10px; padding: 10px 12px; margin: 8px 0 0; box-shadow: inset 0 0 0 1px var(--line); animation: rise 260ms var(--ease-out); }
+.au-vdetail h3 { margin: 0 0 4px; font-size: 12px; color: var(--text-2); font-weight: 600; }
+.about .au-vnotes { margin: 0; white-space: pre-line; color: var(--text); }
+.about .au-vhint { margin: 6px 0 0; font-size: 11.5px; color: var(--text-2); }
+.about .au-vhint:empty { display: none; }
+.about .au-vhint.fail { color: var(--danger); }
+.au-vbuttons { display: flex; justify-content: flex-end; margin-top: 8px; }
+.au-vbuttons:has(> .btn[hidden]) { display: none; }
 
 .bc-card { display: flex; align-items: center; gap: 10px; }
 .bc-card .bc-text { flex: 1; min-width: 0; }
@@ -1047,5 +1092,5 @@ svg.i { width: 18px; height: 18px; flex: none; }
 .bc-card p.ok { color: var(--ok); }
 .bc-card .btn { flex: none; }
 @media (prefers-reduced-motion: reduce) {
-  .about-dot, .au-notes { animation: none !important; }
+  .about-dot, .au-notes, .au-vdetail { animation: none !important; }
 }

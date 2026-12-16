@@ -34,6 +34,27 @@ the steps to publish an app release.
 - Separately, the home screen and the build screen have **Check for a Newer ByOS** (the signed
   ByOS files of the latest firmware release, the same check as About › Check for newer ByOS
   files), with **Download and Use ByOS X.Y.Z** right there.
+- **About › Beta Versions** (switch under "Check once a day", since 1.3.0-beta). Off by default in
+  a stable version of the app and on in a beta (`-beta` in its versionName); once the user flips
+  it, that choice is kept (preferences `app_update`, key `betas`). With it on, pre-releases tagged
+  `install-vX.Y.Z-beta` or `install-vX.Y.Z-beta.N` count for the update check and the list; with
+  it off only normal releases do. Turning it off keeps the app on stable versions: the next stable
+  release (higher than the beta) reaches the user as usual. A pre-release whose tag is not a beta
+  is never used, and drafts never are.
+- Android's `versionCode` remains the authority: an update is offered only when it is newer **and**
+  has a higher versionCode, so the daily or manual check never offers an older version.
+- **About › All Versions** (closed by default) lists every published version that passes the
+  switch, newest first, with its date, a "Beta" badge and "Installed" on the running one. Tapping a
+  version downloads and checks its `byos-app-update.json` (signed with the built-in keys, tag = the
+  release it was found in, version = the version picked) and shows its notes and one button:
+  - higher versionCode: **Download and Install**, the same verified download and Android installer
+    as an update;
+  - lower versionCode: Android cannot install an older version over a newer one, so the app
+    downloads it, checks size, SHA-256, package name and versionCode, and offers **Save to
+    Downloads** (MediaStore, no permission, Android 10+; the system "save as" on Android 8 and 9).
+    The screen says that the app must be uninstalled first, and that uninstalling erases what the
+    app keeps on the phone (pairings, settings, downloads), while the HiBy's music, settings and
+    backups stay on the HiBy.
 
 ### ByOS Desktop (Windows)
 
@@ -48,6 +69,26 @@ the steps to publish an app release.
   folder or a shortcut) hands over to the newest one, so an update is never undone by accident.
 - The **Updates** tab of a HiBy has **Check for a Newer ByOS** (byos-cli `bundle-update`) and
   **Download and Use ByOS X.Y.Z**, plus **Start Over** (see below).
+- **Beta Versions** (switch in About, under the daily check, since 0.10.0-beta): off by default,
+  on by default when the running app is itself a beta (`X.Y.Z-beta` or `X.Y.Z-beta.N`); once the
+  user flips it, their choice is kept (`updates\settings.json`, `"betas"`). On, the check also
+  considers releases marked **pre-release** whose tag is `desktop-vX.Y.Z-beta` or
+  `desktop-vX.Y.Z-beta.N`; off, only normal releases.
+- **All Versions** (About, collapsed): every published desktop version that passes the switch,
+  newest first, with its date, a Beta badge and "Installed". Selecting one shows its notes (from
+  its signed `byos-app-update.json`) and **Install ByOS X.Y.Z**, then **Restart to Use X.Y.Z**. An
+  older version can be installed this way: its description must still be signed with the built-in
+  keys and belong to the tag it was found in, and its version must be the one picked (instead of
+  "newer than the running app"). The automatic and daily checks only ever offer a newer version.
+- After an older version is picked, `updates\latest.txt` names it and adds a second line
+  `chosen <version that was running>`: every copy of ByOS.exe up to that version hands over to the
+  chosen one, so starting the newer file again does not undo the choice. A newer program started
+  by hand runs normally and ends the choice (its app removes `latest.txt` and the older exe).
+  Versions published before 0.10.0-beta do not read that line.
+
+Both apps: version order is `X.Y.Z-beta < X.Y.Z-beta.2 < X.Y.Z < X.Y.(Z+1)-beta` (a bare `-beta`
+is beta 0), and one `GET /repos/Grohle/hibyos/releases?per_page=100` serves both the check and the
+list.
 
 ## Starting a build over
 
@@ -83,7 +124,7 @@ its checksum no longer matches.
 |---|---|
 | `format`, `product` | Always `1` and `byos-app-update`. An app refuses a format it does not know. |
 | `app` | `byos-install-android` or `byos-desktop-windows`. An app refuses the other app's file. |
-| `version` | Plain version (`1.2.0`). Must be the version in `tag`, and newer than the running app. |
+| `version` | `1.2.0`, or a beta `1.3.0-beta` / `1.3.0-beta.2`. Must be the version in `tag`, and newer than the running app (or exactly the version the user picked in All Versions). |
 | `version_code` | Android only: the APK's versionCode. Must be higher than the installed one; the downloaded APK must have it and the app's package name. |
 | `tag` | The release the file belongs to (`install-v1.2.0`, `desktop-v0.9.2`). It must be the tag the app found it in, so an old description cannot be replayed under a newer tag. |
 | `asset` | The program's file name in that release (`hibyos-install-1.2.0.apk`, `ByOS.exe`). The download link is always built by the app: `https://github.com/Grohle/hibyos/releases/download/<tag>/<asset>`. |
@@ -114,6 +155,12 @@ check stays silent. A renamed repository is followed (GitHub redirects the old n
 Use the real release key only on the release machine; never commit it. For a dry run, make a test
 key: `python tools/ota_sign.py genkey --key out/test.key --allow-in-repo` (the apps refuse files
 signed with it).
+
+**Betas** (both apps): the version ends in `-beta` or `-beta.N` (`1.3.0-beta`, tag
+`install-v1.3.0-beta`; `0.10.0-beta`, tag `desktop-v0.10.0-beta`), and the release is published as
+a pre-release: add `--prerelease` to `gh release create` (still `--latest=false`). Only apps with
+Beta Versions on see it. For the desktop, `zbuild_desktop_exe.sh` and `package_desktop.py` take the
+same version; Windows' numeric file version is X.Y.Z.0 and the text version keeps "-beta".
 
 ### ByOS Install (Android)
 

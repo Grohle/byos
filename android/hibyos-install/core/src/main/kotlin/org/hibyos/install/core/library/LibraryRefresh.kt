@@ -85,7 +85,8 @@ object LibraryRefresh {
             val out2 = HashMap<String, List<SqlRow>>()
             out2["MEDIA_TABLE"] = rows
             val rebuilt = arrayListOf("MEDIA_TABLE")
-            // catalogues of the names that may have changed, as LibraryBuilder writes them
+            // catalogues of the names that may have changed, as LibraryBuilder writes them. cn is the number of
+            // the value's tracks, also for artists (HiBy's own database, 16-12: 21, 7 and 1 for artists of one album each)
             class T(val id: Long, val artist: String, val albumArtist: String, val album: String, val ctime: Long, val mtime: Long, val mqa: Boolean)
             val byId = rows.map { row ->
                 val v = row.values
@@ -116,7 +117,7 @@ object LibraryRefresh {
                 val list = aggs.map { a ->
                     val m = linkedMapOf<String, Any?>(
                         "id" to a.first.id, col to z(a.value), "character" to SqlText(LibraryBuilder.character(a.value)),
-                        "cn" to a.albums.size.toLong(), "ctime" to a.first.ctime, "mtime" to a.first.mtime,
+                        "cn" to a.tracks.toLong(), "ctime" to a.first.ctime, "mtime" to a.first.mtime,
                         "pinyin_charater" to z(LibraryBuilder.asciiUpper(a.value)))
                     if (mqa) m["mqa"] = if (a.first.mqa) 1L else 0L
                     a to m

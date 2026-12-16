@@ -299,7 +299,25 @@
         <h3 data-i18n="auNotes"></h3>
         <p id="au-notes-text"></p>
       </div>
-      <label class="au-auto"><input type="checkbox" id="au-auto"> <span data-i18n="auAuto"></span></label>
+      <div class="au-settings">
+        <label class="au-row"><span data-i18n="auAuto"></span>
+          <span class="switch"><input type="checkbox" role="switch" id="au-auto"><span class="switch-track"></span></span></label>
+        <label class="au-row"><span data-i18n="auBetas"></span>
+          <span class="switch"><input type="checkbox" role="switch" id="au-betas" aria-describedby="au-betas-help"><span class="switch-track"></span></span></label>
+        <p class="au-help" id="au-betas-help" data-i18n="auBetasHelp"></p>
+      </div>
+      <!-- every published version (betas with the switch on): its notes, and installing exactly it -->
+      <details class="au-versions" id="au-versions">
+        <summary data-i18n="auAllVersions"></summary>
+        <p class="au-vstatus" id="au-vstatus" role="status"></p>
+        <div class="au-vlist" id="au-vlist" role="listbox" aria-labelledby="au-versions"></div>
+        <div class="au-vdetail" id="au-vdetail" hidden>
+          <h3 id="au-vtitle"></h3>
+          <p class="au-vnotes" id="au-vnotes"></p>
+          <p class="au-vhint" id="au-vhint"></p>
+          <div class="au-vbuttons"><button class="btn" id="au-vinstall"></button></div>
+        </div>
+      </details>
       <p class="muted small-text" data-i18n="auFoot"></p>
       <div class="sheet-buttons">
         <button class="btn" id="au-close" data-i18n="auClose"></button>

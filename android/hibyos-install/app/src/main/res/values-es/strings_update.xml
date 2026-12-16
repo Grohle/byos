@@ -25,6 +25,27 @@
     <string name="hint_appupd_os">ByOS sigue funcionando con la versión que tienes.</string>
     <string name="err_appupd_open">No se pudo abrir el instalador</string>
     <string name="hint_appupd_open">Vuelve a intentarlo. Si sigue fallando, descarga la app desde la página del proyecto.</string>
+    <string name="appupd_betas">Versiones beta</string>
+    <string name="appupd_betas_sub">Las beta son versiones de prueba de la app. Desactívalo para quedarte en las versiones estables; la próxima versión estable te llegará como siempre.</string>
+    <string name="appupd_versions">Todas las versiones</string>
+    <string name="appupd_versions_loading">Cargando las versiones</string>
+    <string name="appupd_versions_failed">No se pudo cargar la lista de versiones.</string>
+    <string name="appupd_versions_none">Todavía no hay versiones publicadas.</string>
+    <string name="appupd_badge_beta">Beta</string>
+    <string name="appupd_badge_installed">Instalada</string>
+    <string name="appupd_pick_reading">Comprobando ByOS %1$s</string>
+    <string name="appupd_pick_installed">Es la versión que tienes.</string>
+    <string name="appupd_pick_install">Descargar e instalar %1$s</string>
+    <string name="appupd_pick_download">Descargar %1$s</string>
+    <string name="appupd_pick_older">La %1$s es anterior a la versión que tienes, y Android no instala una versión anterior encima de una más reciente. Para usarla, guárdala, desinstala ByOS y abre el archivo guardado. Al desinstalar se borra lo que la app guarda en este teléfono (emparejamientos, ajustes, descargas). Tu HiBy conserva su música, sus ajustes y sus copias de seguridad: están en el reproductor y no necesitan copia.</string>
+    <string name="appupd_pick_checked">Descargada y comprobada.</string>
+    <string name="appupd_pick_save">Guardar en Descargas</string>
+    <string name="appupd_pick_save_as">Guardar el archivo</string>
+    <string name="appupd_pick_saving">Guardando</string>
+    <string name="appupd_pick_saved">Guardada en Descargas como %1$s. Desinstala ByOS y abre el archivo desde Archivos para instalarla.</string>
+    <string name="appupd_pick_saved_any">Guardada. Desinstala ByOS y abre el archivo desde Archivos para instalarla.</string>
+    <string name="err_appupd_save">No se pudo guardar el archivo</string>
+    <string name="hint_appupd_save">Comprueba el espacio libre del teléfono y vuelve a intentarlo.</string>
 
     <string name="bcheck_h">Versión de ByOS</string>
     <string name="bcheck_check">Buscar un ByOS más reciente</string>

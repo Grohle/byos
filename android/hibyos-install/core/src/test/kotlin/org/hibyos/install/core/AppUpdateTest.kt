@@ -73,8 +73,9 @@ class AppUpdateTest {
         }
     }
 
-    private fun release(tag: String, assets: List<String> = listOf(AppUpdater.INDEX_NAME), draft: Boolean = false, pre: Boolean = false) =
-        "{\"tag_name\":\"$tag\",\"draft\":$draft,\"prerelease\":$pre,\"body\":\"notes\",\"assets\":[" +
+    private fun release(tag: String, assets: List<String> = listOf(AppUpdater.INDEX_NAME), draft: Boolean = false, pre: Boolean = false,
+                        date: String = "2026-11-12T09:30:00Z") =
+        "{\"tag_name\":\"$tag\",\"draft\":$draft,\"prerelease\":$pre,\"published_at\":\"$date\",\"body\":\"notes\",\"assets\":[" +
             assets.joinToString(",") { "{\"name\":\"$it\",\"browser_download_url\":\"https://evil.invalid/$it\"}" } + "]}"
 
     private fun list(vararg r: String) = ("[" + r.joinToString(",") + "]").toByteArray()
@@ -122,7 +123,11 @@ class AppUpdateTest {
         expect(DownloadException.Kind.NOT_A_FILE) { AppUpdater.newestRelease("<html>".toByteArray(), AppId.ANDROID) }
         assertEquals("1.10.0", AppUpdater.tagVersion(AppId.ANDROID, "install-v1.10.0"))
         assertNull(AppUpdater.tagVersion(AppId.ANDROID, "install-v1"))
-        assertNull(AppUpdater.tagVersion(AppId.ANDROID, "install-v1.2.0-beta"))
+        assertEquals("1.2.0-beta", AppUpdater.tagVersion(AppId.ANDROID, "install-v1.2.0-beta"))
+        assertEquals("1.2.0-beta.3", AppUpdater.tagVersion(AppId.ANDROID, "install-v1.2.0-beta.3"))
+        assertNull(AppUpdater.tagVersion(AppId.ANDROID, "install-v1.2.0-rc1"))
+        assertNull(AppUpdater.tagVersion(AppId.ANDROID, "install-v1.2.0-beta2"))
+        assertNull(AppUpdater.tagVersion(AppId.ANDROID, "install-v1.2.0-beta."))
         assertNull(AppUpdater.tagVersion(AppId.ANDROID, "desktop-v1.2.0"))
         assertTrue(AppUpdater.isNewer("1.10.0", "1.9.9"))
         assertFalse(AppUpdater.isNewer("1.1.0", "1.1.0"))
@@ -223,6 +228,137 @@ class AppUpdateTest {
         // a release without its index file on the server
         files.remove("/download/install-v1.2.0/byos-app-update.json")
         expect(DownloadException.Kind.HTTP) { AppUpdater.check(AppId.ANDROID, "1.1.0", 2, keys, api, downloads) }
+    }
+
+    @Test
+    fun theBetaSwitchChoosesWhichReleasesCount() {
+        val l = list(
+            release("v0.9.1", listOf("hibyos-update.json")),
+            release("install-v1.2.0", date = "2026-11-12T09:30:00Z"),
+            release("install-v1.3.0-beta", pre = true, date = "2026-12-01T10:00:00Z"),
+            release("install-v1.3.0-beta.2", pre = true, date = "2026-12-10T10:00:00Z"),
+            release("install-v1.1.0"),
+            release("install-v1.4.0", pre = true), // a pre-release without a beta tag: never
+            release("install-v1.5.0-beta", draft = true), // a draft: never
+            release("install-v1.6.0-beta", listOf("hibyos-install-1.6.0-beta.apk"), pre = true), // no index: never
+            release("install-v1.3.0-rc1", pre = true), // not a beta tag: never
+        )
+        val all = AppUpdater.releases(l, AppId.ANDROID)
+        assertEquals(listOf("1.3.0-beta.2", "1.3.0-beta", "1.2.0", "1.1.0"), all.map { it.version })
+        assertEquals(listOf(true, true, false, false), all.map { it.beta })
+        assertEquals(listOf(true, true, false, false), all.map { it.prerelease })
+        assertEquals("2026-12-10", all[0].published)
+        assertEquals("install-v1.3.0-beta.2", all[0].tag)
+        // switch off: only the normal releases; on: the betas too, newest first
+        assertEquals(listOf("1.2.0", "1.1.0"), AppUpdater.visible(all, false).map { it.version })
+        assertEquals(listOf("1.3.0-beta.2", "1.3.0-beta", "1.2.0", "1.1.0"), AppUpdater.visible(all, true).map { it.version })
+        assertEquals("install-v1.2.0", AppUpdater.newestRelease(l, AppId.ANDROID)!!.tag)
+        assertEquals("install-v1.2.0", AppUpdater.newestRelease(l, AppId.ANDROID, betas = false)!!.tag)
+        assertEquals("install-v1.3.0-beta.2", AppUpdater.newestRelease(l, AppId.ANDROID, betas = true)!!.tag)
+        // once the stable release is out it is above its betas, with the switch on or off
+        val withStable = list(release("install-v1.3.0-beta", pre = true), release("install-v1.3.0"), release("install-v1.2.0"))
+        assertEquals("install-v1.3.0", AppUpdater.newestRelease(withStable, AppId.ANDROID, betas = true)!!.tag)
+        assertEquals("install-v1.3.0", AppUpdater.newestRelease(withStable, AppId.ANDROID, betas = false)!!.tag)
+        // only betas published: nothing without the switch
+        assertNull(AppUpdater.newestRelease(list(release("install-v2.0.0-beta", pre = true)), AppId.ANDROID))
+    }
+
+    @Test
+    fun ordersVersionsWithTheirBetas() {
+        val ordered = listOf("1.2.0", "1.2.1-beta", "1.2.1", "1.3.0-beta", "1.3.0-beta.2", "1.3.0-beta.10", "1.3.0", "1.3.1-beta", "1.10.0")
+        for (i in ordered.indices) for (j in ordered.indices) {
+            assertEquals("${ordered[i]} vs ${ordered[j]}", i.compareTo(j).coerceIn(-1, 1), AppUpdater.compareVersions(ordered[i], ordered[j]).coerceIn(-1, 1))
+        }
+        assertEquals(ordered, ordered.shuffled(java.util.Random(7)).sortedWith { a, b -> AppUpdater.compareVersions(a, b) })
+        assertTrue(AppUpdater.isNewer("1.3.0", "1.3.0-beta"))
+        assertTrue(AppUpdater.isNewer("1.3.0-beta.2", "1.3.0-beta"))
+        assertFalse(AppUpdater.isNewer("1.3.0-beta", "1.3.0-beta"))
+        assertFalse(AppUpdater.isNewer("1.2.0", "1.3.0-beta"))
+        assertTrue(AppUpdater.isBeta("1.3.0-beta") && AppUpdater.isBeta("1.3.0-beta.2"))
+        assertFalse(AppUpdater.isBeta("1.3.0"))
+    }
+
+    /** Serves an APK and its signed index under [tag]; returns the APK. */
+    private fun publish(version: String, code: Int, tag: String = "install-v$version", indexVersion: String = version): ByteArray {
+        val apk = ByteArray(5000 + code) { (it * 13 + code).toByte() }
+        files["/download/$tag/byos-app-update.json"] = index(indexVersion, apk.size.toLong(), sha256Hex(apk), tag = tag,
+            asset = "hibyos-install-$indexVersion.apk", code = "\"version_code\": $code,")
+        files["/download/$tag/hibyos-install-$indexVersion.apk"] = apk
+        return apk
+    }
+
+    @Test
+    fun anOlderVersionPickedByHandIsCheckedAndAccepted() {
+        val old = publish("1.1.0", 2)
+        publish("1.3.0-beta", 4)
+        val r = AppUpdater.pick(AppId.ANDROID, "install-v1.1.0", "1.1.0", keys, downloads)
+        assertEquals("1.1.0", r.version)
+        assertEquals(2L, r.versionCode) // lower than the running app's: the caller saves it, Android cannot install it over
+        assertEquals("Faster sync.", r.notesFor("en"))
+        val dest = File(dir, r.asset)
+        AppUpdater.download(r, dest)
+        assertArrayEquals(old, dest.readBytes())
+        // a beta picked by hand is read the same way
+        assertEquals(4L, AppUpdater.pick(AppId.ANDROID, "install-v1.3.0-beta", "1.3.0-beta", keys, downloads).versionCode)
+
+        // the version picked must be the one of the tag, and the index must be that version
+        expect(DownloadException.Kind.UNTRUSTED) { AppUpdater.pick(AppId.ANDROID, "install-v1.3.0-beta", "1.1.0", keys, downloads) }
+        expect(DownloadException.Kind.UNTRUSTED) { AppUpdater.pick(AppId.ANDROID, "desktop-v1.1.0", "1.1.0", keys, downloads) }
+        // the index of 1.1.0 served under another tag (replayed)
+        files["/download/install-v1.0.0/byos-app-update.json"] = files["/download/install-v1.1.0/byos-app-update.json"]!!
+        expect(DownloadException.Kind.UNTRUSTED) { AppUpdater.pick(AppId.ANDROID, "install-v1.0.0", "1.0.0", keys, downloads) }
+        // an index signed for its tag but naming another version
+        publish("1.0.1", 1, tag = "install-v1.0.1", indexVersion = "1.0.2")
+        expect(DownloadException.Kind.UNTRUSTED) { AppUpdater.pick(AppId.ANDROID, "install-v1.0.1", "1.0.1", keys, downloads) }
+        // not signed with the built-in keys, or changed after signing
+        expect(DownloadException.Kind.UNTRUSTED) { AppUpdater.pick(AppId.ANDROID, "install-v1.1.0", "1.1.0", listOf(Hex.of(TestSigner.publicKey(ByteArray(32) { 9 }))), downloads) }
+        val good = files["/download/install-v1.1.0/byos-app-update.json"]!!
+        files["/download/install-v1.1.0/byos-app-update.json"] = String(good).replace("Faster", "Slower").toByteArray()
+        expect(DownloadException.Kind.UNTRUSTED) { AppUpdater.pick(AppId.ANDROID, "install-v1.1.0", "1.1.0", keys, downloads) }
+        // the right index, but a file that is not the signed one: nothing is kept
+        files["/download/install-v1.1.0/byos-app-update.json"] = good
+        files["/download/install-v1.1.0/hibyos-install-1.1.0.apk"] = old.clone().also { it[10] = (it[10] + 1).toByte() }
+        dest.delete()
+        expect(DownloadException.Kind.MISMATCH) { AppUpdater.download(AppUpdater.pick(AppId.ANDROID, "install-v1.1.0", "1.1.0", keys, downloads), dest) }
+        assertFalse(dest.exists())
+    }
+
+    @Test
+    fun theDailyCheckNeverOffersAnOlderVersion() {
+        publish("1.1.0", 2)
+        publish("1.2.0", 3)
+        publish("1.3.0-beta", 4)
+        files["/api/releases"] = list(release("v0.9.1"), release("install-v1.3.0-beta", pre = true), release("install-v1.2.0"), release("install-v1.1.0"))
+        // running 1.3.0-beta (versionCode 4): neither the older stable nor the same beta is offered, switch on or off
+        for (betas in listOf(false, true)) {
+            requests.clear()
+            val c = AppUpdater.checkAll(AppId.ANDROID, "1.3.0-beta", 4, keys, api, downloads, betas = betas)
+            assertNull(c.newer)
+            assertEquals(listOf("1.3.0-beta", "1.2.0", "1.1.0"), c.all.map { it.version })
+            assertEquals(1, requests.count { it == "/api/releases" }) // one request to the API serves the check and the list
+        }
+        // a newer beta: only with the switch on
+        publish("1.3.0-beta.2", 5)
+        files["/api/releases"] = list(release("install-v1.3.0-beta.2", pre = true), release("install-v1.3.0-beta", pre = true), release("install-v1.2.0"))
+        assertNull(AppUpdater.check(AppId.ANDROID, "1.3.0-beta", 4, keys, api, downloads, betas = false))
+        assertEquals("1.3.0-beta.2", AppUpdater.check(AppId.ANDROID, "1.3.0-beta", 4, keys, api, downloads, betas = true)!!.version)
+        // running a stable 1.2.0 with the switch off: betas are not offered
+        assertNull(AppUpdater.check(AppId.ANDROID, "1.2.0", 3, keys, api, downloads, betas = false))
+        // the stable release reaches a beta user whose switch is off
+        publish("1.3.0", 6)
+        files["/api/releases"] = list(release("install-v1.3.0"), release("install-v1.3.0-beta.2", pre = true), release("install-v1.2.0"))
+        assertEquals("1.3.0", AppUpdater.check(AppId.ANDROID, "1.3.0-beta", 4, keys, api, downloads, betas = false)!!.version)
+        assertEquals("1.3.0", AppUpdater.check(AppId.ANDROID, "1.3.0-beta.2", 5, keys, api, downloads, betas = true)!!.version)
+        // a newer name with a lower versionCode is never offered (Android would refuse it, and it would be a downgrade)
+        publish("1.4.0", 1)
+        files["/api/releases"] = list(release("install-v1.4.0"), release("install-v1.3.0"))
+        assertNull(AppUpdater.check(AppId.ANDROID, "1.3.0", 6, keys, api, downloads, betas = true))
+        // from a list read before, without asking the API again (the switch turned on)
+        requests.clear()
+        val all = AppUpdater.releases(list(release("install-v1.3.0-beta.2", pre = true), release("install-v1.2.0")), AppId.ANDROID)
+        assertEquals("1.3.0-beta.2", AppUpdater.newer(all, AppId.ANDROID, "1.2.0", 3, keys, downloads, betas = true)!!.version)
+        assertNull(AppUpdater.newer(all, AppId.ANDROID, "1.2.0", 3, keys, downloads, betas = false))
+        assertFalse(requests.contains("/api/releases"))
     }
 
     @Test

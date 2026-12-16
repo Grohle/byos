@@ -92,20 +92,22 @@ class ScreensTest {
     private val total = 47_972_352L + 7_101_010L
 
     /** One picture at phone size; with [full] also one tall enough to show the whole page. */
-    private fun shot(name: String, screen: Screen, state: UiState, full: Boolean = false) {
+    private fun shot(name: String, screen: Screen, state: UiState, full: Boolean = false, lang: String? = null) {
         val s = state.copy(stack = if (screen == Screen.HOME) listOf(Screen.HOME) else listOf(Screen.HOME, screen))
-        RuntimeEnvironment.setQualifiers(PHONE)
+        val phone = if (lang != null) "$lang-$PHONE" else PHONE
+        val tall = if (lang != null) "$lang-$TALL" else TALL
+        RuntimeEnvironment.setQualifiers(phone)
         // spinners stand still: an endless animation keeps the capture from ever finishing
         captureRoboImage(File(dir, "$name.png").path, options) {
             CompositionLocalProvider(LocalStill provides true) { Box(Modifier.fillMaxSize().background(C.bg)) { ScreenContent(screen, s, nothing) } }
         }
         if (full) {
-            RuntimeEnvironment.setQualifiers(TALL)
+            RuntimeEnvironment.setQualifiers(tall)
             captureRoboImage(File(File(dir, "full"), "$name.png").path, options) {
                 CompositionLocalProvider(LocalStill provides true) { Box(Modifier.fillMaxSize().background(C.bg)) { ScreenContent(screen, s, nothing) } }
             }
-            RuntimeEnvironment.setQualifiers(PHONE)
         }
+        RuntimeEnvironment.setQualifiers(PHONE)
     }
 
     @Test
@@ -215,6 +217,48 @@ class ScreensTest {
             bundle = bundle.copy(hibyosVersion = "0.6.2", builtIn = false), update = UpdateState.Installed("0.6.2")))
         shot("about_7_update_failed", Screen.ABOUT, base.copy(update = UpdateState.Failed(
             ErrorInfo(R.string.err_untrusted, "the signature of hibyos-install-bundle.json is not from a release key", R.string.hint_untrusted))), full = true)
+    }
+
+    /** About › Beta Versions and All Versions: the switch, the list, a newer and an older version picked. */
+    @Test
+    fun aboutAppVersions() {
+        val versions = listOf(
+            AppVersionItem("1.3.0-beta.2", "install-v1.3.0-beta.2", true, "2026-12-10", false),
+            AppVersionItem("1.3.0-beta", "install-v1.3.0-beta", true, "2026-12-01", true),
+            AppVersionItem("1.2.0", "install-v1.2.0", false, "2026-11-12", false),
+            AppVersionItem("1.1.0", "install-v1.1.0", false, "2026-10-20", false),
+            AppVersionItem("1.0.0", "install-v1.0.0", false, "2026-09-30", false),
+        )
+        val notes = mapOf(
+            "en" to "Podcasts from your own sources, backups of the HiBy, and a faster library.",
+            "es" to "Pódcasts de tus propias fuentes, copias de seguridad del HiBy y una biblioteca más rápida.",
+            "fr" to "Des podcasts de vos propres sources, des sauvegardes du HiBy et une bibliothèque plus rapide.",
+        )
+        val oldNotes = mapOf(
+            "en" to "Headphones in Settings and the volume wheel fix.",
+            "es" to "Auriculares en Ajustes y el arreglo de la rueda de volumen.",
+            "fr" to "Les écouteurs dans Réglages et la correction de la molette de volume.",
+        )
+        // no ByOS files section: the app's own section is on the first screen
+        val app = UiState(appVersion = "1.3.0-beta", appBetas = true, appVersions = AppVersionsState.Loaded(versions))
+        for (lang in listOf("en", "es", "fr")) {
+            val l = if (lang == "en") null else lang
+            shot("about_app_${lang}_1_betas_off", Screen.ABOUT, UiState(appVersion = "1.2.0", appBetas = false), full = true, lang = l)
+            shot("about_app_${lang}_2_list", Screen.ABOUT, app.copy(appVersionsOpen = true), full = true, lang = l)
+            shot("about_app_${lang}_3_older", Screen.ABOUT, app.copy(appVersionsOpen = true,
+                appPick = AppPick("1.1.0", false, AppPickKind.OLDER, 11_904_512, oldNotes.getValue(lang), AppPickPhase.Shown)), full = true, lang = l)
+            shot("about_app_${lang}_4_newer", Screen.ABOUT, app.copy(appVersionsOpen = true,
+                appPick = AppPick("1.3.0-beta.2", true, AppPickKind.NEWER, 12_225_526, notes.getValue(lang), AppPickPhase.Shown)), full = true, lang = l)
+        }
+        shot("about_app_en_5_older_checked", Screen.ABOUT, app.copy(appVersionsOpen = true,
+            appPick = AppPick("1.1.0", false, AppPickKind.OLDER, 11_904_512, oldNotes.getValue("en"), AppPickPhase.Checked("hibyos-install-1.1.0.apk"))), full = true)
+        shot("about_app_en_6_older_saved", Screen.ABOUT, app.copy(appVersionsOpen = true,
+            appPick = AppPick("1.1.0", false, AppPickKind.OLDER, 11_904_512, oldNotes.getValue("en"), AppPickPhase.Saved("hibyos-install-1.1.0.apk"))), full = true)
+        shot("about_app_en_7_reading", Screen.ABOUT, app.copy(appVersionsOpen = true, appPick = AppPick("1.2.0")))
+        shot("about_app_en_8_loading", Screen.ABOUT, UiState(appVersion = "1.3.0-beta", appBetas = true, appVersionsOpen = true,
+            appVersions = AppVersionsState.Loading, appUpdate = AppUpdateState.Checking))
+        shot("about_app_en_9_pick_failed", Screen.ABOUT, app.copy(appVersionsOpen = true, appPick = AppPick("1.2.0",
+            phase = AppPickPhase.Failed(ErrorInfo(R.string.err_appupd_untrusted, "The update description is not signed by ByOS", R.string.hint_appupd_untrusted)))))
     }
 
     @Test

@@ -688,15 +688,20 @@ class CliTest {
         val song = Json.arr(doc["lyrics"]).map { Json.obj(it) }.first { (it["path"] as String).endsWith("Back/01.flac") }
         File(cfg, "cache/organize/$id/found/lyrics").mkdirs()
         File(cfg, "cache/organize/$id/found/lyrics/${song["key"]}.lrc").writeText("[00:01.00]Hells bells\n")
+        // a song whose .lrc is already on the card (the Music app's) but not in the database: kept, only linked
+        val song2 = Json.arr(doc["lyrics"]).map { Json.obj(it) }.first { (it["path"] as String).endsWith("Back/02.flac") }
+        File(cfg, "cache/organize/$id/found/lyrics/${song2["key"]}.lrc").writeText("[00:01.00]found online\n")
+        File(dev.sd, "Music/ACDC/Back/02.lrc").writeText("[00:01.00]the user's own\n")
         val g1 = Json.obj(Json.arr(g["variants"]).single())["name"] as String
         val plan = File(dir, "plan.json")
-        plan.writeText(JsonOut.encode(linkedMapOf("aliases" to mapOf(g1 to g["canonical"]), "covers" to listOf(muse["key"]), "lyrics" to listOf(song["key"]))))
+        plan.writeText(JsonOut.encode(linkedMapOf("aliases" to mapOf(g1 to g["canonical"]), "covers" to listOf(muse["key"]), "lyrics" to listOf(song["key"], song2["key"]))))
         val liveBefore = dev.liveDb.readBytes()
         val ap = run("org-apply", "--plan", plan.path)
         assertEquals(ap.raw, 0, ap.code)
-        assertEquals(true, ap.last["staged"]); assertEquals(true, ap.last["restart_needed"]); assertEquals(1L, ap.last["covers_put"]); assertEquals(1L, ap.last["lyrics_put"])
+        assertEquals(true, ap.last["staged"]); assertEquals(true, ap.last["restart_needed"]); assertEquals(1L, ap.last["covers_put"]); assertEquals(1L, ap.last["lyrics_put"]); assertEquals(1L, ap.last["lyrics_kept"])
         assertTrue(File(dev.sd, "Music/Muse/Abs/cover.jpg").isFile)
         assertEquals("[00:01.00]Hells bells\n", File(dev.sd, "Music/ACDC/Back/01.lrc").readText())
+        assertEquals("[00:01.00]the user's own\n", File(dev.sd, "Music/ACDC/Back/02.lrc").readText())
         // the old library is kept on this computer, the live one untouched until the restart
         assertArrayEquals(liveBefore, File(ap.last["backup"] as String).readBytes())
         assertArrayEquals(liveBefore, dev.liveDb.readBytes())
@@ -705,6 +710,7 @@ class CliTest {
         assertEquals(2, after.artists.size)
         assertTrue(after.tracks.first { it.path.endsWith("Abs/01.flac") }.hasArt)
         assertTrue(after.tracks.first { it.path.endsWith("Back/01.flac") }.lyrics)
+        assertTrue(after.tracks.first { it.path.endsWith("Back/02.flac") }.lyrics)
         // the app's cached index already shows it; the renames are kept for the next time
         assertTrue(File(cfg, "cache/library/$id/index.json").readText().contains("\"lrc\":true"))
         assertTrue(File(cfg, "cache/organize/$id/aliases.json").readText().contains(g1.replace("/", "\\/")) ||

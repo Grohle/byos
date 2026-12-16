@@ -955,6 +955,10 @@ function renderAbout() {
   check.disabled = s?.state === 'checking';
   $('au-auto').checked = s?.auto !== false;
   $('au-auto').disabled = !s?.supported;
+  $('au-betas').checked = !!s?.betas;
+  $('au-betas').disabled = !s?.supported;
+  $('au-versions').hidden = !s?.supported;
+  renderVersions();
   $('au-bar').hidden = s?.state !== 'downloading';
   const notes = s?.notes ? (s.notes[getLang()] ?? s.notes.en ?? '') : '';
   $('au-notes').hidden = !notes || !['available', 'downloading', 'ready'].includes(s?.state);
@@ -987,7 +991,8 @@ function renderAbout() {
     case 'ready':
       st.textContent = t('auReady', { v: s.latest });
       main.hidden = false;
-      main.textContent = t('auRestart');
+      // a version picked in the list (an older one too): "Restart to Use 0.8.0"
+      main.textContent = s.picked ? t('auRestartTo', { v: s.latest }) : t('auRestart');
       break;
     case 'failed': {
       const e = s.error ?? {};
@@ -1000,7 +1005,114 @@ function renderAbout() {
   }
 }
 
-const STRINGS_KEYS = Object.fromEntries(['offline', 'http', 'rate_limited', 'untrusted', 'mismatch', 'storage', 'unsupported'].map((c) => [`auErr_${c}`, 1]));
+const STRINGS_KEYS = Object.fromEntries(['offline', 'http', 'rate_limited', 'untrusted', 'mismatch', 'storage', 'unsupported', 'unknown', 'installed', 'busy']
+  .map((c) => [`auErr_${c}`, 1]));
+const auErr = (e) => t(Object.hasOwn(STRINGS_KEYS, `auErr_${e?.code}`) ? `auErr_${e.code}` : 'auErr_internal', { min: e?.minutes ?? 60 });
+
+// Beta Versions: turned on, the check runs again so a newer beta shows at once.
+async function auBetas(on) {
+  const s = await auCall('/api/app-update/betas', { on });
+  if (on && s?.supported && ['idle', 'uptodate', 'failed'].includes(s.state)) await auCall('/api/app-update/check', {});
+}
+
+// All Versions: GitHub's list (read once with the check), a version's notes from its signed index.
+const auv = { sel: null, info: null, loading: false };
+
+async function auVersionsOpened() {
+  if (!$('au-versions').open || au.s?.versions || auv.loading) return;
+  auv.loading = true;
+  renderVersions();
+  await auCall('/api/app-update/versions', {});
+  auv.loading = false;
+  renderVersions();
+}
+
+async function auSelect(version) {
+  auv.sel = version;
+  auv.info = null;
+  renderVersions();
+  let info;
+  try {
+    info = await api('/api/app-update/version', { method: 'POST', body: { version } });
+  } catch (e) {
+    info = { version, error: { code: e.code, message: e.message } };
+  }
+  if (auv.sel === version) { auv.info = info; renderVersions(); }
+}
+
+async function auInstallPicked() {
+  const s = au.s;
+  const v = auv.sel;
+  if (!v) return;
+  // the picked version is downloaded: Restart to Use it
+  if (s?.picked && s.latest === v && s.state === 'ready') { auMain(); return; }
+  try {
+    au.s = await api('/api/app-update/pick', { method: 'POST', body: { version: v } });
+    renderAbout();
+    clearTimeout(au.poll);
+    if (au.s?.state === 'downloading') au.poll = setTimeout(() => auCall('/api/app-update'), 300);
+  } catch (e) {
+    auv.info = { ...(auv.info ?? { version: v }), error: { code: e.code, message: e.message } };
+    renderVersions();
+  }
+}
+
+function fmtDay(d) {
+  const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(d ?? '');
+  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).toLocaleDateString(getLang(), { year: 'numeric', month: 'short', day: 'numeric' }) : '';
+}
+
+function renderVersions() {
+  const s = au.s;
+  const list = s?.versions ?? null;
+  const st = $('au-vstatus');
+  const box = $('au-vlist');
+  st.className = 'au-vstatus';
+  if (auv.loading && !list) st.textContent = t('auVersionsLoading');
+  else if (!list && s?.listError) { st.textContent = auErr(s.listError); st.className = 'au-vstatus fail'; }
+  else if (list && !list.length) st.textContent = t('auVersionsNone');
+  else st.textContent = '';
+  if (auv.sel && list && !list.some((v) => v.version === auv.sel)) { auv.sel = null; auv.info = null; }
+  box.replaceChildren(...(list ?? []).map((v) => {
+    const row = el('button', { class: 'au-vrow', type: 'button', role: 'option', 'aria-selected': String(v.version === auv.sel) },
+      el('span', { class: 'v', text: v.version }));
+    if (v.beta) row.append(el('span', { class: 'badge', text: t('auBeta') }));
+    if (v.installed) row.append(el('span', { class: 'inst', text: t('auInstalled') }));
+    row.append(el('span', { class: 'd', text: fmtDay(v.published) }));
+    row.addEventListener('click', () => auSelect(v.version));
+    return row;
+  }));
+  const det = $('au-vdetail');
+  det.hidden = !auv.sel;
+  if (!auv.sel) return;
+  const info = auv.info;
+  const cur = list?.find((v) => v.version === auv.sel);
+  $('au-vtitle').textContent = t('auVersionTitle', { v: auv.sel });
+  $('au-vnotes').textContent = !info ? t('auVersionsLoading') : (info.notes?.[getLang()] ?? info.notes?.en ?? '');
+  const hint = $('au-vhint');
+  hint.className = 'au-vhint';
+  const btn = $('au-vinstall');
+  btn.hidden = true;
+  btn.disabled = false;
+  btn.className = 'btn';
+  if (cur?.installed) { hint.textContent = t('auPickInstalled'); return; }
+  if (info?.error) { hint.textContent = auErr(info.error); hint.className = 'au-vhint fail'; }
+  else if (info && !info.supported) { hint.textContent = t('auErr_unsupported'); hint.className = 'au-vhint fail'; return; }
+  else hint.textContent = info && !info.newer ? t('auPickOlder', { v: auv.sel, cur: s.current }) : '';
+  if (!info || info.error?.code === 'untrusted') return;
+  btn.hidden = false;
+  const mine = s?.picked && s.latest === auv.sel;
+  if (mine && s.state === 'downloading') {
+    btn.disabled = true;
+    btn.textContent = t('auPickDownloading', { pct: s.total ? Math.floor((s.done * 100) / s.total) : 0 });
+  } else if (mine && s.state === 'ready') {
+    btn.className = 'btn primary';
+    btn.textContent = t('auRestartTo', { v: auv.sel });
+  } else {
+    btn.disabled = ['checking', 'downloading'].includes(s?.state) || !!au.restarting;
+    btn.textContent = t('auPickInstall', { v: auv.sel });
+  }
+}
 
 // ---- sheets -------------------------------------------------------------------------------------
 
@@ -1374,6 +1486,9 @@ function wire() {
   $('au-check').addEventListener('click', () => auCall('/api/app-update/check', {}));
   $('au-main').addEventListener('click', () => auMain());
   $('au-auto').addEventListener('change', (e) => auCall('/api/app-update/auto', { on: e.target.checked }));
+  $('au-betas').addEventListener('change', (e) => auBetas(e.target.checked));
+  $('au-versions').addEventListener('toggle', () => auVersionsOpened());
+  $('au-vinstall').addEventListener('click', () => auInstallPicked());
   $('btn-upd-cancel').addEventListener('click', () => cancelUpdate());
   $('btn-fw-file').addEventListener('click', () => $('fw-input').click());
   $('fw-input').addEventListener('change', (e) => { useFirmwareFile(e.target.files?.[0]); e.target.value = ''; });
@@ -1467,10 +1582,20 @@ async function main() {
   // the app's own update: at most once a day, silent unless a newer version is found
   const demo = state.info?.mock ? new URLSearchParams(location.search).get('demo') : null;
   if (demo === 'about') {
-    // demo mode only: About with the made-up update found (README, screenshots)
+    // demo mode only: About with the made-up update found (README, screenshots). &beta=0|1 sets
+    // Beta Versions, &versions=1 opens All Versions, &pick=VERSION selects one in it, &install=1
+    // installs it (download and check: Restart to Use).
+    const params = new URLSearchParams(location.search);
+    if (params.has('beta')) await auCall('/api/app-update/betas', { on: params.get('beta') === '1' });
     await auCall('/api/app-update/check', {});
     renderAbout();
     $('about').showModal();
+    if (params.get('versions') === '1' || params.has('pick')) {
+      $('au-versions').open = true;
+      await auVersionsOpened();
+      if (params.has('pick')) await auSelect(params.get('pick'));
+      if (params.has('pick') && params.get('install') === '1') await auInstallPicked();
+    }
   } else auCall('/api/app-update/check', { quiet: true });
 }
 

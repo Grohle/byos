@@ -56,6 +56,19 @@ class MainActivity : ComponentActivity(), Host {
         if (uri != null) vm.syncSaveTo(uri)
     }
 
+    /** Android 8 and 9: where to save the checked APK of an older version (Android 10+ uses MediaStore's Downloads). */
+    private val saveApk = registerForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.android.package-archive")) { uri ->
+        if (uri != null) vm.appApkSaveTo(uri)
+    }
+
+    override fun createApkDocument(name: String) {
+        try {
+            saveApk.launch(name)
+        } catch (e: ActivityNotFoundException) {
+            noApp()
+        }
+    }
+
     override fun createSyncDocument(name: String) {
         try {
             saveSyncFile.launch(name)

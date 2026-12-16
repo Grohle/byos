@@ -42,6 +42,17 @@ newer ByOS Desktop is published, it shows what is new, **Download** (with progre
 once a day when its window opens (switch in the same window); a badge "Update" appears when there
 is something new.
 
+**Beta Versions** (switch under it; on by default only when the running app is itself a beta, then
+the user's choice, kept in `updates\settings.json`): the check also considers the pre-releases
+tagged `desktop-vX.Y.Z-beta` or `desktop-vX.Y.Z-beta.N`. Order: `X.Y.Z-beta < X.Y.Z-beta.2 < X.Y.Z <
+X.Y.(Z+1)-beta`. **All Versions** (collapsed) lists every published version that passes the switch,
+newest first, with its date, a Beta badge and "Installed"; selecting one shows its signed notes and
+**Install ByOS X.Y.Z**, then **Restart to Use X.Y.Z**. An older version can be installed this way
+(its signed description is checked the same way, and it must be the version picked); the
+automatic check only ever offers a newer one. The launcher then keeps running the chosen version
+(`updates\latest.txt` names it, with `chosen <the version that was running>`), until a newer
+program is started by hand.
+
 The runner does the work (`lib/app-update.mjs`, Node.js only): it lists the project's GitHub
 releases, takes the newest `desktop-vX.Y.Z`, checks its signed `byos-app-update.json` with the
 release keys built into the app, downloads `ByOS.exe` and keeps it only if its size and SHA-256
@@ -51,7 +62,10 @@ are the signed ones, as `%LOCALAPPDATA%\ByOS Desktop\updates\ByOS-X.Y.Z.exe`. Th
 `ByOS.exe` started later hands over to the newest one. Without those options (running
 `node server.mjs` from the source folder) the About window only shows that updates come with the
 Windows program. In demo mode (`--mock`) a made-up signed 0.9.1 is served from memory, without
-network; `BYOS_MOCK_APP_UPDATE=none` makes the demo up to date. Details and the release steps:
+network, with 0.10.0-beta, 0.10.0-beta.2 (pre-releases) and an older 0.8.0;
+`BYOS_MOCK_APP_UPDATE=none` makes the demo up to date, `BYOS_MOCK_APP_VERSION=0.10.0-beta` makes
+it a beta. Fixed pictures: `demo=about` (add `&beta=0|1`, `&versions=1`, `&pick=0.8.0`,
+`&install=1`). Details and the release steps:
 [docs/APP_UPDATES.md](../docs/APP_UPDATES.md).
 
 ## Try it without a HiBy (demo mode)

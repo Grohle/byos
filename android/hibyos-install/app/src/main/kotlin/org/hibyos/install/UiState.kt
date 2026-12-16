@@ -126,6 +126,57 @@ sealed interface AppUpdateState {
     data class Failed(val error: ErrorInfo) : AppUpdateState
 }
 
+/** A published version of this app in About › All Versions. */
+data class AppVersionItem(
+    val version: String,
+    val tag: String,
+    /** A beta (a pre-release with a beta tag): shown with a "Beta" badge. */
+    val beta: Boolean,
+    /** The day GitHub published it ("2026-12-10"), or null. */
+    val published: String?,
+    /** The version running now. */
+    val installed: Boolean,
+)
+
+/** The list of published versions (from the same request to GitHub as the update check). */
+sealed interface AppVersionsState {
+    data object Idle : AppVersionsState
+    data object Loading : AppVersionsState
+    data class Loaded(val items: List<AppVersionItem>) : AppVersionsState
+    data object Failed : AppVersionsState
+}
+
+/** How a version picked in the list relates to the installed app, by Android's versionCode. */
+enum class AppPickKind { NEWER, INSTALLED, OLDER }
+
+/** One version picked in About › All Versions: its signed notes and what can be done with it. */
+data class AppPick(
+    val version: String,
+    val beta: Boolean = false,
+    /** Known once its signed description is read. */
+    val kind: AppPickKind? = null,
+    val size: Long = 0,
+    val notes: String = "",
+    val phase: AppPickPhase = AppPickPhase.Reading,
+)
+
+sealed interface AppPickPhase {
+    /** Its signed description is being downloaded and checked. */
+    data object Reading : AppPickPhase
+    data object Shown : AppPickPhase
+
+    /** An older version is being downloaded (a newer one goes through [AppUpdateState]). */
+    data class Downloading(val done: Long, val total: Long) : AppPickPhase
+
+    /** The older APK was downloaded and checked: it can be saved to Downloads. */
+    data class Checked(val name: String) : AppPickPhase
+    data object Saving : AppPickPhase
+
+    /** Saved; [name] is the file's name in Downloads (null: a place the user chose). */
+    data class Saved(val name: String?) : AppPickPhase
+    data class Failed(val error: ErrorInfo) : AppPickPhase
+}
+
 data class UiState(
     /** Where the user is: the last one is on screen, "back" drops it. */
     val stack: List<Screen> = listOf(Screen.HOME),
@@ -140,6 +191,12 @@ data class UiState(
     val appUpdate: AppUpdateState = AppUpdateState.Idle,
     /** The quiet check for app updates, at most once a day when the app starts. */
     val appUpdateAuto: Boolean = true,
+    /** Beta Versions: betas count for the update check and are listed. */
+    val appBetas: Boolean = false,
+    /** About › All Versions: open or closed, the list, and the version picked in it. */
+    val appVersionsOpen: Boolean = false,
+    val appVersions: AppVersionsState = AppVersionsState.Idle,
+    val appPick: AppPick? = null,
     /** An earlier build that no longer fits (other ByOS files, another app version, stopped half way) was removed. */
     val buildDiscarded: Boolean = false,
     /** "Start Over" removed the build in this session. */
@@ -209,6 +266,21 @@ interface Actions {
     fun downloadAppUpdate() {}
     fun installAppUpdate() {}
     fun setAppUpdateAuto(on: Boolean) {}
+
+    /** Beta Versions switch in About. */
+    fun setAppBetas(on: Boolean) {}
+
+    /** Opens or closes About › All Versions (the list is read from GitHub the first time). */
+    fun toggleAppVersions() {}
+
+    /** Picks a version in the list (again: closes it): its signed notes are read. */
+    fun pickAppVersion(version: String) {}
+
+    /** The button of the picked version: a newer one is downloaded and installed, an older one downloaded and checked. */
+    fun getAppVersion() {}
+
+    /** Saves the checked APK of an older version to Downloads. */
+    fun saveAppVersion() {}
     fun openNotice(item: NoticeItem?)
     fun cleanUp()
 }

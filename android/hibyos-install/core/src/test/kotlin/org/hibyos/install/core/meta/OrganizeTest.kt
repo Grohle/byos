@@ -150,6 +150,8 @@ class OrganizeTest {
             SqliteReader(out).use { r ->
                 val def = SchemaSql.parseTable(r.schema().first { it.name == "ARTIST_TABLE" }.sql!!)
                 assertEquals(listOf("AC/DC\u0000", "Muse\u0000"), r.table("ARTIST_TABLE").map { (it.values[def.col("artist")] as SqlText).text })
+                // cn: tracks per artist, as HiBy writes it (AC/DC: 2 songs of one album)
+                assertEquals(listOf(2L, 1L), r.table("ARTIST_TABLE").map { it.values[def.col("cn")] })
                 val cdef = SchemaSql.parseTable(r.schema().first { it.name == "COUNT_TABLE" }.sql!!)
                 assertEquals(2L, r.table("COUNT_TABLE")[2].values[cdef.col("cn")])
                 val m = SchemaSql.parseTable(r.schema().first { it.name == "MEDIA_TABLE" }.sql!!)

@@ -33,6 +33,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.stringResource
@@ -41,7 +46,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import org.hibyos.install.Actions
+import org.hibyos.install.AppPick
+import org.hibyos.install.AppPickKind
+import org.hibyos.install.AppPickPhase
 import org.hibyos.install.AppUpdateState
+import org.hibyos.install.AppVersionItem
+import org.hibyos.install.AppVersionsState
+import org.hibyos.install.ErrorInfo
 import org.hibyos.install.BundleInfo
 import org.hibyos.install.FirmwareState
 import org.hibyos.install.ManualState
@@ -793,6 +804,17 @@ private fun AppUpdateSection(s: UiState, a: Actions) {
                 Toggle(s.appUpdateAuto, label = stringResource(R.string.appupd_auto)) { a.setAppUpdateAuto(it) }
             })
         }
+        row {
+            Item(title = stringResource(R.string.appupd_betas), subtitle = stringResource(R.string.appupd_betas_sub), trailing = {
+                Toggle(s.appBetas, label = stringResource(R.string.appupd_betas)) { a.setAppBetas(it) }
+            })
+        }
+        row {
+            Item(title = stringResource(R.string.appupd_versions), trailing = {
+                Glyph(Glyphs.Chevron, C.tertiary, 14.dp, Modifier.rotate(if (s.appVersionsOpen) 90f else 0f))
+            }) { a.toggleAppVersions() }
+        }
+        if (s.appVersionsOpen) versionRows(s, a)
     }
     val notes = when (u) {
         is AppUpdateState.Available -> u.version to u.notes
@@ -807,6 +829,127 @@ private fun AppUpdateSection(s: UiState, a: Actions) {
         }
     }
     if (u is AppUpdateState.Failed) ErrorSection(u.error)
+}
+
+/** About › All Versions, open: the published versions (betas with the switch on), newest first, and the one picked. */
+private fun Rows.versionRows(s: UiState, a: Actions) {
+    when (val vs = s.appVersions) {
+        is AppVersionsState.Loaded -> {
+            if (vs.items.isEmpty()) row { TextRow(stringResource(R.string.appupd_versions_none), T.sub) }
+            for (v in vs.items) {
+                val picked = s.appPick?.takeIf { it.version == v.version }
+                row { VersionRow(v, picked != null) { a.pickAppVersion(v.version) } }
+                if (picked != null) pickRows(picked, a)
+            }
+        }
+        AppVersionsState.Failed -> row { TextRow(stringResource(R.string.appupd_versions_failed), T.sub) }
+        else -> row { Item(title = stringResource(R.string.appupd_versions_loading), titleColor = C.secondary, trailing = { Spinner() }) }
+    }
+}
+
+/** The version picked in the list: its signed notes and exactly one thing to do with it. */
+private fun Rows.pickRows(p: AppPick, a: Actions) {
+    val ph = p.phase
+    if (ph == AppPickPhase.Reading) {
+        row { Item(title = stringResource(R.string.appupd_pick_reading, p.version), titleColor = C.secondary, trailing = { Spinner() }) }
+        return
+    }
+    if (p.notes.isNotBlank()) row { TextRow(p.notes, T.sub.copy(fontSize = T.callout.fontSize, lineHeight = T.callout.lineHeight)) }
+    if (ph is AppPickPhase.Failed) {
+        row { InlineError(ph.error) }
+        return
+    }
+    when (p.kind) {
+        AppPickKind.INSTALLED -> row { TextRow(stringResource(R.string.appupd_pick_installed), T.sub) }
+        AppPickKind.NEWER -> row {
+            Item(title = stringResource(R.string.appupd_pick_install, p.version), subtitle = mb(p.size), titleColor = C.blue,
+                icon = { IconTile(Glyphs.Download, C.green) }) { a.getAppVersion() }
+        }
+        AppPickKind.OLDER -> {
+            // Android installs an older version only after the app is uninstalled: say so before anything is downloaded
+            row { NoteRow(stringResource(R.string.appupd_pick_older, p.version)) }
+            when (ph) {
+                is AppPickPhase.Downloading -> row { ProgressRow(stringResource(R.string.appupd_downloading, p.version), ph.done, ph.total) }
+                is AppPickPhase.Checked -> row {
+                    Item(title = stringResource(if (android.os.Build.VERSION.SDK_INT >= 29) R.string.appupd_pick_save else R.string.appupd_pick_save_as),
+                        subtitle = stringResource(R.string.appupd_pick_checked), titleColor = C.blue,
+                        icon = { IconTile(Glyphs.Download, C.green) }) { a.saveAppVersion() }
+                }
+                AppPickPhase.Saving -> row { Item(title = stringResource(R.string.appupd_pick_saving), titleColor = C.secondary, trailing = { Spinner() }) }
+                is AppPickPhase.Saved -> row {
+                    TextRow(if (ph.name != null) stringResource(R.string.appupd_pick_saved, ph.name) else stringResource(R.string.appupd_pick_saved_any),
+                        T.sub.copy(color = C.green))
+                }
+                else -> row {
+                    Item(title = stringResource(R.string.appupd_pick_download, p.version), subtitle = mb(p.size), titleColor = C.blue,
+                        icon = { IconTile(Glyphs.Download, C.grey) }) { a.getAppVersion() }
+                }
+            }
+        }
+        null -> {}
+    }
+}
+
+/** One published version: its number, a "Beta" badge, the day it came out, "Installed" on the running one. */
+@Composable
+private fun VersionRow(v: AppVersionItem, selected: Boolean, onClick: () -> Unit) {
+    val (click, pressed) = pressable(onClick)
+    Row(Modifier.fillMaxWidth().background(if (pressed) C.pressed else Color.Transparent).then(click).heightIn(min = 44.dp)
+        .padding(horizontal = 16.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Txt(v.version, T.body)
+                if (v.beta) Pill(stringResource(R.string.appupd_badge_beta), C.orange, Modifier.padding(start = 8.dp))
+            }
+            val day = day(v.published)
+            if (day != null) Txt(day, T.sub, Modifier.padding(top = 1.dp))
+        }
+        if (v.installed) Txt(stringResource(R.string.appupd_badge_installed), T.value, Modifier.padding(start = 12.dp))
+        Glyph(Glyphs.Chevron, C.tertiary, 14.dp, Modifier.padding(start = 8.dp).rotate(if (selected) 90f else 0f))
+    }
+}
+
+/** A small coloured label ("Beta"). */
+@Composable
+private fun Pill(text: String, color: Color, modifier: Modifier = Modifier) {
+    Box(modifier.clip(RoundedCornerShape(5.dp)).background(color.copy(alpha = 0.18f)).padding(horizontal = 6.dp, vertical = 1.dp)) {
+        Txt(text, T.caption.copy(color = color, fontWeight = FontWeight.SemiBold))
+    }
+}
+
+/** "2026-12-10" in the phone's language ("10 dic 2026"); the text itself when it is not a date. */
+@Composable
+private fun day(iso: String?): String? {
+    if (iso == null) return null
+    val locale = LocalConfiguration.current.locales[0]
+    return try {
+        java.time.LocalDate.parse(iso).format(java.time.format.DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.MEDIUM).withLocale(locale))
+    } catch (e: Exception) {
+        iso
+    }
+}
+
+/** A warning inside a card: an orange sign and the text. */
+@Composable
+private fun NoteRow(text: String) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp)) {
+        IconTile(Glyphs.Alert, C.orange)
+        Txt(rich(text), T.sub.copy(color = Color(0xFFD1D1D6)), Modifier.padding(start = 12.dp).weight(1f))
+    }
+}
+
+/** An error inside a card (the picked version could not be read, downloaded or saved). */
+@Composable
+private fun InlineError(e: ErrorInfo) {
+    val advice = hint(e)
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp)) {
+        IconTile(Glyphs.Alert, C.red)
+        Column(Modifier.padding(start = 12.dp).weight(1f)) {
+            Txt(stringResource(e.title), T.body)
+            if (advice != null) Txt(advice, T.sub, Modifier.padding(top = 3.dp))
+            if (e.detail != null) Txt(e.detail, T.caption, Modifier.padding(top = 5.dp), maxLines = 4, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
+    }
 }
 
 /** "Start Over" on the build screen: the build goes, the checked official firmware stays. */

@@ -28,6 +28,28 @@
     <string name="hint_appupd_os">ByOS keeps working with the version you have.</string>
     <string name="err_appupd_open">The installer could not be opened</string>
     <string name="hint_appupd_open">Try again. If it keeps failing, download the app from the project page.</string>
+    <!-- Beta Versions and All Versions (About) -->
+    <string name="appupd_betas">Beta Versions</string>
+    <string name="appupd_betas_sub">Betas are test versions of the app. Turn this off to stay on stable versions; the next stable version reaches you as usual.</string>
+    <string name="appupd_versions">All Versions</string>
+    <string name="appupd_versions_loading">Loading the versions</string>
+    <string name="appupd_versions_failed">The list of versions could not be loaded.</string>
+    <string name="appupd_versions_none">No versions are published yet.</string>
+    <string name="appupd_badge_beta">Beta</string>
+    <string name="appupd_badge_installed">Installed</string>
+    <string name="appupd_pick_reading">Checking ByOS %1$s</string>
+    <string name="appupd_pick_installed">This is the version you have.</string>
+    <string name="appupd_pick_install">Download and Install %1$s</string>
+    <string name="appupd_pick_download">Download %1$s</string>
+    <string name="appupd_pick_older">%1$s is older than the version you have, and Android does not install an older version over a newer one. To use it, save it, uninstall ByOS, then open the saved file. Uninstalling erases what the app keeps on this phone (pairings, settings, downloads). Your HiBy keeps its music, settings and backups: they are on the player and need no backup.</string>
+    <string name="appupd_pick_checked">Downloaded and checked.</string>
+    <string name="appupd_pick_save">Save to Downloads</string>
+    <string name="appupd_pick_save_as">Save the File</string>
+    <string name="appupd_pick_saving">Saving</string>
+    <string name="appupd_pick_saved">Saved to Downloads as %1$s. Uninstall ByOS, then open the file in Files to install it.</string>
+    <string name="appupd_pick_saved_any">Saved. Uninstall ByOS, then open the file in Files to install it.</string>
+    <string name="err_appupd_save">The file could not be saved</string>
+    <string name="hint_appupd_save">Check the free space on the phone and try again.</string>
 
     <!-- the ByOS version check on the home and build screens -->
     <string name="bcheck_h">ByOS version</string>

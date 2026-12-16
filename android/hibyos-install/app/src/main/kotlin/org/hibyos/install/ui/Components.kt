@@ -111,7 +111,7 @@ fun wordmark(): AnnotatedString = buildAnnotatedString {
 // ---- touch ----------------------------------------------------------------------------------
 
 @Composable
-private fun pressable(onClick: (() -> Unit)?, enabled: Boolean = true): Pair<Modifier, Boolean> {
+internal fun pressable(onClick: (() -> Unit)?, enabled: Boolean = true): Pair<Modifier, Boolean> {
     if (onClick == null) return Modifier to false
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
