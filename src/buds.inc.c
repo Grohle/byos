@@ -315,8 +315,11 @@ static unsigned buds_wg_gen(void) { return bu_wgen; }
  * the speaker; theme/topbar.py), which only shows while headphones play, so nothing else moves:
  * a headphones glyph and an iOS 16 battery, the level as a white fill (green charging, red at 20 %
  * or less) and the number knocked out of it. Only for headphones the Headphones app talks to. */
-#define BU_SB_X0 90
-#define BU_SB_X1 126
+/* the bar's slots (theme/topbar.py): play/pause 60-71, HiBy Link 75-89, BT codec pill 94-121,
+ * speaker from 127. The headphones block takes the codec's place: glyph 92-101, battery 104-120
+ * and its nub 122, so it keeps 3 px from HiBy Link and 5 px from the speaker */
+#define BU_SB_X0 92
+#define BU_SB_X1 124
 static void bu_sb_px(uint16_t *bar, int x, int y, uint16_t col, int a)
 {
     if (x < BU_SB_X0 || x >= BU_SB_X1 || y < 0 || y >= 30 || a <= 0) return;
@@ -333,19 +336,19 @@ static void buds_sb_draw(uint16_t *bar)
     (void)fam;
     for (int y = 3; y < 28; y++) for (int x = BU_SB_X0; x < BU_SB_X1; x++) bar[y * W + x] = 0;   /* the codec pill */
     /* headphones: headband (upper half ring) and the two cups */
-    const float hx = 96.5f, hy = 15.f, R = 4.3f, th = 1.4f;
-    for (int y = 9; y < 22; y++) for (int x = 90; x < 103; x++) {
+    const float hx = 96.5f, hy = 15.f, R = 3.3f, th = 1.3f;
+    for (int y = 9; y < 22; y++) for (int x = BU_SB_X0; x < 102; x++) {
         float a = 0;
         for (int s = 0; s < 4; s++) {
             float px = x + (s & 1 ? .75f : .25f), py = y + (s & 2 ? .75f : .25f), dx = px - hx, dy = py - hy;
             float d = sqrtf(dx * dx + dy * dy);
             if (py <= hy + .6f && fabsf(d - R) <= th / 2) a += .25f;
-            else if (py > hy - .2f && py < hy + 5.6f && ((px > hx - R - 1.5f && px < hx - R + 1.6f) || (px > hx + R - 1.6f && px < hx + R + 1.5f))) a += .25f;
+            else if (py > hy - .2f && py < hy + 5.6f && ((px > hx - R - 1.4f && px < hx - R + 1.4f) || (px > hx + R - 1.4f && px < hx + R + 1.4f))) a += .25f;
         }
         bu_sb_px(bar, x, y, 0xFFFF, (int)(a * 255));
     }
     /* battery: body 19 x 11 at (104, 10), nub, fill to the level, the number knocked out */
-    const int bx = 103, by = 10, bw = 18, bh = 11;
+    const int bx = 104, by = 10, bw = 17, bh = 11;
     uint16_t fillc = chg ? rgb(52, 199, 89) : pct <= 20 ? rgb(255, 69, 58) : 0xFFFF;
     int fx = bx + (int)lroundf(bw * (pct > 100 ? 100 : pct) / 100.f);
     for (int y = by; y < by + bh; y++) for (int x = bx; x < bx + bw; x++) {
@@ -360,7 +363,7 @@ static void buds_sb_draw(uint16_t *bar)
     if (num_pct != pct) {
         free(num); num = 0; num_pct = pct;
         char s[8]; snprintf(s, sizeof s, "%d", pct);
-        num = text_mask(s, pct >= 100 ? 9.f : 10.5f, &nw, &nh, &nb);
+        num = text_mask(s, pct >= 100 ? 8.5f : 10.f, &nw, &nh, &nb);
     }
     if (num) {
         /* centred on the ink (the mask has the font's whole line height) */

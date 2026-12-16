@@ -41,6 +41,15 @@ static void ccbt_rune(uint16_t *d, float cx, float cy, float s, uint16_t col)
     bu_line(d, cx, cy - 9.5f * s, cx + 5 * s, cy - 4.5f * s, w, col);
     bu_line(d, cx + 5 * s, cy - 4.5f * s, cx - 5 * s, cy + 5 * s, w, col);
 }
+/* auriculares conectados con control de ruido (al menos dos modos que se puedan elegir): el
+ * circulo del modulo pasa a ser su control de ruido */
+static int ccbt_noise(struct buds_st *s)
+{
+    if (!buds_status(s) || s->conn != BS_READY || !(s->caps & BC_NOISE) || (s->caps & BC_RO)) return 0;
+    int n = 0; for (int m = 0; m < BN_N; m++) if (s->noise_mask & BUDS_MASK(m)) n++;
+    return n >= 2;
+}
+static int ccbt_noise_ok(void) { struct buds_st s; return ccbt_noise(&s); }
 static void cc_bt_module(uint16_t *d, int x, int y, int w, int h, int pressed)
 {
     struct buds_st s; int con = buds_status(&s) && s.conn != BS_NONE, on = cc_bt_state() || con;
@@ -50,7 +59,13 @@ static void cc_bt_module(uint16_t *d, int x, int y, int w, int h, int pressed)
     if (on) cc_rrect(d, cx - cr, cy - cr, 2 * cr, 2 * cr, (float)cr, rgb(10, 132, 255), 255);
     else cc_rrect(d, cx - cr, cy - cr, 2 * cr, 2 * cr, (float)cr, rgb(255, 255, 255), 46);
     if (pressed == 2) cc_rrect(d, cx - cr, cy - cr, 2 * cr, 2 * cr, (float)cr, 0xFFFF, 50);
-    if (con) buds_glyph(d, (float)cx, (float)cy, 0.48f, s.family, 4, y, y + h);
+    struct buds_st sn; int nz = con && ccbt_noise(&sn);
+    if (nz) {                                                    /* control de ruido: el modo actual */
+        int m = sn.noise >= 0 && sn.noise < BN_N ? sn.noise : BN_OFF;
+        if (m == BN_OFF) cc_rrect(d, cx - cr, cy - cr, 2 * cr, 2 * cr, (float)cr, rgb(255, 255, 255), 46);   /* sin modo: gris */
+        if (pressed == 2) cc_rrect(d, cx - cr, cy - cr, 2 * cr, 2 * cr, (float)cr, 0xFFFF, 50);
+        bu_mode_icon(d, (float)cx, (float)cy + 1, m, 0xFFFF, d[cy * W + cx + cr - 4]);
+    } else if (con) buds_glyph(d, (float)cx, (float)cy, 0.48f, s.family, 4, y, y + h);
     else { const struct sprite *g = cc_icon("bt"); if (g && g->w) blit(d, g, cx - g->w / 2, cy - g->h / 2, 32, 255); else ccbt_rune(d, (float)cx, (float)cy, 1.0f, 0xFFFF); }
     /* texto */
     int tx = cx + cr + 10, tw = x + w - 10 - tx;

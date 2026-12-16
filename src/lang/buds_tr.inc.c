@@ -189,6 +189,7 @@ static const char *const BUDTR[][LANG_N + 1] = {
       "上一曲", "เพลงก่อนหน้า", "上一首", "Попередній трек" },
     { "Asistente de voz", "Asistente de voz", "Voice Assistant", "Assistant vocal", "Sprachassistent", "Assistente vocale", "音声アシスタント", "음성 비서", "Asystent głosowy",
       "Голосовой помощник", "语音助手", "ผู้ช่วยเสียง", "語音助理", "Голосовий помічник" },
+    { "Ajustes de los auriculares", "Ajustes de los auriculares", "Headphone Settings", "Réglages des écouteurs", "Kopfhörer-Einstellungen", "Impostazioni cuffie", "ヘッドフォンの設定", "헤드폰 설정", "Ustawienia słuchawek", "Настройки наушников", "耳机设置", "การตั้งค่าหูฟัง", "耳機設定", "Налаштування навушників" },
     { "Control de ruido", "Control de ruido", "Noise Control", "Contrôle du bruit", "Geräuschkontrolle", "Controllo del rumore", "ノイズコントロール", "소음 제어", "Kontrola hałasu",
       "Управление шумом", "噪声控制", "การควบคุมเสียงรบกวน", "噪音控制", "Керування шумом" },
     { "Volumen", "Volumen", "Volume", "Volume", "Lautstärke", "Volume", "音量", "음량", "Głośność", "Громкость", "音量", "ระดับเสียง", "音量", "Гучність" },

@@ -87,7 +87,9 @@ static int cc_air_state(void);
 static int cc_air_toggle(const char **why);       /* 1 activado, 0 desactivado, -1 no se hizo (why: motivo o 0) */
 static void cc_air_radio_on(void);                /* el usuario enciende Wi-Fi o Bluetooth a mano: fuera el modo avion */
 static void cc_noise_tile(uint16_t *d, int x, int y);
-static const char *cc_noise_tap(void);            /* cambia de modo; devuelve el rotulo (modo nuevo o el error) */
+static const char *cc_noise_tap(void);
+static int cc_noise_menu(const uint16_t *panel);
+static int ccbt_noise_ok(void);                     /* ccbt.inc.c: los auriculares conectados tienen control de ruido */    /* mantener pulsado: los modos de esos auriculares */            /* cambia de modo; devuelve el rotulo (modo nuevo o el error) */
 static int cc_ext_poll(void);                     /* 1: algo cambio (auriculares, error de un cambio): repintar */
 static int cc_filter_short(void) { return au_filt_cur; }
 static const char *cc_caption; static double cc_caption_t;
@@ -872,8 +874,17 @@ static void cc_session_body(uint16_t *under, uint16_t *panel, uint16_t *blur, do
             while (cur_down && read_pkt(&p, 3000)) {}
             switch (tl) {
             case -1: cc_go_settings(under, panel, SET_DISPLAY); return;
-            case CT_AIRPLANE: case CT_BT: case CT_WIRELESS: cc_go_settings(under, panel, SET_WIRELESS); return;
-            case CT_NOISE: cc_go_app(under, panel, "headphones"); return;
+            case CT_BT: if (ccbt_noise_ok()) {                   /* auriculares: sus modos de ruido */
+                int r = cc_noise_menu(panel);
+                if (r == 0) { cc_render(panel, blur, -1); cc_mask_build(panel, blur); memcpy(fr0, panel, HM_FRAME_BYTES); dirty_y0 = dirty_y1 = 0; present(); continue; }
+                if (r == 1) { cc_go_app(under, panel, "headphones"); return; }
+            }
+            cc_go_settings(under, panel, SET_WIRELESS); return;
+            case CT_AIRPLANE: case CT_WIRELESS: cc_go_settings(under, panel, SET_WIRELESS); return;
+            case CT_NOISE: {
+                int r = cc_noise_menu(panel);
+                if (r == 0) { cc_render(panel, blur, -1); cc_mask_build(panel, blur); memcpy(fr0, panel, HM_FRAME_BYTES); dirty_y0 = dirty_y1 = 0; present(); continue; }
+                cc_go_app(under, panel, "headphones"); return; }
             case CT_NOCHARGE: case CT_POWER: cc_go_settings(under, panel, SET_POWER); return;
             case CT_DAC: cc_go_settings(under, panel, SET_USB); return;
             case CT_FILTER: cc_go_settings(under, panel, SET_SOUND); return;
@@ -910,6 +921,11 @@ static void cc_session_body(uint16_t *under, uint16_t *panel, uint16_t *blur, do
             cc_animate(under, panel, 1, 0, 300);
             if (cc_in_app) { np_from_screen(cc_app_frame); cc_app_restore(); return; }
             cc_open_app("nowplaying"); return;
+        }
+        if (hit >= 200 && ccbt_noise_ok()) {                   /* auriculares con control de ruido: siguiente modo */
+            cc_set_caption(cc_noise_tap());
+            cc_render(panel, blur, -1); cc_mask_build(panel, blur); memcpy(fr0, panel, HM_FRAME_BYTES); present();
+            continue;
         }
         if (hit >= 200) {                                      /* Bluetooth: encender / apagar */
             int on = cc_bt_toggle();
