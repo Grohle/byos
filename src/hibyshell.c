@@ -107,6 +107,7 @@ static uint16_t *fb_shown(void)
 static int dirty_y0, dirty_y1;
 static void lib_popup_force(void);   /* libpop.inc.c */
 static int vl_in_effect(void); static void vl_key_up(void), vl_tick(void), vl_init(void);   /* vollimit.inc.c */
+static void vl_wheel_key(int up), vl_wheel_tick(void);   /* vollimit.inc.c: la rueda no cambio el volumen */
 static int sp_on;                  /* aviso del sistema en pantalla (syspop.inc.c) */   /* presentacion parcial: solo estas filas cambiaron */
 static void present(void);
 static void syspop_tick(void);
@@ -733,7 +734,7 @@ static int read_pkt(struct pkt *p, int timeout_ms)
             left -= slice;
             if (r == 0 && timeout_ms > 0 && hud_active && !hud_in) hud_step();
             else if (r == 0 && timeout_ms != 0 && homebar_moving()) present_rows(BAR_Y - 2, H);   /* la barra de inicio sube/baja aunque la app este quieta */
-            if (r == 0 && timeout_ms > 0) { syspop_tick(); sync_tick(); }
+            if (r == 0 && timeout_ms > 0) { syspop_tick(); sync_tick(); vl_wheel_tick(); }
         } while (r == 0 && left > 0);
         if (r <= 0) return 0;
         struct input_event e;
@@ -1338,6 +1339,7 @@ static void hud_key(int code)
 {
     double t = now_ms(); vol_key_t = t;
     if (code == KEY_RIGHT) vl_key_up();            /* limite de volumen: la tarjeta al pasar de 50 */
+    if (!hiby_modal) vl_wheel_key(code == KEY_RIGHT);   /* por si el reproductor no la aplica */
     if (sp_on) { lcd_boost(); return; }           /* un aviso del sistema en pantalla: sin pildora encima */
     if (hiby_modal) { lcd_boost(); lg("volumen: tecla %d (dialogo de HiBy en pantalla)", code); return; }
     /* indicador de HiBy: en sus pantallas lo dibuja el reproductor; nada que hacer aqui */
@@ -2170,6 +2172,7 @@ int main(int argc, char **argv)
         /* teclas de volumen (rueda) sin capturarlas: el reproductor sigue cambiando el volumen */
         st->shell_beat++;
         if (perf_on && pf.n && t - pf.last_end > 300) perf_flush();
+        vl_wheel_tick();
         pw_tick();
         sd_return_tick();
         struct pollfd pf[2] = { { ts, POLLIN, 0 }, { keys, POLLIN, 0 } };

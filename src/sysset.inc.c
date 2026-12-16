@@ -28,7 +28,8 @@ enum { PS_BT, PS_WIFI, PS_DLNA, PS_AIRPLAY, PS_HLINK, PS_GAIN, PS_MSEB, PS_LINEO
        PS_BRIGHT = PS_EXT, PS_BKLON, PS_BKLTIME, PS_IDLE, PS_IDLEMIN, PS_UPDATE,
        PS_EQ, PS_EQPRESET, PS_RESUME, PS_RGAIN, PS_FOLDERSKIP, PS_ALBUMSKIP, PS_BOOTVOLMODE, PS_BOOTVOL,
        PS_LOCKKEYS, PS_LOCKVOL, PS_INLINE, PS_LED, PS_MQADET, PS_CLOCK24,   /* v9 */
-       PS_MSEBRANGE, PS_PEQON, PS_N };                                    /* v10: editores de sonido (sound_ed.inc.c) */
+       PS_MSEBRANGE, PS_PEQON,                                            /* v10: editores de sonido (sound_ed.inc.c) */
+       PS_VOLWARN, PS_N };                                                /* v11: aviso de volumen de HiBy armado */                                    /* v10: editores de sonido (sound_ed.inc.c) */
 /* clave de la API, desplazamiento en user.ini (= en la estructura de ajustes) y rango valido */
 static const struct { const char *key; short off, lo, hi; } ps_def[PS_N] = {
     { "bt", 0x394, 0, 1 }, { "wifi", 0x3c8, 0, 1 }, { "dlna", 0x3d0, 0, 1 }, { "airplay", 0x3cc, 0, 1 }, { "hibylink", 0x3b4, 0, 1 },
@@ -42,6 +43,7 @@ static const struct { const char *key; short off, lo, hi; } ps_def[PS_N] = {
     { "lockkeys", 0x264, 0, 1 }, { "lockvol", 0x6e8, 0, 1 }, { "inline", 0x388, 0, 1 }, { "led", 0x458, 0, 1 },
     { "mqadetect", 0x734, 0, 1 }, { "clock24", 0x784, 0, 1 },
     { "msebrange", 0x424, 40, 200 }, { "peqon", 0x8c4, 0, 1 },
+    { "volwarn", 0x758, 0, 1 },
 };
 static int ps_v[PS_N];          /* lo que se ve (incluye cambios aun sin confirmar) */
 static int ps_sh[PS_N];         /* ultimo valor confirmado por el reproductor (o leido) */

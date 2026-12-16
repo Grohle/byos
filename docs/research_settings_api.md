@@ -286,3 +286,22 @@ answers `-ENOEXEC`. Thread: the same engine-parameter path as MSEB on/off (`0x48
 4. PEQ: switch on, drag a point → audible; reboot with PEQ on → same sound (none.peq at boot).
    Open HiBy's own PEQ editor once to check it shows the same bands (format check).
 5. `disp.log` shows at most ~4 `st:` lines/s while dragging.
+
+## 11. EU high-volume warning armed (`volwarn`, library v11)
+
+Found while chasing "the volume wheel does nothing" (16 Dec 2026), checked on the device by reading
+and writing the player's settings struct through `/proc/<pid>/mem`:
+
+- The wheel handler `0x44a460` computes the new level (clamped to `volmax`), then asks
+  `0x535de0`. When setting **`0x77`** (struct `0x758`, "warning armed") is 1 and the new level is
+  above the current output's threshold (`0x42a0a0`: table `0x9695d4`, 7 ints, filled from
+  `config.json` `warn_vol` — on the R3 II: 34 headphone jack, 28 balanced, 101 elsewhere, so never
+  over Bluetooth), it opens `volume_long_time_high.dlg` and **refuses the change, up or down**.
+- The player arms it at every start when setting `0x7a` (`0x77c`) is 1 (`0x42cdf4`), whatever
+  `vol_warn_enable` says in `config.json`. Its dialog's buttons store 0 or 1 (`0x535c24`, `0x535b50`).
+- Under ByOS screens that dialog is invisible, so the wheel looked dead. `volwarn` = id `0x77`,
+  get case `0x42a608`, set case `0x42bfdc` (a plain store). `vollimit.inc.c` sets it to 0 when it
+  reads 1 (at start and every minute): ByOS's own limit replaces HiBy's warning.
+- Safety net in the shell: if the player's level has not moved 600 ms after a wheel turn, the shell
+  applies the steps itself through `volume` (HiBy Link's setVolume sequence), within `volmax`, never
+  with line out or the screen off, and logs it with the warning state.

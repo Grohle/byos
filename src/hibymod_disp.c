@@ -2120,6 +2120,11 @@ static const struct st_opt {
      * guarda: SF_PEQ hace lo que su editor, activar el modulo y cargarle las bandas) */
     { "msebrange", 0x40,  40, 200, SF_OPT,      0,     0,     0x42a7ec, 0x42bdd4 },
     { "peqon",     0x8d,   0,   1, SF_OPT | SF_PEQ, 0,  0,     0x42a548, 0x42c62c },
+    /* v11: aviso de volumen alto de la UE armado (0x77, user.ini 0x758). El reproductor lo arma al
+     * arrancar y, armado, su rueda (0x44a460 -> 0x535de0) rechaza cualquier volumen por encima del
+     * umbral de la salida y abre volume_long_time_high.dlg, que queda debajo de las pantallas de
+     * ByOS: la rueda "no hacia nada". ByOS tiene su propio limite (vollimit.inc.c): lo desarma */
+    { "volwarn",   0x77,   0,   1, SF_OPT,      0,     0,     0x42a608, 0x42bfdc },
 };
 #define ST_NOPT ((int)(sizeof st_opt / sizeof st_opt[0]))
 #define ST_ID_LINEOUT 0x2d

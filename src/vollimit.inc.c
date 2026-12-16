@@ -44,6 +44,18 @@ static void vl_apply(void)
     ps_start();
     if (!ps_ok[PS_VOLMAX]) { ps_refresh(); return; }            /* sin leer aun: en el siguiente paso */
     if (ps_unsup[PS_VOLMAX] || ps_v[PS_LINEOUT]) return;          /* salida de linea: volumen fijo */
+    /* el aviso negro de HiBy: el reproductor lo vuelve a armar al arrancar; desarmado aqui */
+    if (!ps_unsup[PS_VOLWARN] && ps_ok[PS_VOLWARN] && ps_sh[PS_VOLWARN] == 1 && !ps_busy()) {
+        lg("volumen: aviso de HiBy armado: se desarma (lo sustituye el limite de ByOS)");
+        ps_set_now(PS_VOLWARN, 0);
+        return;
+    }
+    /* el aviso negro de HiBy: el reproductor lo vuelve a armar al arrancar; desarmado aqui */
+    if (!ps_unsup[PS_VOLWARN] && ps_ok[PS_VOLWARN] && ps_sh[PS_VOLWARN] == 1 && !ps_busy()) {
+        lg("volumen: aviso de HiBy armado: se desarma (lo sustituye el limite de ByOS)");
+        ps_set_now(PS_VOLWARN, 0);
+        return;
+    }
     int want = vl_want_max();
     if (ps_sh[PS_VOLMAX] != want && !ps_busy()) { lg("volumen: limite %s (volmax %d -> %d)", vl_in_effect() ? "puesto" : "quitado", ps_sh[PS_VOLMAX], want); ps_set_now(PS_VOLMAX, want); }
 }
@@ -75,7 +87,33 @@ static void vl_tick(void)
             vl_pop_req = now_ms(); vl_pop_rearm = 1;
         } else if (now_ms() - vl_saved_at > 300000) vl_save();
     }
+    static double lr; if (now_ms() - lr > 60000) { lr = now_ms(); ps_refresh(); }   /* aviso re-armado, volmax */
     vl_apply();
+}
+/* ---- la rueda y el volumen del reproductor ----
+ * La rueda la atiende el reproductor (el shell no la captura). Si tras girarla su volumen no se ha
+ * movido en 600 ms (visto con unos auriculares Bluetooth: la pildora se movia y el numero no),
+ * ByOS aplica los pasos por la API de ajustes (la secuencia setVolume de HiBy Link), dentro del
+ * volmax del reproductor y nunca con la salida de linea. Queda en el registro con lo que habia. */
+static int vw_steps, vw_base = -1; static double vw_t0;
+static int vw_now(void) { return st->vol_now ? (int)st->vol_now - 1 : -1; }
+static void vl_wheel_key(int up)
+{
+    if (!vw_steps) { vw_base = vw_now(); vw_t0 = now_ms(); }
+    vw_steps += up ? 1 : -1;
+}
+static void vl_wheel_tick(void)
+{
+    if (!vw_steps || now_ms() - vw_t0 < 600) return;
+    int steps = vw_steps, base = vw_base, cur = vw_now(); vw_steps = 0; vw_base = -1;
+    if (base < 0 || cur < 0 || cur != base) return;                  /* el reproductor la aplico */
+    if (sysfs_get(BL_PATH, 1) == 0) return;                           /* pantalla apagada: la rueda puede estar bloqueada a proposito */
+    int mx = st->vol_max ? (int)st->vol_max - 1 : 100, want = base + steps;
+    if (want < 0) want = 0; if (want > mx) want = mx;
+    if (want == base || ps_v[PS_LINEOUT]) return;                     /* en el tope, o volumen fijo */
+    lg("volumen: la rueda no cambio el volumen del reproductor (%d, %+d pasos, max %d, aviso %d): ByOS pone %d",
+       base, steps, mx, ps_ok[PS_VOLWARN] ? ps_sh[PS_VOLWARN] : -1, want);
+    ps_start(); ps_set_now(PS_VOL, want);
 }
 static void vl_accept(void)
 {
