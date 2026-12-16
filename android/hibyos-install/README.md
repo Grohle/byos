@@ -3,6 +3,14 @@
 An Android app that puts [ByOS](https://github.com/Grohle/hibyos) on a **HiBy R3 II (2025)**
 without a computer.
 
+> **Becoming the ByOS app (beta, 1.3.0-beta in the source).** The app is now called simply
+> **ByOS**. Besides installing ByOS it has a **Library** of what is on the HiBy (music,
+> podcasts, audiobooks, e-books, videos), **Playlists**, **Organize** (artist names, covers,
+> lyrics, sent to the HiBy with its library database regenerated), **Backups** (keep the
+> HiBy's backups on the phone or Google Drive, and restore them) and a remembered HiBy. This
+> version is not on the releases page yet; the steps below describe the installer, which
+> works the same in it.
+
 > **Before anything else: your HiBy R3 II (2025) must already be running the official firmware v1.3.**
 > The app starts from *your own* copy of HiBy's official v1.3 firmware. It does not contain any
 > HiBy firmware and it does not work with any other version or any other player.

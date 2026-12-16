@@ -50,12 +50,6 @@ static void vl_apply(void)
         ps_set_now(PS_VOLWARN, 0);
         return;
     }
-    /* el aviso negro de HiBy: el reproductor lo vuelve a armar al arrancar; desarmado aqui */
-    if (!ps_unsup[PS_VOLWARN] && ps_ok[PS_VOLWARN] && ps_sh[PS_VOLWARN] == 1 && !ps_busy()) {
-        lg("volumen: aviso de HiBy armado: se desarma (lo sustituye el limite de ByOS)");
-        ps_set_now(PS_VOLWARN, 0);
-        return;
-    }
     int want = vl_want_max();
     if (ps_sh[PS_VOLMAX] != want && !ps_busy()) { lg("volumen: limite %s (volmax %d -> %d)", vl_in_effect() ? "puesto" : "quitado", ps_sh[PS_VOLMAX], want); ps_set_now(PS_VOLMAX, want); }
 }
