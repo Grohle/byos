@@ -33,8 +33,7 @@ them:
   ListenBrainz scrobbling;
 - its own sound editors (equalizer, MSEB, parametric EQ with AutoEq profiles) and a
   tube-amp DAC app;
-- Books (e-books and audiobooks), Podcasts, Vinyl (free music), Gutenberg, Radio, Headphones
-  and Files;
+- Books (e-books and audiobooks), Podcasts, Vinyl (free music), Gutenberg, Radio and Files;
 - an app store: the included apps come preinstalled and can be updated or uninstalled;
 - backups of your settings, home screen, sound presets and sources, on the SD card, the
   computer, the phone or Google Drive;
@@ -94,7 +93,6 @@ known limitations: see the **[app index](apps/README.md)**.
 | <img src="docs/media/apps/icons/settings_64.png" width="32" alt=""> | [Settings](apps/settings/README.md) | Player and system settings, USB DAC, headphones, home screen, gestures, Control Center, keyboard, backups, updates (the old Customize app is now part of it) | Beta |
 | <img src="docs/media/apps/icons/wireless_64.png" width="32" alt=""> | [Wireless](apps/wireless/README.md) | Wi-Fi and Bluetooth | Beta |
 | <img src="docs/media/apps/icons/appstore_64.png" width="32" alt=""> | [Apps](apps/store/README.md) | App store: repositories, `.hpk` files, SD card installs, backups, updates of the included apps | Beta |
-| <img src="docs/media/apps/icons/headphones_64.png" width="32" alt=""> | [Headphones](apps/headphones/README.md) | AirPods, Galaxy Buds, Nothing, Sony, Bose, Soundcore (38 models) and Fast Pair: battery, noise control, EQ presets. Also in Settings and in the Control Center | Beta (not every model checked with real headphones) |
 | <img src="docs/media/apps/icons/navegador_64.png" width="32" alt=""> | [Browser](apps/navegador/README.md) | NetSurf web browser | Experimental (blocked) |
 | <img src="docs/media/apps/icons/hola_64.png" width="32" alt=""> | [Hello](apps/hola/README.md) | Example app for developers | Stable (example) |
 
@@ -415,6 +413,9 @@ The player applies the command once and renames the file to `<name>.done`.
   warning, notices, "can't play", working, shutting down and low battery. If ByOS does not
   recognise a dialog within 1.5 s, HiBy's own shows as before.
 - **Lyrics and cover art search** from public sources (LRCLIB, iTunes, Cover Art Archive):
+  - **synced lyrics** in Now Playing, highlighted line by line; **Find lyrics** searches
+    LRCLIB, **Change lyrics** picks another result, **Adjust timing** shifts them with a
+    slider and saves the offset in the `.lrc`, and the tag editor has a full lyrics editor;
   - apply to the current song only or to the **whole album**;
   - covers are embedded into FLAC, MP3 and M4A files.
 - **Status bar.** Redrawn on every screen, HiBy's included:
@@ -463,13 +464,15 @@ The player applies the command once and renames the file to `<name>.done`.
 - **Radio.** Internet radio stations from the community Radio Browser directory, a built-in
   list of European public radio (RNE, Radio France, ARD, RAI, BBC and more, HLS streams
   included), station lists you add yourself and your own stations; see [docs/RADIO.md](docs/RADIO.md).
-- **Headphones.** Battery and noise control for AirPods, Galaxy Buds, Nothing, Sony,
-  Soundcore and Fast Pair headphones, with an iOS-style battery card when they connect.
-  Soundcore covers 38 models (case battery and EQ presets where the model reports them). The
-  connected headphones' battery shows in the status bar, and the Batteries widget draws the
-  R3 II and your headphones' own model. Since 1.2 it is also in **Settings › Headphones**,
-  under Bluetooth, with the connected headphones' name, and their noise control is in the
-  Control Center's Bluetooth module.
+- **Headphones** (Settings › Headphones, under Bluetooth; since 1.2). Battery and noise
+  control for AirPods, Galaxy Buds, Nothing, Sony, Bose, Soundcore and Fast Pair headphones,
+  with an iOS-style battery card when they connect. The row in Settings shows the connected
+  headphones' name and the page has their battery, noise control, EQ and the rest of their
+  options. Soundcore covers 38 models (case battery and EQ presets where the model reports
+  them). The connected headphones' battery shows in the status bar, and the Batteries widget
+  draws the R3 II and your headphones' own model. Their noise control is also in the Control
+  Center's Bluetooth module, and the list no longer says "Connect headphones" while some are
+  connected.
 - **App Store.** Install `.hpk` apps from online repositories (this project's by default,
   others can be added) or from the SD card. Every install asks whether it goes on the card or
   on the player, showing the free space of each, and warns before leaving less than the
@@ -480,6 +483,53 @@ The player applies the command once and renames the file to `<name>.done`.
   **ByOS x.y.z** row that opens Software Update.
 - **13 languages:** English, Spanish, French, German, Italian, Polish, Russian, Ukrainian,
   Japanese, Korean, Thai, and Simplified and Traditional Chinese.
+
+### The ByOS app (Windows and Android)
+
+The app for the computer and the phone installs ByOS and manages the HiBy. Both are simply
+called **ByOS** now, and are published as betas: **ByOS for Windows 0.10.0 beta 2**
+(`ByOS.exe`, one program that carries its own Node.js, Java and adb) and **ByOS for Android
+1.3.0 beta** (`hibyos-install-1.3.0-beta.apk`, which installs over ByOS Install 1.2.0 and
+carries ByOS 1.2.1). The stable releases stay on the releases page. Both apps update
+themselves from this project's releases (signed and checked):
+
+- **Library**: what is on the HiBy — music, podcasts, audiobooks, e-books and videos.
+- **Playlists**: the HiBy's lists, mixes made from your library and listening history, and
+  Spotify playlist import. Each song gets a match % against your files (90 % or more is
+  added, 60–89 % is suggested), and what is missing (or present) can be exported as `.m3u8`
+  or `.csv`.
+- **Organize**: artist names written differently grouped with a similarity % (choose the
+  name to show and the spellings to show under it); albums without a cover looked up on
+  iTunes, MusicBrainz and the Cover Art Archive; songs without lyrics looked up on LRCLIB
+  (synced lyrics first). You tick what to use.
+- **Send to HiBy**: copies the chosen `cover.jpg` and `.lrc` files next to the songs, keeps a
+  copy of the HiBy's library database on the computer and regenerates it with the new names,
+  covers and lyrics, then puts it on the HiBy (it is used after the next restart). Songs and
+  their files are never changed; lyrics already next to a song are kept.
+- **Backups**: list, make, save and restore the HiBy's ByOS backups, to any folder (including
+  Google Drive).
+- **Remembered HiBy**: stays selected when it is unplugged and is found again by cable or
+  Wi-Fi, also at a new address.
+- **About**: **Beta Versions** (on by default in a beta) brings the next betas; **All
+  Versions** lists every published version, older ones included, to install on the computer
+  or to download and save on the phone (Android needs the app uninstalled first to install an
+  older one).
+
+<p align="center">
+  <img src="docs/media/apps/byos/01_windows_organize.png" width="270" alt="ByOS for Windows: Organize Library, missing lyrics">
+  <img src="docs/media/apps/byos/04_windows_backup.png" width="270" alt="ByOS for Windows: Backups">
+  <img src="docs/media/apps/byos/03_windows_updates.png" width="270" alt="ByOS for Windows: Beta Versions and All Versions">
+</p>
+<p align="center">
+  <img src="docs/media/apps/byos/05_android_library.png" width="170" alt="ByOS for Android: Library">
+  <img src="docs/media/apps/byos/06_android_playlists.png" width="170" alt="ByOS for Android: Mixes">
+  <img src="docs/media/apps/byos/07_android_organize.png" width="170" alt="ByOS for Android: Organize">
+  <img src="docs/media/apps/byos/08_android_about.png" width="170" alt="ByOS for Android: All Versions">
+</p>
+
+The Windows pictures are the app in its demo mode (example library); the Android ones are
+rendered from the app's screens on a PC. More on [ByOS for Windows](desktop/README.md) and
+[ByOS for Android](android/hibyos-install/README.md).
 
 ### Hidden firmware features, unlocked (low risk)
 
@@ -509,6 +559,10 @@ Raising the clock brings a high risk of instability for no visible gain. See
 - **Safe mode** after three failed starts, and **command files** on the SD card for
   recovery.
 - Screen updates are synchronised with the panel scan, so there is no tearing.
+- **Startup touches.** Touches made while ByOS starts no longer open the multitasking view and
+  stall the start (tested with 40 swipes during a restart: the early ones are discarded).
+- **PEQ presets in a settings bundle** (backups, settings sent by the app) were refused;
+  fixed in 1.2.
 - A faster `wpa_cli` replaces the stock one, which the player runs every 3 s.
 - Memory tuning, and the player and its theme are served from fast storage.
 - **Resource manager.** The sound always comes first: the player has the highest memory
@@ -569,10 +623,36 @@ Raising the clock brings a high risk of instability for no visible gain. See
   <img src="docs/media/apps/settings/12_home_screen.png" width="160" alt="Home Screen">
   <img src="docs/media/apps/system/10_app_menu.png" width="160" alt="App menu: open, edit, uninstall">
 </p>
+<p align="center">
+  <img src="docs/media/apps/system/12_control_center_wide.png" width="160" alt="Wide player in the Control Center">
+  <img src="docs/media/apps/system/13_home_icons.png" width="160" alt="Home screen with the new apps (DAC, Podcasts)">
+  <img src="docs/media/apps/music/18_lyrics_search.png" width="160" alt="Choosing lyrics">
+  <img src="docs/media/apps/music/19_lyrics_preview.png" width="160" alt="Synced lyrics and timing">
+  <img src="docs/media/apps/settings/23_lastfm.png" width="160" alt="Scrobbling to Last.fm">
+</p>
+<p align="center">
+  <img src="docs/media/apps/settings/19_peq.png" width="160" alt="Parametric EQ with an AutoEq profile">
+  <img src="docs/media/apps/settings/20_autoeq.png" width="160" alt="AutoEq search">
+  <img src="docs/media/apps/settings/21_equalizer.png" width="160" alt="Equalizer">
+  <img src="docs/media/apps/settings/22_mseb.png" width="160" alt="MSEB">
+  <img src="docs/media/apps/dac/01_playing.png" width="160" alt="DAC app: tubes, sample rate and VU meters">
+</p>
+<p align="center">
+  <img src="docs/media/apps/podcasts/01_discover_catalog.png" width="160" alt="Podcasts: the built-in catalogue">
+  <img src="docs/media/apps/podcasts/02_show.png" width="160" alt="A podcast show">
+  <img src="docs/media/apps/podcasts/03_streaming.png" width="160" alt="An episode playing while it streams">
+  <img src="docs/media/apps/podcasts/04_sources.png" width="160" alt="Podcast sources: RSS, OPML and directories">
+  <img src="docs/media/apps/settings/24_backup.png" width="160" alt="Back up">
+</p>
+<p align="center">
+  <img src="docs/media/apps/headphones/08_airpods_noise_control.png" width="160" alt="Headphones: battery and noise control (PC render)">
+</p>
 
 These screenshots were taken in English on a real HiBy R3 II (2025) running ByOS, with
-the player's own music library. Network names and addresses are blurred. More screenshots
-on each [app's page](apps/README.md).
+the player's own music library. Network names and addresses are blurred. The renders (the
+podcast catalogue and sources, the Back up page, the Headphones page with simulated
+headphones, and the ByOS app pictures in the section above) come from the same drawing code
+run on a PC, with example data. More screenshots on each [app's page](apps/README.md).
 
 ## Installing apps
 
@@ -787,8 +867,12 @@ This is a work in progress, tested on one player. What is known not to work well
   path ByOS watches), Podcasts playing while downloading, and the charge limit. Each can be
   turned off or falls back to HiBy's own screen; their documents list how to check them.
 - **USB cable and the SD card:** in HiBy's storage mode the player lends the card to the computer,
-  so while HiBy's USB screen is up the apps that use the card (Podcasts, Music, installs from the
-  card) can't see it. Leave that screen with the back arrow. Install ByOS with the cable unplugged.
+  so while HiBy's USB screen is up the apps that use the card (Podcasts, Music, backups, installs
+  from the card) can't see it. Leave that screen with the back arrow. Install ByOS with the cable
+  unplugged.
+- **Podcasts while an episode streams:** the mini-player shows the file's code name instead of
+  the episode title.
+- **Last.fm** needs your own free API key for now (the sign-in page walks you through it).
 - **Sound features that need our own audio engine** (crossfeed, soundfield, mono, NOS/DRE,
   USB audio out) are not possible while ByOS runs on top of HiBy's player
   ([research_sonix_gap.md](docs/research_sonix_gap.md)).

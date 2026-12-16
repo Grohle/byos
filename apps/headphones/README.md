@@ -1,12 +1,15 @@
-# Headphones (in development)
+# Headphones (in Settings)
 
-> **Beta.** Since 1.2 the app is also in **Settings › Headphones** (under Bluetooth, with the
-> connected headphones' name), and since 1.2.1 the Control Center's Bluetooth module is their
-> noise control: tap the circle for the next mode, touch and hold it for every mode of those
-> headphones under their brand's names. Its tests pass on the PC and in the QEMU harness
-> against **simulated** headphones, and the battery and status bar have been seen with real
-> headphones, but not every brand has been checked with real headphones yet; protocol details
-> marked as inferred in `docs/HEADPHONES.md` still have to be confirmed with captures.
+> **Beta.** Headphones is a page inside **Settings** (Connections, under Bluetooth, with the
+> connected headphones' name). Its details and pictures: [Settings](../settings/README.md).
+>
+> Since 1.2 the page is in **Settings › Headphones**, and since 1.2.1 the Control Center's
+> Bluetooth module is their noise control: tap the circle for the next mode, touch and hold it
+> for every mode of those headphones under their brand's names. Its tests pass on the PC and
+> in the QEMU harness against **simulated** headphones, and the battery and status bar have
+> been seen with real headphones, but not every brand has been checked with real headphones
+> yet; protocol details marked as inferred in `docs/HEADPHONES.md` still have to be confirmed
+> with captures.
 
 **Native control of Bluetooth headphones on the HiBy: battery of each bud and the case, wear
 detection with auto-pause, noise control, EQ, gestures, touch lock, find, rename and firmware

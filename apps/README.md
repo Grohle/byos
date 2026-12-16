@@ -26,7 +26,6 @@ technical notes.
 | <img src="../docs/media/apps/icons/settings_64.png" width="40" alt=""> | **Settings** | iOS-style settings: the player's sound and system settings, USB DAC, headphones, home screen, gestures, Control Center, keyboard, backups, beta updates, developer | Beta | [settings/](settings/README.md) |
 | <img src="../docs/media/apps/icons/wireless_64.png" width="40" alt=""> | **Wireless** | Wi-Fi and Bluetooth in the style of iOS Settings, without HiBy's app | Beta | [wireless/](wireless/README.md) |
 | <img src="../docs/media/apps/icons/appstore_64.png" width="40" alt=""> | **Apps** | App store: repositories, `.hpk` packages from the SD card, install on the SD card or the HiBy, backups | Beta | [store/](store/README.md) |
-| <img src="../docs/media/apps/icons/headphones_64.png" width="40" alt=""> | **Headphones** | Battery, noise control, EQ and gestures for AirPods / Beats, Galaxy Buds, Nothing / CMF, Sony, Bose, Soundcore and Fast Pair headsets; also in Settings and the Control Center | Beta | [headphones/](headphones/README.md) |
 | <img src="../docs/media/apps/icons/navegador_64.png" width="40" alt=""> | **Browser** | Lightweight NetSurf web browser (external `.hpk`) | Experimental (blocked) | [navegador/](navegador/README.md) |
 | <img src="../docs/media/apps/icons/hola_64.png" width="40" alt=""> | **Hello** | Example external app for developers: the smallest complete `.hpk` | Stable (example) | [hola/](hola/README.md) |
 
@@ -41,9 +40,12 @@ Status legend:
 
 Other home screen icons: **Now Playing** opens the player on its own, and **Tidal** and
 **Qobuz** are HiBy's own apps (with the ByOS gestures and status bar). The old
-**Customize** app is now part of Settings (Personalization). Gutenberg, Vinyl, Headphones and
-Hello come preinstalled but are listed in **Apps**, where they can be uninstalled and
-reinstalled like any other app.
+**Customize** app is now part of Settings (Personalization). **Headphones** (AirPods,
+Galaxy Buds, Nothing, Sony, Bose, Soundcore, Fast Pair: battery, noise control, EQ and
+gestures) is a page inside **Settings**, under Connections, and also in the Control Center;
+its details are in [headphones/](headphones/README.md). Gutenberg, Vinyl and Hello come
+preinstalled but are listed in **Apps**, where they can be uninstalled and reinstalled like
+any other app.
 
 ## System features
 
@@ -81,8 +83,9 @@ Every gesture can be changed in Settings › Gestures (see [settings/](settings/
 
 The screenshots on these pages were taken in English on a real HiBy R3 II (2025) running
 ByOS, with the player's own music library and live results from the online sources. Wi-Fi
-network names, IP and MAC addresses are blurred. The Headphones screenshots show the app with
-no headphones connected; the per-model pages are PC renders (`tests/buds_render.sh`).
+network names, IP and MAC addresses are blurred. The per-model Headphones pages are PC
+renders (`tests/buds_render.sh`) with simulated headphones; they belong to
+[Settings › Headphones](settings/README.md).
 
 ## Other folders in `apps/`
 
