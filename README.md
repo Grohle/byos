@@ -109,21 +109,22 @@ known limitations: see the **[app index](apps/README.md)**.
 > player has another version (in the stock menus: **System › About** shows the version;
 > **System › Firmware update** installs it).
 
-**No computer?** The Android app **[ByOS Install](android/hibyos-install/README.md)** does
+**No computer?** The Android app **[ByOS for Android](android/hibyos-install/README.md)** does
 steps 1 to 4 on your phone: it downloads the official v1.3, builds ByOS on the phone and
 sends it to the player over Wi-Fi (the player's own "Import Music via Wi-Fi" screen) or lets
 you copy it by hand. Get the APK and its SHA-256 from the project's releases page.
 
-**On Windows?** The **[ByOS Desktop](desktop/README.md)** app (preview) does the same from
+**On Windows?** The **[ByOS for Windows](desktop/README.md)** app (preview) does the same from
 your computer over the USB cable: it downloads the official v1.3 (or uses the file you pick),
 builds ByOS and installs it. It also manages the SD card, the music library and playlists.
 
-Both apps are becoming simply **ByOS** (beta, in the source since 1.2): a **Library** of what
-is on the HiBy (music, podcasts, audiobooks, e-books, videos), **Playlists** with mixes made
-from your listening, **Organize** (unify artist names, find missing covers and lyrics, then
-send them to the HiBy with its library database regenerated), **backups**, and a HiBy that
-stays remembered when it is unplugged or changes Wi-Fi address. Their next published builds
-bring these pages.
+Both apps are now simply **ByOS**, published as betas (**ByOS 1.3.0 beta** for Android,
+**ByOS for Windows 0.10.0 beta**; the stable releases stay on the releases page): a **Library**
+of what is on the HiBy (music, podcasts, audiobooks, e-books, videos), **Playlists** with
+mixes made from your listening, **Organize** (unify artist names, find missing covers and
+lyrics, then send them to the HiBy with its library database regenerated), **backups**, and a
+HiBy that stays remembered when it is unplugged or changes Wi-Fi address. A beta offers the
+next betas by itself; **Beta Versions** in About is already on in a beta build.
 Download `ByOS.exe` from the releases page and double-click it: one file,
 nothing else to install (it carries its own Node.js, Java and adb).
 

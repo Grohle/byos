@@ -1,0 +1,277 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Le texte entre ** et ** est affiché en gras (menus du baladeur, noms de fichier).
+     Les menus du firmware officiel de HiBy restent en anglais, comme le baladeur les affiche. -->
+<resources>
+    <string name="app_name">ByOS</string>
+    <string name="back">Retour</string>
+    <string name="cancel">Annuler</string>
+    <string name="go_on">Continuer</string>
+    <string name="try_again">Réessayer</string>
+    <string name="percent" formatted="false">%d %%</string>
+    <string name="menu_names_note">Les noms des menus sont ceux du firmware officiel en anglais.</string>
+
+    <!-- Home -->
+    <string name="home_subtitle">Crée ByOS %1$s à partir du firmware officiel de votre HiBy R3 II (2025) et le copie sur le baladeur.</string>
+    <string name="home_loading">Préparation…</string>
+    <string name="home_before">Avant de commencer</string>
+    <string name="home_req_player">HiBy R3 II (2025)</string>
+    <string name="home_req_player_sub">Déjà sous le firmware officiel v%1$s</string>
+    <string name="home_req_card">Carte micro SD dans le baladeur</string>
+    <string name="home_req_card_sub">Avec au moins 100 Mo libres</string>
+    <string name="home_req_battery" formatted="false">Batterie à plus de 50 %</string>
+    <string name="home_req_battery_sub">Le baladeur doit rester allumé pendant la mise à jour</string>
+    <string name="home_check">Comment vérifier la version du firmware</string>
+    <string name="home_before_footer">Votre HiBy R3 II (2025) doit déjà être sous le firmware officiel v%1$s. Avec toute autre version, mettez-le d\'abord à jour vers la v%1$s officielle.</string>
+    <string name="home_steps">Quatre étapes</string>
+    <string name="step1_title">Firmware</string>
+    <string name="step1_sub">Obtenez le firmware officiel v%1$s de HiBy</string>
+    <string name="step2_title">Patcher</string>
+    <string name="step2_sub">Ajoutez-y ByOS, sur ce téléphone</string>
+    <string name="step3_title">Envoyer</string>
+    <string name="step3_sub">En Wi-Fi, ou à la main avec la carte SD</string>
+    <string name="step4_title">Installer</string>
+    <string name="step4_sub">Lancez la mise à jour sur le baladeur</string>
+    <string name="home_footer">Cette app ne contient aucun firmware HiBy. Vous partez de votre propre copie du firmware officiel : l\'app la télécharge chez HiBy, ou vous choisissez le fichier vous-même.</string>
+    <string name="home_start">Commencer</string>
+    <string name="home_start_error">L\'app n\'a pas pu démarrer</string>
+    <string name="status_ready">Prêt</string>
+    <string name="status_done">Terminé</string>
+    <string name="about_open">À propos</string>
+
+    <!-- Before you start -->
+    <string name="check_title">Avant de commencer</string>
+    <string name="check_need_h">Le point de départ</string>
+    <string name="check_need">ByOS s\'installe par-dessus le firmware officiel v%1$s de HiBy. N\'utilisez cette app qu\'avec un HiBy R3 II (2025) déjà sous cette version.</string>
+    <string name="check_how_h">Vérifiez la version sur le baladeur</string>
+    <string name="check_how_1">Sur l\'écran d\'accueil du baladeur, ouvrez **System**.</string>
+    <string name="check_how_2">Faites défiler la liste et ouvrez **About**.</string>
+    <string name="check_how_3">Lisez la version du firmware. Elle doit être **%1$s**.</string>
+    <string name="check_how_3_build">Lisez la ligne qui commence par **BuildTime**. La v%1$s officielle affiche **%2$s**.</string>
+    <string name="check_other_h">S\'il affiche une autre version</string>
+    <string name="check_other_1">Mettez une carte micro SD dans le baladeur et connectez-le au Wi-Fi.</string>
+    <string name="check_other_2">Sur l\'écran d\'accueil, ouvrez **System › Firmware update** et choisissez **Via OTA**. Installez la v%1$s officielle.</string>
+    <string name="check_other_3">Ou récupérez le fichier de la v%1$s officielle sur la page de HiBy, copiez **%2$s** à la racine de la carte SD et choisissez **Via SD-card** dans le même menu.</string>
+    <string name="check_other_footer">Si le baladeur a, ou propose, une version plus récente que la v%1$s, cette version de l\'app ne la prend pas en charge : cherchez un ByOS plus récent.</string>
+    <string name="check_page">Ouvrir la page firmware de HiBy</string>
+    <string name="check_card_h">La carte SD</string>
+    <string name="check_card">ByOS garde ses apps et ses fichiers dans un dossier **ByOS** sur la carte. Utilisez une carte que le baladeur lit déjà, avec au moins 100 Mo libres, et laissez-la dans le baladeur.</string>
+
+    <!-- Step 1 -->
+    <string name="fw_title">Firmware</string>
+    <string name="fw_h">Firmware officiel</string>
+    <string name="fw_file">Fichier</string>
+    <string name="fw_version">Version</string>
+    <string name="fw_size">Taille</string>
+    <string name="fw_footer">Le firmware officiel n\'est pas inclus dans cette app. Il vient du lien de téléchargement de HiBy, ou d\'une copie que vous avez déjà.</string>
+    <string name="fw_download">Télécharger chez HiBy</string>
+    <string name="fw_pick">Choisir un fichier sur ce téléphone</string>
+    <string name="fw_pick_sub">Si vous avez déjà téléchargé %1$s</string>
+    <string name="fw_page">Ouvrir la page de téléchargement de HiBy</string>
+    <string name="fw_page_sub">Téléchargez-le avec le navigateur, puis choisissez-le ici</string>
+    <string name="fw_other_h">Autres moyens</string>
+    <string name="fw_get_footer">Le fichier est vérifié (SHA-256) avant d\'être utilisé. Seule la v%1$s officielle exacte est acceptée.</string>
+    <string name="fw_downloading">Téléchargement depuis HiBy</string>
+    <string name="fw_progress">%1$s sur %2$s</string>
+    <string name="fw_checking">Vérification du fichier</string>
+    <string name="fw_ready_title">Firmware officiel v%1$s</string>
+    <string name="fw_ready_sub">Vérifié : c\'est exactement le fichier publié par HiBy.</string>
+    <string name="fw_sha">SHA-256</string>
+    <string name="fw_replace">Utiliser un autre fichier</string>
+    <string name="fw_wrong_title">Ce n\'est pas le firmware officiel v%1$s</string>
+    <string name="fw_wrong_text">L\'app n\'accepte que **%1$s** tel que HiBy le publie pour le R3 II (2025). Le fichier choisi est une autre version, pour un autre modèle, ou a été modifié.</string>
+    <string name="fw_wrong_h">Le fichier choisi</string>
+    <string name="fw_wrong_md5">MD5</string>
+    <string name="fw_wrong_name">Nom</string>
+
+    <!-- Step 2 -->
+    <string name="patch_title">Patcher</string>
+    <string name="patch_h">Ce qui se passe</string>
+    <string name="patch_intro">L\'app ouvre votre fichier de firmware, y ajoute les fichiers et réglages de ByOS, le reconstruit et vérifie chaque fichier du résultat. Tout se passe sur ce téléphone et prend environ une minute.</string>
+    <string name="patch_row_version">Version de ByOS</string>
+    <string name="patch_row_files">Fichiers ajoutés ou remplacés</string>
+    <string name="patch_row_base">Basé sur</string>
+    <string name="patch_row_base_value">v%1$s officielle</string>
+    <string name="patch_need_fw">Obtenez d\'abord le firmware (étape 1).</string>
+    <string name="patch_start">Créer ByOS %1$s</string>
+    <string name="patch_running">Création de ByOS %1$s</string>
+    <string name="stage_check">Vérification du firmware</string>
+    <string name="stage_read">Décompression</string>
+    <string name="stage_apply">Ajout de ByOS</string>
+    <string name="stage_build">Construction du nouveau système</string>
+    <string name="stage_verify_rootfs">Vérification de chaque fichier</string>
+    <string name="stage_write">Écriture du fichier de mise à jour</string>
+    <string name="stage_verify_upt">Vérification finale</string>
+    <string name="keep_open">Gardez l\'app ouverte jusqu\'à la fin.</string>
+    <string name="patch_done_title">ByOS %1$s est prêt</string>
+    <string name="patch_done_sub">%1$d fichiers vérifiés un par un.</string>
+    <string name="patch_out_h">Fichier de mise à jour</string>
+    <string name="patch_row_build">Compilation</string>
+    <string name="patch_again">Créer à nouveau</string>
+
+    <!-- Step 3 -->
+    <string name="send_title">Envoyer</string>
+    <string name="send_what_h">Ce qui va sur la carte SD</string>
+    <string name="send_item_fw_sub">Le firmware ByOS que vous venez de créer · %1$s</string>
+    <string name="send_item_folder">ByOS</string>
+    <string name="send_item_folder_sub">Un dossier de %1$d fichiers · %2$s</string>
+    <string name="send_what_footer">Les deux vont à la racine de la carte SD du baladeur.</string>
+    <string name="send_how_h">Comment voulez-vous les envoyer ?</string>
+    <string name="send_wifi">En Wi-Fi</string>
+    <string name="send_wifi_sub">Avec « Import Music via Wi-Fi » du baladeur lui-même. Sans câble ni lecteur de carte.</string>
+    <string name="send_manual">À la main</string>
+    <string name="send_manual_sub">Enregistrez les fichiers et copiez-les sur la carte avec un lecteur de carte ou un ordinateur.</string>
+    <string name="send_how_footer">Les deux moyens donnent le même résultat. Si le Wi-Fi pose problème, la méthode manuelle fonctionne toujours.</string>
+    <string name="send_need_patch">Créez d\'abord ByOS (étape 2).</string>
+
+    <string name="wifi_title">En Wi-Fi</string>
+    <string name="wifi_player_h">Sur le baladeur</string>
+    <string name="wifi_p1">Sur l\'écran d\'accueil du baladeur, ouvrez **Wireless › Wi-Fi**, activez le Wi-Fi et rejoignez le même réseau que ce téléphone.</string>
+    <string name="wifi_p2">Revenez à **Wireless** et ouvrez **Import Music via Wi-Fi**.</string>
+    <string name="wifi_p3">Le baladeur affiche **Receive songs via Wi-Fi** et une adresse comme **http://192.168.1.20:%1$d**. Laissez cet écran ouvert jusqu\'à ce que l\'app ait fini.</string>
+    <string name="wifi_player_footer">Les noms des menus sont ceux du firmware officiel en anglais. La musique s\'arrête tant que cet écran est ouvert.</string>
+    <string name="wifi_phone_h">Sur ce téléphone</string>
+    <string name="wifi_address_hint">Adresse affichée par le baladeur</string>
+    <string name="wifi_find">Trouver mon baladeur</string>
+    <string name="wifi_phone_footer">Saisissez l\'adresse, ou laissez l\'app chercher le baladeur : « Trouver mon baladeur » demande aux appareils de votre propre réseau Wi-Fi, sur le port %1$d uniquement, lequel est le baladeur.</string>
+    <string name="wifi_connect">Se connecter</string>
+    <string name="wifi_searching">Recherche du baladeur</string>
+    <string name="wifi_found_h">Baladeurs trouvés</string>
+    <string name="wifi_card_ok">Carte SD prête</string>
+    <string name="wifi_card_none">Pas de carte SD</string>
+    <string name="wifi_connecting">Connexion au baladeur</string>
+    <string name="wifi_connected_title">Connecté à %1$s</string>
+    <string name="wifi_player_default">le baladeur</string>
+    <string name="wifi_send">Envoyer au baladeur · %1$s</string>
+    <string name="wifi_change">Utiliser une autre adresse</string>
+    <string name="wifi_sending">Envoi vers le baladeur</string>
+    <string name="phase_prepare">Lecture de la carte</string>
+    <string name="phase_send">Envoi</string>
+    <string name="phase_check">Vérification</string>
+    <string name="wifi_sending_note">Laissez le baladeur sur son écran Wi-Fi et cette app ouverte. Le firmware part en dernier : un transfert interrompu ne laisse jamais une mise à jour à moitié copiée sur la carte.</string>
+    <string name="wifi_done_title">Tout est sur la carte SD</string>
+    <string name="wifi_done_verified">%1$d fichiers sont sur la carte ; %2$d ont été relus et comparés.</string>
+    <string name="wifi_done_sizes">%1$d fichiers sont sur la carte. Leurs tailles ont été vérifiées ; le baladeur n\'a pas permis de les relire.</string>
+    <string name="wifi_done_skipped">%1$d y étaient déjà.</string>
+    <string name="wifi_use_manual">Utiliser plutôt la méthode manuelle</string>
+
+    <string name="manual_title">À la main</string>
+    <string name="manual_save_h">Sortir les fichiers de l\'app</string>
+    <string name="manual_save">Enregistrer dans un dossier</string>
+    <string name="manual_save_sub">La carte SD dans un lecteur branché sur ce téléphone, ou n\'importe quel dossier</string>
+    <string name="manual_share">Partager</string>
+    <string name="manual_share_sub">Envoyer %1$s et ByOS.zip à un ordinateur ou à une autre app</string>
+    <string name="manual_save_footer">Si vous choisissez la racine de la carte SD du baladeur, tout arrive au bon endroit d\'un coup.</string>
+    <string name="manual_saving">Enregistrement des fichiers</string>
+    <string name="manual_preparing">Préparation des fichiers</string>
+    <string name="manual_saved_title">Enregistré dans « %1$s »</string>
+    <string name="manual_saved_sub">%1$s et le dossier ByOS (%2$d fichiers), chacun vérifié après l\'écriture.</string>
+    <string name="manual_card_h">Sur la carte SD</string>
+    <string name="manual_c1">La carte doit contenir **%1$s** et le dossier **ByOS** à la racine, pas dans un autre dossier.</string>
+    <string name="manual_c2">Si vous avez partagé **ByOS.zip**, décompressez-le : la carte a besoin du dossier, pas du zip.</string>
+    <string name="manual_c3">Si la carte contient déjà un fichier nommé **%1$s**, remplacez-le.</string>
+    <string name="manual_c4">Éjectez la carte en toute sécurité et remettez-la dans le baladeur.</string>
+    <string name="manual_next">Les fichiers sont sur la carte</string>
+
+    <!-- Step 4 -->
+    <string name="install_title">Installer</string>
+    <string name="install_check_h">Vérifiez d\'abord</string>
+    <string name="install_k1">La carte SD est dans le baladeur, avec **%1$s** et le dossier **ByOS** à la racine.</string>
+    <string name="install_k2" formatted="false">La batterie est à plus de 50 %.</string>
+    <string name="install_k3">Le baladeur est sous le firmware officiel v%1$s.</string>
+    <string name="install_h">Sur le baladeur</string>
+    <string name="install_1">Si l\'écran **Receive songs via Wi-Fi** est encore ouvert, quittez-le.</string>
+    <string name="install_2">Allez à l\'écran d\'accueil et ouvrez **System › Firmware update**.</string>
+    <string name="install_3">Choisissez **Via SD-card** et confirmez **Update system firmware?**</string>
+    <string name="install_4">Patientez. Le baladeur installe la mise à jour et redémarre tout seul. Ne l\'éteignez pas.</string>
+    <string name="install_5">ByOS démarre et termine sa configuration depuis la carte. Désormais, gardez le dossier **ByOS** sur la carte.</string>
+    <string name="install_footer">Si le baladeur indique « No firmware update file found! », il ne voit pas %1$s à la racine de la carte.</string>
+    <string name="install_back_h">Revenir au firmware officiel</string>
+    <string name="install_back">Pour revenir au firmware officiel à tout moment, mettez le **%1$s** d\'origine de HiBy sur la carte et installez-le de la même façon.</string>
+    <string name="install_done">Terminé</string>
+    <string name="install_cleanup">Libérer %1$s sur ce téléphone</string>
+    <string name="install_cleanup_sub">Supprime de l\'app le firmware téléchargé et le fichier créé</string>
+
+    <!-- About -->
+    <string name="about_title">À propos</string>
+    <string name="about_app_version">Version de l\'app</string>
+    <string name="about_hibyos_version">Fichiers ByOS</string>
+    <string name="about_source">Origine</string>
+    <string name="about_builtin">inclus dans l\'app</string>
+    <string name="about_updated">mise à jour téléchargée</string>
+    <string name="about_update">Rechercher des fichiers ByOS plus récents</string>
+    <string name="update_checking">Vérification</string>
+    <string name="update_uptodate">Vous avez les fichiers ByOS les plus récents (%1$s).</string>
+    <string name="update_available">ByOS %1$s est disponible</string>
+    <string name="update_download">Télécharger ByOS %1$s · %2$s</string>
+    <string name="update_downloading">Téléchargement de ByOS %1$s</string>
+    <string name="update_installed">ByOS %1$s est maintenant dans l\'app. Créez-le à l\'étape 2.</string>
+    <string name="about_update_footer">Les fichiers ByOS plus récents viennent des versions publiées du projet sur GitHub. Ils ne sont acceptés que s\'ils sont signés avec la clé de publication du projet et correspondent à leur SHA-256.</string>
+    <string name="about_net_h">Ce que l\'app envoie sur le réseau</string>
+    <string name="about_net_1">**Le lien de téléchargement de HiBy** (Google Drive) : seulement quand vous touchez « Télécharger chez HiBy ».</string>
+    <string name="about_net_2">**GitHub** : quand vous recherchez un ByOS ou une version de l\'app plus récents, et une fois par jour pour les mises à jour de l\'app, sauf si vous le désactivez.</string>
+    <string name="about_net_3">**Votre baladeur**, sur votre propre réseau Wi-Fi : seulement quand vous envoyez en Wi-Fi.</string>
+    <string name="about_net_footer">Pas de compte, pas de publicité, pas de statistiques. L\'app n\'envoie rien sur vous ni sur vos appareils à qui que ce soit.</string>
+    <string name="about_licenses">Licences open source</string>
+    <string name="about_project">Page du projet</string>
+    <string name="about_project_value">github.com/Grohle/hibyos</string>
+    <string name="about_storage">Libérer de l\'espace sur ce téléphone</string>
+    <string name="about_storage_sub">Supprime les fichiers créés et les téléchargements inachevés (%1$s). Le firmware officiel vérifié est conservé.</string>
+    <string name="about_legal">ByOS est un projet communautaire indépendant, sans lien avec HiBy. Cette app ne contient aucun firmware HiBy. Installer un logiciel non officiel sur votre baladeur se fait à vos propres risques.</string>
+
+    <string name="licenses_title">Licences</string>
+    <string name="licenses_hibyos_h">ByOS</string>
+    <string name="licenses_hibyos_footer">Licences de ByOS et des logiciels open source que ByOS installe sur le baladeur.</string>
+    <string name="licenses_app_h">Cette app</string>
+    <string name="licenses_android">Bibliothèques Android</string>
+    <string name="licenses_android_sub">AndroidX, Jetpack Compose, Kotlin · Apache License 2.0</string>
+    <string name="licenses_android_intro">Cette app est construite avec les bibliothèques AndroidX (Activity, Core, Lifecycle, DocumentFile, SavedState et d\'autres) et Jetpack Compose, Copyright The Android Open Source Project, ainsi qu\'avec la bibliothèque standard Kotlin et kotlinx.coroutines, Copyright JetBrains s.r.o. and Kotlin Programming Language contributors. Elles sont utilisées sous la licence Apache License, Version 2.0 :</string>
+    <string name="licenses_none">Les textes des licences apparaîtront ici.</string>
+
+    <!-- Errors -->
+    <string name="err_generic">Une erreur s\'est produite</string>
+    <string name="err_offline">Le téléchargement s\'est arrêté</string>
+    <string name="hint_offline">Vérifiez la connexion à internet et réessayez : le téléchargement reprend là où il s\'est arrêté.</string>
+    <string name="err_http">Le lien de HiBy n\'a pas envoyé le fichier</string>
+    <string name="hint_http">Réessayez plus tard. Ou ouvrez la page de téléchargement de HiBy, téléchargez le fichier avec le navigateur et choisissez-le ici.</string>
+    <string name="err_dl_mismatch">Le fichier téléchargé n\'est pas le firmware officiel</string>
+    <string name="err_storage">Le fichier n\'a pas pu être écrit</string>
+    <string name="hint_storage">Vérifiez l\'espace libre sur ce téléphone et réessayez.</string>
+    <string name="err_space">Pas assez d\'espace libre sur ce téléphone</string>
+    <string name="hint_space">Il faut environ %1$s.</string>
+    <string name="err_read">Le fichier n\'a pas pu être lu</string>
+    <string name="err_patch_damaged">Le fichier de firmware est endommagé</string>
+    <string name="hint_patch_damaged">Récupérez à nouveau le firmware à l\'étape 1.</string>
+    <string name="err_patch_bundle">Les fichiers ByOS ne sont pas utilisables</string>
+    <string name="hint_patch_bundle">Mettez ByOS à jour vers sa dernière version.</string>
+    <string name="err_patch_toobig">ByOS ne tient pas dans le baladeur</string>
+    <string name="err_patch_verify">Le résultat n\'a pas passé sa vérification</string>
+    <string name="hint_patch_verify">Rien n\'a été produit. Réessayez ; si cela se reproduit, signalez-le sur la page du projet.</string>
+    <string name="err_unreachable">Le baladeur ne répond pas</string>
+    <string name="hint_unreachable">Vérifiez que le baladeur affiche toujours « Receive songs via Wi-Fi », que les deux appareils sont sur le même réseau Wi-Fi et que l\'adresse est celle de son écran.</string>
+    <string name="err_not_player">Cette adresse n\'est pas celle du baladeur</string>
+    <string name="hint_not_player">Saisissez l\'adresse affichée sur l\'écran « Receive songs via Wi-Fi » du baladeur.</string>
+    <string name="err_no_sd">Le baladeur n\'a pas de carte SD utilisable</string>
+    <string name="hint_no_sd">Mettez une carte micro SD dans le baladeur, quittez « Import Music via Wi-Fi » et rouvrez-le.</string>
+    <string name="err_refused">Le baladeur a refusé un fichier</string>
+    <string name="hint_refused">La carte est peut-être pleine ou protégée en écriture. Libérez de l\'espace (100 Mo) et réessayez, ou utilisez la méthode manuelle.</string>
+    <string name="err_interrupted">La connexion au baladeur a été coupée</string>
+    <string name="hint_interrupted">Laissez le baladeur sur son écran Wi-Fi et près du routeur, puis réessayez : les fichiers déjà arrivés ne sont pas renvoyés.</string>
+    <string name="err_mismatch">Un fichier n\'est pas arrivé intact</string>
+    <string name="hint_mismatch">Réessayez. Si cela continue, utilisez la méthode manuelle.</string>
+    <string name="err_local">Un fichier de ce téléphone n\'a pas pu être lu</string>
+    <string name="hint_local">Recréez ByOS à l\'étape 2.</string>
+    <string name="err_bad_address">Cela ne ressemble pas à une adresse</string>
+    <string name="hint_bad_address">Saisissez les chiffres affichés par le baladeur, par exemple 192.168.1.20</string>
+    <string name="err_none_found">Aucun baladeur trouvé sur ce réseau Wi-Fi</string>
+    <string name="hint_none_found">Vérifiez que le baladeur affiche « Receive songs via Wi-Fi » et qu\'il est sur le même Wi-Fi que ce téléphone. Les réseaux invités isolent souvent les appareils : saisissez alors l\'adresse à la main, ou utilisez la méthode manuelle.</string>
+    <string name="err_no_wifi">Ce téléphone n\'est pas sur un réseau Wi-Fi</string>
+    <string name="hint_no_wifi">Connectez ce téléphone au même réseau Wi-Fi que le baladeur.</string>
+    <string name="err_untrusted">Les fichiers ByOS plus récents n\'ont pas été acceptés</string>
+    <string name="hint_untrusted">L\'app continue d\'utiliser les fichiers qu\'elle a.</string>
+    <string name="err_update_offline">La vérification n\'a pas pu se faire</string>
+    <string name="hint_update_offline">Vérifiez la connexion à internet et réessayez.</string>
+    <string name="err_save">Les fichiers n\'ont pas pu être enregistrés à cet endroit</string>
+    <string name="hint_save">Choisissez un autre dossier, ou vérifiez que la carte n\'est pas pleine ou protégée en écriture.</string>
+    <string name="err_share">Les fichiers n\'ont pas pu être préparés</string>
+    <string name="err_no_app">Aucune app de ce téléphone ne peut ouvrir cela</string>
+</resources>
