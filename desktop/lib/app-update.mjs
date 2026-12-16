@@ -516,8 +516,19 @@ export class AppUpdater {
     return this.status();
   }
 
+  // Stops a download. A version picked in the list and already downloaded is dropped (its file goes),
+  // so the user can stay on the running version without closing the app (seen 16-12: after picking
+  // an older version there was no way back but closing the window).
   cancel() {
-    this.abort?.abort();
+    if (this.abort) { this.abort.abort(); return; }
+    if (this.picked && this.state === 'ready') {
+      if (this.file) rmSync(this.file, { force: true });
+      this.file = null;
+      this.release = null;
+      this.picked = false;
+      this.done = this.total = 0;
+      this.state = 'idle';
+    }
   }
 
   // On confirm: the exe is checked once more, then named for the launcher (updates\latest.txt) and

@@ -1092,6 +1092,7 @@ function renderVersions() {
   const hint = $('au-vhint');
   hint.className = 'au-vhint';
   const btn = $('au-vinstall');
+  $('au-vdrop').hidden = true;
   btn.hidden = true;
   btn.disabled = false;
   btn.className = 'btn';
@@ -1108,6 +1109,7 @@ function renderVersions() {
   } else if (mine && s.state === 'ready') {
     btn.className = 'btn primary';
     btn.textContent = t('auRestartTo', { v: auv.sel });
+    $('au-vdrop').hidden = false; // stay on the running version: the download is dropped
   } else {
     btn.disabled = ['checking', 'downloading'].includes(s?.state) || !!au.restarting;
     btn.textContent = t('auPickInstall', { v: auv.sel });
@@ -1489,6 +1491,7 @@ function wire() {
   $('au-betas').addEventListener('change', (e) => auBetas(e.target.checked));
   $('au-versions').addEventListener('toggle', () => auVersionsOpened());
   $('au-vinstall').addEventListener('click', () => auInstallPicked());
+  $('au-vdrop').addEventListener('click', () => auCall('/api/app-update/cancel', {}));
   $('btn-upd-cancel').addEventListener('click', () => cancelUpdate());
   $('btn-fw-file').addEventListener('click', () => $('fw-input').click());
   $('fw-input').addEventListener('change', (e) => { useFirmwareFile(e.target.files?.[0]); e.target.value = ''; });

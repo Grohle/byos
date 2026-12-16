@@ -483,6 +483,27 @@ test('an older version picked in the list is checked, downloaded and handed to t
   assert.equal(readFileSync(path.join(h2, 'updates', 'latest.txt'), 'utf8'), 'ByOS-0.10.0-beta.exe\n');
 });
 
+test('Cancel drops an older version already downloaded: the running one stays, nothing is handed over', async () => {
+  const h = home();
+  const u = updater(demoRelease({ current: '0.9.1', latest: '0.9.1', size: 1000, delayMs: 0, others: DEMO_OTHERS }), h);
+  await u.listVersions();
+  await u.pick('0.8.0');
+  for (let i = 0; i < 100 && u.state === 'downloading'; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(u.status().state, 'ready');
+  u.cancel();
+  const s = u.status();
+  assert.equal(s.state, 'idle');
+  assert.equal(s.picked, false);
+  assert.equal(s.latest, null);
+  assert.ok(!existsSync(path.join(h, 'updates', 'ByOS-0.8.0.exe')), 'the download is removed');
+  assert.ok(!existsSync(path.join(h, 'updates', 'latest.txt')));
+  await assert.rejects(() => u.apply(), (e) => e.code === 'mismatch', 'nothing left to install');
+  // the list still works: the same version can be picked again
+  await u.pick('0.8.0');
+  for (let i = 0; i < 100 && u.state === 'downloading'; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(u.status().state, 'ready');
+});
+
 test('a picked version that is not listed, not signed or not its tag\'s is refused', async () => {
   const d = demoRelease({ current: '0.9.0', latest: '0.9.1', size: 1000, delayMs: 0, others: DEMO_OTHERS });
   const h = home();
