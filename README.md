@@ -876,6 +876,10 @@ This is a work in progress, tested on one player. What is known not to work well
 - **Sound features that need our own audio engine** (crossfeed, soundfield, mono, NOS/DRE,
   USB audio out) are not possible while ByOS runs on top of HiBy's player
   ([research_sonix_gap.md](docs/research_sonix_gap.md)).
+- **Spotify sign-in on Android:** Spotify may answer `redirect_uri: Not matching
+  configuration` if the `byos-companion://spotify-callback` Redirect URI is not saved in the
+  user's own Spotify developer app (the one whose Client ID is pasted). Check it in the
+  dashboard; if the custom scheme cannot be saved there, this needs a change in the app.
 - **The browser app** is not available yet: it needs more memory than the player leaves free,
   and stays blocked until it passes the off-device tests.
 - **YouTube Music is not included.** The research is in `docs/`.

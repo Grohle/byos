@@ -102,6 +102,13 @@ Rules, checked by both sides:
 
   The ID is checked for form, then by signing in: Spotify's `invalid_client` and redirect
   errors are explained in plain words.
+- **Seen on 16-12-2026 (owner's phone, unresolved):** after pasting the Client ID and tapping
+  **Sign In**, the browser on `accounts.spotify.com` answered
+  **`redirect_uri: Not matching configuration`**. The Android app sends exactly
+  `byos-companion://spotify-callback`. Check that the Redirect URI is added **and saved** in
+  the same Spotify app whose Client ID is pasted (lowercase, no trailing slash), and that the
+  dashboard accepted the custom scheme; if Spotify does not save `byos-companion://…`, the
+  Android flow needs a loopback redirect like the desktop one.
 - **Later, ready:** a ByOS Client ID built into the app. The build reads
   `~/.hibyos/spotify_client_id.txt` (or `BYOS_SPOTIFY_CLIENT_ID_FILE`) into a resource under
   `build/` (`core/build.gradle.kts`, task `spotifyClientId`). It is never committed.
