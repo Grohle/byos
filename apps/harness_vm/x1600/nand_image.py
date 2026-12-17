@@ -8,16 +8,21 @@ work; the fallback table is the R3 II 128 MiB layout (uboot 512 KiB, kernel/root
 5+45 MiB, kernel2/rootfs2 5+24 MiB, ota 512 KiB, userdata 48 MiB). See README.md here.
 
 Example:
-  python3 nand_image.py --out nand-r3ii.bin --ota kernel \
+  python3 nand_image.py --out nand-r3ii.bin --ota kernel --theme 2 \
       --uboot ~/hiby/bootloader/mtd0_uboot.bin \
-      --kernel /path/to/kernel.bin --rootfs /path/to/rootfs.squashfs \
-      --userdata /path/to/userdata.img
+      --upt ~/hiby/orig/r3ii_2025.upt --skip-cywdhd
+  python3 nand_image.py --out nand-r1.bin --model r1 --ota kernel --theme 2 \
+      --uboot ~/hiby/bootloader/mtd0_uboot_r1.bin \
+      --upt ~/hiby/orig/r1.upt --skip-cywdhd
 """
 import argparse
 import hashlib
 import mmap
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 
 PARTITIONS = [
     ("uboot", 0x00000000, 0x00080000),
@@ -211,12 +216,71 @@ def read_upt_images(path):
         f.close()
 
 
+def write_ota_string(f, ota_off, ota_size, value, off_in_ota=0):
+    raw = value.encode("ascii")
+    if off_in_ota + 256 > ota_size:
+        raise SystemExit(f"ota partition too small for {value!r}")
+    if len(raw) > 256:
+        raise SystemExit(f"ota string too long: {value!r}")
+    f.seek(ota_off + off_in_ota)
+    f.write(raw.ljust(256, b" "))
+    if off_in_ota == 0:
+        print(f"ota      off=0x{ota_off:08x} value={value!r} (padded 256 B)")
+    else:
+        print(f"ota      off=0x{ota_off + off_in_ota:08x} value={value!r} (padded 256 B)")
+
+
+def patch_rootfs_no_cywdhd(rootfs_path, workdir):
+    """Return a rebuilt squashfs with module_driver/cywdhd.sh commented out.
+
+    The stock cywdhd.sh power-cycles the missing BCM4343 SDIO Wi-Fi chip for
+    ~40 s at boot and can leave the 4.4 MMC stack in a bad state.  Emulator
+    UI bring-up only needs the rest of module_driver; comment the same line
+    in the stock init script without touching the user's original dump.
+    """
+    for tool in ("unsquashfs", "mksquashfs"):
+        if not shutil.which(tool):
+            raise SystemExit(f"--skip-cywdhd needs {tool} (install squashfs-tools)")
+    root = os.path.join(workdir, "root")
+    subprocess.run(["unsquashfs", "-no-progress", "-d", root, rootfs_path],
+                   check=True, stdout=subprocess.DEVNULL)
+    script = os.path.join(root, "module_driver", "driver_default_init_script.sh")
+    try:
+        lines = open(script, "r", encoding="utf-8", errors="replace").read().splitlines(True)
+    except OSError as e:
+        raise SystemExit(f"--skip-cywdhd: no module_driver init script in rootfs: {e}")
+    changed = False
+    out = []
+    for line in lines:
+        stripped = line.lstrip()
+        if "cywdhd.sh" in stripped and not stripped.startswith("#"):
+            indent = line[:len(line) - len(stripped)]
+            out.append(f"{indent}# {stripped}")
+            changed = True
+        else:
+            out.append(line)
+    with open(script, "w", encoding="utf-8", newline="\n") as fh:
+        fh.writelines(out)
+    out_img = os.path.join(workdir, "rootfs-nocywd.squashfs")
+    subprocess.run(["mksquashfs", root, out_img, "-comp", "lzo",
+                    "-b", "131072", "-noappend", "-no-progress"],
+                   check=True, stdout=subprocess.DEVNULL)
+    print(f"rootfs   --skip-cywdhd: {'comment' if changed else 'kept'} cywdhd init; "
+          f"rebuilt {out_img}")
+    return out_img
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
     ap.add_argument("--model", choices=["r3ii_2025", "r1"], default="r3ii_2025",
                     help="HiBy model the NAND image is for (the table itself is parsed from --uboot)")
     ap.add_argument("--ota", choices=["kernel", "kernel2"], default="kernel")
+    ap.add_argument("--theme", type=int, choices=range(4), default=2,
+                    help="layout theme written as theme:N at ota+0x20000 (default 2)")
+    ap.add_argument("--skip-cywdhd", action="store_true",
+                    help="rebuild --rootfs/--upt squashfs without the stock cywdhd.sh "
+                         "Wi-Fi loop for emulator UI/fast boot (requires squashfs-tools)")
     ap.add_argument("--total-mib", type=int, default=128,
                     help="total flash data size in MiB (128 = 1 Gbit part)")
     ap.add_argument("--upt", metavar="FILE",
@@ -250,24 +314,35 @@ def main():
     print(f"model: {args.model}; layout: {layout}"
           + (", " + ", ".join(f"{n}@{o:#x}+{s:#x}" for n, o, s in parts) if parsed else ""))
 
-    with open(args.out, "wb") as f:
-        f.truncate(total)
-        fill_ff(f, 0, total)
-        for name, _, _ in PARTITIONS:
-            if name == "ota":
-                continue
-            path = getattr(args, name)
-            if path:
-                write_partition(f, name, path, by_name)
-            elif name in upt:
-                write_partition(f, name, upt[name][1], by_name)
-        # Stock bootmode.sh writes the 256-byte padded string at the start of mtd5.
-        ota = f"ota:{args.ota}".encode("ascii")
-        if len(ota) > 256:
-            raise SystemExit("ota string too long")
-        f.seek(by_name["ota"][0])
-        f.write(ota.ljust(256, b" "))
-        print(f"ota      off=0x{by_name['ota'][0]:08x} value={ota.decode()!r} (padded 256 B)")
+    with tempfile.TemporaryDirectory(prefix="hiby-rootfs-") as tmproot:
+        rootfs_override = None
+        if args.skip_cywdhd:
+            src = args.rootfs
+            if not src and upt and "rootfs" in upt:
+                src = os.path.join(tmproot, "rootfs-from-upt.squashfs")
+                with open(src, "wb") as rf:
+                    rf.write(upt["rootfs"][1])
+            if not src:
+                raise SystemExit("--skip-cywdhd needs --rootfs or --upt")
+            rootfs_override = patch_rootfs_no_cywdhd(src, tmproot)
+
+        with open(args.out, "wb") as f:
+            f.truncate(total)
+            fill_ff(f, 0, total)
+            for name, _, _ in PARTITIONS:
+                if name == "ota":
+                    continue
+                path = (rootfs_override if (name == "rootfs" and rootfs_override)
+                        else getattr(args, name))
+                if path:
+                    write_partition(f, name, path, by_name)
+                elif name in upt:
+                    write_partition(f, name, upt[name][1], by_name)
+            # Stock bootmode.sh writes the 256-byte padded strings at mtd5:
+            # ota:kernel/kernel2 at +0 and theme:N at +0x20000.
+            ota_off, ota_size = by_name["ota"]
+            write_ota_string(f, ota_off, ota_size, f"ota:{args.ota}")
+            write_ota_string(f, ota_off, ota_size, f"theme:{args.theme}", 0x20000)
     st = os.stat(args.out)
     print(f"wrote {args.out} ({st.st_size} bytes = {args.total_mib} MiB, {NAND_PAGES_PER_BLOCK} pages/block, "
           f"{NAND_BLOCKS} blocks; FF-filled erased areas)")

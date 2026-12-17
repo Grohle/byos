@@ -117,7 +117,7 @@ function renderState() {
   $("machine-tag").textContent = machine === "x1600" ? "QEMU x1600" : "QEMU malta";
   $("device").classList.remove("model-r3ii_2025", "model-r1", "model-malta_l1");
   $("device").classList.add("model-" + model);
-  $("device").classList.toggle("input-off", machine === "x1600");
+  $("device").classList.remove("input-off");
   $("x1600-note").textContent = minfo.note || "Arranca el firmware real desde la NAND emulada.";
   $("brand-sub").textContent = (minfo.name || "Banco de pruebas") + " · banco de pruebas";
   document.title = "ByOS Bench · " + (minfo.name || "ByOS");
@@ -149,8 +149,13 @@ function renderState() {
   const sc = screenSize();
   $("hint").textContent = machine === "x1600"
     ? (minfo.name || "X1600") + " · pantalla real DPU " + sc.w + "×" + sc.h +
-      " y consola serie · botones/táctil se modelan en la fase M4"
+      " · toca/arrastra la pantalla (botón POWER: pulsar o mantener)"
     : "Toca o arrastra sobre la pantalla · mantén POWER para pulsación larga";
+  $("battery-panel").hidden = machine !== "x1600";
+  $("battery-value").textContent = (st.battery_percent != null ? st.battery_percent : 76) + "%";
+  $("battery-range").value = st.battery_percent != null ? st.battery_percent : 76;
+  $("battery-charging").checked = !!st.battery_charging;
+  $("battery-charging-label").textContent = st.battery_charging ? "Cargando (USB)" : "Descargando";
   $("led").className = "led " + (running ? (ready ? "on" : "booting") : "");
   $("ready-dot").className = "ready-dot " + (running ? (ready ? "on" : "booting") : "");
 
@@ -458,7 +463,6 @@ async function stopVm() {
 }
 
 function queueInput(payload, delayMs = 0) {
-  if (isX1600()) return Promise.resolve();
   inputChain = inputChain.then(async () => {
     if (!S || !S.vm.running || !S.vm.ready) return;
     if (delayMs > 0) await sleep(delayMs);
@@ -472,10 +476,6 @@ function queueInput(payload, delayMs = 0) {
 }
 
 function needReady() {
-  if (isX1600()) {
-    toast((modelInfo().name || "X1600") + ": botones/táctil se modelan en la fase M4");
-    return false;
-  }
   if (!S || !S.vm.running) { toast("Arranca la VM primero", true); return false; }
   if (!S.vm.ready) { toast("El invitado todavía está arrancando", true); return false; }
   return true;
@@ -689,6 +689,23 @@ function initControls() {
   $("btn-boot").addEventListener("click", startVm);
   $("btn-stop").addEventListener("click", stopVm);
 
+  $("battery-range").addEventListener("input", (e) => {
+    $("battery-value").textContent = e.target.value + "%";
+  });
+  const sendBattery = async () => {
+    const pct = Math.max(0, Math.min(100, parseInt($("battery-range").value, 10) || 0));
+    const charging = $("battery-charging").checked;
+    try {
+      const j = await postJson("/api/battery", { percent: pct, charging });
+      S = j.state;
+      renderState();
+    } catch (e) {
+      toast(e.message, true);
+    }
+  };
+  $("battery-range").addEventListener("change", sendBattery);
+  $("battery-charging").addEventListener("change", sendBattery);
+
   $("btn-snap").addEventListener("click", async () => {
     if (!S || !S.vm.running || !S.vm.ready) { toast("La pantalla no está disponible", true); return; }
     try {
@@ -762,7 +779,7 @@ function initControls() {
       ArrowLeft: "PREVIOUSSONG", ArrowRight: "NEXTSONG", p: "POWER", P: "POWER",
     };
     const key = map[e.key];
-    if (key && S && !isX1600() && S.vm.ready) {
+    if (key && S && S.vm.ready) {
       e.preventDefault();
       const btn = document.querySelector('.side-btn[data-key="' + key + '"]');
       if (btn) {

@@ -161,20 +161,37 @@ def main():
         print("frame: %dx%d, %d bytes PNG" % (w, h, len(png)))
 
         if machine == "x1600":
-            ser = req(base, "/api/serial?tail=8000")["text"]
+            # Let the stock GUI expose input/start its UI before snapshot/input tests.
+            for _ in range(80):
+                ser = req(base, "/api/serial?tail=12000")["text"]
+                if "event_x1000_detect" in ser:
+                    break
+                time.sleep(0.2)
+            time.sleep(0.5)
+            ser = req(base, "/api/serial?tail=200000")["text"]
             assert "Linux version 4.4.94" in ser, ser[-2000:]
             assert "Starting display" in ser, ser[-2000:]
             # The DPU shows the stock boot logo once display init finishes.
+            min_logo = 1000 if screen[0] * screen[1] <= 320 * 480 else 1500
             logo = b""
             for _ in range(20):
                 _, logo = req(base, "/api/frame", raw=True)
-                if len(logo) > 1500:
+                if len(logo) > min_logo:
                     break
                 time.sleep(0.25)
-            assert len(logo) > 1500, "DPU frame still blank (%d bytes)" % len(logo)
+            assert len(logo) > min_logo, "DPU frame still blank (%d bytes)" % len(logo)
             snap = req(base, "/api/snapshot", {})
             assert snap.get("ok") and os.path.isfile(snap["path"]), snap
             print("snapshot:", snap["name"], "frame:", len(logo), "bytes PNG")
+
+            batt = req(base, "/api/battery", {"percent": 42, "charging": True})
+            assert batt.get("ok") and batt["state"]["state"]["battery_percent"] == 42, batt
+            assert batt["state"]["state"]["battery_charging"] is True, batt
+            r = req(base, "/api/input", {"type": "tap", "x": 10, "y": 10, "ms": 80})
+            assert r.get("ok"), r
+            acts = [a["text"] for a in req(base, "/api/activity")["activity"]]
+            assert any("tap (10, 10)" == a for a in acts), acts
+            print("x1600 input/battery API ok")
         else:
             stats = req(base, "/api/stats", timeout=10)
             assert stats.get("ok"), stats

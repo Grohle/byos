@@ -120,6 +120,9 @@ button:focus-visible, select:focus-visible, input:focus-visible {
   font-size: 11px; line-height: 1.45; color: var(--secondary);
   background: rgba(10, 132, 255, 0.08); border-radius: 10px; padding: 9px 10px;
 }
+.battery-panel { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--sep); display: flex; flex-direction: column; gap: 8px; }
+.battery-panel[hidden] { display: none; }
+.battery-panel input[type="range"] { width: 100%; accent-color: var(--green); }
 .device.input-off .side-btn { opacity: 0.55; }
 .device.input-off .screen-wrap { cursor: default; }
 .field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }

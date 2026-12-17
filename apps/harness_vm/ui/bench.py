@@ -7,11 +7,13 @@ It drives the existing QEMU harness (`apps/harness_vm` / ~/hiby/vm):
     $VM/uploads; local user dumps outside the repo are also detected),
   * starts/stops the VM with the matching machine/model properties, memory profile and zram,
   * streams the guest framebuffer / X1600 DPU screen to a virtual device,
-  * sends touch gestures and the real side buttons (power, prev, play/pause, next, vol +-)
-    in Malta L1 mode (X1600 input arrives in M4),
+  * sends touch gestures and side buttons for Malta L1 via hibyinput, and for
+    X1600 models injects touch / POWER key / battery state over QEMU's HMP
+    monitor (`/machine touch-*`, `/machine/gpio`, `/machine battery-*`),
   * shows the serial log and live MemAvailable/Swap stats.
 
-Nothing here touches a physical device: it only launches QEMU and talks to hibyinput.
+Nothing here touches a physical device: it only launches QEMU and talks to
+hibyinput or the QEMU monitor.
 
 Run (in WSL/Linux, where QEMU and the harness live):
     python3 apps/harness_vm/ui/bench.py --host 0.0.0.0 --port 8790
@@ -131,6 +133,8 @@ DEFAULTS = {
     "machine": "x1600",
     "model": "r3ii_2025",
     "uboot": None,
+    "battery_percent": 76,
+    "battery_charging": False,
 }
 
 # RGB565 (little endian) -> RGB888 lookup table, built once.
@@ -252,6 +256,14 @@ class Bench:
         except Exception:
             self.state["zram_size"] = DEFAULTS["zram_size"]
         self.state["zram_on"] = bool(self.state["zram_on"])
+        try:
+            self.state["battery_percent"] = max(0, min(100, int(self.state["battery_percent"])))
+        except Exception:
+            self.state["battery_percent"] = DEFAULTS["battery_percent"]
+        self.state["battery_charging"] = bool(self.state["battery_charging"])
+        self._x1600_gpio = {"pa": 0xFFFFFFFF, "pb": 0xFFFFFFFF,
+                            "pc": 0xFFFFFFFF, "pd": 0xFFFFFFFF}
+        self._x1600_warmed = False
         self._save_state()
 
     # ---- persisted state ---------------------------------------------------------------
@@ -555,7 +567,7 @@ class Bench:
                     minfo["name"], ub["name"], fw["name"]))
                 res = subprocess.run([sys.executable, self.nand_script, "--out", self.nand_path,
                                       "--uboot", ub["path"], "--upt", fw["path"], "--ota", "kernel",
-                                      "--model", model],
+                                      "--model", model, "--theme", "2", "--skip-cywdhd"],
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                 if res.returncode != 0:
                     raise RuntimeError("nand_image.py falló: " + (res.stdout or "")[-600:])
@@ -573,6 +585,7 @@ class Bench:
                 self.active_port = self.vm_port
                 self.last_frame_raw = None
                 self.last_frame_png = None
+                self._x1600_warmed = False
                 self.stats_cache = {"t": 0.0, "data": None}
                 cmd = [self.x1600_runner, "-M", "x1600", "-m", "64M", "-nographic",
                        "-monitor", "unix:%s,server,nowait" % self.mon_sock,
@@ -585,6 +598,14 @@ class Bench:
                 self.proc = subprocess.Popen(cmd, cwd=self.vm, stdout=self.proc_out,
                                              stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                              env=env, start_new_session=True)
+                for _ in range(40):
+                    if os.path.exists(self.mon_sock):
+                        break
+                    time.sleep(0.05)
+                try:
+                    self._x1600_apply_battery()
+                except Exception:
+                    pass
                 self.started_at = time.time()
                 self.last_exit = None
                 return self.proc.pid
@@ -830,6 +851,165 @@ class Bench:
         self.last_frame_raw = rgb
         self.last_frame_png = png
         return png
+
+    def _x1600_hmp(self, commands, settle=0.02):
+        """Send HMP commands over the X1600 monitor socket (serialized)."""
+        with self.io_lock:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.settimeout(2.0)
+            s.connect(self.mon_sock)
+            try:
+                s.settimeout(0.05)
+                try:
+                    s.recv(65536)
+                except OSError:
+                    pass
+                s.settimeout(1.0)
+                for c in commands:
+                    s.sendall((c + "\n").encode("ascii"))
+                    time.sleep(settle)
+                    s.settimeout(0.01)
+                    try:
+                        while True:
+                            d = s.recv(65536)
+                            if not d:
+                                break
+                    except OSError:
+                        pass
+                    s.settimeout(1.0)
+            finally:
+                try:
+                    s.close()
+                except OSError:
+                    pass
+
+    def _x1600_apply_battery(self):
+        pct = max(0, min(100, int(self.state.get("battery_percent",
+                                                DEFAULTS["battery_percent"]))))
+        chg = 1 if self.state.get("battery_charging") else 0
+        self._x1600_hmp(["qom-set /machine battery-percent %d" % pct,
+                         "qom-set /machine battery-charging %d" % chg], 0.02)
+
+    def set_battery(self, percent, charging):
+        with self.lock:
+            try:
+                pct = int(percent)
+            except Exception:
+                raise ValueError("Porcentaje de batería no válido")
+            self.state["battery_percent"] = max(0, min(100, pct))
+            self.state["battery_charging"] = bool(charging)
+            self._save_state()
+            if self.running() and self.active_machine == "x1600":
+                self._x1600_apply_battery()
+        return self.snapshot_state()
+
+    def _x1600_touch(self, x=None, y=None, down=None, settle=0.02):
+        cmds = []
+        if x is not None:
+            cmds.append("qom-set /machine touch-x %d" % int(x))
+        if y is not None:
+            cmds.append("qom-set /machine touch-y %d" % int(y))
+        if down is not None:
+            cmds.append("qom-set /machine touch-down %d" % (1 if down else 0))
+        if cmds:
+            self._x1600_hmp(cmds, settle)
+
+    def x1600_input(self, body):
+        if not self.running():
+            raise RuntimeError("La VM no está en marcha")
+        # The stock Goodix driver (R3 II) drops the very first touch interrupt
+        # after boot (last_jiffies initial debounce).  Absorb that one with a
+        # harmless corner pulse before the user's first real gesture.
+        if (self.active_model == "r3ii_2025" and not self._x1600_warmed and
+                ("hgl_ts" in self.serial_text(30000) or
+                 "event_x1000_detect" in self.serial_text(30000))):
+            self._x1600_touch(0, 0, 1)
+            time.sleep(0.04)
+            self._x1600_hmp(["qom-set /machine touch-down 0"], 0.02)
+            self._x1600_warmed = True
+            time.sleep(0.05)
+        sc = (MODELS.get(self.active_model) or {}).get("screen", [320, 480])
+        W, H = int(sc[0]), int(sc[1])
+        typ = body.get("type")
+
+        def xy(name, lim):
+            try:
+                v = int(body.get(name, -1))
+            except Exception:
+                v = -1
+            if not (0 <= v < lim):
+                raise ValueError("Coordenadas fuera de pantalla")
+            return v
+
+        if typ in ("tap", "down", "move"):
+            x, y = xy("x", W), xy("y", H)
+            if typ == "tap":
+                ms = max(20, min(2000, int(body.get("ms", 120))))
+                self._x1600_touch(x, y)
+                self._x1600_hmp(["qom-set /machine touch-down 1"], 0.02)
+                time.sleep(ms / 1000.0)
+                self._x1600_hmp(["qom-set /machine touch-down 0"], 0.02)
+                return "tap (%d, %d)" % (x, y)
+            if typ == "down":
+                self._x1600_touch(x, y, 1)
+                return "down (%d, %d)" % (x, y)
+            self._x1600_touch(x, y)
+            return "move (%d, %d)" % (x, y)
+        if typ == "up":
+            self._x1600_hmp(["qom-set /machine touch-down 0"], 0.02)
+            return "up"
+        if typ == "swipe":
+            x1, y1 = xy("x1", W), xy("y1", H)
+            x2, y2 = xy("x2", W), xy("y2", H)
+            ms = max(50, min(3000, int(body.get("ms", 250))))
+            steps = max(2, min(40, int(body.get("steps", 12))))
+            self._x1600_touch(x1, y1)
+            self._x1600_hmp(["qom-set /machine touch-down 1"], 0.02)
+            time.sleep(0.05)
+            for i in range(1, steps + 1):
+                x = int(round(x1 + (x2 - x1) * i / steps))
+                y = int(round(y1 + (y2 - y1) * i / steps))
+                self._x1600_touch(x, y)
+                time.sleep(ms / 1000.0 / steps)
+            time.sleep(0.04)
+            self._x1600_hmp(["qom-set /machine touch-down 0"], 0.02)
+            return "swipe (%d,%d)->(%d,%d)" % (x1, y1, x2, y2)
+        if typ == "key":
+            key = str(body.get("key", "")).upper()
+            mode = body.get("mode", "click")
+            if mode not in ("click", "down", "up"):
+                raise ValueError("Modo de tecla no válido")
+            if key in ("POWER", "POWERKEY"):
+                def set_power(pressed):
+                    cur = self._x1600_gpio["pc"]
+                    val = (cur & ~(1 << 31)) if pressed else (cur | (1 << 31))
+                    self._x1600_gpio["pc"] = val & 0xFFFFFFFF
+                    self._x1600_hmp(["qom-set /machine/gpio pc 0x%08x" % (val & 0xFFFFFFFF)], 0.02)
+                if mode == "down":
+                    set_power(True)
+                elif mode == "up":
+                    set_power(False)
+                else:
+                    set_power(True)
+                    time.sleep(0.12)
+                    set_power(False)
+                return "key POWER %s" % mode
+            raise ValueError("Tecla %s no modelada en R1 (solo POWER)" % key)
+        if typ == "hold":
+            key = str(body.get("key", "")).upper()
+            ms = max(100, min(10000, int(body.get("ms", 1500))))
+            if key not in ("POWER", "POWERKEY"):
+                raise ValueError("Solo POWER se puede mantener en R1")
+            cur = self._x1600_gpio["pc"]
+            down = cur & ~(1 << 31)
+            self._x1600_gpio["pc"] = down & 0xFFFFFFFF
+            self._x1600_hmp(["qom-set /machine/gpio pc 0x%08x" % (down & 0xFFFFFFFF)], 0.02)
+            time.sleep(ms / 1000.0)
+            up = down | (1 << 31)
+            self._x1600_gpio["pc"] = up & 0xFFFFFFFF
+            self._x1600_hmp(["qom-set /machine/gpio pc 0x%08x" % (up & 0xFFFFFFFF)], 0.02)
+            return "hold POWER %d ms" % ms
+        raise ValueError("Tipo de entrada no válido")
 
     def stats(self):
         if self.active_machine == "x1600":
@@ -1159,11 +1339,31 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e:
                     return self._error(str(e), 500)
                 return self._json({"ok": True, "entry": entry, "state": BENCH.snapshot_state()})
+            if u.path == "/api/battery":
+                try:
+                    pct = int(body.get("percent", BENCH.state.get("battery_percent", 76)))
+                    charging = bool(body.get("charging", False))
+                    state = BENCH.set_battery(pct, charging)
+                except ValueError as e:
+                    return self._error(str(e), 400)
+                except Exception as e:
+                    return self._error(str(e), 503)
+                BENCH.activity_add("Batería simulada: %d%% %s" % (
+                    BENCH.state["battery_percent"],
+                    "cargando" if BENCH.state["battery_charging"] else "descargando"))
+                return self._json({"ok": True, "state": state})
             if u.path == "/api/input":
                 if not BENCH.running():
                     return self._error("La VM no está en marcha", 409)
                 if BENCH.active_machine == "x1600":
-                    return self._error("Entrada táctil/botones X1600: fase M4 (aún no modelada)", 409)
+                    try:
+                        label = BENCH.x1600_input(body)
+                    except ValueError as e:
+                        return self._error(str(e), 400)
+                    except Exception as e:
+                        return self._error(str(e), 503)
+                    BENCH.activity_add(label)
+                    return self._json({"ok": True, "resp": label})
                 typ = body.get("type")
                 try:
                     if typ in ("tap", "down", "move"):

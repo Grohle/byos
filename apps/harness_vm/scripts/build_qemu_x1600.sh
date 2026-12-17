@@ -10,6 +10,9 @@
 #     or 480x800 (R1) selected by hiby-model
 #   - HiBy SPL NAND boot (16-bit SPL length, runs from DDR, keeps bootargs in place),
 #     and stock 4.4 kernel/rootfs boot.
+#   - 0002: PDMA stride mode, GPIO unittest signal/masked-pin + X1600 EDG IRQ,
+#     CST816S touch (I2C1 0x15, INT PA16), AXP2101 + CW2015 battery stubs (I2C0)
+#     and the /machine touch-*, battery-* harness properties.
 #
 # No device or firmware is touched; dumps/.upt enter only at run time.
 #
@@ -30,6 +33,7 @@ DEPS=${QEMU_DEPS:-$VM/qemu-deps}
 OUT=${QEMU_OUT:-$VM/x1600}
 VENV=${VENV:-$HOME/hiby/venv}
 PATCH="$HARNESS/x1600/qemu/0001-ingenic-x1600-hiby-r3ii-machine.patch"
+PATCH2="$HARNESS/x1600/qemu/0002-ingenic-x1600-touch-pmic-gpio-pdma.patch"
 mkdir -p "$VM" "$OUT" "$VM/logs"
 
 # ---- 1. host tools (meson/ninja in the existing venv) and dev libs without root ----
@@ -142,8 +146,10 @@ KCONFIG
     done
     grep -q "CONFIG_INGENIC', if_true: files('atbm-wifi.c')" "$QEMU_SRC/hw/usb/meson.build" ||
         echo "system_ss.add(when: 'CONFIG_INGENIC', if_true: files('atbm-wifi.c'))" >> "$QEMU_SRC/hw/usb/meson.build"
-    grep -q "CONFIG_INGENIC', if_true: files('image-sensor.c'" "$QEMU_SRC/hw/i2c/meson.build" ||
-        echo "system_ss.add(when: 'CONFIG_INGENIC', if_true: files('image-sensor.c', 'sensor-sync.c', 'galaxycore.c', 'hisi-smartsens.c', 'hisi-f37.c'))" >> "$QEMU_SRC/hw/i2c/meson.build"
+    grep -q "CONFIG_INGENIC', if_true: files('image-sensor.c', 'sensor-sync.c')" "$QEMU_SRC/hw/i2c/meson.build" ||
+        echo "system_ss.add(when: 'CONFIG_INGENIC', if_true: files('image-sensor.c', 'sensor-sync.c'))" >> "$QEMU_SRC/hw/i2c/meson.build"
+    grep -q "CONFIG_INGENIC', if_true: files('galaxycore.c'" "$QEMU_SRC/hw/i2c/meson.build" ||
+        echo "system_ss.add(when: 'CONFIG_INGENIC', if_true: files('galaxycore.c', 'hisi-smartsens.c', 'hisi-f37.c'))" >> "$QEMU_SRC/hw/i2c/meson.build"
     grep -q "'ingenic.c'" "$QEMU_SRC/hw/mips/meson.build" ||
         echo "mips_ss.add(when: 'CONFIG_INGENIC', if_true: files('ingenic.c', '../arm/nvt-lzma.c'))" >> "$QEMU_SRC/hw/mips/meson.build"
     if grep -q '^config INGENIC$' "$QEMU_SRC/hw/mips/Kconfig" && \
@@ -160,6 +166,8 @@ KCONFIG
     done
     echo "== applying X1600/HiBy machine patch"
     git -C "$QEMU_SRC" apply "$PATCH"
+    echo "== applying X1600/HiBy touch, PMIC, GPIO IRQ and PDMA stride patch"
+    git -C "$QEMU_SRC" apply "$PATCH2"
     touch "$QEMU_SRC/.prepared_x1600"
 fi
 

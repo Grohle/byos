@@ -110,6 +110,21 @@
           <div class="x1600-only note" id="x1600-note" hidden>
             Arranca el firmware real: U-Boot SPL + kernel 4.4 + rootfs squashfs desde la NAND emulada.
           </div>
+          <div class="battery-panel x1600-only" id="battery-panel" hidden>
+            <div class="group-head">
+              <h2>Batería simulada</h2>
+              <span class="tag">AXP2101 + CW2015</span>
+            </div>
+            <div class="field">
+              <label for="battery-range">Carga · <b id="battery-value">76%</b></label>
+              <input type="range" id="battery-range" min="0" max="100" step="1" value="76">
+            </div>
+            <label class="switch-row">
+              <input type="checkbox" id="battery-charging">
+              <span class="switch"></span>
+              <span id="battery-charging-label">Descargando</span>
+            </label>
+          </div>
         </section>
 
         <div class="actions">
