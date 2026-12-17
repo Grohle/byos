@@ -287,3 +287,85 @@ supplying the two proprietary firmware pieces from the user's device. Daily-driv
 work is in the userland/rootfs, zram tuning, suspend/audio driver completeness and
 recovery safety — not in writing a kernel from zero, since the GPL Letux/Ingenic
 base already provides it.
+
+---
+
+## 5. What is actually worth doing for stability and general performance
+
+Priority order (highest value / lowest risk first):
+
+1. **Do not destabilise today's daily driver while building the kernel track.**
+   Keep ByOS on stock 4.4 as the daily system; develop the 7.4 ROM separately
+   (debug init + kexec once a 7.4 kernel boots). Switch daily use only after
+   recovery, suspend, audio, touch, display, Wi-Fi/BT and soak tests pass.
+2. **Finish the recovery safety case before flashing any kernel.** Keep stock
+   `kernel2`/`rootfs2` recovery untouched, SFC writes restricted to `userdata` +
+   `ota`, stock `.upt` on the SD card, panic timeout + watchdog, software recovery
+   flag, and confirm the bootloader's behaviour when `kernel` is invalid. The
+   stock bootloader has no known recovery key combo; this is the one true brick
+   risk.
+3. **Own kernel + drop `hiby_player`/`sa_hgl_dma`/stock `.ko` stack.** This is the
+   biggest stability win: ~18–20 MB less pressure, mainline drivers, no vendor 4.4
+   module ABI, `PREEMPT`, tickless idle, and a clean platform for the rest. Without
+   this, zram/swap and real suspend/watchdog are impossible.
+4. **Enable and tune zram (not SD swap).** `CONFIG_SWAP=y`, `CONFIG_ZRAM=y`,
+   `CONFIG_ZRAM_BACKEND_LZ4=y`, `CONFIG_ZRAM_DEF_COMP_LZ4=y`, `CONFIG_COMPACTION=y`;
+   create `zram0` with a modest virtual disk (e.g. 24–40 MiB) and a **physical
+   `mem_limit`** cap, set `mkswap`/`swapon` in init, start with moderate
+   `vm.swappiness` (60–100, tune) and `page-cluster` low (0–2). Measure
+   `pgmajfault`/swap I/O, CPU, audio underruns and `MemAvailable` during a long
+   soak; do **not** swap to the SD card (slow/wear) and do not set an unbounded
+   zram disk. Also enable `CONFIG_COMPACTION=y` to reduce high-order allocation
+   failures under fragmentation. `CONFIG_ZSWAP` is optional; zram as swap device
+   is the simpler first step.
+5. **Event-driven OS + own compositor + own player (the latency/UI and memory
+   win).**
+   - Replace the stock 100 Hz `system_lister` poll, 33 Hz player event thread,
+     20 ms cover worker and 5 Hz `sa_sound_switch` poll with an event loop
+     (`evdev`, timers, vsync, power uevents). This removes constant wakeups and
+     makes idle truly idle.
+   - Own compositor on mainline fbdev/DPU: one presenter, dirty rows, no presents
+     when nothing changed or screen off, vsync pacing at 44.3 Hz (or the in-spec
+     50 Hz patch), double/triple buffer according to memory; use 16 bpp if RAM is
+     tighter than 32 bpp.
+   - Own small player engine/daemon: decoder off the UI thread, audio thread at
+     `SCHED_FIFO` (never above it), preallocated buffers/no malloc in audio path,
+     small periods (e.g. 1024–2048 frames × 3), hardware ES9219 volume instead of
+     per-sample float gain, disable AIC 120 ms first-play priming only after a
+     pop test, shorten ES9219 mute delays only after testing.
+6. **Bound memory use everywhere in userland.** Own rootfs with only the required
+   services; start Bluetooth/BlueZ/BlueALSA/Wi-Fi/D-Bus on demand; own SQLite
+   index with a bounded page cache (e.g. 256–512 pages, not the stock 8000 × 4 KiB),
+   background scan at low priority and batched commits; async UBIFS plus explicit
+   sync at checkpoints (no `mount -o sync`); bounded cover cache on disk; free app
+   arenas on exit as ByOS already does; keep only small audio buffers/critical code
+   locked, never `mlockall`; keep a lightweight `hibyguard`-style supervisor with
+   OOM priorities and a memory budget, and enable the hardware watchdog with a
+   supervisor that only refreshes it when the system is genuinely alive.
+7. **Power and clock features only after measurements.** Enable/validate
+   `CONFIG_SUSPEND` (standby is currently missing in `r3ii_defconfig`), charger/
+   charge-limit handling via AXP2101/CW2015, and a simple cpufreq/underclock
+   (e.g. 552 MHz in Saver/screen-off, 1104 MHz normal) only if the battery slope
+   improves without audio dropouts or UI jank. Do **not** overclock APLL, do
+   **not** touch MPLL, do **not** write DCDC2 voltage over raw I²C. Do not chase
+   60 Hz (out of ST77903 spec); do not add `HZ=1000` or aggressive governors
+   without measuring.
+8. **Reuse ByOS UI in layers, not in one big bang.** Keep shell/apps/i18n/widgets;
+   first put a clean platform interface behind the display shim and the player
+   control API, then swap the backend from stock `hiby_player` to our daemon.
+   Port the library schema/scanner and DSP (EQ/PEQ/MSEB/ReplayGain/gapless/DSD)
+   incrementally; don't try to run stock `hiby_player` on 7.4.
+9. **Measurement gate (definition of "stable"):** 40–60 min soak with music and
+   app switches, zero OOM kills/restarts, `MemAvailable` never below the reserve,
+   zero xruns/underruns, frame pacing at 44.3/50 Hz with no missed presents,
+   suspend/resume wake works, watchdog recovery tested, stock recovery reflash
+   tested from software, and battery slope (`battery/voltage_now` + `capacity`)
+   compared per mode.
+
+**Low-risk wins on the current stock-4.4 ByOS before the kernel is ready:**
+keep the compositor and dirty/screen-off rendering strict, keep audio at RT
+priority, lower background work, lazy-start/stop unused Bluetooth/Wi-Fi
+services, keep the memory guard/oom priorities tight, and avoid `-o sync`.
+Maybe experiment on a copy with a smaller SQLite cache (`cache_size`) via the
+patcher, but do not expect zram/suspend/underclock gains until the custom kernel
+track lands.
