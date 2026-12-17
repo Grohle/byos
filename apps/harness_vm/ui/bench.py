@@ -1,0 +1,891 @@
+#!/usr/bin/env python3
+"""ByOS Bench - local web UI and controller for the HiBy R3 II (2025) emulator harness.
+
+It drives the existing QEMU harness (`apps/harness_vm` / ~/hiby/vm):
+  * loads a firmware (.upt) and/or kernel file from the browser (stored in $VM/uploads),
+  * starts/stops the VM with a chosen kernel, memory profile and zram,
+  * streams the guest framebuffer (hibyinput `shot`) to a realistic R3 II device,
+  * sends touch gestures and the real side buttons (power, prev, play/pause, next, vol +-),
+  * shows the serial log and live MemAvailable/Swap stats.
+
+Nothing here touches a physical device: it only launches QEMU and talks to hibyinput.
+
+Run (in WSL/Linux, where QEMU and the harness live):
+    python3 apps/harness_vm/ui/bench.py --host 0.0.0.0 --port 8790
+    # open http://localhost:8790
+
+Options:
+    --vm DIR       harness directory (default: $HIBY_VM or ~/hiby/vm)
+    --vm-port N    host TCP port forwarded to guest hibyinput (default: 5555)
+    --autostart    start the VM at server startup (with the saved/default config)
+"""
+import argparse
+import collections
+import hashlib
+import json
+import mimetypes
+import os
+import re
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import zlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+STATIC = os.path.join(HERE, "static")
+SCREEN_W, SCREEN_H = 320, 480
+PROFILES = ["own", "real", "coexist", "solo", "none"]
+CPUS = ["24Kf", "24KEc"]
+KEY_NAMES = {
+    "POWER", "VOLUMEUP", "VOLUMEDOWN", "PLAYPAUSE", "NEXTSONG", "PREVIOUSSONG",
+    "VOLUP", "VOLDOWN", "PLAY", "NEXT", "PREV",
+}
+MAX_UPLOAD = 512 * 1024 * 1024
+
+DEFAULTS = {
+    "profile": "own",
+    "zram_on": True,
+    "zram_size": 32,
+    "cpu": "24Kf",
+    "kernel": None,
+    "firmware": None,
+}
+
+# RGB565 (little endian) -> RGB888 lookup table, built once.
+_LUT = None
+
+
+def rgb565_lut():
+    global _LUT
+    if _LUT is None:
+        tab = []
+        for px in range(65536):
+            r = (px >> 11) & 31
+            g = (px >> 5) & 63
+            b = px & 31
+            tab.append(bytes(((r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2))))
+        _LUT = tab
+    return _LUT
+
+
+def png_rgb565(w, h, data):
+    """Convert raw little-endian RGB565 rows to a PNG (stdlib only)."""
+    lut = rgb565_lut()
+    rows = bytearray()
+    stride = w * 2
+    for y in range(h):
+        rows.append(0)
+        line = data[y * stride:(y + 1) * stride]
+        rows.extend(b"".join(lut[px] for (px,) in struct.iter_unpack("<H", line)))
+
+    def chunk(tag, payload):
+        c = struct.pack(">I", len(payload)) + tag + payload
+        return c + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+
+    return (b"\x89PNG\r\n\x1a\n" +
+            chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) +
+            chunk(b"IDAT", zlib.compress(bytes(rows), 6)) +
+            chunk(b"IEND", b""))
+
+
+def safe_name(raw):
+    name = os.path.basename(str(raw or "").replace("\\", "/")).strip()
+    name = re.sub(r"[^A-Za-z0-9._()+\- ]+", "_", name)
+    name = name.strip(" .")
+    return name[:120]
+
+
+class Bench:
+    def __init__(self, vm_dir, vm_port):
+        self.vm = os.path.abspath(os.path.expanduser(vm_dir))
+        self.vm_port = int(vm_port)
+        self.uploads = os.path.join(self.vm, "uploads")
+        self.kernels_dir = os.path.join(self.uploads, "kernels")
+        self.firmware_dir = os.path.join(self.uploads, "firmware")
+        self.bench_dir = os.path.join(self.vm, "logs", "bench")
+        for d in (self.uploads, self.kernels_dir, self.firmware_dir, self.bench_dir):
+            os.makedirs(d, exist_ok=True)
+        self.state_path = os.path.join(self.bench_dir, "state.json")
+        self.meta_path = os.path.join(self.uploads, "meta.json")
+        self.lock = threading.RLock()       # VM lifecycle / state
+        self.io_lock = threading.Lock()     # one connection to hibyinput at a time
+        self.proc = None
+        self.proc_out = None
+        self.active_kernel = None
+        self.active_port = self.vm_port
+        self.started_at = None
+        self.last_exit = None
+        self.activity = collections.deque(maxlen=120)
+        self.serial_path = os.path.join(self.vm, "logs", "serial.log")
+        self.last_frame_raw = None
+        self.last_frame_png = None
+        self.stats_cache = {"t": 0.0, "data": None}
+        self.saved = self._load_json(self.state_path, {})
+        self.meta = self._load_json(self.meta_path, {})
+        self.state = dict(DEFAULTS)
+        for k in DEFAULTS:
+            if k in self.saved:
+                self.state[k] = self.saved[k]
+        # Validate persisted choices against what actually exists.
+        kernels = self.kernels()
+        ids = [k["id"] for k in kernels]
+        if self.state["kernel"] not in ids:
+            self.state["kernel"] = self._default_kernel(kernels)
+        fws = self.firmwares()
+        if self.state["firmware"] not in [f["id"] for f in fws]:
+            self.state["firmware"] = None
+        if self.state["profile"] not in PROFILES:
+            self.state["profile"] = DEFAULTS["profile"]
+        if self.state["cpu"] not in CPUS:
+            self.state["cpu"] = DEFAULTS["cpu"]
+        try:
+            self.state["zram_size"] = max(4, min(256, int(self.state["zram_size"])))
+        except Exception:
+            self.state["zram_size"] = DEFAULTS["zram_size"]
+        self.state["zram_on"] = bool(self.state["zram_on"])
+        self._save_state()
+
+    # ---- persisted state ---------------------------------------------------------------
+    @staticmethod
+    def _load_json(path, default):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return default
+
+    def _save_json(self, path, data):
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, sort_keys=True)
+        os.replace(tmp, path)
+
+    def _save_state(self):
+        self._save_json(self.state_path, self.state)
+        self._save_json(self.meta_path, self.meta)
+
+    # ---- kernels / firmware ------------------------------------------------------------
+    def kernels(self):
+        out = []
+        out_dir = os.path.join(self.vm, "out")
+        seen = set()
+        try:
+            names = sorted(os.listdir(out_dir))
+        except OSError:
+            names = []
+        for n in names:
+            p = os.path.join(out_dir, n)
+            if not os.path.isfile(p) or "vmlinux" not in n or n.endswith(".config"):
+                continue
+            if n.endswith(".stripped") or n.startswith("."):
+                continue
+            seen.add(n)
+            out.append({
+                "id": "b:" + n,
+                "name": n,
+                "path": p,
+                "size": os.path.getsize(p),
+                "kind": "builtin",
+                "label": self._kernel_label(n),
+            })
+        try:
+            unames = sorted(os.listdir(self.kernels_dir))
+        except OSError:
+            unames = []
+        for n in unames:
+            p = os.path.join(self.kernels_dir, n)
+            if not os.path.isfile(p) or n.startswith("."):
+                continue
+            out.append({
+                "id": "u:" + n,
+                "name": n,
+                "path": p,
+                "size": os.path.getsize(p),
+                "kind": "uploaded",
+                "label": self._kernel_label(n),
+            })
+        return out
+
+    @staticmethod
+    def _kernel_label(name):
+        if "letux" in name or "7.4" in name or name == "vmlinux-hiby-7.4":
+            return "Letux 7.4 (malta) · " + name
+        if name == "vmlinux-hiby":
+            return "Linux 6.1.192 (malta) · " + name
+        return name
+
+    @staticmethod
+    def _default_kernel(kernels):
+        for wanted in ("b:vmlinux-hiby-7.4", "b:vmlinux-hiby"):
+            if any(k["id"] == wanted for k in kernels):
+                return wanted
+        return kernels[0]["id"] if kernels else None
+
+    def kernel_by_id(self, kid):
+        for k in self.kernels():
+            if k["id"] == kid:
+                return k
+        return None
+
+    def firmwares(self):
+        out = []
+        try:
+            names = sorted(os.listdir(self.firmware_dir))
+        except OSError:
+            names = []
+        for n in names:
+            p = os.path.join(self.firmware_dir, n)
+            if not os.path.isfile(p) or n.startswith("."):
+                continue
+            meta = self.meta.get("firmware", {}).get(n, {})
+            out.append({
+                "id": "u:" + n,
+                "name": n,
+                "size": meta.get("size", os.path.getsize(p)),
+                "sha256": meta.get("sha256", ""),
+                "uploaded": meta.get("uploaded", os.path.getmtime(p)),
+                "label": n,
+            })
+        return out
+
+    def firmware_by_id(self, fid):
+        for f in self.firmwares():
+            if f["id"] == fid:
+                return f
+        return None
+
+    # ---- VM lifecycle ------------------------------------------------------------------
+    def running(self):
+        with self.lock:
+            if self.proc is not None and self.proc.poll() is not None:
+                self.last_exit = self.proc.returncode
+                self.proc = None
+                if self.proc_out:
+                    try:
+                        self.proc_out.close()
+                    except Exception:
+                        pass
+                    self.proc_out = None
+            return self.proc is not None and self.proc.poll() is None
+
+    def serial_text(self, tail=20000):
+        try:
+            with open(self.serial_path, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                size = f.tell()
+                f.seek(max(0, size - tail))
+                return f.read().decode("utf-8", "replace")
+        except OSError:
+            return ""
+
+    def ready(self):
+        return self.running() and "HIBY-VM READY" in self.serial_text(200000)
+
+    def activity_add(self, text):
+        self.activity.appendleft({"t": time.strftime("%H:%M:%S"), "text": text})
+
+    def start(self, overrides=None):
+        with self.lock:
+            if self.running():
+                raise RuntimeError("La VM ya está en marcha")
+            overrides = overrides or {}
+            for k in ("profile", "zram_on", "zram_size", "cpu", "kernel", "firmware"):
+                if k in overrides:
+                    self.state[k] = overrides[k]
+            if self.state["profile"] not in PROFILES:
+                raise RuntimeError("Perfil de memoria no válido")
+            if self.state["cpu"] not in CPUS:
+                raise RuntimeError("CPU no válida")
+            try:
+                self.state["zram_size"] = max(4, min(256, int(self.state["zram_size"])))
+            except Exception:
+                raise RuntimeError("Tamaño de zram no válido")
+            self.state["zram_on"] = bool(self.state["zram_on"])
+            k = self.kernel_by_id(self.state["kernel"])
+            if not k:
+                raise RuntimeError("Elige un kernel válido")
+            if not os.path.isfile(k["path"]):
+                raise RuntimeError("No existe el kernel: " + k["path"])
+            if self.state["firmware"] and not self.firmware_by_id(self.state["firmware"]):
+                self.state["firmware"] = None
+            self._save_state()
+            run_sh = os.path.join(self.vm, "run_vm.sh")
+            if not os.path.isfile(run_sh):
+                raise RuntimeError("No existe run_vm.sh en " + self.vm)
+            os.makedirs(os.path.join(self.vm, "logs"), exist_ok=True)
+            os.makedirs(os.path.join(self.vm, "share"), exist_ok=True)
+            try:
+                os.remove(self.serial_path)
+            except OSError:
+                pass
+            self.active_kernel = k
+            self.active_port = self.vm_port
+            self.last_frame_raw = None
+            self.last_frame_png = None
+            self.stats_cache = {"t": 0.0, "data": None}
+            cmd = ["bash", run_sh, "--cpu", self.state["cpu"], "--profile", self.state["profile"],
+                   "--port", str(self.vm_port), "--kernel", k["path"]]
+            if self.state["zram_on"]:
+                size = int(self.state["zram_size"])
+                limit = min(16, max(1, size))
+                cmd += ["--zram", "%d,%d" % (size, limit)]
+            out_path = os.path.join(self.bench_dir, "vm.out")
+            self.proc_out = open(out_path, "wb")
+            self.activity.clear()
+            self.activity_add("Arrancando VM · kernel %s · perfil %s · zram %s" % (
+                k["name"], self.state["profile"],
+                ("%d MB" % self.state["zram_size"]) if self.state["zram_on"] else "no"))
+            self.proc = subprocess.Popen(cmd, cwd=self.vm, stdout=self.proc_out,
+                                         stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                         start_new_session=True)
+            self.started_at = time.time()
+            self.last_exit = None
+            return self.proc.pid
+
+    def stop(self):
+        with self.lock:
+            p = self.proc
+            if p is None:
+                return False
+            try:
+                os.killpg(p.pid, signal.SIGTERM)
+            except Exception:
+                try:
+                    p.terminate()
+                except Exception:
+                    pass
+            try:
+                p.wait(timeout=3)
+            except Exception:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except Exception:
+                    pass
+                try:
+                    p.wait(timeout=2)
+                except Exception:
+                    pass
+            self.last_exit = p.returncode
+            self.proc = None
+            if self.proc_out:
+                try:
+                    self.proc_out.close()
+                except Exception:
+                    pass
+                self.proc_out = None
+            self.last_frame_raw = None
+            self.last_frame_png = None
+            self.stats_cache = {"t": 0.0, "data": None}
+            self.activity_add("VM detenida")
+            return True
+
+    # ---- guest protocol (hibyinput over TCP) -------------------------------------------
+    def _connect(self):
+        if not self.running():
+            raise RuntimeError("La VM no está en marcha")
+        port = self.active_port
+        last = None
+        for _ in range(4):
+            try:
+                s = socket.create_connection(("127.0.0.1", port), timeout=15)
+                s.settimeout(15)
+                return s, s.makefile("rb")
+            except OSError as e:
+                last = e
+                time.sleep(0.15)
+        raise RuntimeError("No se puede conectar con hibyinput en el puerto %d: %s" % (port, last))
+
+    @staticmethod
+    def _readline(f):
+        line = f.readline()
+        if not line:
+            raise RuntimeError("Conexión cerrada por el invitado")
+        return line.decode("utf-8", "replace").rstrip("\n")
+
+    def guest_cmd(self, line, raw_shot=False, timeout=20):
+        with self.io_lock:
+            s, f = self._connect()
+            try:
+                s.settimeout(timeout)
+                s.sendall((line + "\n").encode("utf-8"))
+                if raw_shot:
+                    hdr = self._readline(f).split()
+                    if not hdr or hdr[0] != "shot":
+                        raise RuntimeError("Respuesta inesperada: " + " ".join(hdr))
+                    if len(hdr) < 3:
+                        raise RuntimeError("Cabecera shot incompleta")
+                    w, h, n = int(hdr[1]), int(hdr[2]), int(hdr[3])
+                    bpp = int(hdr[4]) if len(hdr) > 4 else 16
+                    if bpp != 16:
+                        raise RuntimeError("Formato de framebuffer no soportado: %d bpp" % bpp)
+                    if n <= 0 or n > 16 * 1024 * 1024:
+                        raise RuntimeError("Tamaño de captura no válido: %d" % n)
+                    data = b""
+                    while len(data) < n:
+                        chunk = f.read(n - len(data))
+                        if not chunk:
+                            raise RuntimeError("Captura de framebuffer incompleta")
+                        data += chunk
+                    return w, h, data
+                first = self._readline(f)
+                if line.startswith("sh "):
+                    def is_term(x):
+                        return len(x) >= 2 and x[0] == "." and x[1:].lstrip("-").isdigit()
+                    if is_term(first):
+                        return "", int(first[1:])
+                    out = [first]
+                    while True:
+                        l = self._readline(f)
+                        if is_term(l):
+                            return "\n".join(out), int(l[1:])
+                        out.append(l)
+                return first, 0
+            finally:
+                try:
+                    s.sendall(b"quit\n")
+                except Exception:
+                    pass
+                try:
+                    s.close()
+                except Exception:
+                    pass
+
+    def frame(self):
+        w, h, raw = self.guest_cmd("shot", raw_shot=True, timeout=12)
+        if w != SCREEN_W or h != SCREEN_H:
+            # Accept the frame anyway; the browser scales it.
+            pass
+        if raw == self.last_frame_raw and self.last_frame_png is not None:
+            return self.last_frame_png
+        png = png_rgb565(w, h, raw)
+        self.last_frame_raw = raw
+        self.last_frame_png = png
+        return png
+
+    def stats(self):
+        now = time.time()
+        if self.stats_cache["data"] is not None and now - self.stats_cache["t"] < 0.7:
+            return self.stats_cache["data"]
+        if not self.ready():
+            return None
+        cmd = ("echo K=$(uname -r); echo U=$(cut -d' ' -f1 /proc/uptime); "
+               "grep -E 'MemTotal|MemFree|MemAvailable|Buffers|Cached|SwapCached|SwapTotal|SwapFree' /proc/meminfo; "
+               "echo SWAPS; tail -n +2 /proc/swaps; echo ZRAM; cat /sys/block/zram0/mm_stat 2>/dev/null; true")
+        try:
+            out, _code = self.guest_cmd("sh " + cmd, timeout=8)
+        except Exception as e:
+            data = {"ok": False, "error": str(e)}
+            self.stats_cache = {"t": now, "data": data}
+            return data
+        info = {"ok": True, "kernel": "", "uptime": 0.0, "swaps": [], "zram": None}
+        section = "mem"
+        for line in out.splitlines():
+            if line.startswith("K="):
+                info["kernel"] = line[2:]
+            elif line.startswith("U="):
+                try:
+                    info["uptime"] = float(line[2:])
+                except Exception:
+                    pass
+            elif line == "SWAPS":
+                section = "swaps"
+            elif line == "ZRAM":
+                section = "zram"
+            elif section == "mem" and ":" in line:
+                k, v = line.split(":", 1)
+                m = re.search(r"(\d+)", v)
+                key = {"MemTotal": "mem_total", "MemFree": "mem_free",
+                       "MemAvailable": "mem_available", "Buffers": "buffers",
+                       "Cached": "cached", "SwapCached": "swap_cached",
+                       "SwapTotal": "swap_total", "SwapFree": "swap_free"}.get(k.strip())
+                if key and m:
+                    info[key] = int(m.group(1))
+            elif section == "swaps" and line.strip():
+                p = line.split()
+                if len(p) >= 5:
+                    try:
+                        info["swaps"].append({"name": p[0], "type": p[1], "size": int(p[2]),
+                                              "used": int(p[3]), "priority": int(p[4])})
+                    except ValueError:
+                        pass
+            elif section == "zram" and line.strip():
+                vals = line.split()
+                if len(vals) >= 4:
+                    try:
+                        info["zram"] = {"orig": int(vals[0]), "compr": int(vals[1]),
+                                        "mem_used": int(vals[2]), "mem_limit": int(vals[3])}
+                    except ValueError:
+                        pass
+        self.stats_cache = {"t": now, "data": info}
+        return info
+
+    # ---- uploads -----------------------------------------------------------------------
+    def upload(self, kind, name, rfile, length):
+        name = safe_name(name)
+        if not name:
+            raise ValueError("Nombre de archivo no válido")
+        if kind not in ("kernel", "firmware"):
+            raise ValueError("Tipo de archivo no válido")
+        if length < 0 or length > MAX_UPLOAD:
+            raise ValueError("Archivo demasiado grande")
+        dest_dir = self.kernels_dir if kind == "kernel" else self.firmware_dir
+        dest = os.path.join(dest_dir, name)
+        tmp = dest + ".part"
+        h = hashlib.sha256()
+        left = length
+        with open(tmp, "wb") as f:
+            while left > 0:
+                chunk = rfile.read(min(1 << 20, left))
+                if not chunk:
+                    break
+                f.write(chunk)
+                h.update(chunk)
+                left -= len(chunk)
+        if left != 0:
+            os.remove(tmp)
+            raise ValueError("Subida incompleta")
+        os.replace(tmp, dest)
+        digest = h.hexdigest()
+        size = os.path.getsize(dest)
+        entry = {"size": size, "sha256": digest, "uploaded": time.time()}
+        if kind == "kernel":
+            with open(dest, "rb") as f:
+                entry["elf"] = f.read(4) == b"\x7fELF"
+            self.meta.setdefault("kernels", {})[name] = entry
+            with self.lock:
+                self.state["kernel"] = "u:" + name
+                self._save_state()
+        else:
+            self.meta.setdefault("firmware", {})[name] = entry
+            with self.lock:
+                self.state["firmware"] = "u:" + name
+                self._save_state()
+        return entry
+
+    # ---- state snapshot ----------------------------------------------------------------
+    def snapshot_state(self):
+        with self.lock:
+            running = self.running()
+            return {
+                "vm": {
+                    "running": running,
+                    "ready": self.ready() if running else False,
+                    "pid": self.proc.pid if self.proc is not None else None,
+                    "started_at": self.started_at,
+                    "last_exit": self.last_exit,
+                    "port": self.vm_port,
+                    "active_kernel": self.active_kernel["name"] if self.active_kernel else None,
+                },
+                "state": dict(self.state),
+                "kernels": self.kernels(),
+                "firmwares": self.firmwares(),
+                "profiles": PROFILES,
+                "cpus": CPUS,
+                "activity": list(self.activity)[:60],
+                "paths": {"vm": self.vm, "uploads": self.uploads, "logs": self.bench_dir},
+            }
+
+
+BENCH = None
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "ByOSBench/1.0"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        sys.stderr.write("[bench] " + (fmt % args) + "\n")
+
+    # ---- helpers -----------------------------------------------------------------------
+    def _json(self, obj, status=200):
+        body = json.dumps(obj).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _error(self, msg, status=400):
+        self._json({"ok": False, "error": str(msg)}, status)
+
+    def _body(self):
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+        except Exception:
+            n = 0
+        if n <= 0:
+            return {}
+        raw = self.rfile.read(n)
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except Exception:
+            return {}
+
+    def _static(self, path):
+        if path == "/":
+            path = "/index.html"
+        rel = urllib.parse.unquote(path.lstrip("/"))
+        if rel.startswith("static/"):
+            rel = rel[len("static/"):]
+        full = os.path.abspath(os.path.join(STATIC, rel))
+        if not full.startswith(STATIC + os.sep) and full != STATIC:
+            return self._error("forbidden", 403)
+        if not os.path.isfile(full):
+            return self._error("not found", 404)
+        ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript", "application/json", "image/svg+xml"):
+            ctype += "; charset=utf-8"
+        with open(full, "rb") as f:
+            body = f.read()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(body)
+
+    # ---- routes ------------------------------------------------------------------------
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path)
+        q = urllib.parse.parse_qs(u.query)
+        try:
+            if u.path in ("/", "/index.html", "/app.css", "/app.js", "/icon.svg") or u.path.startswith("/static/"):
+                return self._static(u.path)
+            if u.path == "/api/state":
+                return self._json(BENCH.snapshot_state())
+            if u.path == "/api/serial":
+                tail = min(200000, max(1000, int((q.get("tail") or ["20000"])[0])))
+                return self._json({"ok": True, "text": BENCH.serial_text(tail),
+                                   "ready": BENCH.ready()})
+            if u.path == "/api/frame":
+                if not BENCH.running():
+                    return self._error("VM apagada", 503)
+                try:
+                    png = BENCH.frame()
+                except Exception as e:
+                    return self._error(str(e), 503)
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(png)
+                return
+            if u.path == "/api/stats":
+                if not BENCH.running():
+                    return self._json({"ok": False, "error": "apagada"})
+                return self._json(BENCH.stats())
+            if u.path == "/api/activity":
+                return self._json({"ok": True, "activity": list(BENCH.activity)})
+            return self._error("not found", 404)
+        except BrokenPipeError:
+            pass
+        except Exception as e:
+            try:
+                self._error(str(e), 500)
+            except Exception:
+                pass
+
+    def do_POST(self):
+        u = urllib.parse.urlparse(self.path)
+        q = urllib.parse.parse_qs(u.query)
+        try:
+            # JSON endpoints: always consume the whole request body so HTTP/1.1
+            # keep-alive stays in sync (even when the body is unused).
+            if u.path != "/api/upload":
+                try:
+                    n = int(self.headers.get("Content-Length", "0"))
+                except Exception:
+                    n = 0
+                if n > 0:
+                    raw = self.rfile.read(n)
+                    try:
+                        body = json.loads(raw.decode("utf-8"))
+                        if not isinstance(body, dict):
+                            body = {}
+                    except Exception:
+                        body = {}
+                else:
+                    body = {}
+            if u.path == "/api/start":
+                try:
+                    pid = BENCH.start(body)
+                except Exception as e:
+                    return self._error(str(e), 409)
+                return self._json({"ok": True, "pid": pid, "state": BENCH.snapshot_state()})
+            if u.path == "/api/stop":
+                stopped = BENCH.stop()
+                return self._json({"ok": True, "stopped": stopped, "state": BENCH.snapshot_state()})
+            if u.path == "/api/select":
+                with BENCH.lock:
+                    if "profile" in body:
+                        if body["profile"] not in PROFILES:
+                            return self._error("Perfil no válido")
+                        BENCH.state["profile"] = body["profile"]
+                    if "cpu" in body:
+                        if body["cpu"] not in CPUS:
+                            return self._error("CPU no válida")
+                        BENCH.state["cpu"] = body["cpu"]
+                    if "zram_on" in body:
+                        BENCH.state["zram_on"] = bool(body["zram_on"])
+                    if "zram_size" in body:
+                        try:
+                            BENCH.state["zram_size"] = max(4, min(256, int(body["zram_size"])))
+                        except Exception:
+                            return self._error("Tamaño de zram no válido")
+                    if "kernel" in body:
+                        if body["kernel"] is not None and not BENCH.kernel_by_id(body["kernel"]):
+                            return self._error("Kernel no encontrado")
+                        BENCH.state["kernel"] = body["kernel"]
+                    if "firmware" in body:
+                        if body["firmware"] is not None and not BENCH.firmware_by_id(body["firmware"]):
+                            return self._error("Firmware no encontrado")
+                        BENCH.state["firmware"] = body["firmware"]
+                    BENCH._save_state()
+                return self._json({"ok": True, "state": BENCH.snapshot_state()})
+            if u.path == "/api/upload":
+                kind = (q.get("kind") or [""])[0]
+                name = (q.get("name") or [""])[0]
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                except Exception:
+                    return self._error("Content-Length no válido")
+                if length > MAX_UPLOAD:
+                    return self._error("Archivo demasiado grande (máx. %d MB)" % (MAX_UPLOAD // (1 << 20)), 413)
+                try:
+                    entry = BENCH.upload(kind, name, self.rfile, length)
+                except ValueError as e:
+                    return self._error(str(e), 400)
+                except Exception as e:
+                    return self._error(str(e), 500)
+                return self._json({"ok": True, "entry": entry, "state": BENCH.snapshot_state()})
+            if u.path == "/api/input":
+                if not BENCH.running():
+                    return self._error("La VM no está en marcha", 409)
+                typ = body.get("type")
+                try:
+                    if typ in ("tap", "down", "move"):
+                        x = int(body.get("x", -1)); y = int(body.get("y", -1))
+                        if not (0 <= x < SCREEN_W and 0 <= y < SCREEN_H):
+                            return self._error("Coordenadas fuera de pantalla")
+                        if typ == "tap":
+                            ms = max(20, min(2000, int(body.get("ms", 60))))
+                            cmd = "tap %d %d %d" % (x, y, ms)
+                            label = "tap (%d, %d)" % (x, y)
+                        else:
+                            cmd = "%s %d %d" % (typ, x, y)
+                            label = "%s (%d, %d)" % (typ, x, y)
+                    elif typ == "up":
+                        cmd = "up"; label = "up"
+                    elif typ == "swipe":
+                        x1 = int(body.get("x1", -1)); y1 = int(body.get("y1", -1))
+                        x2 = int(body.get("x2", -1)); y2 = int(body.get("y2", -1))
+                        if not all(0 <= v < 320 for v in (x1, x2)) or not all(0 <= v < 480 for v in (y1, y2)):
+                            return self._error("Coordenadas fuera de pantalla")
+                        ms = max(50, min(3000, int(body.get("ms", 250))))
+                        cmd = "swipe %d %d %d %d %d" % (x1, y1, x2, y2, ms)
+                        label = "swipe (%d,%d)->(%d,%d)" % (x1, y1, x2, y2)
+                    elif typ == "key":
+                        key = str(body.get("key", "")).upper()
+                        mode = body.get("mode", "click")
+                        if key not in KEY_NAMES or mode not in ("click", "down", "up"):
+                            return self._error("Tecla no válida")
+                        cmd = "key %s %s" % (key, mode)
+                        label = "key %s %s" % (key, mode)
+                    elif typ == "hold":
+                        key = str(body.get("key", "")).upper()
+                        ms = max(100, min(10000, int(body.get("ms", 1500))))
+                        if key not in KEY_NAMES:
+                            return self._error("Tecla no válida")
+                        BENCH.guest_cmd("key %s down" % key, timeout=5)
+                        time.sleep(ms / 1000.0)
+                        BENCH.guest_cmd("key %s up" % key, timeout=5)
+                        BENCH.activity_add("key %s (mantener %d ms)" % (key, ms))
+                        return self._json({"ok": True, "resp": "ok"})
+                    else:
+                        return self._error("Tipo de entrada no válido")
+                    resp, _ = BENCH.guest_cmd(cmd, timeout=10)
+                    BENCH.activity_add(label)
+                    return self._json({"ok": True, "resp": resp})
+                except Exception as e:
+                    return self._error(str(e), 503)
+            if u.path == "/api/sh":
+                cmd = str(body.get("cmd", "")).replace("\r", " ").replace("\n", "; ").strip()
+                if not cmd:
+                    return self._error("Comando vacío")
+                if len(cmd) > 512:
+                    return self._error("Comando demasiado largo")
+                if not BENCH.running():
+                    return self._error("La VM no está en marcha", 409)
+                try:
+                    out, code = BENCH.guest_cmd("sh " + cmd, timeout=15)
+                except Exception as e:
+                    return self._error(str(e), 503)
+                BENCH.activity_add("sh " + cmd)
+                return self._json({"ok": True, "out": out, "code": code})
+            if u.path == "/api/snapshot":
+                if not BENCH.running():
+                    return self._error("La VM no está en marcha", 409)
+                try:
+                    png = BENCH.frame()
+                except Exception as e:
+                    return self._error(str(e), 503)
+                name = "r3ii-" + time.strftime("%Y%m%d-%H%M%S") + ".png"
+                path = os.path.join(BENCH.bench_dir, name)
+                with open(path, "wb") as f:
+                    f.write(png)
+                BENCH.activity_add("Captura guardada: " + name)
+                return self._json({"ok": True, "name": name, "path": path, "size": len(png)})
+            return self._error("not found", 404)
+        except BrokenPipeError:
+            pass
+        except Exception as e:
+            try:
+                self._error(str(e), 500)
+            except Exception:
+                pass
+
+
+def main():
+    global BENCH
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8790)
+    ap.add_argument("--vm", default=os.environ.get("HIBY_VM", os.path.expanduser("~/hiby/vm")))
+    ap.add_argument("--vm-port", type=int, default=int(os.environ.get("HIBY_PORT", "5555")))
+    ap.add_argument("--autostart", action="store_true")
+    args = ap.parse_args()
+    BENCH = Bench(args.vm, args.vm_port)
+    if args.autostart:
+        try:
+            BENCH.start()
+            print("[bench] VM arrancada (pid %s)" % BENCH.proc.pid)
+        except Exception as e:
+            print("[bench] no se pudo arrancar la VM: %s" % e, file=sys.stderr)
+    srv = ThreadingHTTPServer((args.host, args.port), Handler)
+    srv.daemon_threads = True
+    url_host = "localhost" if args.host in ("0.0.0.0", "127.0.0.1", "::") else args.host
+    print("[bench] ByOS Bench en http://%s:%d  (VM: %s, puerto invitado: %d)" % (
+        url_host, args.port, BENCH.vm, BENCH.vm_port))
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+        try:
+            BENCH.stop()
+        except Exception:
+            pass
+
+
+if __name__ == "__main__":
+    main()

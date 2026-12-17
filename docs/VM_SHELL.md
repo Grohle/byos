@@ -83,6 +83,28 @@ the user's own dumps; `README.md` lists the X1600 MMIO map and QEMU machine
 milestones (U-Boot -> kernel -> recovery/.upt -> DPU/audio). No firmware is stored
 in the repo.
 
+### ByOS Bench web UI
+
+`apps/harness_vm/ui/bench.py` is a local web UI and controller styled like the ByOS
+Android app (black/dark-grey cards, blue accent). Start it in WSL and open it in the
+browser:
+
+```bash
+python3 apps/harness_vm/ui/bench.py --host 0.0.0.0 --port 8790
+# open http://localhost:8790
+HIBY_VM=~/hiby/vm_store python3 apps/harness_vm/ui/bench.py --host 0.0.0.0 --port 8790
+```
+
+It loads firmware `.upt` / kernel files (stored in `$VM/uploads/`), launches the VM
+with the chosen kernel, profile, CPU and ZRAM, streams the 320×480 framebuffer into a
+virtual R3 II, and maps touch gestures plus the real side buttons (`POWER`, prev,
+`PLAYPAUSE`, next, `VOLUMEUP`, `VOLUMEDOWN`; hold Power for a long press) to the
+guest evdev devices. It also shows the serial log, live MemAvailable/Swap stats,
+activity history, a guest shell and PNG snapshot capture. With `HIBY_VM=~/hiby/vm_store`
+the screen shows the real ByOS launcher; the base `~/hiby/vm` rootfs leaves the
+framebuffer black until an app is started. See `apps/harness_vm/ui/README.md` and the
+end-to-end check `scripts/bench_smoke.py`.
+
 ### Script commands (`vmdrive.py`)
 
 `mark LABEL` names the next touch in the report; `tap X Y [MS]`, `swipe X1 Y1 X2 Y2 [MS]`,
