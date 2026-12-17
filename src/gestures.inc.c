@@ -197,7 +197,7 @@ static void card_to_home(const uint16_t *home, const uint16_t *img, int x0, int 
 static void player_card(uint16_t *d)
 {
     if (np_card(d)) return;                 /* la pagina real de Reproduciendo (nowui) */
-    static uint16_t cov[128 * 128]; struct np_info ni; int cok = 0;
+    static uint16_t cov[NP_COVER * NP_COVER]; struct np_info ni; int cok = 0;
     npx_snapshot(&ni, cov, &cok);
     for (int i = 0; i < W * H; i++) d[i] = rgb(22, 22, 24);
     if (cok) npx_blit_cover(d, cov, 40, 70, 240, 16);

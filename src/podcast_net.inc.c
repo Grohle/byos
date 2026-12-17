@@ -32,6 +32,9 @@
 #include <sys/wait.h>
 #include <utime.h>
 #include "podcast_core.inc.c"
+#ifndef NP_COVER
+#define NP_COVER 160                  /* same as nowplaying.inc.c (sidecar cover size) */
+#endif
 
 #ifndef PD_DATA
 #define PD_DATA "/usr/data/hibymod/appdata/podcasts"
@@ -167,11 +170,104 @@ static int pd_wifi_up(void)
 #endif
 }
 
+/* ------------------------------------------------------------------ recent listens (last 3 played) */
+/* recent.tsv: the last three episodes played, newest first (minute/second saved and shown on the
+ * show card); state.tsv still keeps every episode's position. */
+#define PD_RECN 3
+struct pd_rec { uint32_t key, sub; int pos, dur; char title[PD_TITLE], show[128], img[PD_URL]; };
+static struct pd_rec pd_rec[PD_RECN]; static int pd_nrec, pd_dirty_rec, pd_rec_loaded;
+static void pd_rec_load(void)
+{
+    if (pd_rec_loaded) return;
+    pd_rec_loaded = 1; pd_nrec = 0;
+    char p[240]; snprintf(p, sizeof p, "%s/recent.tsv", pd_data);
+    FILE *f = fopen(p, "rb"); if (!f) return;
+    char l[1400];
+    while (fgets(l, sizeof l, f) && pd_nrec < PD_RECN) {
+        char *fl[8]; int k = pd_split(l, fl, 8); if (k < 7) continue;
+        struct pd_rec *r = &pd_rec[pd_nrec]; memset(r, 0, sizeof *r);
+        r->key = (uint32_t)strtoul(fl[0], 0, 16); r->sub = (uint32_t)strtoul(fl[1], 0, 16);
+        r->pos = atoi(fl[2]); r->dur = atoi(fl[3]);
+        fm_cpy(r->title, sizeof r->title, fl[4]); fm_cpy(r->show, sizeof r->show, fl[5]); fm_cpy(r->img, sizeof r->img, fl[6]);
+        if (r->key) pd_nrec++;
+    }
+    fclose(f);
+}
+static void pd_rec_save(void)
+{
+    char p[240], tmp[300]; snprintf(p, sizeof p, "%s/recent.tsv", pd_data); snprintf(tmp, sizeof tmp, "%s.tmp", p);
+    FILE *f = fopen(tmp, "wb"); if (!f) return;
+    for (int i = 0; i < pd_nrec; i++) {
+        const struct pd_rec *r = &pd_rec[i];
+        fprintf(f, "%08x\t%08x\t%d\t%d\t", (unsigned)r->key, (unsigned)r->sub, r->pos, r->dur);
+        pd_tsv(f, r->title, 0); pd_tsv(f, r->show, 0); pd_tsv(f, r->img, 1);
+    }
+    if (fclose(f) || rename(tmp, p)) unlink(tmp);
+}
+/* call with pd_mu not held */
+static void pd_rec_touch(uint32_t key, uint32_t sub, int pos, int dur, const char *title, const char *show, const char *img)
+{
+    if (!key) return;
+    pthread_mutex_lock(&pd_mu); pd_rec_load();
+    int at = -1; for (int i = 0; i < pd_nrec; i++) if (pd_rec[i].key == key) { at = i; break; }
+    if (at < 0) {
+        if (pd_nrec < PD_RECN) { at = pd_nrec++; } else at = PD_RECN - 1;   /* drop the oldest */
+    }
+    if (at > 0) { struct pd_rec r = pd_rec[at]; for (int j = at; j > 0; j--) pd_rec[j] = pd_rec[j - 1]; pd_rec[0] = r; }
+    struct pd_rec *r = &pd_rec[0];
+    r->key = key; if (sub) r->sub = sub;
+    if (pos >= 0) r->pos = pos;
+    if (dur > 0) r->dur = dur;
+    if (title && *title) fm_cpy(r->title, sizeof r->title, title);
+    if (show && *show) fm_cpy(r->show, sizeof r->show, show);
+    if (img && *img) fm_cpy(r->img, sizeof r->img, img);
+    pd_dirty_rec = 1; pd_gen++;
+    pd_rec_save(); pd_dirty_rec = 0;
+    pthread_mutex_unlock(&pd_mu);
+}
+/* check recent.tsv (loaded) */
+static void pd_rec_for_sub(uint32_t sub, int *pos, int *dur, char *title, int tn)
+{
+    if (pos) *pos = 0;
+    if (dur) *dur = 0;
+    if (title && tn) title[0] = 0;
+    if (!sub) return;
+    pthread_mutex_lock(&pd_mu); pd_rec_load();
+    for (int i = 0; i < pd_nrec; i++) if (pd_rec[i].sub == sub && pd_rec[i].pos > 0) {
+        if (pos) *pos = pd_rec[i].pos;
+        if (dur) *dur = pd_rec[i].dur;
+        if (title && tn) fm_cpy(title, tn, pd_rec[i].title);
+        break;
+    }
+    pthread_mutex_unlock(&pd_mu);
+}
+/* data of a recent episode by key (drop-in after the shell restarted with audio still playing) */
+static int pd_rec_info(uint32_t key, uint32_t *sub, int *pos, int *dur, char *img, int in)
+{
+    int ok = 0;
+    if (sub) *sub = 0;
+    if (pos) *pos = 0;
+    if (dur) *dur = 0;
+    if (img && in) img[0] = 0;
+    if (!key) return 0;
+    pthread_mutex_lock(&pd_mu); pd_rec_load();
+    for (int i = 0; i < pd_nrec; i++) if (pd_rec[i].key == key) {
+        if (sub) *sub = pd_rec[i].sub;
+        if (pos) *pos = pd_rec[i].pos;
+        if (dur) *dur = pd_rec[i].dur;
+        if (img && in) fm_cpy(img, in, pd_rec[i].img);
+        ok = 1; break;
+    }
+    pthread_mutex_unlock(&pd_mu);
+    return ok;
+}
+
 /* ------------------------------------------------------------------ stores */
 static int pd_load(void)
 {
     if (!pd_S) { struct pd_subs *s = calloc(1, sizeof *s); if (!s) return 0; char p[240]; snprintf(p, sizeof p, "%s/subs.tsv", pd_data); pd_subs_load(p, s); pd_S = s; }
     if (!pd_T) { struct pd_states *t = calloc(1, sizeof *t); if (!t) return 0; char p[240]; snprintf(p, sizeof p, "%s/state.tsv", pd_data); pd_st_load(p, t); pd_T = t; }
+    pd_rec_load();
     return 1;
 }
 /* call with pd_mu held */
@@ -180,6 +276,7 @@ static void pd_save_locked(void)
     char p[240];
     if (pd_dirty_subs && pd_S) { pd_mkdir_p(pd_data); snprintf(p, sizeof p, "%s/subs.tsv", pd_data); if (!pd_subs_save(p, pd_S)) pd_dirty_subs = 0; }
     if (pd_dirty_st && pd_T) { pd_mkdir_p(pd_data); snprintf(p, sizeof p, "%s/state.tsv", pd_data); if (!pd_st_save(p, pd_T)) pd_dirty_st = 0; }
+    if (pd_dirty_rec && pd_rec_loaded) { pd_mkdir_p(pd_data); pd_rec_save(); pd_dirty_rec = 0; }
 }
 static void pd_save(void) { pthread_mutex_lock(&pd_mu); pd_save_locked(); pthread_mutex_unlock(&pd_mu); }
 /* state of an episode (copy; zeros if none) */
@@ -200,6 +297,14 @@ static void pd_state_set(uint32_t key, int pos_s, int dur_s, int played)   /* pl
         if (played == 1) { s->flags |= PDS_PLAYED; s->pos = 0; }
         else if (played == 0) { s->flags &= (uint8_t)~(PDS_PLAYED | PDS_STARTED); s->pos = 0; }
         pd_dirty_st = 1;
+        pd_rec_load();
+        for (int i = 0; i < pd_nrec; i++) if (pd_rec[i].key == key) {   /* keep the recent card in step */
+            if (played >= 0) pd_rec[i].pos = 0;
+            else if (pos_s >= 0) pd_rec[i].pos = pos_s;
+            if (dur_s > 0) pd_rec[i].dur = dur_s;
+            pd_dirty_rec = 1;
+            break;
+        }
     }
     pd_gen++;
     pthread_mutex_unlock(&pd_mu);
@@ -606,13 +711,13 @@ static void pd_meta_clean(const char *s, char *o, int n)
     while (k > 0 && o[k - 1] == ' ') k--;
     o[k] = 0;
 }
-static void pd_meta_write(const char *path, const char *show, const char *title)
+static void pd_meta_write(const char *path, const char *show, const char *title, int dur_s)
 {
     if (!path || !path[0] || !title || !title[0]) return;
     char mp[620], t[PD_TITLE + 1], s[129];
     pd_meta_path(path, mp, sizeof mp); pd_meta_clean(title, t, sizeof t); pd_meta_clean(show ? show : "", s, sizeof s);
     FILE *f = fopen(mp, "wb"); if (!f) return;
-    fprintf(f, "%s\n%s\n", t, s); fclose(f);
+    fprintf(f, "%s\n%s\n%d\n", t, s, dur_s > 0 ? dur_s : 0); fclose(f);
 }
 /* queue a download (stream: the listening cache, first in line). 1 queued, 0 already, <0 error */
 static int pd_enqueue(const struct pd_ep *e, uint32_t sub, const char *show, const char *img, int stream)
@@ -674,6 +779,48 @@ static void pd_show_cover(const char *dest, const char *img)
     pd_wait(pd_spawn(argv, 0, 0, 0));
     char th[520]; snprintf(th, sizeof th, "%.*s.thumb.raw", (int)strlen(c) - 4, c); unlink(th);
 }
+/* sidecar cover for a streamed episode: <audio>.cover (RGB565 NP_COVER x NP_COVER) made from the
+ * show's 160 px cache image, so Now Playing always has artwork even in the shared .stream folder */
+static uint16_t pd_mix565(uint16_t c, uint16_t d, unsigned a)
+{
+    unsigned na = 255 - a;
+    return (uint16_t)((((c >> 11) * a + (d >> 11) * na) / 255) << 11 | (((((c >> 5) & 63) * a + ((d >> 5) & 63) * na) / 255) << 5) | (((c & 31) * a + (d & 31) * na) / 255));
+}
+static void pd_cover_sidecar(const char *dest, const char *img)
+{
+    if (!dest || !dest[0] || !img || !img[0] || !strstr(dest, "/.stream/")) return;
+    char cov[540]; snprintf(cov, sizeof cov, "%s.cover", dest);
+    if (!access(cov, R_OK)) return;
+    char raw[260]; pd_img_path(img, ".raw", raw, sizeof raw);
+    long long sz = pd_fsize(raw);
+    if (sz != 96 * 96 * 2) { if (sz == 0) pd_img_add(img); return; }
+    FILE *f = fopen(raw, "rb"); if (!f) return;
+    uint16_t *src = malloc(96 * 96 * 2), *dst = malloc(NP_COVER * NP_COVER * 2);
+    if (!src || !dst || fread(src, 2, 96 * 96, f) != 96 * 96) { fclose(f); free(src); free(dst); return; }
+    fclose(f);
+    for (int y = 0; y < NP_COVER; y++) {
+        float sy = (y + .5f) * 96 / NP_COVER - .5f; if (sy < 0) sy = 0;
+        int y0 = (int)sy, y1 = y0 + 1 < 96 ? y0 + 1 : y0; unsigned fy = (unsigned)((sy - y0) * 255);
+        for (int x = 0; x < NP_COVER; x++) {
+            float sx = (x + .5f) * 96 / NP_COVER - .5f; if (sx < 0) sx = 0;
+            int xa = (int)sx, xb = xa + 1 < 96 ? xa + 1 : xa; unsigned fx = (unsigned)((sx - xa) * 255);
+            uint16_t a = pd_mix565(src[y0 * 96 + xb], src[y0 * 96 + xa], fx), b = pd_mix565(src[y1 * 96 + xb], src[y1 * 96 + xa], fx);
+            dst[y * NP_COVER + x] = pd_mix565(b, a, fy);
+        }
+    }
+    free(src);
+    char tmp[600]; snprintf(tmp, sizeof tmp, "%s.tmp", cov);
+    FILE *o = fopen(tmp, "wb"); int ok = o && fwrite(dst, 2, NP_COVER * NP_COVER, o) == NP_COVER * NP_COVER;
+    if (o && fclose(o)) ok = 0;
+    free(dst);
+    if (ok) { if (rename(tmp, cov)) { unlink(tmp); ok = 0; } } else unlink(tmp);
+    if (ok) {
+#ifndef PD_HOST
+        npx_cover_forget();
+#endif
+        lg("podcasts: caratula lateral para %s", dest);
+    }
+}
 static void pd_run_dl(int uid)
 {
     pthread_mutex_lock(&pd_mu);
@@ -724,10 +871,11 @@ static void pd_run_dl(int uid)
         else if (!ok) err = 1;
     }
     if (ok) {
-        pd_meta_write(d.dest, d.show, d.title);
+        pd_meta_write(d.dest, d.show, d.title, d.dur);
         if (d.stream) { char m[300]; snprintf(m, sizeof m, "%.*s.ok", (int)(strrchr(d.dest, '.') - d.dest), d.dest); FILE *o = fopen(m, "wb"); if (o) fclose(o); }
     }
     if (ok && !d.stream) { pd_files_add(d.key, d.dest); pd_show_cover(d.dest, d.img); }
+    else if (ok && d.stream) pd_cover_sidecar(d.dest, d.img);
     pthread_mutex_lock(&pd_mu);
     for (int i = 0; i < pd_nq; i++) if (pd_q[i].uid == uid) {
         struct pd_dl *q = &pd_q[i];
@@ -740,7 +888,7 @@ static void pd_run_dl(int uid)
             if (!rename(st, q->dest)) {
                 char m[300]; snprintf(m, sizeof m, "%.*s.ok", (int)(strrchr(st, '.') - st), st); unlink(m);
                 char oldm[620], newm[620]; pd_meta_path(st, oldm, sizeof oldm); pd_meta_path(q->dest, newm, sizeof newm); unlink(oldm);
-                pd_meta_write(q->dest, q->show, q->title);
+                pd_meta_write(q->dest, q->show, q->title, q->dur);
                 pd_files_add(q->key, q->dest);
             }
         }
@@ -782,19 +930,37 @@ static int pd_player_send(const char *path, const char *title, int pos_ms);   /*
 static struct {
     uint32_t key, sub; int waiting, sent, pos0, dur, ended; long long lead;
     char path[480], dl[480], title[PD_TITLE], show[128], img[PD_URL];
-    double t_sent, t_saved; int last_pos;
+    double t_sent, t_saved; int last_pos, last_saved;
 } pd_cur;
+static pthread_mutex_t pd_cur_mu = PTHREAD_MUTEX_INITIALIZER;
+/* bytes of ID3v2 tag at the start of a growing stream (not audio: the lead must add them) */
+static long long pd_id3_head(const char *path)
+{
+    if (!path || !path[0]) return 0;
+    int f = open(path, O_RDONLY); if (f < 0) return 0;
+    unsigned char h[10]; ssize_t n = read(f, h, 10); close(f);
+    if (n != 10 || h[0] != 'I' || h[1] != 'D' || h[2] != '3') return 0;
+    long long sz = ((long long)(h[6] & 127) << 21) | ((long long)(h[7] & 127) << 14) | ((long long)(h[8] & 127) << 7) | (h[9] & 127);
+    return 10 + sz + ((h[5] & 0x10) ? 10 : 0);
+}
+static long long pd_stream_need(const char *path, long long lead)
+{
+    long long h = pd_id3_head(path);
+    if (lead <= 0) return lead;
+    return lead + h;
+}
 /* play an episode: 1 sent to the player, 2 waiting for the stream to fill, <0 error
  * (-3 no card, -1 queue full) */
-static int pd_play(const struct pd_ep *e, uint32_t sub, const char *show, const char *img)
+static int pd_play_locked(const struct pd_ep *e, uint32_t sub, const char *show, const char *img)
 {
     struct pd_st st = pd_state(e->key);
     int pos = (st.flags & PDS_PLAYED) ? 0 : (int)st.pos; if (pos > 3) pos -= 3;   /* a little before where it stopped */
     char dl[600], sp[600]; pd_paths(show, e, dl, sp, sizeof dl);
     memset(&pd_cur, 0, sizeof pd_cur);
-    pd_cur.key = e->key; pd_cur.sub = sub; pd_cur.pos0 = pos; pd_cur.dur = e->dur; pd_cur.last_pos = -1;
+    pd_cur.key = e->key; pd_cur.sub = sub; pd_cur.pos0 = pos; pd_cur.dur = e->dur; pd_cur.last_pos = -1; pd_cur.last_saved = pos;
     fm_cpy(pd_cur.title, sizeof pd_cur.title, e->title); fm_cpy(pd_cur.show, sizeof pd_cur.show, show); fm_cpy(pd_cur.img, sizeof pd_cur.img, img ? img : "");
     snprintf(pd_cur.dl, sizeof pd_cur.dl, "%s", dl);
+    pd_rec_touch(e->key, sub, pos, e->dur, e->title, show, img);
     int have_dl = !access(dl, R_OK), have_stream = pd_stream_complete(e->key) && !access(sp, R_OK);
     if (pd_stream_complete(e->key) && !have_stream) {          /* marca .ok sin audio (cache borrada a mano): rehacer */
         char m[300]; pd_stream_mark(pd_root, e->key, m, sizeof m); unlink(m);
@@ -802,10 +968,10 @@ static int pd_play(const struct pd_ep *e, uint32_t sub, const char *show, const 
     }
     if (have_dl || have_stream) {
         snprintf(pd_cur.path, sizeof pd_cur.path, "%s", have_dl ? dl : sp);
-        pd_meta_write(pd_cur.path, show, e->title);
-        if (!have_dl) { struct utimbuf ut = { time(0), time(0) }; utime(sp, &ut); }
+        pd_meta_write(pd_cur.path, show, e->title, e->dur);
+        if (!have_dl) { struct utimbuf ut = { time(0), time(0) }; utime(sp, &ut); pd_cover_sidecar(sp, img); }
         if (pd_player_send(pd_cur.path, e->title, pos * 1000) < 0) { pd_cur.key = 0; return -2; }
-        pd_cur.sent = 1; pd_cur.t_sent = now_ms(); pd_state_set(e->key, pos, e->dur, -1);
+        pd_cur.sent = 1; pd_cur.t_sent = now_ms(); pd_state_set(e->key, pos, e->dur, -1); pd_save();
         return 1;
     }
     struct pd_dl q; int inq = pd_q_get(e->key, &q) && (q.state == PQ_QUEUED || q.state == PQ_RUN);
@@ -813,13 +979,19 @@ static int pd_play(const struct pd_ep *e, uint32_t sub, const char *show, const 
     int r = pd_enqueue(e, sub, show, img, stream || !inq);
     if (r < 0) { pd_cur.key = 0; return r; }
     snprintf(pd_cur.path, sizeof pd_cur.path, "%s", inq && !q.stream ? dl : sp);
-    pd_meta_write(pd_cur.path, show, e->title);
+    pd_meta_write(pd_cur.path, show, e->title, e->dur);
+    if (pd_cur.path[0] && strstr(pd_cur.path, "/.stream/")) pd_cover_sidecar(pd_cur.path, img);
     /* the whole file first when the player cannot follow it growing, or when it is a download in progress (.part) */
     pd_cur.lead = pd_streamable(e) && !(inq && !q.stream) ? pd_stream_lead(e->size, e->dur, pos) : -1;
     pd_cur.waiting = 1;
-    pd_state_set(e->key, pos, e->dur, -1);
+    pd_state_set(e->key, pos, e->dur, -1); pd_save();
     lg("podcasts: escuchar %s (%s, espera %lld bytes)", e->title, pd_cur.path, pd_cur.lead);
     return 2;
+}
+static int pd_play(const struct pd_ep *e, uint32_t sub, const char *show, const char *img)
+{
+    pthread_mutex_lock(&pd_cur_mu); int r = pd_play_locked(e, sub, show, img); pthread_mutex_unlock(&pd_cur_mu);
+    return r;
 }
 /* while waiting: how far (0..1); -1 failed */
 static double pd_wait_frac(void)
@@ -828,48 +1000,73 @@ static double pd_wait_frac(void)
     struct pd_dl q; if (!pd_q_get(pd_cur.key, &q)) return 0;
     if (q.state == PQ_FAIL || q.state == PQ_CANCEL) return -1;
     if (q.state == PQ_DONE) return 1;
-    long long need = pd_cur.lead > 0 ? pd_cur.lead : q.total > 0 ? q.total : q.size;
+    long long need = pd_cur.lead > 0 ? pd_stream_need(pd_cur.path, pd_cur.lead) : q.total > 0 ? q.total : q.size;
     if (need <= 0) return 0;
     double f = (double)q.got / (double)need; return f > 1 ? 1 : f < 0 ? 0 : f;
 }
 static int pd_np_is_cur(const struct pd_npi *n) { return pd_cur.key && n->ok && (!strcmp(n->path, pd_cur.path) || !strcmp(n->path, pd_cur.dl)); }
 /* app loop and idle loop: 1 if something visible changed */
-static int pd_tick(void)
+static int pd_tick_locked(void)
 {
     int ch = 0;
+    double t = now_ms();
+    if (pd_cur.key && pd_cur.sent && pd_cur.img[0] && strstr(pd_cur.path, "/.stream/")) {
+        static double last_cov;
+        if (t - last_cov > 1000) { last_cov = t; pd_cover_sidecar(pd_cur.path, pd_cur.img); }
+    }
     if (pd_cur.key && pd_cur.waiting) {
         struct pd_dl q; int have = pd_q_get(pd_cur.key, &q);
         if (have && (q.state == PQ_FAIL || q.state == PQ_CANCEL)) { pd_cur.waiting = 0; pd_cur.ended = 2; ch = 1; lg("podcasts: no se pudo bajar %s (err %d)", pd_cur.title, q.err); }
         /* the lead is measured on the card (hibynet's progress counts bytes not yet flushed) */
-        else if (have && (q.state == PQ_DONE || (q.state == PQ_RUN && pd_cur.lead > 0 && q.got >= pd_cur.lead && pd_fsize(pd_cur.path) >= pd_cur.lead))) {
+        else if (have && (q.state == PQ_DONE || (q.state == PQ_RUN && pd_cur.lead > 0 && q.got >= pd_stream_need(pd_cur.path, pd_cur.lead) && pd_fsize(pd_cur.path) >= pd_stream_need(pd_cur.path, pd_cur.lead)))) {
             if (q.state == PQ_DONE && access(pd_cur.path, R_OK) && !access(pd_cur.dl, R_OK)) snprintf(pd_cur.path, sizeof pd_cur.path, "%s", pd_cur.dl);
-            if (pd_player_send(pd_cur.path, pd_cur.title, pd_cur.pos0 * 1000) >= 0) { pd_cur.sent = 1; pd_cur.t_sent = now_ms(); lg("podcasts: al reproductor con %lld bytes", q.got); }
+            if (strstr(pd_cur.path, "/.stream/")) pd_cover_sidecar(pd_cur.path, pd_cur.img);
+            if (pd_player_send(pd_cur.path, pd_cur.title, pd_cur.pos0 * 1000) >= 0) {
+                pd_cur.sent = 1; pd_cur.t_sent = now_ms(); pd_cur.ended = 0; pd_cur.last_pos = pd_cur.pos0; pd_cur.last_saved = pd_cur.pos0; pd_save();
+                lg("podcasts: al reproductor con %lld bytes", q.got);
+            }
             else pd_cur.ended = 2;
             pd_cur.waiting = 0; ch = 1;
         }
     }
     if (pd_cur.key && pd_cur.sent) {
-        double t = now_ms();
-        if (t - pd_cur.t_saved > 10000) {
+        if (t - pd_cur.t_saved > 2000) {
             pd_cur.t_saved = t;
             struct pd_npi n; pd_np(&n);
-            if (pd_np_is_cur(&n) && n.pos_ms >= 0) {
-                int pos = n.pos_ms / 1000, dur = n.dur_ms > 0 ? n.dur_ms / 1000 : pd_cur.dur;
+            if (pd_np_is_cur(&n) && (n.pos_ms >= 0 || n.stopped || pd_cur.last_pos > 0)) {
+                int pos = n.pos_ms >= 0 ? n.pos_ms / 1000 : pd_cur.last_pos;
+                if (n.stopped && pos <= 0 && pd_cur.last_pos > 0) pos = pd_cur.last_pos;
+                if (pos < 0) pos = 0;
                 struct pd_dl q; int streaming = pd_q_get(pd_cur.key, &q) && q.state == PQ_RUN;
-                if (!streaming && pd_is_done(pos, dur)) { pd_state_set(pd_cur.key, 0, dur, 1); pd_save(); ch = 1; }
-                else if (pos != pd_cur.last_pos) { pd_state_set(pd_cur.key, pos, streaming ? 0 : dur, -1); if (abs(pos - pd_cur.last_pos) >= 30) pd_save(); }
+                int ndur = n.dur_ms > 0 ? n.dur_ms / 1000 : 0;
+                int dur = pd_cur.dur > 0 ? pd_cur.dur : ndur;
+                if (ndur > 0 && !streaming && (dur <= 0 || abs(ndur - dur) > 5)) { dur = ndur; pd_cur.dur = dur; }
+                int changed = 0;
+                if (!streaming && pd_is_done(pos, dur)) { pd_state_set(pd_cur.key, 0, dur, 1); changed = 1; ch = 1; }
+                else if (pos != pd_cur.last_pos) { pd_state_set(pd_cur.key, pos, streaming ? 0 : dur, -1); changed = 1; ch = 1; }
+                if (changed && (abs(pos - pd_cur.last_saved) >= 30 || n.stopped || !n.playing || pos == 0)) { pd_save(); pd_cur.last_saved = pos; }
+                else if (!n.playing && !n.stopped && pos != pd_cur.last_saved) { pd_save(); pd_cur.last_saved = pos; }
                 /* the player ran out of a file that is still growing: start it again where it was */
-                if (n.stopped && streaming && t - pd_cur.t_sent > 15000 && pos > 0) {
-                    pd_cur.pos0 = pos; pd_cur.lead = pd_stream_lead(q.size, pd_cur.dur, pos) + (1 << 20); pd_cur.waiting = 1; pd_cur.sent = 0;
-                    lg("podcasts: el reproductor llego al final de lo bajado (%d s): esperar mas", pos);
+                if (n.stopped && streaming && t - pd_cur.t_sent > 2000 && (pos > 0 || n.pos_ms > 0 || pd_cur.last_pos > 0)) {
+                    int rp = n.pos_ms > 0 ? (n.pos_ms + 500) / 1000 : pd_cur.last_pos; if (rp < 0) rp = 0;
+                    pd_cur.pos0 = rp;
+                    pd_cur.lead = pd_stream_lead(q.size, dur, rp) + (1 << 20);
+                    pd_cur.waiting = 1; pd_cur.sent = 0; pd_cur.ended = 0;
+                    lg("podcasts: el reproductor llego al final de lo bajado (%d s): esperar mas", rp);
+                    ch = 1;
                 }
                 pd_cur.last_pos = pos;
             } else if (n.ok && !pd_np_is_cur(&n) && t - pd_cur.t_sent > 20000) {
-                if (pd_cur.last_pos >= 0 && pd_is_done(pd_cur.last_pos + 15, pd_cur.dur)) { pd_state_set(pd_cur.key, 0, pd_cur.dur, 1); pd_save(); }
+                if (pd_cur.last_pos >= 0 && pd_cur.dur > 0 && pd_is_done(pd_cur.last_pos + 15, pd_cur.dur)) { pd_state_set(pd_cur.key, 0, pd_cur.dur, 1); pd_save(); }
                 pd_cur.sent = 0; pd_cur.ended = 1; ch = 1;                   /* other music now */
             }
         }
     }
+    return ch;
+}
+static int pd_tick(void)
+{
+    pthread_mutex_lock(&pd_cur_mu); int ch = pd_tick_locked(); pthread_mutex_unlock(&pd_cur_mu);
     return ch;
 }
 /* the shell's idle loop: progress + background refresh (every PD_REFRESH_S with Wi-Fi up).

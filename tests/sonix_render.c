@@ -18,6 +18,7 @@
 #include <unistd.h>
 #define W 320
 #define H 480
+#define NP_COVER 160
 struct sprite { int w, h; uint16_t *rgb; uint8_t *a; };
 static inline uint16_t rgb(int r, int g, int b) { return (uint16_t)((r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)); }
 static inline uint16_t dim565(uint16_t p, int k) { unsigned r = (p >> 11) * k >> 5, g = ((p >> 5) & 63) * k >> 5, b = (p & 31) * k >> 5; return (uint16_t)(r << 11 | g << 5 | b); }

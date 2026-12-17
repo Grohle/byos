@@ -1188,6 +1188,31 @@ static int is_audio(const char *p)
 static void np_begin(void) { pthread_mutex_lock(&np_mu); st->np_seq++; __sync_synchronize(); }
 static void np_end(void) { __sync_synchronize(); st->np_seq++; pthread_mutex_unlock(&np_mu); }
 
+/* posicion inicial pedida en la orden 'L' (pos=): el reproductor abre el fichero en esa
+ * posicion sin hacer lseek, asi que se anota aqui para que el contador de tramas parta de
+ * ahi (si no, Reproduciendo y el estado de Podcasts/Audiolibros volvian a 0 al reanudar) */
+static char np_start_path[1024];
+static volatile int np_start_ms;
+static volatile uint32_t np_start_until;
+static int np_same_path(const char *a, const char *b)
+{
+    if (!a || !b) return 0;
+    const char *ma = strstr(a, "/mnt/"), *mb = strstr(b, "/mnt/");
+    if (ma && mb) return !strcmp(ma, mb);
+    return !strcmp(a, b);
+}
+static void np_start_note(const char *path, int ms)
+{
+    if (path && ms > 0) {
+        snprintf(np_start_path, sizeof np_start_path, "%s", path);
+        np_start_ms = ms;
+        __sync_synchronize();
+        np_start_until = np_now() + 15000;
+    } else {
+        np_start_ms = 0;
+        np_start_until = 0;
+    }
+}
 static void note_audio_open(const char *path, int fd)
 {
     np_begin();
@@ -1207,6 +1232,8 @@ static void note_audio_open(const char *path, int fd)
     e->fd = fd; e->tid = (uint32_t)syscall(SYS_gettid);
     e->open_ms = now; e->close_ms = 0; e->frames_at_open = st->pcm_frames;
     e->nseeks = 0; e->seek_ms = 0; e->seek_frames = 0; e->seek_lo = 0; e->seek_hi = 0;
+    e->start_ms = 0;
+    if (np_start_ms > 0 && now < np_start_until && np_same_path(np_start_path, path)) e->start_ms = (uint32_t)np_start_ms;
     e->gen = ++st->np_gen;
     np_end();
 }
@@ -1238,6 +1265,26 @@ static void note_seek(int fd, long long off)
         e->seek_ms = np_now(); e->seek_frames = st->pcm_frames; e->nseeks++;
     }
     np_end();
+}
+/* un salto pedido con la orden 'Q' (no pasa por lseek): la pista sigue en el mismo fd o lo
+ * reabre; se anota la posicion nueva para que el contador de tramas parta de ahi */
+static void np_mark_seek(int ms)
+{
+    char path[400] = "";
+    np_begin();
+    int best = -1;
+    for (int i = 0; i < HM_NP_SLOTS; i++)
+        if (st->np_open[i].gen && st->np_open[i].fd >= 0 && (best < 0 || st->np_open[i].gen > st->np_open[best].gen)) best = i;
+    if (best >= 0) {
+        struct hm_np_open *e = &st->np_open[best];
+        snprintf(path, sizeof path, "%s", e->path);
+        e->start_ms = (uint32_t)(ms > 0 ? ms : 0);
+        e->frames_at_open = st->pcm_frames;
+        e->gen = ++st->np_gen;
+        e->nseeks = 0; e->seek_ms = 0; e->seek_frames = 0; e->seek_lo = 0; e->seek_hi = 0;
+    }
+    np_end();
+    if (path[0]) np_start_note(path, ms);
 }
 
 /* Proteccion del audio: el hilo que escribe al PCM (en este firmware "HiBy_Main_Thread",
@@ -1604,10 +1651,21 @@ static long long hm_radio_vsize(void)
 }
 static int hm_radio_file_name(const char *p)
 {
-    if (!p || !strstr(p, "/cache/radio/")) return 0;
+    if (!p) return 0;
+    int pod = strstr(p, "/Podcasts/.stream/") != 0;
+    if (!pod && !strstr(p, "/cache/radio/")) return 0;
     const char *b = strrchr(p, '/'); if (!b) return 0;
     const char *d = strrchr(b, '.'); if (!d) return 0;
-    return !strcasecmp(d, ".aac") || !strcasecmp(d, ".mp3");
+    if (strcasecmp(d, ".aac") && strcasecmp(d, ".mp3")) return 0;
+    if (pod) {
+        /* solo mientras crece: con <key>.ok el fichero esta completo y su tamano real vale */
+        const char *k = strchr(b + 1, '.'); if (!k) return 0;
+        char ok[600];
+        int n = snprintf(ok, sizeof ok, "%.*s%.*s.ok", (int)(b - p + 1), p, (int)(k - b - 1), b + 1);
+        struct stat st;
+        if (n > 0 && n < (int)sizeof ok && stat(ok, &st) == 0) return 0;
+    }
+    return 1;
 }
 static int hm_radio_file(FILE *f)
 {
@@ -2007,6 +2065,7 @@ static void *pl_thread(void *arg)
             e[n++].path = p;
         }
     }
+    int req_idx = idx;
     if (check) {                          /* solo comprobar: firmas ok + estado actual, sin tocar nada */
         static hw16 cur[0x104]; char cu[0x104];
         memset(cur, 0, sizeof cur);
@@ -2067,6 +2126,9 @@ static void *pl_thread(void *arg)
     int curi = 0;
     PLF(1, pl_getp_t)(0x0b, &curi, 0);
     PLF(0, pl_setp_t)(0x10, (const void *)(intptr_t)curi, 0);
+    const char *tpath = (req_idx >= 0 && req_idx < n) ? e[req_idx].path : "";
+    if (pos > 0 && tpath[0]) np_start_note(tpath, pos);
+    else np_start_note(0, 0);
     rc = PLF(2, pl_play_t)(idx, pos >= 0 ? pos : -1, 0x10002);
     msg = rc ? "play_index fallo" : "ok";
 out:
@@ -2637,6 +2699,7 @@ static int qc_seek(int ms, struct qc_out *o, const char **msg)
     *msg = "ok";
     if (ms > lim) { ms = lim; *msg = "ok (recortado al ultimo segundo)"; }
     QCF(0, qc_seek_t)(beg + ms);             /* = 0x4376a0 bajo el cerrojo del reproductor */
+    np_mark_seek(ms);
     qc_fill(o);
     return 0;
 }

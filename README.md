@@ -231,6 +231,12 @@ The result is `out/r3ii_2025.upt`. macOS cannot run the build directly: use opti
 
 ### Step 5. Install
 
+> ?? **Set HiBy's theme to Dark before installing (especially from scratch).** In the stock
+> settings, turn **Theme color off** and choose the **Dark** theme. Installing from scratch
+> while the player is in the light theme can fail to enter ByOS after the restart (you only
+> see HiBy's original menu). If that happens, switch the player to the Dark theme and restart
+> until this is fixed.
+
 1. On the player, open **System › Firmware update › Via SD-card** (the stock menu) and confirm.
 2. The player restarts and shows an update progress bar for **about 1 minute**.
    **Do not turn it off or remove the card.**
@@ -251,7 +257,9 @@ After installing:
 > tinted look, the home screen not taking over), open HiBy's stock settings, turn
 > **Theme color off** and choose the **Dark** theme, then restart. ByOS is drawn for
 > HiBy's dark theme without the colour tint. It sets both at every start, but a factory
-> reset brings back the defaults until the next restart.
+> reset brings back the defaults until the next restart. **Known issue:** a fresh install
+> done while the player is in the light theme may not enter ByOS at all (the original HiBy
+> menu appears); changing the theme to Dark and restarting recovers it.
 
 **First steps:**
 - Swipe up from the bottom bar to go home.

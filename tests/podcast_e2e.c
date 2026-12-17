@@ -137,7 +137,7 @@ int main(void)
 
     printf("6. a new episode, background refresh, Up Next\n");
     ctl("newep");
-    pd_last_refresh = 1; pd_last_bg_check = 0;
+    pd_last_refresh = 1; pd_last_bg_check = now_ms() - 61000;
     pd_bg_tick();
     usleep(100000); wait_for(jobs_idle, 20000);
     n = pd_index_read(idx, &F, E, PD_MAXEP);

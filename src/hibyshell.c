@@ -2317,6 +2317,7 @@ int main(int argc, char **argv)
     if (access(LCONF, F_OK)) lconf_save();
     if (access(MIRROR_PNG, F_OK)) mirror_dirty = 1;
     pw_load();
+    npx_tick_hook = podcast_bg_tick;
     npx_start();
     scr_start();                     /* scrobbling: hilo de envio (no hace nada sin cuenta) */
     audio_boot();

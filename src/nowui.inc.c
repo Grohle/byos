@@ -58,7 +58,7 @@ struct nu_line { int t, off, y, h; };
 static struct {
     uint16_t *bg, *page, *art; uint8_t *shm;
     int art_src;                          /* 0 hueco, 1 de 128 ampliada, 2 la nitida de 232 */
-    struct np_info ni; uint16_t cov[128 * 128]; int cov_ok; uint32_t cov_sum;
+    struct np_info ni; uint16_t cov[NP_COVER * NP_COVER]; int cov_ok; uint32_t cov_sum;
     int trk, alb;                         /* en la biblioteca (-1 si no esta) */
     uint16_t avg, c_sub, c_trk, c_fill;   /* colores sacados del fondo */
     int playing, hold; double hold_t;     /* estado optimista tras tocar reproducir/pausa */
@@ -194,11 +194,13 @@ static void nu_make_bg(void)
     for (int gy = 0; gy < 8; gy++) for (int gx = 0; gx < 6; gx++) {
         float r = 58, gg = 58, b = 64;
         if (nu.cov_ok) {
-            unsigned ar = 0, ag = 0, ab = 0;
-            for (int y = gy * 16; y < gy * 16 + 16; y += 2) for (int x = 16 + gx * 16; x < 32 + gx * 16; x += 2) {
-                uint16_t p = nu.cov[y * 128 + x]; ar += p >> 11; ag += (p >> 5) & 63; ab += p & 31;
+            unsigned ar = 0, ag = 0, ab = 0, cnt = 0;
+            int st = NP_COVER / 8, x0 = gx * st, y0 = gy * st;
+            for (int y = y0; y < y0 + st; y += 2) for (int x = x0; x < x0 + st; x += 2) {
+                uint16_t p = nu.cov[y * NP_COVER + x]; ar += p >> 11; ag += (p >> 5) & 63; ab += p & 31; cnt++;
             }
-            r = ar * 255.f / (64 * 31); gg = ag * 255.f / (64 * 63); b = ab * 255.f / (64 * 31);
+            if (!cnt) cnt = 1;
+            r = ar * 255.f / (cnt * 31); gg = ag * 255.f / (cnt * 63); b = ab * 255.f / (cnt * 31);
         }
         float l = .299f * r + .587f * gg + .114f * b;
         r = l + (r - l) * 1.3f; gg = l + (gg - l) * 1.3f; b = l + (b - l) * 1.3f;   /* mas color (iOS) */
@@ -286,14 +288,14 @@ static void nu_make_art(void)
         if (nu_bc_take()) { nu.art_src = 2; return; }
         nu_bc_request(nu.ni.path, nu.ni.track_id);
     }
-    if (nu.cov_ok && !lib_none) {                     /* la de HiBy (128) de la misma imagen tampoco */
+    if (nu.cov_ok && !lib_none) {                     /* la de HiBy (NP_COVER) de la misma imagen tampoco */
         for (int y = 0; y < NU_S; y++) {
-            float sy = (y + .5f) * 128 / NU_S - .5f; if (sy < 0) sy = 0;
-            int y0 = (int)sy, y1 = y0 + 1 < 128 ? y0 + 1 : y0; unsigned fy = (unsigned)((sy - y0) * 255);
+            float sy = (y + .5f) * NP_COVER / NU_S - .5f; if (sy < 0) sy = 0;
+            int y0 = (int)sy, y1 = y0 + 1 < NP_COVER ? y0 + 1 : y0; unsigned fy = (unsigned)((sy - y0) * 255);
             for (int x = 0; x < NU_S; x++) {
-                float sx = (x + .5f) * 128 / NU_S - .5f; if (sx < 0) sx = 0;
-                int xa = (int)sx, xb = xa + 1 < 128 ? xa + 1 : xa; unsigned fx = (unsigned)((sx - xa) * 255);
-                uint16_t a = mix565(nu.cov[y0 * 128 + xb], nu.cov[y0 * 128 + xa], fx), b = mix565(nu.cov[y1 * 128 + xb], nu.cov[y1 * 128 + xa], fx);
+                float sx = (x + .5f) * NP_COVER / NU_S - .5f; if (sx < 0) sx = 0;
+                int xa = (int)sx, xb = xa + 1 < NP_COVER ? xa + 1 : xa; unsigned fx = (unsigned)((sx - xa) * 255);
+                uint16_t a = mix565(nu.cov[y0 * NP_COVER + xb], nu.cov[y0 * NP_COVER + xa], fx), b = mix565(nu.cov[y1 * NP_COVER + xb], nu.cov[y1 * NP_COVER + xa], fx);
                 nu.art[y * NU_S + x] = mix565(b, a, fy);
             }
         }
@@ -669,7 +671,7 @@ static void nu_sheet_frame(int top, float m)
 }
 
 /* ------------------------------------------------------------------ datos */
-static uint32_t nu_sum(const uint16_t *c) { uint32_t h = 2166136261u; for (int i = 0; i < 128 * 128; i += 7) h = (h ^ c[i]) * 16777619u; return h; }
+static uint32_t nu_sum(const uint16_t *c) { uint32_t h = 2166136261u; for (int i = 0; i < NP_COVER * NP_COVER; i += 7) h = (h ^ c[i]) * 16777619u; return h; }
 static void nu_lookup(void)
 {
     nu.trk = nu.ni.path[0] && ML ? mu_find_sys(ML, nu.ni.path) : -1;
@@ -844,8 +846,8 @@ static int nu_poll(void)
     }
     /* reproducir/pausa (respetando lo que se acaba de tocar) */
     int held = nu.hold;                   /* reproducir/pausa tocado aqui: ya se anclo al tocar */
-    /* hasta que el estado real coincida (o 8 s si la orden fallo): con 2,5 s volvia al real atrasado */
-    if (nu.hold && ((n.playing == nu.playing && now - nu.hold_t > 300) || now - nu.hold_t > 8000)) nu.hold = 0;
+    /* hasta que el estado real coincida (o 9 s si la orden fallo): con 2,5 s volvia al real atrasado */
+    if (nu.hold && ((n.playing == nu.playing && now - nu.hold_t > 300) || now - nu.hold_t > 9000)) nu.hold = 0;
     if (!nu.hold && n.playing != nu.playing) { nu.playing = n.playing; r |= NB_CTL; }
     /* posicion: se ancla cuando el hilo publica un valor nuevo y se extrapola mientras suena */
     if (!nu.ni.playing && n.playing && !held) { nu.anc = nu_pos(); nu.anc_t = now; }   /* vuelve a sonar: extrapolar desde ahora */
@@ -867,7 +869,7 @@ static int nu_poll(void)
     if (now - last_full > 1000) {
         last_full = now;
         if (cf) {
-            static uint16_t c2[128 * 128]; int ok; struct np_info n2; nu_snap(&n2, c2, &ok, &cf);
+            static uint16_t c2[NP_COVER * NP_COVER]; int ok; struct np_info n2; nu_snap(&n2, c2, &ok, &cf);
             if (cf && n2.track_id == nu.ni.track_id && (ok != nu.cov_ok || (ok && nu_sum(c2) != nu.cov_sum))) {
                 memcpy(nu.cov, c2, sizeof c2); nu.cov_ok = ok;
                 if (nu.alb >= 0) mu_cover_forget(nu.alb);

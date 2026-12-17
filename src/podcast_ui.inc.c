@@ -128,6 +128,13 @@ static void pd_fmt_dur(int s, char *o, int n)
     int m = (s + 30) / 60; if (m < 1) m = 1;
     if (m < 60) snprintf(o, n, tr("PD_MIN"), m); else if (m % 60) snprintf(o, n, tr("PD_HMIN"), m / 60, m % 60); else snprintf(o, n, tr("PD_H"), m / 60);
 }
+/* minute:second (or h:mm:ss) of the saved listening position */
+static void pd_fmt_time(int s, char *o, int n)
+{
+    if (s < 0) s = 0;
+    if (s >= 3600) snprintf(o, n, "%d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60);
+    else snprintf(o, n, "%d:%02d", s / 60, s % 60);
+}
 static void pd_fmt_date(int64_t t, char *o, int n)
 {
     if (t <= 0) { *o = 0; return; }
@@ -189,6 +196,10 @@ static void pd_show_row(uint16_t *d, int y, const struct pd_sub *s, int idx)
     char b[160];
     if (s->err && !s->neps) snprintf(b, sizeof b, "%s", tr(s->err == 2 ? "No es un podcast" : "No se pudo actualizar"));
     else snprintf(b, sizeof b, "%s", s->author[0] ? s->author : "");
+    { int rp = 0, rd = 0; pd_rec_for_sub(s->id, &rp, &rd, 0, 0);
+      if (rp > 0) { char tm[24], o[160]; pd_fmt_time(rp, tm, sizeof tm); snprintf(o, sizeof o, "%s", b);
+          if (o[0]) snprintf(b, sizeof b, "%s · %s", tm, o);
+          else snprintf(b, sizeof b, "%s", tm); } }
     draw_text(d, 80, y + 47, b, 12, s->err && !s->neps ? rgb(255, 159, 10) : FMC_GREY, W - 80 - rw - 16, pd_clip0, pd_clip1);
     if (s->nnew > 0) { char n[8]; snprintf(n, sizeof n, "%d", s->nnew > 99 ? 99 : s->nnew); int w = tw_n(n, 12, -1) + 12; if (w < 22) w = 22; fill_rrect(d, W - 30 - w, y + 22, w, 20, 10, PDC_ACC, 255); draw_text(d, W - 30 - w + (w - tw_n(n, 12, -1)) / 2, y + 37, n, 12, 0xFFFF, 0, pd_clip0, pd_clip1); }
     uint16_t c = rgb(99, 99, 104); fm_line(d, W - 21, y + 26.5f, W - 15.5f, y + 32, 1.7f, c); fm_line(d, W - 15.5f, y + 32, W - 21, y + 37.5f, 1.7f, c);
@@ -241,7 +252,12 @@ static void pd_ep_state(const struct pd_ep *e, const char *show, char *o, int n,
     if (st.flags & PDS_PLAYED) { snprintf(o, n, "%s", tr("Reproducido")); return; }
     if ((st.flags & PDS_STARTED) && st.pos > 0) {
         int dur = e->dur > 0 ? e->dur : (int)st.dur;
-        if (dur > 0) { int left = (dur - (int)st.pos + 30) / 60; if (left < 1) left = 1; snprintf(o, n, tr("Quedan %d min"), left); *frac = (float)st.pos / dur; }
+        char tm[24]; pd_fmt_time((int)st.pos, tm, sizeof tm);
+        if (dur > 0) {
+            int left = (dur - (int)st.pos + 30) / 60; if (left < 1) left = 1;
+            char q[64]; snprintf(q, sizeof q, tr("Quedan %d min"), left);
+            snprintf(o, n, "%s · %s", tm, q); *frac = (float)st.pos / dur;
+        } else snprintf(o, n, "%s", tm);
     }
 }
 static void pd_ep_row(uint16_t *d, int y, const struct pd_ep *e, const char *show, int idx)
@@ -269,8 +285,11 @@ static void pd_up_row(uint16_t *d, int y, const struct pd_up *u, const struct pd
     int h = PD_RH + 8;
     if (fm_pressed(PH_UP, idx)) for (int yy = y < pd_clip0 ? pd_clip0 : y; yy < y + h && yy < pd_clip1; yy++) for (int x = 0; x < W; x++) d[yy * W + x] = rgb(38, 38, 42);
     pd_tile(d, 16, y + 10, PD_TH, s ? s->title : u->e.title, s ? s->img : "");
-    char m[160], dt[48]; pd_fmt_date(u->e.date, dt, sizeof dt);
-    snprintf(m, sizeof m, "%s · %s", dt, s ? s->title : "");   /* the date first: a long show name must not hide it */
+    char m[160], dt[48], tm[24] = ""; pd_fmt_date(u->e.date, dt, sizeof dt);
+    struct pd_st ust = pd_state(u->e.key);
+    if ((ust.flags & PDS_STARTED) && ust.pos > 0 && !(ust.flags & PDS_PLAYED)) pd_fmt_time((int)ust.pos, tm, sizeof tm);
+    if (tm[0]) snprintf(m, sizeof m, "%s · %s · %s", tm, dt, s ? s->title : "");   /* the time first: a long show name must not hide it */
+    else snprintf(m, sizeof m, "%s · %s", dt, s ? s->title : "");
     draw_text(d, 80, y + 22, m, 12, FMC_GREY, W - 80 - 56, pd_clip0, pd_clip1);
     fm_wrap(d, 80, y + 41, W - 80 - 56, u->e.title, 15, 0xFFFF, 19, 2);
     pd_play_btn(d, W - 34, y + h / 2, u->e.key, fm_pressed(PH_UPPLAY, idx));
@@ -404,7 +423,7 @@ static void pd_seg(uint16_t *d, int y)
     fill_rrect(d, 16, y, W - 32, 32, 9, FMC_FIELD, 255);
     fill_rrect(d, 18 + (int)(pw * f), y + 2, pw, 28, 7, rgb(99, 99, 104), 255);
     for (int k = 0; k < 2; k++) {
-        const char *s = k ? tr("Descubrir") : tr("Biblioteca"); int w = tw_n(s, 13, -1); if (w > pw - 8) w = pw - 8;
+        const char *s = k ? tr("Descubrir") : tr("Mis podcasts"); int w = tw_n(s, 13, -1); if (w > pw - 8) w = pw - 8;
         draw_text(d, 18 + k * pw + (pw - w) / 2, y + 21, s, 13, 0xFFFF, pw - 8, 30, H);
     }
     fm_hit(16, y - 4, W / 2, y + 36, PH_TAB, 0); fm_hit(W / 2, y - 4, W - 16, y + 36, PH_TAB, 1);
@@ -520,8 +539,8 @@ static void pd_render_ep(uint16_t *d)
     if (waiting) snprintf(pl, sizeof pl, tr("Cargando… %d%%"), (int)(pd_wait_frac() * 100));
     else if (playing) snprintf(pl, sizeof pl, "%s", tr("Pausa"));
     else if ((st.flags & PDS_STARTED) && st.pos > 0 && !(st.flags & PDS_PLAYED) && (e->dur > 0 || st.dur)) {
-        int dur = e->dur > 0 ? e->dur : (int)st.dur, left = (dur - (int)st.pos + 30) / 60; if (left < 1) left = 1;
-        char q[48]; snprintf(q, sizeof q, tr("Quedan %d min"), left); snprintf(pl, sizeof pl, "%s · %s", tr("Reanudar"), q);
+        char tm[24]; pd_fmt_time((int)st.pos, tm, sizeof tm);
+        snprintf(pl, sizeof pl, "%s · %s", tr("Reanudar"), tm);
     } else snprintf(pl, sizeof pl, "%s", tr("Reproducir"));
     if (pd_vis(y + 6, 46)) {
         fill_rrect(d, 16, y + 6, W - 32, 46, 12, fm_pressed(PH_BIGPLAY, 0) ? PDC_ACCP : PDC_ACC, 255);

@@ -19,6 +19,7 @@
  * pc_play/pc_pause necesitan nowplaying.inc.c (incluirlo antes) para saber el estado. */
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <fcntl.h>
 #include <string.h>
 #include <time.h>
@@ -155,9 +156,26 @@ static int pc_list_write(const char *const *paths, int n, int index, const char 
 }
 
 /* sin bloquear: devuelve el id de la peticion (> 0) o < 0 */
+/* con el reproductor ocupando 12-13 MB, al shell le quedan ~2 MB de RAM libre y el motor de
+ * fabrica a veces no consigue arrancar la pista (se para al segundo): si la memoria fisica
+ * libre esta muy justa, se devuelven al nucleo las paginas limpias (cache) antes de mandarla */
+static void pc_free_mem(void)
+{
+    int free_kb = -1;
+    int f = open("/proc/meminfo", O_RDONLY | O_CLOEXEC);
+    if (f >= 0) {
+        char b[512]; ssize_t n = read(f, b, sizeof b - 1); close(f);
+        if (n > 0) { b[n] = 0; char *m = strstr(b, "MemFree:"); if (m) free_kb = atoi(m + 8); }
+    }
+    if (free_kb < 0 || free_kb >= 4600) return;
+    sync();
+    f = open("/proc/sys/vm/drop_caches", O_WRONLY | O_CLOEXEC);
+    if (f >= 0) { if (write(f, "3", 1) != 1) {} close(f); }
+}
 static int pc_list_send(const char *const *paths, int n, int index, const char *title, int mode)
 {
     if (!paths || n <= 0) return -EINVAL;
+    pc_free_mem();
     return pc_list_write(paths, n, index, title, mode, 0);
 }
 #ifdef NP_COVER

@@ -694,7 +694,7 @@ static int lib_post(void)                 /* 1 lanzado; si no, deja el motivo en
 }
 static void act_rescan(void)
 {
-    struct np_info ni; static uint16_t cv[128 * 128]; int ok = 0; npx_snapshot(&ni, cv, &ok);
+    struct np_info ni; static uint16_t cv[NP_COVER * NP_COVER]; int ok = 0; npx_snapshot(&ni, cv, &ok);
     if (ni.playing) {
         const char *o[1] = { tr("Actualizar") };
         if (action_sheet(tr("La música se detendrá mientras se actualiza la biblioteca."), o, 1, -1) != 0) return;
@@ -706,7 +706,7 @@ static void act_rescan(void)
 static void lib_auto_tick(void)
 {
     if (access(LIB_PENDING, F_OK) || !launcher_on || now_ms() - last_touch_ms < 30000) return;
-    struct np_info ni; static uint16_t cv[128 * 128]; int ok = 0; npx_snapshot(&ni, cv, &ok);
+    struct np_info ni; static uint16_t cv[NP_COVER * NP_COVER]; int ok = 0; npx_snapshot(&ni, cv, &ok);
     if (ni.playing) return;
     lg("biblioteca: descargas nuevas -> actualizar (automatico)");
     if (lib_post()) lib_popup_force();

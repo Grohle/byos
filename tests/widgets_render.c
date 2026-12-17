@@ -24,6 +24,7 @@
 #define W 320
 #define H 480
 #define ASSETS "/tmp/buds_render_assets"
+#define NP_COVER 160
 extern char **environ;
 struct sprite { int w, h; uint16_t *rgb; uint8_t *a; };
 static double now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
@@ -124,12 +125,12 @@ static void fake_cover(uint16_t *c, int k)
     static const int pal[][6] = { { 236, 226, 205, 60, 60, 70 }, { 30, 60, 120, 240, 170, 60 }, { 150, 30, 40, 250, 220, 200 }, { 20, 90, 70, 200, 230, 120 },
                                   { 90, 40, 140, 250, 120, 180 }, { 40, 40, 44, 230, 90, 40 }, { 200, 120, 40, 60, 30, 20 } };
     const int *q = pal[k % 7];
-    for (int y = 0; y < 128; y++) for (int x = 0; x < 128; x++) {
-        float t = (x + y) / 254.f, s = (k & 1) ? sinf(x * .09f + k) * cosf(y * .07f) : ((x / 16 + y / 16) & 1) * .25f;
+    for (int y = 0; y < NP_COVER; y++) for (int x = 0; x < NP_COVER; x++) {
+        float t = (x + y) / (float)(2 * NP_COVER - 2), s = (k & 1) ? sinf(x * .09f + k) * cosf(y * .07f) : ((x / 20 + y / 20) & 1) * .25f;
         int r = (int)(q[0] + (q[3] - q[0]) * t * .6f + 40 * s), g = (int)(q[1] + (q[4] - q[1]) * t * .6f + 40 * s), b = (int)(q[2] + (q[5] - q[2]) * t * .6f + 40 * s);
-        if ((k % 3) == 0 && abs(x - 64) < 30 && abs(y - 70) < 4) { r = q[3]; g = q[4]; b = q[5]; }
+        if ((k % 3) == 0 && abs(x - NP_COVER / 2) < NP_COVER * 30 / 128 && abs(y - NP_COVER * 70 / 128) < NP_COVER * 4 / 128) { r = q[3]; g = q[4]; b = q[5]; }
         r = r < 0 ? 0 : r > 255 ? 255 : r; g = g < 0 ? 0 : g > 255 ? 255 : g; b = b < 0 ? 0 : b > 255 ? 255 : b;
-        c[y * 128 + x] = rgb(r, g, b);
+        c[y * NP_COVER + x] = rgb(r, g, b);
     }
 }
 int main(int argc, char **argv)
@@ -160,8 +161,8 @@ int main(int argc, char **argv)
     D->nrec = WG_NREC;
     for (int i = 0; i < WG_NREC; i++) {
         snprintf(D->rec_alb[i], 64, "%s", ra[i][0]); snprintf(D->rec_art[i], 48, "%s", ra[i][1]); D->rec_cov[i] = i != 4;
-        static uint16_t c[128 * 128]; fake_cover(c, i + 1);
-        for (int y = 0; y < WG_RCS; y++) for (int x = 0; x < WG_RCS; x++) wg_rcov[i][y * WG_RCS + x] = c[(y * 128 / WG_RCS) * 128 + x * 128 / WG_RCS];
+        static uint16_t c[NP_COVER * NP_COVER]; fake_cover(c, i + 1);
+        for (int y = 0; y < WG_RCS; y++) for (int x = 0; x < WG_RCS; x++) wg_rcov[i][y * WG_RCS + x] = c[(y * NP_COVER / WG_RCS) * NP_COVER + x * NP_COVER / WG_RCS];
     }
     static const int week[7] = { 42, 75, 18, 0, 96, 64, 37 };
     for (int k = 0; k < 7; k++) D->lis_day[k] = week[k] * 60;

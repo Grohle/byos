@@ -20,6 +20,7 @@
 #define H 480
 #define HM_FRAME_BYTES (W * H * 2)
 #define ASSETS "shell"
+#define NP_COVER 160
 struct sprite { int w, h; uint16_t *rgb; uint8_t *a; };
 static double now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
 static void lg(const char *f, ...) { (void)f; }
@@ -31,7 +32,7 @@ static uint16_t fb0[W * H], fb1[W * H], *fr0 = fb0, *fr1 = fb1;
 #include "cc_render_extract.inc"          /* fill_rrect, fill_circle, blit, blit_scaled, load_sprite, npx_blit_cover (as is) */
 /* what cc_render needs from the rest of the shell */
 struct np_info { int source, playing, stopped; char path[400]; char title[160], artist[128], album[128]; int duration_ms, position_ms, rate, bits, channels; uint32_t track_id; };
-static struct np_info sim_ni; static uint16_t sim_cov[128 * 128]; static int sim_cok;
+static struct np_info sim_ni; static uint16_t sim_cov[NP_COVER * NP_COVER]; static int sim_cok;
 static void npx_snapshot(struct np_info *o, uint16_t *cov, int *cov_ok) { *o = sim_ni; if (cov) memcpy(cov, sim_cov, sizeof sim_cov); if (cov_ok) *cov_ok = sim_cok; }
 static struct { struct sprite icon[3]; } apps[1];
 static int app_by_id(const char *id) { (void)id; return -1; }

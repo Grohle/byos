@@ -70,6 +70,7 @@ struct hm_state {
         uint32_t frames_at_open;         /* pcm_frames al abrir */
         uint32_t nseeks, seek_ms, seek_frames;
         uint32_t seek_lo, seek_hi;       /* desplazamiento de la ultima lseek */
+        uint32_t start_ms;               /* posicion inicial pedida con 'L' (pos=), 0 = desde el principio */
     } np_open[8];
     /* salida PCM (tinyalsa por ioctl en hw:0 o libasound: BT/DAC USB) */
     volatile uint32_t pcm_open;          /* 1 con el PCM abierto (tambien en pausa) */
@@ -117,7 +118,7 @@ struct hm_state {
      * vu_dsd: 1 = DSD nativo (formato DSD_*), 2 = DoP (marcadores 0x05/0xFA en S24/S32). */
     volatile uint32_t pcm_fmt, vu_req_ms, vu_ms, vu_l, vu_r, vu_dsd;
 };
-#define HM_NP_MAGIC 0x3550504eu   /* "NPP5" */
+#define HM_NP_MAGIC 0x3650504eu   /* "NPP6" */
 #define HM_NP_SLOTS 8
 #define HM_HOME "/dev/shm/hibymod_home"   /* imagen actual del launcher (RGB565 320x480) */
 

@@ -6,6 +6,7 @@
 static const char *const PDTR[][LANG_N + 1] = {
     { "Podcasts", "Podcasts", "Podcasts", "Podcasts", "Podcasts", "Podcast", "ポッドキャスト", "팟캐스트", "Podcasty", "Подкасты", "播客", "พอดแคสต์", "Podcast", "Подкасти" },
     { "Biblioteca", "Biblioteca", "Library", "Bibliothèque", "Mediathek", "Libreria", "ライブラリ", "보관함", "Biblioteka", "Медиатека", "资料库", "คลัง", "資料庫", "Медіатека" },
+    { "Mis podcasts", "Mis podcasts", "My Podcasts", "Mes podcasts", "Meine Podcasts", "I miei podcast", "マイポッドキャスト", "내 팟캐스트", "Moje podcasty", "Мои подкасты", "我的播客", "พอดแคสต์ของฉัน", "我的 Podcast", "Мої подкасти" },
     { "Descubrir", "Descubrir", "Discover", "Découvrir", "Entdecken", "Scopri", "見つける", "둘러보기", "Odkrywaj", "Обзор", "发现", "ค้นพบ", "探索", "Огляд" },
     { "Buscar podcasts", "Buscar podcasts", "Search Podcasts", "Rechercher des podcasts", "Podcasts suchen", "Cerca podcast", "ポッドキャストを検索", "팟캐스트 검색", "Szukaj podcastów", "Поиск подкастов", "搜索播客", "ค้นหาพอดแคสต์", "搜尋 Podcast", "Пошук подкастів" },
     { "Busca un podcast por su nombre", "Busca un podcast por su nombre", "Search for a podcast by its name", "Recherchez un podcast par son nom", "Suche einen Podcast nach Namen", "Cerca un podcast per nome", "名前でポッドキャストを検索", "이름으로 팟캐스트 검색", "Szukaj podcastu po nazwie", "Ищите подкаст по названию", "按名称搜索播客", "ค้นหาพอดแคสต์ตามชื่อ", "依名稱搜尋 Podcast", "Шукайте подкаст за назвою" },

@@ -764,8 +764,8 @@ static int mu_editing;
 static int mu_press = -1, mu_press_cell, mu_spin_on;
 static int mu_pend_id = -1, mu_pend_row = -1, mu_pend_cell; static double mu_pend_t;
 static struct mpg *mu_pend_pg;
-static struct np_info mu_np; static uint16_t mu_npcov[128 * 128]; static int mu_npcov_ok, mu_np_trk = -1;
-/* optimista tras tocar el mini reproductor: el shim tarda hasta 3,5 s en ver la pausa */
+static struct np_info mu_np; static uint16_t mu_npcov[NP_COVER * NP_COVER]; static int mu_npcov_ok, mu_np_trk = -1;
+/* optimista tras tocar el mini reproductor: el shim tarda en ver la pausa */
 static int mu_np_hold = -1; static double mu_np_hold_t;
 
 static void it_add(struct mpg *p, int type, int h, int a, int b, const char *s)
@@ -1701,10 +1701,10 @@ static int mu_poll(void)
     static double last_np;
     if (npx_changed || now_ms() - last_np > 1000) {
         last_np = now_ms(); npx_changed = 0;
-        struct np_info n; static uint16_t cov[128 * 128]; int ok;
+        struct np_info n; static uint16_t cov[NP_COVER * NP_COVER]; int ok;
         npx_snapshot(&n, cov, &ok);
         if (mu_np_hold >= 0) {
-            if (n.track_id != mu_np.track_id || now_ms() - mu_np_hold_t >= 4000) mu_np_hold = -1;
+            if (n.track_id != mu_np.track_id || now_ms() - mu_np_hold_t >= 9000) mu_np_hold = -1;
             else if (n.playing == mu_np_hold) mu_np_hold = -1;
             else n.playing = mu_np_hold;
         }

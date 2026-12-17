@@ -27,6 +27,7 @@
 #define HIBYTAG_NO_DB
 #include "hibytag.c"
 #include "nowplaying.inc.c"
+static void lg(const char *fmt, ...) { (void)fmt; }
 #include "playctl.inc.c"
 
 static const char *srcname(int s)
@@ -57,7 +58,7 @@ int main(int argc, char **argv)
         int f = open(HM_STATE, O_RDONLY); if (f < 0) { perror(HM_STATE); return 1; }
         struct hm_state *s = mmap(0, sizeof *s, PROT_READ, MAP_SHARED, f, 0);
         if (s == MAP_FAILED) { perror("mmap"); return 1; }
-        printf("np_magic=%08x (%s) gen=%u now=%u\n", s->np_magic, s->np_magic == HM_NP_MAGIC ? "v5" : "sin v5", s->np_gen, np_ms());
+        printf("np_magic=%08x (%s) gen=%u now=%u\n", s->np_magic, s->np_magic == HM_NP_MAGIC ? "v6" : "sin v6", s->np_gen, np_ms());
         if (s->np_magic != HM_NP_MAGIC) return 0;
         printf("pcm open=%u frames=%u last=%u rate=%u bits=%u ch=%u drops=%u(@%u) prepares=%u paused=%u\n",
                s->pcm_open, s->pcm_frames, s->pcm_last_ms, s->pcm_rate, s->pcm_bits, s->pcm_channels,

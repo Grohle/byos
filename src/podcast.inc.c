@@ -34,11 +34,11 @@ static int pd_player_send(const char *path, const char *title, int pos_ms)
     return id;
 }
 /* optimista tras tocar play/pausa: pd_is_playing_key responde ya aunque el shim tarde en
- * ver la pausa (hasta 3,5 s sin escrituras al PCM) */
+ * ver la pausa (hasta que el shim ve el silencio) */
 static int pd_opt_playing = -1; static double pd_opt_until; static uint32_t pd_opt_key;
 static void pd_play_opt(uint32_t key, int playing)
 {
-    pd_opt_key = key; pd_opt_playing = playing; pd_opt_until = now_ms() + 4000; npx_kick(4000);
+    pd_opt_key = key; pd_opt_playing = playing; pd_opt_until = now_ms() + 9000; npx_kick(9000);
 }
 static int pd_is_playing_key(uint32_t key)
 {
@@ -50,7 +50,73 @@ static int pd_is_playing_key(uint32_t key)
     struct pd_npi n; pd_np(&n);
     return pd_np_is_cur(&n) && n.playing;
 }
-static void podcast_bg_tick(void) { pd_bg_tick(); }
+/* shell restarted (or pd_cur was cleared) while a podcast kept playing in the stock engine:
+ * rebuild the mini card / saved progress from the player and the sidecars */
+static void pd_adopt_locked(void)
+{
+    if (pd_cur.key && (pd_cur.waiting || (pd_cur.sent && !pd_cur.ended))) return;
+    struct np_info ni; memset(&ni, 0, sizeof ni);
+    npx_snapshot(&ni, 0, 0);
+    if (!ni.source || ni.stopped || !ni.path[0] || strstr(ni.path, "/.byos/")) return;
+    if (!strstr(ni.path, "/Podcasts/")) return;
+    uint32_t key = 0;
+    if (strstr(ni.path, "/.stream/")) {
+        const char *b = strrchr(ni.path, '/'); if (b) key = (uint32_t)strtoul(b + 1, 0, 16);
+    }
+    if (!key) key = pd_files_key(ni.path);
+    if (!key) return;
+    struct pd_st st = pd_state(key);
+    int pos = ni.position_ms > 0 ? ni.position_ms / 1000 : (int)st.pos;
+    uint32_t sub = 0; int rp = 0, rd = 0; char img[PD_URL] = "";
+    pd_rec_info(key, &sub, &rp, &rd, img, sizeof img);
+    char title[PD_TITLE] = "", show[128] = "";
+    char mp[560]; snprintf(mp, sizeof mp, "%s.meta", ni.path);
+    FILE *f = fopen(mp, "rb");
+    if (f) {
+        char l[PD_TITLE + 8];
+        if (fgets(l, sizeof l, f)) { l[strcspn(l, "\r\n")] = 0; fm_cpy(title, sizeof title, l); }
+        if (fgets(l, sizeof l, f)) { l[strcspn(l, "\r\n")] = 0; fm_cpy(show, sizeof show, l); }
+        fclose(f);
+    }
+    if (!title[0]) fm_cpy(title, sizeof title, ni.title);
+    if (!show[0]) fm_cpy(show, sizeof show, ni.album);
+    if (!sub || !img[0]) {                      /* the show's image is in its subscription */
+        pthread_mutex_lock(&pd_mu); pd_rec_load();
+        for (int i = 0; pd_S && i < pd_S->n; i++) if (pd_S->s[i].title[0] && !strcmp(pd_S->s[i].title, show)) {
+            if (!sub) sub = pd_S->s[i].id;
+            if (!img[0]) fm_cpy(img, sizeof img, pd_S->s[i].img);
+            break;
+        }
+        pthread_mutex_unlock(&pd_mu);
+    }
+    int dur = ni.duration_ms > 0 ? ni.duration_ms / 1000 : (st.dur > 0 ? (int)st.dur : 0);
+    if (dur > 0) pd_meta_write(ni.path, show, title, dur);
+    pd_rec_touch(key, sub, pos, dur, title, show, img);
+    memset(&pd_cur, 0, sizeof pd_cur);
+    pd_cur.key = key; pd_cur.sub = sub; pd_cur.sent = 1; pd_cur.last_pos = pos; pd_cur.last_saved = pos; pd_cur.pos0 = pos; pd_cur.dur = dur;
+    pd_cur.t_sent = now_ms(); pd_cur.t_saved = now_ms(); pd_cur.ended = 0; pd_cur.waiting = 0;
+    snprintf(pd_cur.path, sizeof pd_cur.path, "%s", ni.path); snprintf(pd_cur.dl, sizeof pd_cur.dl, "%s", ni.path);
+    fm_cpy(pd_cur.title, sizeof pd_cur.title, title); fm_cpy(pd_cur.show, sizeof pd_cur.show, show); fm_cpy(pd_cur.img, sizeof pd_cur.img, img);
+    lg("podcasts: recuperado del reproductor %s (%s, %d s)", pd_cur.title, pd_cur.path, pos);
+}
+static void pd_adopt_player(void)
+{
+    if (pd_cur.key) return;
+    pthread_mutex_lock(&pd_cur_mu); pd_adopt_locked(); pthread_mutex_unlock(&pd_cur_mu);
+}
+static void pd_maybe_adopt(void)
+{
+    static double ta;
+    if (!pd_cur.key || (!pd_cur.waiting && (!pd_cur.sent || pd_cur.ended))) {
+        double t = now_ms();
+        if (t - ta > 2000) { ta = t; pd_adopt_player(); }
+    }
+}
+static void podcast_bg_tick(void)
+{
+    pd_maybe_adopt();
+    pd_bg_tick();
+}
 #include "podcast_ui.inc.c"
 
 /* ------------------------------------------------------------------ pages */
@@ -228,9 +294,18 @@ static void pd_play_tap(const struct pd_ep *e, uint32_t sub, const char *show, c
 {
     if (pd_is_playing_key(e->key)) { pc_toggle(); pd_play_opt(e->key, 0); return; }
     if (pd_cur.key == e->key && pd_cur.waiting) { pd_cancel(e->key); pd_cur.key = 0; return; }   /* a second tap stops the loading */
-    if (pd_cur.key == e->key && pd_cur.sent) {                    /* paused: go on */
+    if (pd_cur.key == e->key && pd_cur.sent) {                    /* paused: go on; stream cut: wait for more */
         struct pd_npi n; pd_np(&n);
         if (pd_np_is_cur(&n) && !n.stopped) { pc_toggle(); pd_play_opt(e->key, 1); return; }
+        if (pd_cur.last_pos > 0) {
+            struct pd_dl q; int streaming = pd_q_get(pd_cur.key, &q) && q.state == PQ_RUN;
+            if (streaming) {
+                int pos = pd_cur.last_pos > 3 ? pd_cur.last_pos - 3 : pd_cur.last_pos;
+                pd_cur.pos0 = pos; pd_cur.lead = pd_stream_lead(q.size, pd_cur.dur, pos) + (1 << 20);
+                pd_cur.waiting = 1; pd_cur.sent = 0; pd_cur.ended = 0;
+                return;
+            }
+        }
     }
     int r = pd_play(e, sub, show, img);
     if (r == -3) toast(tr("No hay tarjeta SD"));
@@ -296,6 +371,8 @@ static void pd_file_menu(int i)
         pd_cur.key = x->key ? x->key : pd_hash(x->path); pd_cur.last_pos = -1; pd_cur.dur = (int)st.dur;
         snprintf(pd_cur.path, sizeof pd_cur.path, "%s", x->path); snprintf(pd_cur.dl, sizeof pd_cur.dl, "%s", x->path);
         fm_cpy(pd_cur.title, sizeof pd_cur.title, x->title); fm_cpy(pd_cur.show, sizeof pd_cur.show, x->show);
+        pd_meta_write(x->path, x->show, x->title, (int)st.dur);
+        pd_rec_touch(pd_cur.key, 0, pos, (int)st.dur, x->title, x->show, "");
         if (pd_player_send(x->path, x->title, pos * 1000) < 0) { pd_cur.key = 0; toast(tr("No se pudo reproducir")); }
         else { pd_cur.sent = 1; pd_cur.t_sent = now_ms(); }
     } else if (a == 1 && confirm(tr("¿Eliminar la descarga?"), tr("Eliminar"))) { unlink(x->path); pd_files_load(); }
@@ -382,6 +459,7 @@ static int pd_poll(void)
     if (pd_gen != seen) { seen = pd_gen; ch = 1; }
     if (pd_shw.id == pd_sid && pd_shw.gen != pd_show_gen_seen) { pd_show_gen_seen = pd_shw.gen; pd_show_reload(); ch = 1; }
     if (pd_tick()) ch = 1;
+    pd_maybe_adopt();
     if (pd_ls[2].state == 4 && pd_stack[pd_sp] == PG_SRCLIST && !pd_editing) {    /* the source is one podcast: open it */
         char u[PD_URL]; pthread_mutex_lock(&pd_mu); snprintf(u, sizeof u, "%s", pd_ls[2].q); pd_ls[2].state = 5; pthread_mutex_unlock(&pd_mu);
         pd_open_show(u, pd_list_name, "", ""); ch = 1;
@@ -501,6 +579,7 @@ static void podcasts_app_at(int ix, int iy)
 {
     if (!pd_load()) { toast(tr("No hay memoria suficiente")); double t = now_ms(); while (now_ms() - t < 1700) launcher_present(); launcher_present(); return; }
     pd_dirs(); pd_q_load(); pd_threads_start(); pd_srcs_get(); pd_lang();
+    pd_adopt_player();
     { pthread_mutex_lock(&pd_mu); int ns = pd_S->n; int64_t newest = 0; for (int i = 0; i < ns; i++) if (pd_S->s[i].checked > newest) newest = pd_S->s[i].checked; pthread_mutex_unlock(&pd_mu);
       if (ns && time(0) - newest > 1800) pd_job_add(PJ_REFRESH, 0, 0, "", 0); else if (ns) pd_job_add(PJ_UPNEXT, 0, 0, "", 0);
       pd_tab = ns ? 0 : 1; if (!ns) pd_disc_load(); }

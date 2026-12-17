@@ -2,7 +2,7 @@
  * del Centro de control, los widgets y la app Musica. Ver docs/research_playback.md.
  *
  *   struct np_info i;  if (np_get(&i) > 0) ...   (barato: llamar cada 250-1000 ms)
- *   uint16_t cov[128*128];  np_cover(i.path, cov) (0 = hay caratula; ver abajo el coste)
+ *   uint16_t cov[NP_COVER*NP_COVER];  np_cover(i.path, cov) (0 = hay caratula; ver abajo el coste)
  *
  * De donde sale (por orden):
  *   1. NP_SRC_SHIM: hibymod_disp.so v5 dentro del reproductor anota los ficheros de audio que
@@ -50,7 +50,9 @@ struct np_info {
     int tagged;                  /* 1: titulo de la etiqueta, 2: artista de la etiqueta (scrobbling) */
 };
 
-#define NP_COVER 128
+#define NP_COVER 160                  /* caratula (160x160: mas nitida en Reproduciendo, 232 px) */
+#define NP_STR2(x) #x
+#define NP_STR(x) NP_STR2(x)
 #ifndef NP_CACHE
 #define NP_CACHE "/usr/data/hibymod/cache/np"
 #endif
@@ -257,6 +259,7 @@ static void np_meta_podcast(const char *path, struct np_meta *m)
     if (!strstr(path, "/Podcasts/")) return;
     char mp[520]; snprintf(mp, sizeof mp, "%s.meta", path);
     FILE *f = fopen(mp, "rb");
+    int metadur = 0;
     if (f) {
         char l[256];
         if (fgets(l, sizeof l, f)) {
@@ -270,7 +273,21 @@ static void np_meta_podcast(const char *path, struct np_meta *m)
                 if (!m->artist[0]) snprintf(m->artist, sizeof m->artist, "%s", l);
             }
         }
+        /* tercera linea: duracion real del episodio en segundos; manda sobre la del trozo
+         * descargado de un stream (un MP3 CBR a medias daba una duracion mucho menor) */
+        if (fgets(l, sizeof l, f)) {
+            int d = atoi(l);
+            if (d > 0) { m->duration_ms = d * 1000; metadur = 1; }
+        }
         fclose(f);
+    }
+    /* stream sin duracion en el sidecar: si aun se esta bajando, mejor 0 que la duracion
+     * del trozo ya bajado (haria creer que el episodio acaba y guardaria la posicion a 0 al
+     * llegar ahi); si esta completo (.ok), la del fichero entero es buena */
+    if (!metadur && strstr(path, "/.stream/")) {
+        char ok[520]; snprintf(ok, sizeof ok, "%s", path);
+        char *dot = strrchr(ok, '.'); if (dot) snprintf(dot, sizeof ok - (size_t)(dot - ok), ".ok");
+        if (access(ok, R_OK)) m->duration_ms = 0;
     }
     if (!m->title[0]) {
         const char *b = strrchr(path, '/'); b = b ? b + 1 : path;
@@ -425,13 +442,21 @@ static int np_from_shim(struct np_info *o)
      * 1,5 s la interfaz decia "pausa" y volvia a "sonando" (parpadeo de los botones, medido al
      * abrir Reproduciendo). Ahora: 3,5 s sin escribir, o 300 ms si ademas vacio el PCM despues
      * de la ultima escritura (parar, saltar). Los botones de ByOS ya son optimistas. */
+    /* refrescar el reloj aqui: entre el principio de np_from_shim y este punto se leen /proc,
+     * etiquetas y la caratula; si el reproductor escribio mientras tanto, pcm_last_ms quedaria
+     * por delante de `now` y la resta (unsigned) daba un hueco enorme -> pausa falsa (el icono
+     * de play/pausa parpadeaba y la caratula se encogia y crecia) */
+    now = np_ms();
     uint32_t gap = now - s->pcm_last_ms;
     int dropped = s->pcm_drops && (int32_t)(s->pcm_drop_ms - s->pcm_last_ms) >= 0;
-    o->playing = !stopped && s->pcm_open && !s->pcm_paused && gap < (dropped ? 300u : 3500u);
+    /* Un paron de escritura algo mas largo (memoria justa, abrir una app, un stream que espera
+     * datos) no es una pausa: el DMA sigue sonando. 7 s de margen, salvo que el reproductor
+     * haya vaciado el PCM (entonces 300 ms). La pausa real llega por PAUSE o por el margen. */
+    o->playing = !stopped && s->pcm_open && !s->pcm_paused && gap < (dropped ? 300u : 7000u);
     o->track_id = np_hash(o->path, e->gen * 2654435761u);
     /* posicion: tramas escritas desde que se abrio la pista; si el usuario salto (lseek del
      * decodificador junto a un vaciado del PCM), desde ese punto (bytes -> tiempo) */
-    if (np_tr.gen != e->gen) { np_tr.gen = e->gen; np_tr.anchor_frames = e->frames_at_open; np_tr.anchor_pos = 0; np_tr.seek_ms = 0; }
+    if (np_tr.gen != e->gen) { np_tr.gen = e->gen; np_tr.anchor_frames = e->frames_at_open; np_tr.anchor_pos = (int)e->start_ms; np_tr.seek_ms = 0; }
     if (e->nseeks && e->seek_ms != np_tr.seek_ms && e->seek_ms - e->open_ms > 1500) {
         int32_t d = (int32_t)(e->seek_ms - s->pcm_drop_ms);
         if (d > -1500 && d < 1500) {
@@ -440,8 +465,10 @@ static int np_from_shim(struct np_info *o)
         }
         np_tr.seek_ms = e->seek_ms;
     }
-    if (stopped) o->position_ms = 0;
-    else if (s->pcm_rate) {
+    /* tambien parado (el fichero se cerro al acabar): la ultima posicion no es 0; con el
+     * contador de tramas se queda donde termino (un stream que se corta al final de lo bajado
+     * reanuda desde ahi, no desde el principio) */
+    if (s->pcm_rate) {
         uint32_t fr = s->pcm_frames - np_tr.anchor_frames;
         o->position_ms = np_tr.anchor_pos + (int)((uint64_t)fr * 1000 / s->pcm_rate);
     } else o->position_ms = -1;
@@ -544,8 +571,8 @@ static int np_get(struct np_info *o)
 /* Busca la portada incrustada (FLAC PICTURE, ID3v2 APIC/PIC, M4A covr) y si no hay, la de la
  * carpeta (cover/folder/front .jpg/.png). La convierte con hibywall (libjpeg con reduccion al
  * decodificar: una portada de 3000x3000 no pasa de ~2 MB y en otro proceso, no en el shell)
- * a 128x128 y la guarda en NP_CACHE por (carpeta, tamano de la imagen): la siguiente pista del
- * mismo album sale de la cache (32 KB, < 5 ms). Sin cache: 150-500 ms -> llamar desde un hilo
+ * a NP_COVER x NP_COVER y la guarda en NP_CACHE por (carpeta, tamano de la imagen): la siguiente
+ * pista del mismo album sale de la cache. Sin cache: 150-500 ms -> llamar desde un hilo
  * o justo al cambiar track_id, nunca en el bucle de animacion.
  * Devuelve 0 si out tiene la caratula, -1 si no hay. */
 /* tamano de una imagen por su cabecera (JPEG: el marcador SOFn; PNG: IHDR). 0 si no se sabe */
@@ -664,7 +691,7 @@ static int np_run_wall(const char *in, const char *out)
     if (!p) {
         int n = open("/dev/null", O_WRONLY); if (n >= 0) { dup2(n, 1); dup2(n, 2); }
         /* tope de memoria: una JPEG progresiva grande pide > 8 MB y el OOM mataba al shell */
-        execl("/bin/sh", "sh", "-c", "ulimit -v 7168; exec \"$0\" \"$@\"", NP_WALLBIN, in, out, "128", "128", (char *)0);
+        execl("/bin/sh", "sh", "-c", "ulimit -v 7168; exec \"$0\" \"$@\"", NP_WALLBIN, in, out, NP_STR(NP_COVER), NP_STR(NP_COVER), (char *)0);
         _exit(127);
     }
     int stv = 0;
@@ -682,6 +709,9 @@ static int np_read_raw(const char *p, uint16_t *out)
 static int np_cover(const char *path, uint16_t *out)
 {
     if (!path || !path[0]) return -1;
+    /* caratula lateral de Podcasts (<audio>.cover, RGB565 NP_COVER x NP_COVER): el episodio en
+     * streaming no tiene cover.jpg en su carpeta (.stream es comun a todos los programas) */
+    { char side[520]; snprintf(side, sizeof side, "%s.cover", path); if (!np_read_raw(side, out)) return 0; }
     char dir[400]; snprintf(dir, sizeof dir, "%s", path);
     char *sl = strrchr(dir, '/'); if (!sl) return -1;
     *sl = 0;

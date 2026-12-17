@@ -107,14 +107,14 @@ static volatile int wg_busy, wg_fresh;     /* hilo de datos en marcha / datos nu
 static int wg_cache_ok;
 static volatile int wg_loaded;              /* el hilo ya publico datos al menos una vez */
 /* reproduccion: copia propia (con caratula) y estado "optimista" tras pulsar play/pausa */
-static struct np_info wg_ni; static uint16_t wg_cov[128 * 128]; static int wg_cok, wg_np_force, wg_tint = -1; static double wg_np_until;
+static struct np_info wg_ni; static uint16_t wg_cov[NP_COVER * NP_COVER]; static int wg_cok, wg_np_force, wg_tint = -1; static double wg_np_until;
 static volatile int wg_np_drawn;            /* clave del progreso con la que se dibujo (ver wg_prog_key) */
-/* lo pedido hasta que el estado real coincida (max 8 s): el real tarda (ver nowplaying.inc.c) */
+/* lo pedido hasta que el estado real coincida (max 9 s): el real tarda (ver nowplaying.inc.c) */
 static int wg_playing(void)
 {
     if (!wg_np_until) return wg_ni.playing;
     double t = now_ms();
-    if (t >= wg_np_until || (wg_ni.playing == wg_np_force && t - (wg_np_until - 8000) > 300)) { wg_np_until = 0; return wg_ni.playing; }
+    if (t >= wg_np_until || (wg_ni.playing == wg_np_force && t - (wg_np_until - 9000) > 300)) { wg_np_until = 0; return wg_ni.playing; }
     return wg_np_force;
 }
 /* clave del progreso que se ve: segundos si hay un Reproduciendo grande (muestra los tiempos), si
@@ -131,7 +131,7 @@ static int wg_prog_key(int pos, int dur)
 static int wg_cover_tint(const uint16_t *c)
 {
     int r = 0, g = 0, b = 0, n = 0;
-    for (int y = 4; y < 128; y += 8) for (int x = 4; x < 128; x += 8) { uint16_t q = c[y * 128 + x]; r += (q >> 11) * 255 / 31; g += ((q >> 5) & 63) * 255 / 63; b += (q & 31) * 255 / 31; n++; }
+    for (int y = 4; y < NP_COVER; y += 8) for (int x = 4; x < NP_COVER; x += 8) { uint16_t q = c[y * NP_COVER + x]; r += (q >> 11) * 255 / 31; g += ((q >> 5) & 63) * 255 / 63; b += (q & 31) * 255 / 31; n++; }
     r /= n; g /= n; b /= n;
     int l = (77 * r + 151 * g + 28 * b) >> 8;
     r = l + (r - l) * 3 / 2; g = l + (g - l) * 3 / 2; b = l + (b - l) * 3 / 2;
@@ -987,7 +987,7 @@ static void wg_art_ph(uint16_t *d, int x, int y, int s, float r)
 }
 static void wg_np_art(uint16_t *d, int x, int y, int s, float r)
 {
-    if (wg_ni.source && wg_cok) wg_cover_blit(d, wg_cov, 128, x, y, s, r); else wg_art_ph(d, x, y, s, r);
+    if (wg_ni.source && wg_cok) wg_cover_blit(d, wg_cov, NP_COVER, x, y, s, r); else wg_art_ph(d, x, y, s, r);
 }
 static void wg_mix_tile(uint16_t *d, int x, int y, int s, float r, int k)
 {
@@ -2100,7 +2100,7 @@ static void widgets_touch(struct pkt *p)
     int type = wg_it[k].type; const struct wspr *sp = &wg_spr[type][wg_it[k].size];
     if (btn >= 0 && btn < sp->nb) {          /* boton del widget (Reproduciendo) */
         int act = sp->b[btn].k;
-        if (act == 1) { wg_np_force = !wg_playing(); wg_np_until = now_ms() + 8000; }
+        if (act == 1) { wg_np_force = !wg_playing(); wg_np_until = now_ms() + 9000; }
         pthread_t th; if (!pthread_create(&th, 0, wg_pc_th, (void *)(long)act)) pthread_detach(th);
         wg_fresh = 1; launcher_present(); return;
     }

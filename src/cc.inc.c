@@ -303,7 +303,7 @@ static void cc_render(uint16_t *dst, const uint16_t *blur, int pressed)
     }
     /* Reproduciendo (iOS): caratula, titulo, artista y controles */
     {
-        static uint16_t cov[128 * 128]; struct np_info ni; int cok = 0;
+        static uint16_t cov[NP_COVER * NP_COVER]; struct np_info ni; int cok = 0;
         npx_snapshot(&ni, cov, &cok);
         cc_rrect(dst, NP_X, CC_Y, NP_W, BR_H, 22, rgb(255, 255, 255), pressed == 100 ? 80 : 46);
         if (cc_np_wide) cc_np_wide_draw(dst, &ni, cov, cok);
@@ -903,8 +903,8 @@ static void cc_session_body(uint16_t *under, uint16_t *panel, uint16_t *blur, do
         int npc = npd;
         if (npc) {
             if (npc == 1) {                     /* optimista: se muestra ya lo pedido */
-                struct np_info cur; static uint16_t cv[128 * 128]; int ok = 0; npx_snapshot(&cur, cv, &ok);
-                cc_pp_force = !cc_playing(&cur); cc_pp_t = now_ms(); cc_pp_until = cc_pp_t + 8000;
+                struct np_info cur; static uint16_t cv[NP_COVER * NP_COVER]; int ok = 0; npx_snapshot(&cur, cv, &ok);
+                cc_pp_force = !cc_playing(&cur); cc_pp_t = now_ms(); cc_pp_until = cc_pp_t + 9000;
             }
             double t_up = now_ms();
             msleep(70); cc_np_pressed = 0;

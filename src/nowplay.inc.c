@@ -3,12 +3,13 @@
  * pide la caratula (np_cover, hasta ~0,3 s sin cache): nunca dentro de una animacion. */
 static pthread_mutex_t npx_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct np_info npx;                 /* copia publicada */
-static uint16_t npx_cov[128 * 128]; static int npx_cov_ok; static uint32_t npx_cov_track = 0xffffffffu;
+static uint16_t npx_cov[NP_COVER * NP_COVER]; static int npx_cov_ok; static uint32_t npx_cov_track = 0xffffffffu;
 static volatile int npx_changed;           /* algo nuevo para pintar */
+static void (*npx_tick_hook)(void);        /* shell work that must run even inside Reproduciendo (Podcasts: pd_tick) */
 static void *npx_thread(void *a)
 {
     (void)a;
-    static uint16_t cov[128 * 128];
+    static uint16_t cov[NP_COVER * NP_COVER];
     thread_nice(5);                       /* caratula: se decodifica aqui */
     for (;;) {
         struct np_info i; memset(&i, 0, sizeof i);
@@ -28,20 +29,23 @@ static void *npx_thread(void *a)
         }
         if (ch) npx_changed = 1;
         scr_feed(&i, now_ms(), (long)time(0));      /* scrobbling (scrobble_core.inc.c): rules on what really played */
+        if (npx_tick_hook) npx_tick_hook();
         if (now_ms() < npx_kick_until) msleep(200); else msleep(1000);
     }
     return 0;
 }
 static void npx_start(void) { pthread_t th; if (!pthread_create(&th, 0, npx_thread, 0)) pthread_detach(th); }
+/* volver a pedir la caratula de la pista actual (p. ej. Podcasts acaba de escribir <audio>.cover) */
+static void npx_cover_forget(void) { pthread_mutex_lock(&npx_mu); npx_cov_track = 0xffffffffu; pthread_mutex_unlock(&npx_mu); }
 static void npx_snapshot(struct np_info *o, uint16_t *cov, int *cov_ok)
 {
     pthread_mutex_lock(&npx_mu);
     *o = npx; if (cov) memcpy(cov, npx_cov, sizeof npx_cov); if (cov_ok) *cov_ok = npx_cov_ok;
     pthread_mutex_unlock(&npx_mu);
 }
-/* caratula 128x128 escalada (caja) a s x s en (x, y), esquinas redondeadas */
+/* caratula NP_COVER x NP_COVER escalada (caja) a s x s en (x, y), esquinas redondeadas */
 static void npx_blit_cover_n(uint16_t *d, const uint16_t *cov, int n, int x, int y, int s, float rad);
-static void npx_blit_cover(uint16_t *d, const uint16_t *cov, int x, int y, int s, float rad) { npx_blit_cover_n(d, cov, 128, x, y, s, rad); }
+static void npx_blit_cover(uint16_t *d, const uint16_t *cov, int x, int y, int s, float rad) { npx_blit_cover_n(d, cov, NP_COVER, x, y, s, rad); }
 /* the same from an n x n picture (the "no artwork" one is painted at its final size: no scaling) */
 static void npx_blit_cover_n(uint16_t *d, const uint16_t *cov, int n, int x, int y, int s, float rad)
 {
