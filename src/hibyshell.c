@@ -1960,8 +1960,11 @@ static void guard_tick(void)
             if (strcmp(comm, guard_rules[i].comm)) continue;
             snprintf(p, sizeof p, "/proc/%s/oom_score_adj", e->d_name);
             /* lo que esta sonando hereda la reserva: con la radio en marcha su ayudante de red
-             * queda justo detras del reproductor (y sin nice), no entre lo prescindible */
-            int radio = (!strcmp(comm, "hibynet") && ra_active()) || (fg_helper_pid && atoi(e->d_name) == (int)fg_helper_pid);
+             * queda justo detras del reproductor (y sin nice), no entre lo prescindible. Los
+             * ayudantes de Podcasts en primer plano (feed, busqueda, descarga o reproduccion en
+             * curso) tienen la misma reserva: matarlos a medias cortaba la descarga y dejaba
+             * "no se pudo bajar" justo en los podcasts buscados, que aun no estan en cache. */
+            int radio = ((!strcmp(comm, "hibynet") && (ra_active() || pd_net_foreground())) || (fg_helper_pid && atoi(e->d_name) == (int)fg_helper_pid));
             /* hibysync sets its own value (one owner): before, this rule wrote 600 over the 0
              * the daemon left after a transfer with the phone still connected, and hibyguard
              * then cut it */
@@ -2019,7 +2022,9 @@ static int memw_victim(const char *comm, int pid)
 {
     return !strcmp(comm, "hibywall") || !strcmp(comm, "hibymix")
         || (!strcmp(comm, "hibytag") && oom_adj_pid(pid) > -500)   /* -700: base de datos en curso */
-        || (!strcmp(comm, "hibynet") && !ra_active());
+        /* hibynet con reserva (-700): radio/podcast/ayudante en primer plano; el resto, cortable */
+        || (!strcmp(comm, "hibynet") && !ra_active() && !pd_net_foreground()
+            && !(fg_helper_pid && pid == (int)fg_helper_pid) && oom_adj_pid(pid) > -500);
 }
 static void *mem_watch(void *arg)
 {

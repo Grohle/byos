@@ -96,8 +96,21 @@ static void pd_lowprio(int nice)
     syscall(SYS_ioprio_set, 1, (int)syscall(SYS_gettid), nice >= 19 ? 3 << 13 : (2 << 13) | 7);
 #endif
 }
+/* Ayudante que el usuario esta esperando (feed o busqueda de un podcast, descarga o
+ * reproduccion en curso): el vigilante de memoria critica y hibyguard no deben cortarlo.
+ * Mientras hay un trabajo en primer plano se le da oom_score_adj -700 (como al de la radio)
+ * y se avisa al shell (pd_net_foreground) para que guard_tick no lo baje a 600. */
+static volatile int pd_fg_net, pd_fg_dl;    /* un contador por hilo (net / dl): sin carreras */
+static int pd_net_foreground(void) { return pd_fg_net > 0 || pd_fg_dl > 0; }
+static void pd_helper_protect(pid_t pid)
+{
+    if (pid <= 0) return;
+    char p[48]; snprintf(p, sizeof p, "/proc/%d/oom_score_adj", (int)pid);
+    int f = open(p, O_WRONLY | O_CLOEXEC);
+    if (f >= 0) { if (write(f, "-700", 4) != 4) {} close(f); }
+}
 /* hibynet with extra environment (NULL-terminated); errfd: its stderr (progress lines) */
-static pid_t pd_spawn(char *const argv[], int *errfd, const char *const *extra)
+static pid_t pd_spawn(char *const argv[], int *errfd, const char *const *extra, int protect)
 {
     int fd[2] = { -1, -1 }; if (errfd && pipe(fd)) return -1;
     posix_spawn_file_actions_t fa; posix_spawn_file_actions_init(&fa);
@@ -113,6 +126,7 @@ static pid_t pd_spawn(char *const argv[], int *errfd, const char *const *extra)
     pid_t pid; int r = posix_spawn(&pid, argv[0], &fa, 0, argv, ev);
     posix_spawn_file_actions_destroy(&fa);
     if (errfd) { close(fd[1]); if (r) { close(fd[0]); return -1; } fcntl(fd[0], F_SETFL, O_NONBLOCK); *errfd = fd[0]; }
+    if (!r && protect) pd_helper_protect(pid);
     return r ? -1 : pid;
 }
 static int pd_wait(pid_t pid)
@@ -125,7 +139,9 @@ static int pd_get(const char *url, const char *out)
 {
     char *argv[] = { (char *)pd_netbin, "get", (char *)url, (char *)out, 0 };
     unlink(out);
-    return pd_wait(pd_spawn(argv, 0, 0));
+    int r = pd_wait(pd_spawn(argv, 0, 0, pd_net_foreground()));
+    if (r) { char part[640]; snprintf(part, sizeof part, "%s.part", out); unlink(part); }
+    return r;
 }
 static char *pd_slurp(const char *path, long max)
 {
@@ -445,7 +461,7 @@ static void pd_img_fetch(const char *url)
     if (!access(raw, F_OK)) return;
     snprintf(jpg, sizeof jpg, "%.*s.jpg", (int)strlen(raw) - 4, raw); snprintf(th, sizeof th, "%.*s.thumb.raw", (int)strlen(raw) - 4, raw);
     char *argv[] = { (char *)pd_netbin, "cover-get", (char *)url, jpg, "160", 0 };
-    int rc = pd_wait(pd_spawn(argv, 0, 0));
+    int rc = pd_wait(pd_spawn(argv, 0, 0, 0));
     if (!rc) rename(th, raw);
     else { FILE *o = fopen(raw, "wb"); if (o) fclose(o); }          /* empty: known to have no picture */
     unlink(jpg); unlink(th);
@@ -461,6 +477,7 @@ static void pd_opml_cb(void *u, const char *url, const char *title)
 static volatile int pd_opml_result = -2;              /* last import: shows added (-1 unreadable) */
 static void pd_run_job(struct pd_job *j)
 {
+    int fg = !j->bg; if (fg) pd_fg_net++;
     switch (j->type) {
     case PJ_DIR: pd_run_dir(j); break;
     case PJ_FEED: {
@@ -481,6 +498,7 @@ static void pd_run_job(struct pd_job *j)
         if (added) pd_run_refresh(0); else { pthread_mutex_lock(&pd_mu); pd_gen++; pthread_mutex_unlock(&pd_mu); }
         break; }
     }
+    if (fg) pd_fg_net--;
 }
 /* while a refresh goes through the shows: what the user asks meanwhile (a search, a show) runs
  * between two feeds instead of after all of them */
@@ -653,7 +671,7 @@ static void pd_show_cover(const char *dest, const char *img)
     snprintf(s, sizeof c - (size_t)(s - c), "/cover.jpg");
     if (!access(c, F_OK)) return;
     char *argv[] = { (char *)pd_netbin, "cover-get", (char *)img, c, "500", 0 };
-    pd_wait(pd_spawn(argv, 0, 0));
+    pd_wait(pd_spawn(argv, 0, 0, 0));
     char th[520]; snprintf(th, sizeof th, "%.*s.thumb.raw", (int)strlen(c) - 4, c); unlink(th);
 }
 static void pd_run_dl(int uid)
@@ -676,7 +694,9 @@ static void pd_run_dl(int uid)
         char penv[520]; snprintf(penv, sizeof penv, "HIBYNET_PART=%s", d.dest);
         const char *env[] = { "HIBYNET_RESUME=1", d.stream ? penv : 0, 0 };
         char *argv[] = { (char *)pd_netbin, "get", d.url, d.dest, 0 };
-        int efd = -1; pid_t pid = pd_spawn(argv, &efd, env);
+        int efd = -1;
+        pd_fg_dl++;
+        pid_t pid = pd_spawn(argv, &efd, env, 1);
         char line[128]; int ln = 0, killed = 0;
         while (pid > 0) {
             int st; pid_t w = waitpid(pid, &st, WNOHANG);
@@ -699,6 +719,7 @@ static void pd_run_dl(int uid)
         }
         if (pid <= 0) err = 1;
         if (efd >= 0) close(efd);
+        pd_fg_dl--;
         if (killed) { ok = 0; if (!d.stream) { char part[500]; snprintf(part, sizeof part, "%s.part", d.dest); unlink(part); } }
         else if (!ok) err = 1;
     }
