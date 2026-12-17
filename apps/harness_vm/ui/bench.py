@@ -388,6 +388,12 @@ class Bench:
         for u in uboots:
             if u.get("kind") == "builtin" and u.get("model") == model:
                 return u["id"]
+        if model == "r1":
+            # R1 and R3 II share the X1600 SPL/partition layout; if the user
+            # only has the R1 .upt, the R3 II mtd0 dump boots it fine.
+            for u in uboots:
+                if u.get("kind") == "builtin" and u.get("model") == "r3ii_2025":
+                    return u["id"]
         return None
 
     def _apply_model(self, model):

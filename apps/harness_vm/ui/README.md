@@ -24,6 +24,8 @@ real-firmware X1600 models).
   the rootfs without the ~40 s `cywdhd.sh` Wi-Fi loop (`--skip-cywdhd`), and boots
   the custom QEMU `-M x1600,hiby-model=…` with the real HiBy SPL, stock Linux
   4.4.94 and squashfs rootfs. The DPU panel is 320×480 (R3 II) or 480×800 (R1).
+  For R1, the R3 II X1600 `mtd0` dump is offered as a compatible SPL when no
+  R1-specific dump exists; see `x1600/R1_HARDWARE.md`.
 - **Full stock UI and input** (X1600): stream the real screen via QEMU HMP
   `screendump`. Click = tap and drag = swipe through `/machine touch-*`
   (CST816S on R1, GT9xx on R3 II); the right-side **Power** button pulses PC31

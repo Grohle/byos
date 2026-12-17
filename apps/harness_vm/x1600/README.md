@@ -34,7 +34,10 @@ from the supplied `mtd0` dump's `nand` table at `0x5800`, so per-model differenc
 in the tail (e.g. R1's hidden 3 MiB area) are honoured automatically. The machine's
 `hiby-model` property selects the DPU panel size and the touch controller:
 CST816S at I2C1 `0x15` for R1 (`cst8xx_touch.ko`) or GT9xx at I2C1 `0x14` for the
-R3 II (`gt9xx_touch.ko`).
+R3 II (`gt9xx_touch.ko`).  R1 can boot from its `.upt` plus any compatible X1600
+`mtd0` SPL dump (the R3 II dump works because both use the same SPL/partition
+table); see [R1_HARDWARE.md](R1_HARDWARE.md) for the full R1 hardware/firmware
+inventory and driver parameters.
 
 ## Status (2026-12-17)
 

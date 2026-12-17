@@ -179,8 +179,10 @@ function renderState() {
   $("kernel-select").value = st.kernel || "";
   $("kernel-select").disabled = running || !S.kernels.length;
 
-  // U-Boot mtd0 choices (X1600), filtered by model plus uploaded dumps
-  const ubVisible = (S.uboots || []).filter((u) => !u.model || u.model === model);
+  // U-Boot mtd0 choices (X1600), filtered by model plus uploaded dumps;
+  // R1 may reuse the R3 II X1600 SPL dump (same boot path/partition table).
+  const ubVisible = (S.uboots || []).filter((u) => !u.model || u.model === model ||
+    (model === "r1" && u.model === "r3ii_2025"));
   const uSig = ubVisible.map((u) => u.id + "|" + u.label + "|" + u.size).join(",") + "|" + model;
   if (uSig !== lastUbootSig) {
     lastUbootSig = uSig;
@@ -193,7 +195,8 @@ function renderState() {
     }
     for (const u of ubVisible) {
       const o = document.createElement("option");
-      o.value = u.id; o.textContent = u.label;
+      o.value = u.id;
+      o.textContent = u.label + (u.model && u.model !== model ? " · SPL X1600 compatible" : "");
       us.appendChild(o);
     }
   }
