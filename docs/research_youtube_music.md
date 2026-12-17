@@ -1,5 +1,10 @@
 # Research: "native YouTube Music" on the HiBy R3 II
 
+> **Implemented (17-12-2026):** see `docs/YT_MUSIC.md`. The app lives in `hibyshell` with a
+> **YouTube** tab backed by the open-source `relay/ytmusic/hibytube.py` (ytmusicapi + yt-dlp +
+> ffmpeg), and a **Local** tab that always plays the music on the SD card with no relay,
+> network or external device. Tests and the renovated VM bench run are documented there.
+
 Date: 2026-11-09. Inspiration: SimpMusic (Kotlin, Compose Multiplatform).
 Device constraints: Ingenic X1600 (MIPS32r2 LE, ~1 GHz, single core), 57 MB of RAM with ~7–10 MB free while `hiby_player` (~15 MB RSS) and `hibyshell` (~4.5 MB) are running, Linux 4.4, no swap and no JVM, 320x480 touch screen and WiFi.
 

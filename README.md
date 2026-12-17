@@ -88,6 +88,7 @@ known limitations: see the **[app index](apps/README.md)**.
 | <img src="docs/media/apps/icons/freemusic_64.png" width="32" alt=""> | [Vinyl](apps/freemusic/README.md) | Free and Creative Commons music (Internet Archive, Jamendo, your own sources), with format and quality | Beta |
 | <img src="docs/media/apps/icons/radio_64.png" width="32" alt=""> | Radio ([docs/RADIO.md](docs/RADIO.md)) | Internet radio: the Radio Browser directory, a built-in list of European public radio (HLS included), your own sources and stations | Beta |
 | <img src="docs/media/apps/icons/podcasts_64.png" width="32" alt=""> | Podcasts ([docs/PODCASTS.md](docs/PODCASTS.md)) | 775 shows built in (Spanish, English and French first) that open without Wi-Fi, the Apple Podcasts directory, your own sources (RSS, OPML), follow, download, listen while it downloads, resume | Beta (new sources in 1.2) |
+| <img src="docs/media/apps/icons/ytmusic_64.png" width="32" alt=""> | [YT Music](apps/ytmusic/README.md) | YouTube Music without ads through a small relay on the LAN (search, shelves, albums, artists, playlists), plus a **Local** tab that always plays the music on the SD card with no relay or external device | Beta |
 | <img src="docs/media/apps/icons/dac_64.png" width="32" alt=""> | DAC ([docs/DAC_APP.md](docs/DAC_APP.md)) | USB DAC mode as a tube amp: tubes that warm up, nixie sample rate, VU needles on the real signal, gain and filter knobs | New in 1.1 |
 | <img src="docs/media/apps/icons/wavify_64.png" width="32" alt=""> | Wavify ([research](docs/research_spotify_client.md)) | The HiBy as a Spotify Connect speaker (Premium), your playlists and playlist import | Prototype (not on the home screen yet) |
 | <img src="docs/media/apps/icons/settings_64.png" width="32" alt=""> | [Settings](apps/settings/README.md) | Player and system settings, USB DAC, headphones, home screen, gestures, Control Center, keyboard, backups, updates (the old Customize app is now part of it) | Beta |
@@ -402,6 +403,19 @@ The player applies the command once and renames the file to `<name>.done`.
   an OPML file or a list. Download episodes to the card, start MP3/AAC episodes while they
   download, resume where you left off, new-episode badges, OPML export. See
   [docs/PODCASTS.md](docs/PODCASTS.md).
+- **YT Music**. A native YouTube Music app in the house style with two tabs:
+  - **YouTube**: search (songs, albums, artists, playlists), home shelves, album, playlist and
+    artist pages, a queue with a mini player and Now Playing integration, without ads, through a
+    small open-source **hibytube** relay (`relay/ytmusic/hibytube.py`, ytmusicapi + yt-dlp +
+    ffmpeg) on a computer, Raspberry Pi or NAS on the same Wi-Fi. Audio is cached as M4A with
+    cover and tags on the SD card (300 MB LRU, clearable in Settings) and played by the stock
+    player and DAC.
+  - **Local**: always available and needs **no relay, no network and no external device**. It
+    lists the music in the SD card's `Music` folder, filters it with the search bar and plays
+    it through the stock player. On a first start with no relay it opens on Local.
+  - 13 languages, its own launcher icon, removable from Apps, settings included in backups.
+    See [docs/YT_MUSIC.md](docs/YT_MUSIC.md) and the
+    [relay guide](relay/ytmusic/README.md).
 - **Backups** (new in 1.2, Settings › General › Back up). Saves your ByOS and player
   settings, home screen and widgets, Control Center, gestures, keyboard, EQ, MSEB and PEQ
   presets, Vinyl's music sources, app store repositories, radio stations, podcasts, reading
@@ -801,7 +815,8 @@ stock interface and plays the audio. Around it:
 | [research_display_ownership.md](docs/research_display_ownership.md) | Why the UI flickered; the compositor that owns the panel |
 | [research_playback.md](docs/research_playback.md) | Controlling the stock player |
 | [research_play_list.md](docs/research_play_list.md) | Starting playlists inside the stock player |
-| [research_youtube_music.md](docs/research_youtube_music.md) | YouTube Music on the device |
+| [research_youtube_music.md](docs/research_youtube_music.md) | YouTube Music on the device (research) |
+| [YT_MUSIC.md](docs/YT_MUSIC.md) | YT Music app: relay, Local tab, API, tests |
 | [research_mpd_player.md](docs/research_mpd_player.md) | Replacing the player (MPD): not recommended |
 | [research_apps_vm.md](docs/research_apps_vm.md) | Test VM, browser, Telegram |
 | [LYRICS_AND_COVERS.md](docs/LYRICS_AND_COVERS.md) | Lyrics and cover-art search |
@@ -887,7 +902,10 @@ This is a work in progress, tested on one player. What is known not to work well
   dashboard; if the custom scheme cannot be saved there, this needs a change in the app.
 - **The browser app** is not available yet: it needs more memory than the player leaves free,
   and stays blocked until it passes the off-device tests.
-- **YouTube Music is not included.** The research is in `docs/`.
+- **YT Music:** the online YouTube tab needs the **hibytube** relay (`relay/ytmusic/`) running
+  on the local network; it never exposes an account or the relay to the Internet. The **Local**
+  tab needs no relay, network or external device and always plays the music on the SD card
+  (`Music/`, including `Music/YouTube`). See [docs/YT_MUSIC.md](docs/YT_MUSIC.md).
 
 **System**
 - After a **factory reset**, HiBy's light theme and colour tint come back until the next
