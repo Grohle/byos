@@ -369,3 +369,56 @@ services, keep the memory guard/oom priorities tight, and avoid `-o sync`.
 Maybe experiment on a copy with a smaller SQLite cache (`cache_size`) via the
 patcher, but do not expect zram/suspend/underclock gains until the custom kernel
 track lands.
+
+---
+
+## 6. Removing the stock UI entirely: what it saves and what it costs
+
+**Yes, once `hiby_player` is gone the stock UI goes with it.** On the stock 4.4
+system the UI (`litegui`/`hgl_fb`) and the audio/library engine are the **same
+monolithic process** (`hiby_player`): its ~12–14 MB RSS, its render and event
+threads (10 ms `system_lister` loop, 30 ms event thread, cover thread), its
+double-presenter vsync contention and its SQLite/image caches cannot be removed
+separately while keeping the HiBy engine. A clean-room OS replaces both.
+
+**What disappears [V measurements/code + I estimates]:**
+
+| Removed cost | Approx. saving |
+|---|---:|
+| `hiby_player` process RSS (UI + HiBy engine + HiBy DB/image cache) | **12–14 MB** (device measurement) |
+| `sa_hgl_dma` coherent 6 MiB HGL DMA buffer | **6 MiB** |
+| Stock UI/render threads and 100 Hz / 33 Hz / 20 ms polling, stock pans/rect DMA copies | CPU + wakeups + vsync contention; no second presenter stealing frames |
+| HiBy `soc_fb`/`sa_hgl_dma`/`soc_aic`/codec 4.4 modules and `rmem_manager` | kernel memory + one less driver stack |
+| Duplicate cover/image cache and stock SQLite page caches (`cache_size=8000`) | up to tens of MB avoided; bounded in the new OS |
+| Stock boot UI/theme/init path | faster boot, smaller rootfs |
+
+In exchange, the custom OS still has its own UI and engine: ByOS's `hibyshell`
+is about **4.5 MB RSS**, and a lean own player/daemon can be **~2–4 MB** [I] if
+decoders are small and buffers are bounded (vs 18–20 MB + HGL for
+`hiby_player`+`sa_hgl_dma`). Lazy-loading apps/assets, keeping heavy apps in
+separate processes that exit, using 16 bpp/one scanned buffer where possible and
+not duplicating cover caches keeps total UI+player near **8–12 MB** [I] instead
+of ~25 MB with the stock stack. `fb_stage`'s 32 bpp × 2 frames costs ~1.2 MiB
+vs the stock 0.6 MiB; a custom panel configuration can use 16 bpp/3 frames as in
+[research_display_ownership.md](research_display_ownership.md).
+
+**What we lose with the stock UI/engine and must replace (or accept losing):**
+
+- HiBy's Tidal/Qobuz apps, MQA rendering, its decoder set (WavPack/APE/etc.),
+  HiBy's library scan/DB and its audio DSP (EQ, PEQ, MSEB, ReplayGain, gapless,
+  fade, mixing) — own player/DSP work is required for parity; some codecs or
+  services can be dropped if not used;
+- stock HiBy screens still used for some flows (dialogs, DAC/update screens,
+  Tidal/Qobuz login); every screen must be ours, which is aligned with the goal
+  but is real work;
+- USB DAC mode / AirPlay / DLNA / MTP etc. move to our own daemons/ALSA gadget
+  implementations (Letux already has `f_uac_sa`, configfs USB, ALSA);
+- HiBy's `sys_server` services (mounts, BT/Wi-Fi orchestration) must be ours.
+
+**Conclusion:** removing the stock UI is not a small tweak, it is the core of
+the clean-room OS — and it is also one of the biggest wins: it removes the
+12–14 MB process, the 6 MiB DMA buffer, its polling/render CPU and the
+double-presenter jank at once, while leaving one compositor, one player and one
+event loop. On the stock 4.4 firmware you cannot cleanly unload only the stock
+UI while keeping `hiby_player`; the own-kernel/own-player path is what makes the
+saving possible.
