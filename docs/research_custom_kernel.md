@@ -422,3 +422,53 @@ double-presenter jank at once, while leaving one compositor, one player and one
 event loop. On the stock 4.4 firmware you cannot cleanly unload only the stock
 UI while keeping `hiby_player`; the own-kernel/own-player path is what makes the
 saving possible.
+
+---
+
+## 7. Brief / guardrails for an implementation agent (e.g. Fable 5.2)
+
+A capable coding agent can do most of the integration work, but this is a
+hardware bring-up project, not a greenfield rewrite: the kernel base already
+exists (`ajiekc905/hiby-kernel-7.4` + public Letux/SDK sources). Keep the scope
+and acceptance rules explicit:
+
+**Allowed / expected**
+- Build reproducible kernel + rootfs from the public GPL sources, pinned commits;
+  keep patches small and documented; no HiBy binaries/firmware in git.
+- Config work: `SWAP`/`ZRAM` (LZ4) + `COMPACTION`, `SUSPEND`, watchdog,
+  underclock/cpufreq, `HZ`/compaction experiments, bounded caches, event-driven
+  userland, mainline `fb_stage`/evdev/ALSA integration.
+- Host-side tests first: build, static analysis, simulation, QEMU/userland
+  harness, kexec dev loop once a 7.4 kernel boots; provide measurements and
+  soak logs for every phase.
+- Reuse ByOS shell/apps/i18n behind a clean platform interface; replace
+  `hibymod_disp.so`, player control API, library/scanner and DSP in stages.
+
+**Not allowed without explicit owner approval**
+- Never write/modify U-Boot (`mtd0`), `kernel2`/`rootfs2` recovery, or flash
+  from an agent; the owner flashes after recovery is proven. Keep writes to
+  `userdata`/`ota` from Linux (`R1_SFC_READONLY`).
+- No raw I²C voltage changes (AXP2101 DCDC2), no MPLL changes, no APLL
+  overclock, no out-of-spec 60 Hz panel timing, no firmware redistribution.
+- No claiming “zero glitches/no audio loss” without measured proof.
+
+**Audio-quality acceptance (must be measured, not assumed)**
+- Keep the PCM path bit-perfect by default: no kernel resampling, no hidden
+  software gain, same ES9219 register init/volume tables and HBC3000 rate words
+  as the stock/Letux driver; verify I2S format/clock dividers and both 3.5 mm and
+  4.4 mm outputs; test PCM at 44.1/48/96/192 kHz and DSD/DoP if supported.
+- Audio thread at `SCHED_FIFO`, bounded buffers, no allocations in the audio
+  path; zram/UI work must never cause underruns. Compare captured output
+  (loopback/bit-perfect capture) and listening tests before/after.
+- Any new DAC control (filters, THD, MQA, gain) must be verified against the
+  ES9219 datasheet/stock behaviour before being exposed.
+
+**Stability/performance acceptance**
+- 40–60 min soak with music + app switches: zero OOM/restarts, `MemAvailable`
+  above reserve, zero xruns, frame pacing at 44.3/50 Hz with no missed presents,
+  suspend/resume wake, watchdog recovery, software recovery reflash tested, and
+  battery slope measured (`voltage_now` + `capacity`) per mode.
+- The agent works best with the existing docs (`research_bootloader.md`,
+  `research_custom_os_perf.md`, `research_custom_kernel.md`), REA/Ghidra setup,
+  a read-only device contract coordinated with the owner/DAC agent, and an
+  independent review gate before any owner-run flash.
