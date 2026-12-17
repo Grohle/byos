@@ -2,11 +2,14 @@
 """End-to-end smoke test for the ByOS Bench web UI/controller (apps/harness_vm/ui).
 
 Starts bench.py against a prepared harness (QEMU + rootfs + kernel), then exercises the
-same HTTP API the browser uses: state, start, ready wait, framebuffer PNG, touch/key input,
-guest shell, snapshot and stop. No device is touched.
+same HTTP API the browser uses: state, model selection, start, ready wait, framebuffer PNG,
+touch/key input (Malta), guest shell, snapshot and stop. Supports the HiBy R3 II (2025)
+and HiBy R1 X1600 models and the Malta L1 lab. No device is touched.
 
     python3 apps/harness_vm/scripts/bench_smoke.py --vm ~/hiby/vm
     python3 apps/harness_vm/scripts/bench_smoke.py --vm ~/hiby/vm_store --keep-running
+    python3 apps/harness_vm/scripts/bench_smoke.py --model r1 \\
+        --firmware ~/hiby/orig/r1.upt --uboot ~/hiby/bootloader/mtd0_uboot_r1.bin
 """
 import argparse
 import json
@@ -22,6 +25,11 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BENCH = os.path.join(os.path.dirname(HERE), "ui", "bench.py")
+MODELS = {
+    "r3ii_2025": {"machine": "x1600", "screen": (320, 480)},
+    "r1": {"machine": "x1600", "screen": (480, 800)},
+    "malta_l1": {"machine": "malta", "screen": (320, 480)},
+}
 
 
 def req(base, path, data=None, raw=False, timeout=20):
@@ -43,6 +51,7 @@ def req(base, path, data=None, raw=False, timeout=20):
 
 def free_port(start):
     s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     s.bind(("127.0.0.1", start))
     s.close()
     return start
@@ -56,10 +65,18 @@ def main():
     ap.add_argument("--keep-running", action="store_true")
     ap.add_argument("--profile", default=None, help="override memory profile (own/real/solo/coexist/none)")
     ap.add_argument("--kernel", default=None, help="kernel id (e.g. b:vmlinux-hiby-7.4)")
-    ap.add_argument("--machine", choices=["malta", "x1600"], default="malta")
-    ap.add_argument("--firmware", default=None, help="for --machine x1600: .upt firmware to upload")
-    ap.add_argument("--uboot", default=None, help="for --machine x1600: mtd0 dump to upload (else local dump)")
+    ap.add_argument("--model", choices=list(MODELS), default=None,
+                    help="device model / lab mode (default: malta_l1, or r3ii_2025 with --machine x1600)")
+    ap.add_argument("--machine", choices=["malta", "x1600"], default=None,
+                    help="legacy alias: malta -> malta_l1, x1600 -> r3ii_2025")
+    ap.add_argument("--firmware", default=None, help="for X1600 models: .upt firmware to upload (else local default)")
+    ap.add_argument("--uboot", default=None, help="for X1600 models: mtd0 dump to upload (else local default)")
     args = ap.parse_args()
+    model = args.model
+    if model is None:
+        model = "r3ii_2025" if args.machine == "x1600" else "malta_l1"
+    machine = MODELS[model]["machine"]
+    screen = MODELS[model]["screen"]
 
     web_port = free_port(args.port)
     base = "http://127.0.0.1:%d" % web_port
@@ -89,38 +106,40 @@ def main():
             with urllib.request.urlopen(r, timeout=120) as resp:
                 return json.loads(resp.read().decode("utf-8"))
 
-        change = {"machine": args.machine}
+        change = {"model": model}
         if args.profile:
             change["profile"] = args.profile
         if args.kernel:
             change["kernel"] = args.kernel
-        if args.machine == "x1600":
-            if not args.firmware:
-                raise RuntimeError("--machine x1600 needs --firmware FILE.upt")
-            st = upload(args.firmware, "firmware")["state"]
+        if machine == "x1600":
+            if args.firmware:
+                st = upload(args.firmware, "firmware")["state"]
             if args.uboot:
                 st = upload(args.uboot, "uboot")["state"]
-            change = {"machine": "x1600"}
         st = req(base, "/api/select", change)["state"]
+        assert st["state"].get("model") == model, st["state"]
+        assert st["state"].get("machine") == machine, st["state"]
+        assert st.get("model_info", {}).get("machine") == machine, st
 
         started = req(base, "/api/start", {})
         assert started.get("ok"), started
         deadline = time.time() + 60
         st = None
-        if args.machine == "x1600":
+        if machine == "x1600":
             while time.time() < deadline:
                 st = req(base, "/api/state")
                 ser = req(base, "/api/serial?tail=8000")["text"]
                 if "Finish display" in ser:
                     break
                 if not st["vm"]["running"]:
-                    raise RuntimeError("X1600 exited during boot:\n" + ser)
+                    raise RuntimeError("%s exited during boot:\n%s" % (model, ser))
                 time.sleep(0.3)
             else:
-                raise RuntimeError("X1600 did not reach display init:\n" +
-                                   req(base, "/api/serial?tail=8000")["text"])
+                raise RuntimeError("%s did not reach display init:\n%s" % (
+                    model, req(base, "/api/serial?tail=8000")["text"]))
             time.sleep(0.5)
-            print("booted machine: x1600 kernel:", st["vm"]["active_kernel"])
+            print("booted model:", model, "kernel:", st["vm"]["active_kernel"],
+                  "active_model:", st.get("active_model"))
         else:
             while time.time() < deadline:
                 st = req(base, "/api/state")
@@ -137,10 +156,11 @@ def main():
         status, png = req(base, "/api/frame", raw=True)
         assert status == 200 and png[:8] == b"\x89PNG\r\n\x1a\n", "bad frame"
         w, h = struct.unpack(">II", png[16:24])
-        assert (w, h) == (320, 480), "unexpected frame %dx%d" % (w, h)
+        assert (w, h) == screen, "unexpected frame %dx%d for %s (want %dx%d)" % (
+            w, h, model, screen[0], screen[1])
         print("frame: %dx%d, %d bytes PNG" % (w, h, len(png)))
 
-        if args.machine == "x1600":
+        if machine == "x1600":
             ser = req(base, "/api/serial?tail=8000")["text"]
             assert "Linux version 4.4.94" in ser, ser[-2000:]
             assert "Starting display" in ser, ser[-2000:]

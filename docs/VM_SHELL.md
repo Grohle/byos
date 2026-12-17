@@ -77,15 +77,18 @@ out/vmlinux-hiby-7.4` (or `HIBY_KERNEL=...`, and `KERNEL=... fidelity_smoke.sh`)
 This tests the actual kernel version/config, zram/swap, suspend/watchdog code and
 our rootfs/init/player, while still using malta (not X1600 peripherals).
 
-`apps/harness_vm/x1600/` is the L2 machine: `nand_image.py` builds a raw 128 MiB
-SPI NAND image with the real R3 II partition layout and `ota:kernel` flag from the
-user's own dumps, and can extract + MD5-verify `xImage`/`rootfs.squashfs` from a
-HiBy `.upt` (`--upt`); `scripts/build_qemu_x1600.sh` builds the custom QEMU 10.2
-machine `-M x1600` (reusing OpenIPC/qemu-bench device models + our patch),
-`scripts/run_x1600.sh` runs it and `scripts/x1600_smoke.sh` asserts that the real
-`mtd0` U-Boot SPL boots the stock Linux 4.4.94 kernel, 7 MTD partitions, squashfs
-rootfs and the 320×480 DPU display init. `README.md` has the MMIO map, current
-status and next milestones (I2C/PMIC/touch, HBC3000/ES9219 audio, recovery/.upt on
+`apps/harness_vm/x1600/` is the L2 machine for the HiBy R3 II (2025) and HiBy R1:
+`nand_image.py` builds a raw 128 MiB SPI NAND image whose partition offsets/sizes are
+parsed from the supplied `mtd0` dump's table at `0x5800` (fallback R3 II layout) with
+the `ota:kernel` flag, and can extract + MD5-verify `xImage`/`rootfs.squashfs` from a
+HiBy `.upt` (`--upt`).
+`scripts/build_qemu_x1600.sh` builds the custom QEMU 10.2 machine `-M x1600`
+(reusing OpenIPC/qemu-bench device models + our patch), whose `hiby-model`
+(`r3ii_2025`/`r1`) selects the DPU size (320×480 or 480×800);
+`scripts/run_x1600.sh` runs it and `scripts/x1600_smoke.sh` (also `MODEL=r1`)
+asserts that the real `mtd0` U-Boot SPL boots the stock Linux 4.4.94 kernel, 7 MTD
+partitions, squashfs rootfs and display init. `README.md` has the MMIO map, model
+table, current status and next milestones (I2C/PMIC/touch, audio, recovery/.upt on
 SD, input injection). No firmware is stored in the repo.
 
 ### ByOS Bench web UI
@@ -104,11 +107,15 @@ It loads firmware `.upt` / kernel files (stored in `$VM/uploads/`), launches the
 with the chosen kernel, profile, CPU and ZRAM, streams the 320×480 framebuffer into a
 virtual R3 II, and maps touch gestures plus the real side buttons (`POWER`, prev,
 `PLAYPAUSE`, next, `VOLUMEUP`, `VOLUMEDOWN`; hold Power for a long press) to the
-guest evdev devices. It also shows the serial log, live MemAvailable/Swap stats,
-activity history, a guest shell and PNG snapshot capture. With `HIBY_VM=~/hiby/vm_store`
-the screen shows the real ByOS launcher; the base `~/hiby/vm` rootfs leaves the
-framebuffer black until an app is started. See `apps/harness_vm/ui/README.md` and the
-end-to-end check `scripts/bench_smoke.py`.
+guest evdev devices. A **Modelo** dropdown selects the emulated model: HiBy R3 II
+(2025) or HiBy R1 (real firmware on QEMU X1600; R1 uses a 480×800 DPU screen and R1
+body) or Laboratorio L1 · Malta (the harness above). In X1600 modes the screen is
+the real DPU `screendump` (320×480 for R3 II, 480×800 for R1); touch/buttons there
+arrive in M4. It also shows the serial log, live MemAvailable/Swap stats (Malta),
+activity history, a guest shell and PNG snapshot capture. With
+`HIBY_VM=~/hiby/vm_store` the screen shows the real ByOS launcher; the base
+`~/hiby/vm` rootfs leaves the framebuffer black until an app is started. See
+`apps/harness_vm/ui/README.md` and the end-to-end check `scripts/bench_smoke.py`.
 
 ### Script commands (`vmdrive.py`)
 

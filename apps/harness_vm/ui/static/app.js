@@ -22,7 +22,7 @@ let lastFwSig = "";
 let lastProgSig = "";
 let lastCpuSig = "";
 let lastUbootSig = "";
-let lastMachineSig = "";
+let lastModelSig = "";
 let lastActivitySig = "";
 let liveStats = null;
 let frameUrl = null;
@@ -75,33 +75,56 @@ function fmtUptime(s) {
   return m + ":" + String(sec).padStart(2, "0");
 }
 
+function modelInfo() {
+  if (!S) return {};
+  const running = S.vm && S.vm.running;
+  return (running && S.active_model_info) || S.model_info || {};
+}
+
+function screenSize() {
+  const sc = (modelInfo().screen) || [320, 480];
+  return { w: sc[0], h: sc[1] };
+}
+
+function isX1600() {
+  return (modelInfo().machine || (S && S.state && S.state.machine)) === "x1600";
+}
+
 /* ---- rendering ------------------------------------------------------------------- */
 function renderState() {
   if (!S) return;
   const vm = S.vm, st = S.state, running = vm.running, ready = vm.ready;
-  const machine = st.machine || "malta";
+  const model = st.model || "r3ii_2025";
+  const minfo = S.model_info || (S.models || []).find((m) => m.id === model) || {};
+  const machine = minfo.machine || st.machine || "malta";
 
-  // Machine selector / conditional panels
-  if ((S.machines || []).join(",") !== lastMachineSig) {
-    lastMachineSig = (S.machines || []).join(",");
-    const ms = $("machine-select");
+  // Model selector / conditional panels
+  const mSig = (S.models || []).map((m) => m.id + "|" + m.label).join(",");
+  if (mSig !== lastModelSig) {
+    lastModelSig = mSig;
+    const ms = $("model-select");
     ms.innerHTML = "";
-    const labels = {
-      malta: "Malta · L1 (kernel / rootfs)",
-      x1600: "X1600 · firmware real (NAND)",
-    };
-    for (const m of (S.machines || ["malta"])) {
+    for (const m of (S.models || [])) {
       const o = document.createElement("option");
-      o.value = m; o.textContent = labels[m] || m;
+      o.value = m.id; o.textContent = m.label || m.name || m.id;
       ms.appendChild(o);
     }
   }
-  $("machine-select").value = machine;
-  $("machine-select").disabled = running;
+  $("model-select").value = model;
+  $("model-select").disabled = running;
   document.querySelectorAll(".malta-only").forEach((el) => { el.hidden = machine !== "malta"; });
   document.querySelectorAll(".x1600-only").forEach((el) => { el.hidden = machine !== "x1600"; });
   $("machine-tag").textContent = machine === "x1600" ? "QEMU x1600" : "QEMU malta";
+  $("device").classList.remove("model-r3ii_2025", "model-r1", "model-malta_l1");
+  $("device").classList.add("model-" + model);
   $("device").classList.toggle("input-off", machine === "x1600");
+  $("x1600-note").textContent = minfo.note || "Arranca el firmware real desde la NAND emulada.";
+  $("brand-sub").textContent = (minfo.name || "Banco de pruebas") + " · banco de pruebas";
+  document.title = "ByOS Bench · " + (minfo.name || "ByOS");
+  $("model-mark").textContent = model === "r1" ? "R1" :
+    (model === "r3ii_2025" ? "R3 II · 2025" : "L1 · Malta");
+  $("screen-img").alt = "Pantalla del " + (minfo.name || "dispositivo");
+  $("uboot-label").textContent = "Cargar " + (minfo.uboot_hint || "mtd0_uboot.bin") + "…";
 
   // VM pill
   const pill = $("vm-pill");
@@ -113,15 +136,20 @@ function renderState() {
   } else {
     pill.classList.add("off"); $("vm-pill-text").textContent = "Apagado";
   }
-  const missingX1600 = machine === "x1600" && (!st.firmware || !(S.uboots || []).length);
-  $("btn-boot").disabled = running || missingX1600;
+  const missingFw = machine === "x1600" && !st.firmware;
+  const missingUb = machine === "x1600" && !!st.firmware && !st.uboot;
+  $("btn-boot").disabled = running || missingFw || missingUb;
   $("btn-stop").disabled = !running;
   let bootLabel = running ? (ready ? "En marcha" : "Arrancando…") : "Arrancar";
-  if (!running && missingX1600) bootLabel = !st.firmware ? "Carga firmware .upt" : "Carga mtd0";
+  if (!running && machine === "x1600") {
+    bootLabel = missingFw ? "Carga firmware .upt" : missingUb ? "Carga mtd0 SPL" : "Arrancar";
+  }
   $("btn-boot").querySelector("span").textContent = bootLabel;
   $("port-label").textContent = vm.port;
+  const sc = screenSize();
   $("hint").textContent = machine === "x1600"
-    ? "X1600: pantalla real por DPU y consola serie · botones/táctil se modelan en la fase M4"
+    ? (minfo.name || "X1600") + " · pantalla real DPU " + sc.w + "×" + sc.h +
+      " y consola serie · botones/táctil se modelan en la fase M4"
     : "Toca o arrastra sobre la pantalla · mantén POWER para pulsación larga";
   $("led").className = "led " + (running ? (ready ? "on" : "booting") : "");
   $("ready-dot").className = "ready-dot " + (running ? (ready ? "on" : "booting") : "");
@@ -146,41 +174,44 @@ function renderState() {
   $("kernel-select").value = st.kernel || "";
   $("kernel-select").disabled = running || !S.kernels.length;
 
-  // U-Boot mtd0 choices (X1600)
-  const ubs = S.uboots || [];
-  const uSig = ubs.map((u) => u.id + "|" + u.label + "|" + u.size).join(",");
+  // U-Boot mtd0 choices (X1600), filtered by model plus uploaded dumps
+  const ubVisible = (S.uboots || []).filter((u) => !u.model || u.model === model);
+  const uSig = ubVisible.map((u) => u.id + "|" + u.label + "|" + u.size).join(",") + "|" + model;
   if (uSig !== lastUbootSig) {
     lastUbootSig = uSig;
     const us = $("uboot-select");
     us.innerHTML = "";
-    if (!ubs.length) {
+    if (!ubVisible.length) {
       const o = document.createElement("option");
-      o.value = ""; o.textContent = "Carga mtd0_uboot.bin";
+      o.value = ""; o.textContent = "Carga " + (minfo.uboot_hint || "mtd0_uboot.bin");
       us.appendChild(o);
     }
-    for (const u of ubs) {
+    for (const u of ubVisible) {
       const o = document.createElement("option");
       o.value = u.id; o.textContent = u.label;
       us.appendChild(o);
     }
   }
   $("uboot-select").value = st.uboot || "";
-  $("uboot-select").disabled = running || !ubs.length;
+  $("uboot-select").disabled = running || !ubVisible.length;
 
   // Firmware card
   const fw = S.firmwares.find((f) => f.id === st.firmware) || null;
-  const fSig = fw ? fw.id + "|" + fw.size + "|" + fw.sha256 : "none";
+  const fSig = fw ? fw.id + "|" + fw.size + "|" + fw.sha256 + "|" + fw.kind + "|" + model
+                  : "none|" + model;
   if (fSig !== lastFwSig) {
     lastFwSig = fSig;
     const drop = $("fw-drop");
     if (fw) {
       drop.classList.add("loaded");
       $("fw-title").textContent = fw.name;
-      $("fw-sub").textContent = fmtSize(fw.size) + " · SHA-256 " + (fw.sha256 ? fw.sha256.slice(0, 12) + "…" : "—") +
-        " · pulsar para cambiar";
+      const src = fw.kind === "builtin" ? "archivo local" :
+        "SHA-256 " + (fw.sha256 ? fw.sha256.slice(0, 12) + "…" : "—");
+      $("fw-sub").textContent = fmtSize(fw.size) + " · " + src + " · pulsar para cambiar";
     } else {
       drop.classList.remove("loaded");
-      $("fw-title").textContent = "Arrastra r3ii_2025.upt o pulsa aquí";
+      const hint = minfo.firmware_hint || "un firmware (.upt)";
+      $("fw-title").textContent = "Arrastra " + hint + " o pulsa aquí";
       $("fw-sub").textContent = "Se queda en tu equipo. No se flashea nada.";
     }
   }
@@ -252,8 +283,10 @@ function renderState() {
   } else {
     $("st-kernel").textContent = liveStats || vm.active_kernel || "—";
     if ((S.active_machine || machine) === "x1600") {
-      $("st-mem").textContent = "Consola serie (X1600)";
-      $("st-swap").textContent = "SPI NAND · DPU 320×480";
+      const activeInfo = modelInfo();
+      const asc = activeInfo.screen || [320, 480];
+      $("st-mem").textContent = "Consola serie (" + (activeInfo.soc || "X1600") + ")";
+      $("st-swap").textContent = "SPI NAND · DPU " + asc[0] + "×" + asc[1];
       $("bar-mem").style.width = "0%";
     }
   }
@@ -328,7 +361,7 @@ async function refreshSerial() {
 
 async function refreshStats() {
   if (!S || !S.vm.running || !S.vm.ready) return;
-  if ((S.active_machine || S.state.machine) === "x1600") return;
+  if (isX1600()) return;
   try {
     const j = await (await fetch("/api/stats", { cache: "no-store" })).json();
     renderStats(j);
@@ -425,7 +458,7 @@ async function stopVm() {
 }
 
 function queueInput(payload, delayMs = 0) {
-  if (S && S.state && S.state.machine === "x1600") return Promise.resolve();
+  if (isX1600()) return Promise.resolve();
   inputChain = inputChain.then(async () => {
     if (!S || !S.vm.running || !S.vm.ready) return;
     if (delayMs > 0) await sleep(delayMs);
@@ -439,8 +472,8 @@ function queueInput(payload, delayMs = 0) {
 }
 
 function needReady() {
-  if (S && S.state && S.state.machine === "x1600") {
-    toast("Botones/táctil de la máquina X1600: se modelan en la fase M4");
+  if (isX1600()) {
+    toast((modelInfo().name || "X1600") + ": botones/táctil se modelan en la fase M4");
     return false;
   }
   if (!S || !S.vm.running) { toast("Arranca la VM primero", true); return false; }
@@ -452,10 +485,11 @@ function needReady() {
 function mapPoint(e) {
   const wrap = $("screen-wrap");
   const r = wrap.getBoundingClientRect();
-  let x = Math.round(((e.clientX - r.left) / r.width) * 320);
-  let y = Math.round(((e.clientY - r.top) / r.height) * 480);
-  x = Math.max(0, Math.min(319, x));
-  y = Math.max(0, Math.min(479, y));
+  const sc = screenSize();
+  let x = Math.round(((e.clientX - r.left) / r.width) * sc.w);
+  let y = Math.round(((e.clientY - r.top) / r.height) * sc.h);
+  x = Math.max(0, Math.min(sc.w - 1, x));
+  y = Math.max(0, Math.min(sc.h - 1, y));
   return { x, y };
 }
 
@@ -572,7 +606,7 @@ async function handleFile(file, forcedKind) {
   let kind = forcedKind;
   if (!kind) {
     const low = file.name.toLowerCase();
-    const machine = S && S.state ? S.state.machine : "malta";
+    const machine = S && S.model_info ? S.model_info.machine : "malta";
     kind = low.endsWith(".upt") ? "firmware" : (machine === "x1600" ? "uboot" : "kernel");
   }
   try {
@@ -641,7 +675,7 @@ function initFiles() {
 }
 
 function initControls() {
-  $("machine-select").addEventListener("change", (e) => select({ machine: e.target.value }));
+  $("model-select").addEventListener("change", (e) => select({ model: e.target.value }));
   $("uboot-select").addEventListener("change", (e) => select({ uboot: e.target.value || null }));
   $("kernel-select").addEventListener("change", (e) => select({ kernel: e.target.value }));
   $("profile-select").addEventListener("change", (e) => select({ profile: e.target.value }));
@@ -728,7 +762,7 @@ function initControls() {
       ArrowLeft: "PREVIOUSSONG", ArrowRight: "NEXTSONG", p: "POWER", P: "POWER",
     };
     const key = map[e.key];
-    if (key && S && S.state.machine !== "x1600" && S.vm.ready) {
+    if (key && S && !isX1600() && S.vm.ready) {
       e.preventDefault();
       const btn = document.querySelector('.side-btn[data-key="' + key + '"]');
       if (btn) {

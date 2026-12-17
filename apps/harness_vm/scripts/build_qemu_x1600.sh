@@ -1,11 +1,13 @@
 #!/bin/bash
-# Build the custom QEMU 10.2 with the Ingenic X1600 "x1600" machine (HiBy R3 II 2025).
+# Build the custom QEMU 10.2 with the Ingenic X1600 "x1600" machine
+# (HiBy R3 II 2025 and HiBy R1; select with -M x1600,hiby-model=r3ii_2025|r1).
 #
 # It reuses OpenIPC/qemu-bench's Ingenic device models (pinned commit) and applies
 # apps/harness_vm/x1600/qemu/0001-ingenic-x1600-hiby-r3ii-machine.patch on top:
 #   - XBurst1 CPU, CPM/CGU (X1600 PLL/EPLL), DDR Inno PHY, INTC, OST, TCU/watchdog,
 #     RTC, GPIO, UART0..3 (UART2 console -> first -serial), I2C, SADC, PDMA, MSC0/1,
-#     EFUSE/HARB, AES/HASH/DTRNG, SFC v2 + SPI NAND (W25N01GV), DPU 320x480
+#     EFUSE/HARB, AES/HASH/DTRNG, SFC v2 + SPI NAND (W25N01GV), DPU 320x480 (R3 II)
+#     or 480x800 (R1) selected by hiby-model
 #   - HiBy SPL NAND boot (16-bit SPL length, runs from DDR, keeps bootargs in place),
 #     and stock 4.4 kernel/rootfs boot.
 #

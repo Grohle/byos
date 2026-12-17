@@ -16,7 +16,7 @@
         </div>
         <div>
           <h1>ByOS <span>Bench</span></h1>
-          <p>HiBy R3 II (2025) · banco de pruebas</p>
+          <p id="brand-sub">HiBy R3 II (2025) · banco de pruebas</p>
         </div>
       </div>
       <div class="top-pills">
@@ -66,7 +66,7 @@
           <select id="uboot-select" class="control" aria-label="Volcado U-Boot mtd0"></select>
           <label class="btn subtle full" for="uboot-input">
             <svg viewBox="0 0 24 24"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 15v3.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            Cargar mtd0_uboot.bin…
+            <span id="uboot-label">Cargar mtd0_uboot.bin…</span>
           </label>
           <input type="file" id="uboot-input" hidden>
         </section>
@@ -77,8 +77,8 @@
             <span class="tag" id="machine-tag">QEMU malta</span>
           </div>
           <div class="field">
-            <label for="machine-select">Máquina</label>
-            <select id="machine-select" class="control"></select>
+            <label for="model-select">Modelo</label>
+            <select id="model-select" class="control"></select>
           </div>
           <div id="malta-options" class="malta-only stack">
             <div class="field">
@@ -107,8 +107,8 @@
               </div>
             </div>
           </div>
-          <div class="x1600-only note" hidden>
-            Arranca el firmware real: U-Boot SPL + kernel 4.4 + rootfs squashfs desde la NAND emulada (SPI NAND 1 Gbit, DPU 320×480).
+          <div class="x1600-only note" id="x1600-note" hidden>
+            Arranca el firmware real: U-Boot SPL + kernel 4.4 + rootfs squashfs desde la NAND emulada.
           </div>
         </section>
 
@@ -168,7 +168,7 @@
             </div>
             <div class="chin">
               <span class="hi-mark">HiBy</span>
-              <span class="model-mark">R3 II · 2025</span>
+              <span class="model-mark" id="model-mark">R3 II · 2025</span>
             </div>
           </div>
 

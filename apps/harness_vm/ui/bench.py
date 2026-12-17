@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""ByOS Bench - local web UI and controller for the HiBy R3 II (2025) emulator harness.
+"""ByOS Bench - local web UI and controller for the HiBy R3 II (2025) / R1 emulator harness.
 
 It drives the existing QEMU harness (`apps/harness_vm` / ~/hiby/vm):
-  * loads a firmware (.upt) and/or kernel file from the browser (stored in $VM/uploads),
-  * starts/stops the VM with a chosen kernel, memory profile and zram,
-  * streams the guest framebuffer (hibyinput `shot`) to a realistic R3 II device,
-  * sends touch gestures and the real side buttons (power, prev, play/pause, next, vol +-),
+  * chooses the emulated model (HiBy R3 II 2025, HiBy R1, or the Malta L1 lab),
+  * loads a firmware (.upt), kernel and/or mtd0 SPL dump from the browser (stored in
+    $VM/uploads; local user dumps outside the repo are also detected),
+  * starts/stops the VM with the matching machine/model properties, memory profile and zram,
+  * streams the guest framebuffer / X1600 DPU screen to a virtual device,
+  * sends touch gestures and the real side buttons (power, prev, play/pause, next, vol +-)
+    in Malta L1 mode (X1600 input arrives in M4),
   * shows the serial log and live MemAvailable/Swap stats.
 
 Nothing here touches a physical device: it only launches QEMU and talks to hibyinput.
@@ -44,6 +47,74 @@ SCREEN_W, SCREEN_H = 320, 480
 PROFILES = ["own", "real", "coexist", "solo", "none"]
 CPUS = ["24Kf", "24KEc"]
 MACHINES = ["malta", "x1600"]
+MODEL_ORDER = ["r3ii_2025", "r1", "malta_l1"]
+MODELS = {
+    "r3ii_2025": {
+        "id": "r3ii_2025",
+        "name": "HiBy R3 II (2025)",
+        "short": "R3 II (2025)",
+        "label": "HiBy R3 II (2025) · X1600 · 320×480",
+        "soc": "X1600",
+        "machine": "x1600",
+        "ram_mb": 64,
+        "screen": [320, 480],
+        "storage": "SPI NAND 1 Gbit (W25N01GV)",
+        "dac": "ES9219",
+        "firmware_hint": "r3ii_2025.upt",
+        "uboot_hint": "mtd0_uboot.bin",
+        "snapshot_prefix": "r3ii",
+        "firmware_paths": ["~/hiby/orig/r3ii_2025.upt"],
+        "uboot_paths": ["~/hiby/bootloader/mtd0_uboot.bin",
+                        "{vm}/x1600/mtd0_uboot.bin"],
+        "note": "Arranca el firmware real: U-Boot SPL + kernel 4.4.94 + rootfs "
+                "squashfs desde la NAND emulada (SPI NAND 1 Gbit W25N01GV, DPU "
+                "320×480, DAC ES9219).",
+    },
+    "r1": {
+        "id": "r1",
+        "name": "HiBy R1",
+        "short": "R1",
+        "label": "HiBy R1 · X1600E · 480×800",
+        "soc": "X1600E",
+        "machine": "x1600",
+        "ram_mb": 64,
+        "screen": [480, 800],
+        "storage": "SPI NAND 1 Gbit (W25N01GV)",
+        "dac": "CS43131",
+        "firmware_hint": "r1.upt",
+        "uboot_hint": "mtd0_uboot_r1.bin",
+        "snapshot_prefix": "r1",
+        "firmware_paths": ["~/hiby/orig/r1.upt",
+                           "~/hiby/orig/r1(v1.6).upt",
+                           "~/hiby/orig/r1(v2.0).upt"],
+        "uboot_paths": ["~/hiby/bootloader/mtd0_r1.bin",
+                        "~/hiby/bootloader/mtd0_uboot_r1.bin",
+                        "~/hiby/bootloader/r1_mtd0.bin",
+                        "{vm}/x1600/mtd0_r1.bin"],
+        "note": "Arranca el firmware real del R1: U-Boot SPL (falcon) + kernel "
+                "4.4.94 + rootfs squashfs desde la NAND emulada (X1600E, SPI "
+                "NAND 1 Gbit W25N01GV, DPU 480×800, DAC CS43131).",
+    },
+    "malta_l1": {
+        "id": "malta_l1",
+        "name": "Laboratorio L1 · Malta",
+        "short": "L1 Malta",
+        "label": "Laboratorio L1 · Malta (kernel propio)",
+        "soc": "Malta (MIPS)",
+        "machine": "malta",
+        "ram_mb": 64,
+        "screen": [320, 480],
+        "storage": "rootfs ext4 del banco",
+        "dac": "ALSA dummy",
+        "firmware_hint": "",
+        "uboot_hint": "mtd0_uboot.bin",
+        "snapshot_prefix": "malta",
+        "firmware_paths": [],
+        "uboot_paths": [],
+        "note": "",
+    },
+}
+MACHINE_TO_MODEL = {"malta": "malta_l1", "x1600": "r3ii_2025"}
 KEY_NAMES = {
     "POWER", "VOLUMEUP", "VOLUMEDOWN", "PLAYPAUSE", "NEXTSONG", "PREVIOUSSONG",
     "VOLUP", "VOLDOWN", "PLAY", "NEXT", "PREV",
@@ -57,7 +128,8 @@ DEFAULTS = {
     "cpu": "24Kf",
     "kernel": None,
     "firmware": None,
-    "machine": "malta",
+    "machine": "x1600",
+    "model": "r3ii_2025",
     "uboot": None,
 }
 
@@ -123,6 +195,7 @@ class Bench:
         here_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         self.nand_script = os.path.join(here_root, "x1600", "nand_image.py")
         self.active_machine = None
+        self.active_model = None
         self.state_path = os.path.join(self.bench_dir, "state.json")
         self.meta_path = os.path.join(self.uploads, "meta.json")
         self.lock = threading.RLock()       # VM lifecycle / state
@@ -144,19 +217,32 @@ class Bench:
         for k in DEFAULTS:
             if k in self.saved:
                 self.state[k] = self.saved[k]
+        # Migrate state written before the model dropdown existed.
+        if self.state.get("model") not in MODELS:
+            self.state["model"] = MACHINE_TO_MODEL.get(self.saved.get("machine"),
+                                                       DEFAULTS["model"])
+        self.state["machine"] = MODELS[self.state["model"]]["machine"]
         # Validate persisted choices against what actually exists.
         kernels = self.kernels()
         ids = [k["id"] for k in kernels]
         if self.state["kernel"] not in ids:
             self.state["kernel"] = self._default_kernel(kernels)
         fws = self.firmwares()
-        if self.state["firmware"] not in [f["id"] for f in fws]:
-            self.state["firmware"] = None
-        if self.state["machine"] not in MACHINES:
-            self.state["machine"] = DEFAULTS["machine"]
+        fw_ids = [f["id"] for f in fws]
+        if self.state["firmware"] not in fw_ids:
+            self.state["firmware"] = self._default_firmware(fws, self.state["model"])
+        else:
+            fw = next(f for f in fws if f["id"] == self.state["firmware"])
+            if fw.get("kind") == "builtin" and fw.get("model") != self.state["model"]:
+                self.state["firmware"] = self._default_firmware(fws, self.state["model"])
         ubs = self.uboots()
-        if self.state["uboot"] not in [u["id"] for u in ubs]:
-            self.state["uboot"] = self._default_uboot(ubs)
+        ub_ids = [u["id"] for u in ubs]
+        if self.state["uboot"] not in ub_ids:
+            self.state["uboot"] = self._default_uboot(ubs, self.state["model"])
+        else:
+            ub = next(u for u in ubs if u["id"] == self.state["uboot"])
+            if ub.get("kind") == "builtin" and ub.get("model") != self.state["model"]:
+                self.state["uboot"] = self._default_uboot(ubs, self.state["model"])
         if self.state["profile"] not in PROFILES:
             self.state["profile"] = DEFAULTS["profile"]
         if self.state["cpu"] not in CPUS:
@@ -250,8 +336,68 @@ class Bench:
                 return k
         return None
 
+    @staticmethod
+    def model_public(model_id):
+        m = MODELS.get(model_id)
+        if not m:
+            return None
+        return {k: m[k] for k in (
+            "id", "name", "short", "label", "soc", "machine", "ram_mb",
+            "screen", "storage", "dac", "firmware_hint", "uboot_hint",
+            "snapshot_prefix", "note")}
+
+    def _expand_path(self, raw):
+        return os.path.expanduser(raw.replace("{vm}", self.vm))
+
+    def _local_builtins(self, kind):
+        """First existing local path per model (user dumps outside the repo)."""
+        out, seen = [], set()
+        key = "firmware_paths" if kind == "firmware" else "uboot_paths"
+        for mid in MODEL_ORDER:
+            for raw in MODELS[mid][key]:
+                p = self._expand_path(raw)
+                if os.path.isfile(p):
+                    base = os.path.basename(p)
+                    if base not in seen:
+                        seen.add(base)
+                        out.append((mid, base, p))
+                    break
+        return out
+
+    @staticmethod
+    def _default_firmware(firmwares, model):
+        for f in firmwares:
+            if f.get("kind") == "builtin" and f.get("model") == model:
+                return f["id"]
+        return None
+
+    @staticmethod
+    def _default_uboot(uboots, model):
+        for u in uboots:
+            if u.get("kind") == "builtin" and u.get("model") == model:
+                return u["id"]
+        return None
+
+    def _apply_model(self, model):
+        if model not in MODELS:
+            raise ValueError("Modelo no válido")
+        self.state["model"] = model
+        self.state["machine"] = MODELS[model]["machine"]
+        fws = self.firmwares()
+        fw = self.firmware_by_id(self.state["firmware"]) if self.state["firmware"] else None
+        if fw and fw.get("kind") == "builtin" and fw.get("model") != model:
+            fw = None
+        if fw is None:
+            self.state["firmware"] = self._default_firmware(fws, model)
+        ubs = self.uboots()
+        ub = self.uboot_by_id(self.state["uboot"]) if self.state["uboot"] else None
+        if ub and ub.get("kind") == "builtin" and ub.get("model") != model:
+            ub = None
+        if ub is None:
+            self.state["uboot"] = self._default_uboot(ubs, model)
+
     def firmwares(self):
-        out = []
+        out, seen = [], set()
         try:
             names = sorted(os.listdir(self.firmware_dir))
         except OSError:
@@ -260,6 +406,7 @@ class Bench:
             p = os.path.join(self.firmware_dir, n)
             if not os.path.isfile(p) or n.startswith("."):
                 continue
+            seen.add(n)
             meta = self.meta.get("firmware", {}).get(n, {})
             out.append({
                 "id": "u:" + n,
@@ -268,7 +415,25 @@ class Bench:
                 "size": meta.get("size", os.path.getsize(p)),
                 "sha256": meta.get("sha256", ""),
                 "uploaded": meta.get("uploaded", os.path.getmtime(p)),
+                "kind": "uploaded",
+                "model": None,
+                "local": False,
                 "label": n,
+            })
+        for mid, base, p in self._local_builtins("firmware"):
+            if base in seen:
+                continue
+            out.append({
+                "id": "b:" + base,
+                "name": base,
+                "path": p,
+                "size": os.path.getsize(p),
+                "sha256": "",
+                "uploaded": 0,
+                "kind": "builtin",
+                "model": mid,
+                "local": True,
+                "label": base + " (local)",
             })
         return out
 
@@ -279,15 +444,7 @@ class Bench:
         return None
 
     def uboots(self):
-        out = []
-        # Local mtd0 dumps already on the host (the user's own read-only dump).
-        for base in (os.path.expanduser("~/hiby/bootloader/mtd0_uboot.bin"),
-                     os.path.join(self.vm, "x1600", "mtd0_uboot.bin")):
-            if os.path.isfile(base):
-                out.append({"id": "b:mtd0_uboot.bin", "name": "mtd0_uboot.bin",
-                            "path": base, "size": os.path.getsize(base),
-                            "kind": "builtin", "label": "mtd0_uboot.bin (volcado local)"})
-                break
+        out, seen = [], set()
         try:
             names = sorted(os.listdir(self.uboot_dir))
         except OSError:
@@ -296,17 +453,18 @@ class Bench:
             p = os.path.join(self.uboot_dir, n)
             if not os.path.isfile(p) or n.startswith("."):
                 continue
+            seen.add(n)
             out.append({"id": "u:" + n, "name": n, "path": p,
                         "size": os.path.getsize(p), "kind": "uploaded",
-                        "label": n + " (subido)"})
+                        "model": None, "label": n + " (subido)"})
+        for mid, base, p in self._local_builtins("uboot"):
+            if base in seen:
+                continue
+            out.append({"id": "b:" + base, "name": base, "path": p,
+                        "size": os.path.getsize(p), "kind": "builtin",
+                        "model": mid,
+                        "label": "%s (%s)" % (base, MODELS[mid]["short"])})
         return out
-
-    @staticmethod
-    def _default_uboot(uboots):
-        for wanted in ("b:mtd0_uboot.bin",):
-            if any(u["id"] == wanted for u in uboots):
-                return wanted
-        return uboots[0]["id"] if uboots else None
 
     def uboot_by_id(self, uid):
         for u in self.uboots():
@@ -354,19 +512,30 @@ class Bench:
             if self.running():
                 raise RuntimeError("La VM ya está en marcha")
             overrides = overrides or {}
+            if "model" in overrides or "machine" in overrides:
+                model = overrides.get("model")
+                if model is None:
+                    model = MACHINE_TO_MODEL.get(overrides.get("machine"))
+                if model not in MODELS:
+                    raise RuntimeError("Modelo no válido")
+                self._apply_model(model)
             for k in ("profile", "zram_on", "zram_size", "cpu", "kernel", "firmware",
-                      "machine", "uboot"):
+                      "uboot"):
                 if k in overrides:
                     self.state[k] = overrides[k]
+            self.state["machine"] = MODELS[self.state["model"]]["machine"]
             if self.state["machine"] not in MACHINES:
-                raise RuntimeError("Máquina no válida")
+                raise RuntimeError("Modelo no válido")
             if self.state["machine"] == "x1600":
+                model = self.state["model"]
+                minfo = MODELS[model]
                 fw = self.firmware_by_id(self.state["firmware"]) if self.state["firmware"] else None
                 if not fw or not os.path.isfile(fw["path"]):
-                    raise RuntimeError("Carga un firmware .upt para arrancar la máquina X1600")
+                    raise RuntimeError("Carga un firmware .upt para arrancar %s" % minfo["name"])
                 ub = self.uboot_by_id(self.state["uboot"]) if self.state["uboot"] else None
                 if not ub or not os.path.isfile(ub["path"]):
-                    raise RuntimeError("Carga el volcado mtd0 (U-Boot SPL) para la máquina X1600")
+                    raise RuntimeError("Carga el volcado mtd0 (U-Boot SPL) para arrancar %s" %
+                                       minfo["name"])
                 if not os.path.isfile(self.x1600_runner):
                     raise RuntimeError("Falta %s: ejecuta scripts/build_qemu_x1600.sh" % self.x1600_runner)
                 if not os.path.isfile(self.nand_script):
@@ -382,9 +551,11 @@ class Bench:
                 except OSError:
                     pass
                 self.activity.clear()
-                self.activity_add("Construyendo NAND X1600 · %s + %s" % (ub["name"], fw["name"]))
+                self.activity_add("Construyendo NAND X1600 · %s · %s + %s" % (
+                    minfo["name"], ub["name"], fw["name"]))
                 res = subprocess.run([sys.executable, self.nand_script, "--out", self.nand_path,
-                                      "--uboot", ub["path"], "--upt", fw["path"], "--ota", "kernel"],
+                                      "--uboot", ub["path"], "--upt", fw["path"], "--ota", "kernel",
+                                      "--model", model],
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                 if res.returncode != 0:
                     raise RuntimeError("nand_image.py falló: " + (res.stdout or "")[-600:])
@@ -396,20 +567,21 @@ class Bench:
                 env["LD_LIBRARY_PATH"] = ":".join([p for p in libs if os.path.isdir(p)] +
                                                   ([old_ld] if old_ld else []))
                 self.active_machine = "x1600"
-                self.active_kernel = {"name": "X1600 · " + fw["name"], "path": fw["path"],
-                                      "id": fw["id"]}
+                self.active_model = model
+                self.active_kernel = {"name": "%s · %s" % (minfo["name"], fw["name"]),
+                                      "path": fw["path"], "id": fw["id"]}
                 self.active_port = self.vm_port
                 self.last_frame_raw = None
                 self.last_frame_png = None
                 self.stats_cache = {"t": 0.0, "data": None}
                 cmd = [self.x1600_runner, "-M", "x1600", "-m", "64M", "-nographic",
                        "-monitor", "unix:%s,server,nowait" % self.mon_sock,
-                       "-machine", "flash-file=" + self.nand_path,
+                       "-machine", "flash-file=%s,hiby-model=%s" % (self.nand_path, model),
                        "-serial", "file:" + self.serial_path]
                 out_path = os.path.join(self.bench_dir, "vm.out")
                 self.proc_out = open(out_path, "wb")
-                self.activity_add("Arrancando X1600 · firmware %s · U-Boot %s" %
-                                  (fw["name"], ub["name"]))
+                self.activity_add("Arrancando %s · firmware %s · SPL %s" % (
+                    minfo["name"], fw["name"], ub["name"]))
                 self.proc = subprocess.Popen(cmd, cwd=self.vm, stdout=self.proc_out,
                                              stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                              env=env, start_new_session=True)
@@ -443,6 +615,7 @@ class Bench:
             except OSError:
                 pass
             self.active_machine = "malta"
+            self.active_model = self.state["model"]
             self.active_kernel = k
             self.active_port = self.vm_port
             self.last_frame_raw = None
@@ -781,6 +954,12 @@ class Bench:
                     "active_kernel": self.active_kernel["name"] if self.active_kernel else None,
                 },
                 "state": dict(self.state),
+                "models": [self.model_public(m) for m in MODEL_ORDER],
+                "model": self.state["model"],
+                "model_info": self.model_public(self.state["model"]),
+                "active_model": self.active_model,
+                "active_model_info": (self.model_public(self.active_model)
+                                      if self.active_model else None),
                 "machines": MACHINES,
                 "active_machine": self.active_machine,
                 "kernels": self.kernels(),
@@ -926,10 +1105,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True, "stopped": stopped, "state": BENCH.snapshot_state()})
             if u.path == "/api/select":
                 with BENCH.lock:
-                    if "machine" in body:
-                        if body["machine"] not in MACHINES:
-                            return self._error("Máquina no válida")
-                        BENCH.state["machine"] = body["machine"]
+                    if "model" in body or "machine" in body:
+                        if BENCH.running():
+                            return self._error("Detén la VM antes de cambiar de modelo", 409)
+                        model = body.get("model")
+                        if model is None:
+                            model = MACHINE_TO_MODEL.get(body.get("machine"))
+                        if model not in MODELS:
+                            return self._error("Modelo no válido")
+                        BENCH._apply_model(model)
                     if "uboot" in body:
                         if body["uboot"] is not None and not BENCH.uboot_by_id(body["uboot"]):
                             return self._error("Volcado U-Boot no encontrado")
@@ -1050,7 +1234,9 @@ class Handler(BaseHTTPRequestHandler):
                     png = BENCH.frame()
                 except Exception as e:
                     return self._error(str(e), 503)
-                name = "r3ii-" + time.strftime("%Y%m%d-%H%M%S") + ".png"
+                prefix = MODELS.get(BENCH.active_model or BENCH.state.get("model"),
+                                    {}).get("snapshot_prefix", "bench")
+                name = prefix + "-" + time.strftime("%Y%m%d-%H%M%S") + ".png"
                 path = os.path.join(BENCH.bench_dir, name)
                 with open(path, "wb") as f:
                     f.write(png)

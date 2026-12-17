@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Build a raw NAND image with the HiBy R3 II 2025 partition layout for the X1600 QEMU lab.
+"""Build a raw NAND image with the HiBy R3 II (2025) / HiBy R1 X1600 partition layout.
 
 The image is only a container for *the user's own* stock/custom firmware dumps; never
-commit it or any HiBy firmware. Partition offsets/sizes come from the connected unit's
-/proc/mtd (2026-12-17). See README.md in this directory.
+commit it or any HiBy firmware. Partition offsets/sizes are read from the supplied
+mtd0 dump's table at 0x5800 ("nand" magic), so R3 II and R1 units with their own layout
+work; the fallback table is the R3 II 128 MiB layout (uboot 512 KiB, kernel/rootfs
+5+45 MiB, kernel2/rootfs2 5+24 MiB, ota 512 KiB, userdata 48 MiB). See README.md here.
 
 Example:
   python3 nand_image.py --out nand-r3ii.bin --ota kernel \
@@ -24,13 +26,17 @@ PARTITIONS = [
     ("kernel2", 0x03280000, 0x00500000),
     ("rootfs2", 0x03780000, 0x01800000),
     ("ota", 0x04F80000, 0x00080000),
-    ("userdata", 0x05000000, 0x02D00000),
+    ("userdata", 0x05000000, 0x03000000),
 ]
+# Fallback table (R3 II 2025). The authoritative layout is parsed from the
+# supplied mtd0 dump at 0x5800 ("nand" table, 0x30-byte entries): HiBy models/units
+# can differ in the last partitions (e.g. R1 reserves a 3 MiB hidden tail).
+TABLE_OFFSET = 0x5800
+TABLE_ENTRY = 0x30
 # Real part is a 1 Gbit SPI NAND: 2048-byte pages, 64-byte OOB, 64 pages per
 # 128 KiB erase block, 1024 blocks = 128 MiB of page data (OOB is kept in RAM
-# by the QEMU model, so the backing image is the data area only). The HiBy
-# partition table ends at 125 MiB; pad the rest with 0xff so the image size
-# selects the right part in the X1600 QEMU machine.
+# by the QEMU model, so the backing image is the data area only). Pad the rest
+# with 0xff so the image size selects the right part in the X1600 QEMU machine.
 PART_END = PARTITIONS[-1][1] + PARTITIONS[-1][2]
 TOTAL = 128 * 1024 * 1024
 BY_NAME = {name: (off, size) for name, off, size in PARTITIONS}
@@ -39,6 +45,36 @@ NAND_PAGE = 2048
 NAND_OOB = 64
 NAND_PAGES_PER_BLOCK = NAND_BLOCK // NAND_PAGE
 NAND_BLOCKS = TOTAL // NAND_BLOCK
+
+
+def read_partition_table(uboot_path):
+    """Parse the HiBy partition table at mtd0+0x5800 ("nand", count, 7×0x30 B).
+
+    Entry: name[32], size (u32), offset (u32), then 8 more bytes. Returns
+    [(name, offset, size), ...] or None when the dump has no such table.
+    """
+    try:
+        with open(uboot_path, "rb") as f:
+            f.seek(TABLE_OFFSET)
+            raw = f.read(8 + 32 * TABLE_ENTRY)
+    except OSError:
+        return None
+    if raw[:4] != b"nand" or len(raw) < 8:
+        return None
+    count = int.from_bytes(raw[4:8], "little")
+    if count <= 0 or count > 32 or len(raw) < 8 + count * TABLE_ENTRY:
+        return None
+    parts, seen = [], set()
+    for i in range(count):
+        base = 8 + i * TABLE_ENTRY
+        name = raw[base:base + 32].split(b"\0", 1)[0].decode("ascii", "replace")
+        size = int.from_bytes(raw[base + 32:base + 36], "little")
+        off = int.from_bytes(raw[base + 36:base + 40], "little")
+        if not name or size == 0 or name in seen:
+            return None
+        seen.add(name)
+        parts.append((name, off, size))
+    return parts
 
 
 def fill_ff(f, off, size):
@@ -51,8 +87,8 @@ def fill_ff(f, off, size):
         left -= n
 
 
-def write_partition(f, name, src, allow_shorter=True):
-    off, size = BY_NAME[name]
+def write_partition(f, name, src, by_name=None, allow_shorter=True):
+    off, size = (by_name or BY_NAME)[name]
     data = src if isinstance(src, (bytes, bytearray)) else open(src, "rb").read()
     label = name if isinstance(src, (bytes, bytearray)) else str(src)
     if len(data) > size:
@@ -178,6 +214,8 @@ def read_upt_images(path):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
+    ap.add_argument("--model", choices=["r3ii_2025", "r1"], default="r3ii_2025",
+                    help="HiBy model the NAND image is for (the table itself is parsed from --uboot)")
     ap.add_argument("--ota", choices=["kernel", "kernel2"], default="kernel")
     ap.add_argument("--total-mib", type=int, default=128,
                     help="total flash data size in MiB (128 = 1 Gbit part)")
@@ -188,12 +226,29 @@ def main():
             ap.add_argument("--" + name, metavar="FILE")
     args = ap.parse_args()
     total = args.total_mib * 1024 * 1024
-    if total < PART_END:
+    parts = list(PARTITIONS)
+    layout = "fallback table"
+    parsed = None
+    if args.uboot:
+        parsed = read_partition_table(args.uboot)
+        if parsed:
+            parts = parsed
+            layout = "parsed from mtd0 @0x%x" % TABLE_OFFSET
+    names = {name for name, _, _ in parts}
+    required = ("uboot", "kernel", "rootfs", "kernel2", "rootfs2", "ota", "userdata")
+    missing = [n for n in required if n not in names]
+    if missing:
+        raise SystemExit("mtd0 partition table is missing: " + ", ".join(missing))
+    by_name = {name: (off, size) for name, off, size in parts}
+    part_end = max(off + size for _, off, size in parts)
+    if total < part_end:
         raise SystemExit("flash total %d MiB is smaller than the partition table (%d bytes)" %
-                         (args.total_mib, PART_END))
+                         (args.total_mib, part_end))
     upt = read_upt_images(args.upt) if args.upt else {}
     if upt:
         print("upt images:", ", ".join(f"{t}={n} ({len(d)} B)" for t, (n, d) in sorted(upt.items())))
+    print(f"model: {args.model}; layout: {layout}"
+          + (", " + ", ".join(f"{n}@{o:#x}+{s:#x}" for n, o, s in parts) if parsed else ""))
 
     with open(args.out, "wb") as f:
         f.truncate(total)
@@ -203,16 +258,16 @@ def main():
                 continue
             path = getattr(args, name)
             if path:
-                write_partition(f, name, path)
+                write_partition(f, name, path, by_name)
             elif name in upt:
-                write_partition(f, name, upt[name][1])
+                write_partition(f, name, upt[name][1], by_name)
         # Stock bootmode.sh writes the 256-byte padded string at the start of mtd5.
         ota = f"ota:{args.ota}".encode("ascii")
         if len(ota) > 256:
             raise SystemExit("ota string too long")
-        f.seek(BY_NAME["ota"][0])
+        f.seek(by_name["ota"][0])
         f.write(ota.ljust(256, b" "))
-        print(f"ota      off=0x{BY_NAME['ota'][0]:08x} value={ota.decode()!r} (padded 256 B)")
+        print(f"ota      off=0x{by_name['ota'][0]:08x} value={ota.decode()!r} (padded 256 B)")
     st = os.stat(args.out)
     print(f"wrote {args.out} ({st.st_size} bytes = {args.total_mib} MiB, {NAND_PAGES_PER_BLOCK} pages/block, "
           f"{NAND_BLOCKS} blocks; FF-filled erased areas)")

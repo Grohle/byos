@@ -270,6 +270,13 @@ button:focus-visible, select:focus-visible, input:focus-visible {
 .hi-mark { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; color: #8e8e93; }
 .model-mark { font-size: 8.5px; letter-spacing: 0.12em; text-transform: uppercase; color: #55555a; }
 
+/* HiBy R1: 480x800 portrait panel, 5 keys (no physical previous), single-ended PO */
+.device.model-r1 { width: 300px; }
+.device.model-r1 .screen-wrap { width: 252px; height: 420px; }
+.device.model-r1 .side.right { top: 22px; }
+.device.model-r1 .side-btn[data-key="PREVIOUSSONG"] { display: none; }
+.device.model-r1 .ports span:first-child { display: none; }
+
 .side { position: absolute; display: flex; flex-direction: column; align-items: center; z-index: 2; }
 .side.left { left: -6px; top: 74px; gap: 11px; }
 .side.right { right: -6px; top: 26px; gap: 11px; }
@@ -398,6 +405,8 @@ button:focus-visible, select:focus-visible, input:focus-visible {
   .panel { padding: 13px; }
   .screen-wrap { width: 246px; height: 369px; }
   .device { width: 280px; }
+  .device.model-r1 { width: 262px; }
+  .device.model-r1 .screen-wrap { width: 222px; height: 370px; }
   .glass { padding: 11px 11px 0; }
   .chin { height: 32px; }
 }
@@ -413,6 +422,8 @@ button:focus-visible, select:focus-visible, input:focus-visible {
 @media (max-height: 780px) and (min-width: 981px) {
   .screen-wrap { width: 238px; height: 357px; }
   .device { width: 270px; }
+  .device.model-r1 { width: 256px; }
+  .device.model-r1 .screen-wrap { width: 214px; height: 357px; }
   .glass { padding: 11px 11px 0; }
   .chin { height: 30px; }
   .topbar { padding: 10px 24px 8px; }
