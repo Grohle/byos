@@ -8,6 +8,7 @@ VM=${VMDIR:-$HOME/hiby/vm}
 PORT=${PORT:-5598}
 PROFILE=${PROFILE:-own}
 ZRAM=${ZRAM:-32}
+KERNEL=${KERNEL:-$VM/out/vmlinux-hiby}
 cd "$VM"
 mkdir -p share logs
 had_orig=0
@@ -30,7 +31,7 @@ EOF
 chmod +x share/autorun.sh
 rm -f logs/serial.log share/fidelity.log
 
-./run_vm.sh --cpu 24Kf --profile "$PROFILE" --zram "$ZRAM" --port "$PORT" > logs/fidelity.vm.out 2>&1 &
+./run_vm.sh --cpu 24Kf --kernel "$KERNEL" --profile "$PROFILE" --zram "$ZRAM" --port "$PORT" > logs/fidelity.vm.out 2>&1 &
 pid=$!
 ok=0
 for i in $(seq 1 120); do

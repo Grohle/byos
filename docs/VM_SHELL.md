@@ -67,6 +67,22 @@ The old `coexist`/`solo` profiles remain unchanged (`memhog` + `mlock`).
 `apps/harness_vm/scripts/fidelity_smoke.sh` boots the VM, runs it and fails unless the
 kernel is PREEMPT, `/dev/zram0` is active and `sndprobe` sees the dummy/loopback PCMs.
 
+### L1: Letux 7.4 on malta, and the X1600 lab (L2)
+
+`scripts/build_letux_malta.sh` builds the Letux 7.4 kernel (pinned commit from
+`goldelico/letux-kernel`, same config options as `build_kernel.sh`, plus the vfb
+320x480x16 patch) to `out/vmlinux-hiby-7.4` + `out/kernel7.config`, using the
+cross tools in `~/hiby/vm/xtc`. Select it with `run_vm.sh --kernel
+out/vmlinux-hiby-7.4` (or `HIBY_KERNEL=...`, and `KERNEL=... fidelity_smoke.sh`).
+This tests the actual kernel version/config, zram/swap, suspend/watchdog code and
+our rootfs/init/player, while still using malta (not X1600 peripherals).
+
+`apps/harness_vm/x1600/` is the L2 skeleton: `nand_image.py` builds a raw NAND
+image with the real R3 II partition layout and `ota:kernel`/`ota:kernel2` flag from
+the user's own dumps; `README.md` lists the X1600 MMIO map and QEMU machine
+milestones (U-Boot -> kernel -> recovery/.upt -> DPU/audio). No firmware is stored
+in the repo.
+
 ### Script commands (`vmdrive.py`)
 
 `mark LABEL` names the next touch in the report; `tap X Y [MS]`, `swipe X1 Y1 X2 Y2 [MS]`,
