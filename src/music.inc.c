@@ -554,8 +554,10 @@ static void *mu_cover_thread(void *arg)
             for (unsigned i = 0; i < sizeof mu_sl / sizeof *mu_sl; i++)
                 if (mu_sl[i].state == 1 && (!best || mu_sl[i].use > best->use)) best = &mu_sl[i];
             if (best) break;
-            /* en reposo y con la app abierta: adelantar las miniaturas del siguiente album */
-            if (mu_open && ML && !mu_busy && now_ms() - mu_last_input > 1200 && mu_pref_i < ML->nA && mu_mem_avail_kb() > 5120) { pref = mu_pref_i++; break; }
+            /* en reposo y con la app abierta: adelantar las miniaturas del siguiente album
+             * (17-12: con 4,3-5 MB libres ya no es momento de decodificar por adelantado;
+             * las que pide la pantalla se generan igual, con limite de ulimit) */
+            if (mu_open && ML && !mu_busy && now_ms() - mu_last_input > 1200 && mu_pref_i < ML->nA && mu_mem_avail_kb() > 6144) { pref = mu_pref_i++; break; }
             struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_sec += 1;
             pthread_cond_timedwait(&mu_cv, &mu_mu, &ts);
         }

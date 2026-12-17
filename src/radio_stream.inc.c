@@ -276,22 +276,26 @@ static int rs_sync(const unsigned char *b, int n, int kind, struct rs_frame *f)
  * partida entre dos trozos) y suma su duracion: el ayudante sabe asi cuantos segundos de audio
  * hay en el fichero y cuantos le quedan al reproductor por delante. Lo que no es trama (basura
  * tras un corte) se salta byte a byte (lost). Empezar con memset(d, 0, ...). */
-struct rs_dur { unsigned char h[8]; int hn, kind; long long skip, frames, lost; double sec; };
+struct rs_dur { unsigned char h[8]; int hn, kind, flen; long long skip, frames, lost, fed, done; double sec; };
 static void rs_dur_feed(struct rs_dur *d, const unsigned char *b, int n)
 {
     for (int i = 0; i < n; ) {
         if (d->skip > 0) {
             long long k = n - i; if (k > d->skip) k = d->skip;
-            d->skip -= k; i += (int)k; continue;
+            d->skip -= k; i += (int)k; d->fed += k;
+            if (!d->skip) d->done = d->fed;
+            continue;
         }
-        d->h[d->hn++] = b[i++];
+        d->h[d->hn++] = b[i++]; d->fed++;
         if (d->hn == 1 && d->h[0] != 0xFF) { d->hn = 0; d->lost++; continue; }
         if (d->hn < 7) continue;
         struct rs_frame f;
         if (rs_hdr(d->h, d->kind ? d->kind : RS_UNKNOWN, &f) && f.hz > 0) {
             int smp = f.kind == RS_AAC ? 1024 * ((d->h[6] & 3) + 1) : f.layer == 1 ? 384 : f.layer == 3 && f.ver != 3 ? 576 : 1152;
             d->kind = f.kind; d->frames++; d->sec += (double)smp / f.hz;
+            d->flen = f.len;
             d->skip = f.len - 7; d->hn = 0;
+            if (d->skip <= 0) d->done = d->fed;
         } else { memmove(d->h, d->h + 1, 6); d->hn = 6; d->lost++; }
     }
 }

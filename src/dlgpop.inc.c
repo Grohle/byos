@@ -38,7 +38,7 @@ static const struct hd_def hd_defs[HD_N] = {
     [HD_SHUTDOWN]  = { "shutdown_timer.dlg", 1, 3, 10, 163, 310, 363, 14, 259, 306, 307, 0, 0, 0, 0 },
     [HD_LOWBATT]   = { "notice_second.dlg", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
 };
-static int hd_off = -1, hd_k = -1, hd_cand = -1, hd_held, hd_batt, hd_miss;
+static int hd_off = -1, hd_k = -1, hd_cand = -1, hd_held, hd_batt, hd_miss, hd_suppress;
 static uint32_t hd_vseq, hd_holds_seen, hd_lift_frames = ~0u, hd_miss_frames;
 static double hd_cand_t, hd_hold_t, hd_t0;
 #define HD_MKW 312
@@ -162,15 +162,18 @@ static void hd_poll(void)
 static int hd_busy(void)
 {
     hd_poll();
-    return hd_held || (hd_cand >= 0 && now_ms() - hd_cand_t < 1500) || (sp_on && sp_kind == 4);
+    if (hd_suppress && !hd_sig(HD_NOSUPPORT, fr1)) hd_suppress = 0;
+    return hd_suppress || hd_held || (hd_cand >= 0 && now_ms() - hd_cand_t < 1500) || (sp_on && sp_kind == 4);
 }
 static int hd_popup_needed(void)
 {
     hd_poll();
-    if (hd_off) return 0;
+    if (hd_off) { hd_suppress = 0; return 0; }
     double t = now_ms();
+    if (hd_suppress && !hd_sig(HD_NOSUPPORT, fr1)) hd_suppress = 0;
     if (hd_cand >= 0 && t - hd_cand_t > 1500) { lg("dialogo de HiBy %s: no se vio (se deja el suyo)", hd_defs[hd_cand].file); hd_cand = -1; }
     if (hd_cand < 0) {
+        if (hd_suppress) return 0;
         /* the library froze the panel but no dialog of ours showed up: give it back */
         if (hd_held && !sp_on && t - hd_hold_t > 500) {
             hd_held = 0;
@@ -183,6 +186,16 @@ static int hd_popup_needed(void)
         int chg, b = hd_batt_now(&chg);
         if (pwr_down || (pwr_t0 > 0 && t - pwr_t0 < 6000) || b < 0 || b > 20 || chg) { hd_cand = -1; return 0; }
         hd_batt = b; return 1;
+    }
+    if (hd_cand == HD_NOSUPPORT && ra_end_kind && hd_sig(hd_cand, fr1)) {
+        /* la radio ha llegado a su tope o al final de la emision: el reproductor ve un EOF
+         * antes del tamano virtual y abre su "no se puede reproducir"; se responde OK y se
+         * deja que la app muestre su final limpio en vez de una hoja de error */
+        const struct hd_def *d = &hd_defs[HD_NOSUPPORT];
+        inj_tap(d->t0x, d->t0y);
+        hd_cand = -1; hd_suppress = 1;
+        lg("dialogo de HiBy %s: OK automatico (final de la radio)", d->file);
+        return 0;
     }
     return hd_sig(hd_cand, fr1);
 }

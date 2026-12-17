@@ -301,7 +301,15 @@ and writing the player's settings struct through `/proc/<pid>/mem`:
   `vol_warn_enable` says in `config.json`. Its dialog's buttons store 0 or 1 (`0x535c24`, `0x535b50`).
 - Under ByOS screens that dialog is invisible, so the wheel looked dead. `volwarn` = id `0x77`,
   get case `0x42a608`, set case `0x42bfdc` (a plain store). `vollimit.inc.c` sets it to 0 when it
-  reads 1 (at start and every minute): ByOS's own limit replaces HiBy's warning.
+  reads 1: at start, every minute, while idle and on every wheel key (the player re-arms it when
+  an app starts). ByOS's own limit replaces HiBy's warning.
+- ByOS's own limit (`volmax` 50) opens its own centred modal window (`syspop.inc.c` kind 2,
+  drawn by `vollimit.inc.c`) when the wheel tries to pass 50. It follows the wheel steps locally
+  as well as the published level, because a quick burst reached 50 before the library's level
+  updated and no warning was shown ("static volume"). Settings › Sound also has the
+  `High volume warning (EU)` switch: disabling it turns this window off and returns `volmax` to
+  100 (the limit is only in effect while the warning is on and not accepted). State file
+  `vlim.state` is `on ack seconds warn`; old three-field files load with `warn=1`.
 - Safety net in the shell: if the player's level has not moved 600 ms after a wheel turn, the shell
   applies the steps itself through `volume` (HiBy Link's setVolume sequence), within `volmax`, never
   with line out or the screen off, and logs it with the warning state.

@@ -96,8 +96,9 @@ static void rd_state(const char *st, const char *err)
 {
     char b[1200];
     rd.st = st;
-    int n = snprintf(b, sizeof b, "st=%s\ngen=%d\nfile=%s\ncodec=%s\nbr=%d\npct=%d\nopen=%d\nlead=%d\nhls=%d\ntitle=%s\nerr=%s\n",
-                     st, rd.gen, rd.file, rd.codec ? rd.codec : "", rd.br, rd.pct, rd.opened, (int)rd_lead(), rd.hls, rd.title, err ? err : "");
+    int n = snprintf(b, sizeof b, "st=%s\ngen=%d\nfile=%s\ncodec=%s\nbr=%d\npct=%d\nopen=%d\nlead=%d\nhls=%d\nend=%s\ntitle=%s\nerr=%s\n",
+                     st, rd.gen, rd.file, rd.codec ? rd.codec : "", rd.br, rd.pct, rd.opened, (int)rd_lead(), rd.hls,
+                     rd.capped ? "cap" : rd.eos ? "end" : "", rd.title, err ? err : "");
     int f = open(rd.tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (f < 0) return;
     if (write(f, b, n) == n) { close(f); rename(rd.tmp, rd.state); } else close(f);
@@ -426,12 +427,42 @@ static int rd_newfile(void)
 static void rd_write(const unsigned char *b, int n)
 {
     if (n <= 0 || rd.capped) return;
-    if (rd.wpos + n > rd.cap) { rd.capped = 1; vlog("radio: tope de la sesion (%lld bytes)", rd.wpos); rd_state(rd.st, 0); return; }
+    if (rd.wpos >= rd.cap) { rd.capped = 1; vlog("radio: tope de la sesion (%lld bytes)", rd.wpos); rd_state(rd.st, 0); return; }
+    int cross = rd.wpos + n >= rd.cap, wr = n;
     if (rd.fd < 0 && rd_newfile()) rd_end("error", errno == ENOSPC ? "space" : "io", E_IO);
-    ssize_t w = pwrite(rd.fd, b, n, rd.wpos);
-    if (w != n) rd_end("error", w < 0 && errno == ENOSPC ? "space" : "io", E_IO);
-    rd.wpos += n;
-    rs_dur_feed(&rd.dur, b, n);
+    if (cross) {
+        /* El reproductor lee hasta el final real: se corta en un final de trama (no a mitad)
+         * sin pasar del tope, para que acabe el fichero como uno normal. */
+        struct rs_dur t = rd.dur; int best = -1;
+        for (int k = 1; k <= n; k++) {
+            long long pd = t.done;
+            rs_dur_feed(&t, b + k - 1, 1);
+            if (t.done != pd) {
+                long long ab = rd.wpos + k;
+                if (ab <= rd.cap) best = k; else break;
+            }
+        }
+        if (best >= 0) wr = best;
+        else {                                           /* el tope cae dentro de una trama ya empezada */
+            long long clean = rd.dur.done;
+            if (clean < 0) clean = 0;
+            if (clean < rd.wpos) { if (ftruncate(rd.fd, clean)) {} rd.wpos = clean; }
+            wr = 0;
+        }
+    }
+    if (wr > 0) {
+        ssize_t w = pwrite(rd.fd, b, wr, rd.wpos);
+        if (w != wr) rd_end("error", w < 0 && errno == ENOSPC ? "space" : "io", E_IO);
+        rd.wpos += wr;
+        rs_dur_feed(&rd.dur, b, wr);
+    }
+    if (cross) {
+        rd.cap = rd.wpos;
+        rd.capped = 1;
+        if (rd.fd >= 0) { close(rd.fd); rd.fd = -1; }   /* ya no se escribe mas: el fichero queda entero para el lector */
+        vlog("radio: tope de la sesion (%lld bytes, final de trama)", rd.cap);
+        rd_state(rd.st, 0);
+    }
 }
 /* audio que sale de la red o del demultiplexor. Tras un corte (o al empezar) se espera a 3
  * tramas seguidas; el codec no puede cambiar a mitad. -1 = no es MP3 ni AAC. */
@@ -718,7 +749,7 @@ static int cmd_radio(int argc, char **argv)
 
         /* ---- anuncio */
         if (!ready) {
-            if (rd.fd >= 0 && (rd.dur.sec >= need || (rd.capped || rd.eos))) {
+            if ((rd.fd >= 0 || rd.capped) && (rd.dur.sec >= need || (rd.capped || rd.eos))) {
                 ready = 1; rd.pct = 100; t_ready = now; t_mon = 0; rd_state("ready", 0);
                 vlog("radio: gen %d lista (%lld bytes, %.1f s)", rd.gen, rd.wpos, rd.dur.sec);
             } else if (now - t_pct > 0.4) { t_pct = now; int p = (int)(rd.dur.sec * 100 / need); if (p > 99) p = 99; if (p != rd.pct) { rd.pct = p; rd_state("buffering", 0); } }

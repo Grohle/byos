@@ -74,8 +74,12 @@ static void bu_set_autopause(const char *addr, int v)
 }
 
 /* daemon: alive? (pid in the state header); start it if not */
+static pid_t bu_spawn_pid;                            /* to reap it: without this, each daemon that
+                                                       * died left a zombie child of the shell (seen
+                                                       * in QA: "hibybudsd 0 (Z)") */
 static void bu_daemon_start(void)
 {
+    if (bu_spawn_pid > 0) { int s; waitpid(bu_spawn_pid, &s, WNOHANG); bu_spawn_pid = 0; }   /* el anterior ya no vive: recogerlo */
     if (access(BU_BIN, X_OK)) return;
     char *fk = !access(BU_FAKE, F_OK) ? "--fake" : 0;
     char *argv[] = { BU_BIN, fk, 0 };
@@ -90,7 +94,15 @@ static void bu_daemon_start(void)
     pid_t pid; int r = posix_spawn(&pid, argv[0], &fa, &at, argv, environ);
     posix_spawn_file_actions_destroy(&fa);
     posix_spawnattr_destroy(&at);
+    if (!r) bu_spawn_pid = pid;
     lg("auriculares: hibybudsd %s", r ? "no arranca" : "arrancado");
+}
+/* cada vuelta del hilo: si el ultimo demonio que arrancamos murio, recogerlo (zombi, 0 tareas) */
+static void bu_daemon_reap(void)
+{
+    if (bu_spawn_pid <= 0) return;
+    int s;
+    if (waitpid(bu_spawn_pid, &s, WNOHANG) == bu_spawn_pid) bu_spawn_pid = 0;
 }
 /* auto-pause like iOS: taking a bud out pauses (if it was playing); putting it back resumes
  * if we paused it (within 5 min). Only the playing flag of the shim is read here (thread-safe). */
@@ -179,6 +191,7 @@ static void *bu_thread(void *arg)
     double last_start = -1e9, last_read = 0; struct stat s0; memset(&s0, 0, sizeof s0);
     bu_read_state();
     for (;;) {
+        bu_daemon_reap();
         if (!bu_daemon_ok && now_ms() - last_start > 30000) { last_start = now_ms(); bu_daemon_start(); }
         struct pollfd pf = { ev, POLLIN, 0 };
         int r = ev >= 0 ? poll(&pf, 1, bu_np ? 500 : 3000) : (msleep(2000), 0);

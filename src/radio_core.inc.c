@@ -317,7 +317,7 @@ static void ra_lib_parse(struct ra_lib *L, char *text)
 }
 
 /* ------------------------------------------------------------------ estado del ayudante */
-struct ra_hstate { char st[16], file[300], codec[8], title[256], err[24]; int gen, br, pct, open, lead, hls; };
+struct ra_hstate { char st[16], file[300], codec[8], title[256], err[24], ending[8]; int gen, br, pct, open, lead, hls; };
 /* fichero "clave=valor" que escribe hibynet radio; 1 = tiene estado */
 static int ra_state_parse(const char *text, struct ra_hstate *o)
 {
@@ -333,6 +333,7 @@ static int ra_state_parse(const char *text, struct ra_hstate *o)
             else if (kl == 5 && !memcmp(l, "codec", 5)) { d = o->codec; cap = sizeof o->codec; }
             else if (kl == 5 && !memcmp(l, "title", 5)) { d = o->title; cap = sizeof o->title; }
             else if (kl == 3 && !memcmp(l, "err", 3)) { d = o->err; cap = sizeof o->err; }
+            else if (kl == 3 && !memcmp(l, "end", 3)) { d = o->ending; cap = sizeof o->ending; }
             else if (kl == 3 && !memcmp(l, "gen", 3)) o->gen = atoi(v);
             else if (kl == 2 && !memcmp(l, "br", 2)) o->br = atoi(v);
             else if (kl == 3 && !memcmp(l, "pct", 3)) o->pct = atoi(v);

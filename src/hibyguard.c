@@ -64,14 +64,17 @@
 #define REBOOTS     "/usr/data/hibymod/guard_reboots"
 #define SD_LOGDIR   "/usr/data/mnt/sd_0/ByOS/logs"
 
-/* thresholds (KB of MemAvailable, pages refaulted per second) */
-#define CALM_KB     6000
-#define PRESS_KB    5000
-#define SEV_KB      3000
+/* thresholds (KB of MemAvailable, pages refaulted per second)
+ * 17-12, calibrated on the device: idle sits at 4.3-6.2 MB free (player 12-13.5 MB, shell
+ * 4.5-7.4 MB), so the old 6000/5000 counted normal browsing as permanent pressure and asked
+ * the shell to restart every minute. Real thrash measured ~3.5 MB free with ~5000 refaults/s. */
+#define CALM_KB     4800    /* was 6000: the idle level was always "pressure" */
+#define PRESS_KB    4000    /* was 5000: below the normal idle level */
+#define SEV_KB      3000    /* unchanged: genuinely little margin left */
 #define L3_HARD     150     /* s of severe pressure after which even a busy shell is restarted */
 #define CRIT_KB     2048    /* below this a busy shell is restarted anyway (the kernel OOM killer is next) */
-#define PRESS_RR    600
-#define SEV_RR      1500
+#define PRESS_RR    900     /* was 600: ordinary code re-reads hovered around it */
+#define SEV_RR      2000    /* was 1500; the measured stall was ~5000/s */
 #define L1_AFTER    3       /* s of pressure */
 #define L2_AFTER    10
 #define L3_AFTER    40      /* s of severe pressure */
@@ -80,6 +83,7 @@
 
 static int wd = -1;
 static volatile sig_atomic_t stopping;
+static const volatile struct hm_state *hs;   /* the shell/library heartbeat and PCM state (hm_shared.h) */
 
 static double mono(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
 
@@ -196,8 +200,10 @@ static int kill_helpers(int pid, const char *comm, void *ctx)
               /* ByOS Sync: -700 while a client is connected or pairing (never cut then). Idle it
                * holds ~300 KB: cutting it freed nothing that mattered and, with Wi-Fi sync on,
                * made the player vanish from the network every 20 s at the 4.6-5 MB this device
-               * usually has free. Only when it holds more than 1 MB, or memory is severe. */
-              || (!strcmp(comm, "hibysync") && oom_adj_of(pid) > -500 && (c->severe || rss_kb_of(pid) * (sysconf(_SC_PAGESIZE) / 4096) > 1024));
+               * usually has free (it was cut over and over while browsing normally). 17-12: only
+               * under SEVERE pressure and only if it holds more than 1 MB; the shell no longer
+               * cuts it at all (sync.inc.c). */
+              || (!strcmp(comm, "hibysync") && oom_adj_of(pid) > -500 && c->severe && rss_kb_of(pid) * (sysconf(_SC_PAGESIZE) / 4096) > 1024);
     return victim && kill(pid, SIGKILL) == 0;
 }
 static int find_shell(int pid, const char *comm, void *ctx) { if (!strcmp(comm, "hibyshell")) { *(int *)ctx = pid; return 1; } return 0; }
@@ -206,11 +212,33 @@ static int find_player(int pid, const char *comm, void *ctx)
     if (!strcmp(comm, "hiby_player") || !strcmp(comm, "system_main_thr")) { *(int *)ctx = pid; return 1; }
     return 0;
 }
-/* the strongest OOM protection for what must live: the player, adbd and ourselves */
+/* the strongest OOM protection for what must live: the player, adbd and ourselves.
+ * 17-12 (dynamic budget): the player keeps -1000 only while it is actually sounding (the shared
+ * state says its PCM was written less than 2 s ago); paused/stopped it drops to -500, so its
+ * 12-13.5 MB (mostly mapped code/libraries the kernel can reclaim) is available to the
+ * foreground app, and a true OOM takes it after the ByOS helpers and before the shell. When
+ * play resumes it is back to -1000 within 10 s. Killing a stopped player still restarts the
+ * device (HiBy quirk, rc=255 -> USB screen), so this is the last resort, not the first: helpers
+ * (600) and BT daemons (-400) go first, and the shell's watchers trim caches and canvases long
+ * before anyone is killed. Unknown state (no shared state mapped yet): protect fully. */
+#define PLAYER_IDLE_ADJ (-500)
+#define PCM_SOUNDING_MS 2000
+static long mono_ms(void)
+{
+    struct timespec up; clock_gettime(CLOCK_MONOTONIC, &up);
+    return (long)up.tv_sec * 1000 + up.tv_nsec / 1000000;
+}
+static int player_sounding(void)
+{
+    return hs && hs->pcm_open && hs->pcm_last_ms && mono_ms() - (long)hs->pcm_last_ms < PCM_SOUNDING_MS;
+}
 static int protect(int pid, const char *comm, void *ctx)
 {
     (void)ctx;
-    if ((!strcmp(comm, "hiby_player") || !strcmp(comm, "system_main_thr")) && oom_adj_of(pid) > -1000) return set_adj(pid, -1000);
+    if (!strcmp(comm, "hiby_player") || !strcmp(comm, "system_main_thr")) {
+        int v = player_sounding() ? -1000 : PLAYER_IDLE_ADJ;
+        return oom_adj_of(pid) != v ? set_adj(pid, v) : 0;
+    }
     if (!strcmp(comm, "adbd") && oom_adj_of(pid) > -800) return set_adj(pid, -800);
     return 0;
 }
@@ -299,7 +327,7 @@ static int run(void)
     struct sample prev; while (sample(&prev)) sleep(1);
     double t_prev = mono(), last_l1 = -1e9, last_l2 = -1e9, last_l3 = -1e9, last_status = 0, last_protect = -1e9;
     int press_s = 0, sev_s = 0, stall_s = 0;
-    const volatile struct hm_state *hs = 0; uint32_t beat = 0; double beat_t = mono();
+    uint32_t beat = 0; double beat_t = mono();
     long rr_acc = 0; int rr_n = 0, avail_min = 1 << 30;
     for (;;) {
         struct timespec ts = { 1, 0 }; nanosleep(&ts, 0);
@@ -316,6 +344,12 @@ static int run(void)
         if (s.avail >= CALM_KB && rr < PRESS_RR / 2) { press_s = 0; sev_s = 0; }
         else { if (press) press_s++; else if (press_s > 0) press_s--; if (sev) sev_s++; else if (sev_s > 0) sev_s--; }
 
+        /* frozen? the shell's heartbeat (shared with the display library). Mapped before the
+         * protect pass below: protect() needs it to tell "sounding" from "paused". */
+        if (!hs) {
+            int f = open(HM_STATE, O_RDONLY | O_CLOEXEC);
+            if (f >= 0) { void *m = mmap(0, HM_STATE_SIZE, PROT_READ, MAP_SHARED, f, 0); close(f); if (m != MAP_FAILED) { hs = m; beat = hs->shell_beat; beat_t = t; } }
+        }
         adb_usb_keep();                       /* ADB over USB back after a re-plug (also during boot) */
         if (t - last_protect > 10) { last_protect = t; for_procs(protect, 0); }
         /* boot: everything is loading (many normal re-reads); no action in the first 90 s */
@@ -352,11 +386,6 @@ static int run(void)
                 kill(sh, SIGKILL);
                 logl(1, "severe for %d s: %ld KB free, %ld refaults/s -> step 3: shell (%d KB) restarted", sev_s, s.avail, rr, rss);
             }
-        }
-        /* frozen? the shell's heartbeat (shared with the display library) */
-        if (!hs) {
-            int f = open(HM_STATE, O_RDONLY | O_CLOEXEC);
-            if (f >= 0) { void *m = mmap(0, HM_STATE_SIZE, PROT_READ, MAP_SHARED, f, 0); close(f); if (m != MAP_FAILED) { hs = m; beat = hs->shell_beat; beat_t = t; } }
         }
         int sh_alive = 0; if (hs) for_procs(find_shell, &sh_alive);
         if (!hs || !sh_alive || hs->shell_beat != beat) { if (hs) beat = hs->shell_beat; beat_t = t; }

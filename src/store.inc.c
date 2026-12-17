@@ -83,6 +83,19 @@ static void player_pause(void)
 /* apps que el shell no abre aunque esten instaladas (en pruebas: pueden bloquear el aparato) */
 static const char *const app_blocked_ids[] = { "org.hibymod.navegador", 0 };
 static int app_blocked(const char *id) { for (int k = 0; app_blocked_ids[k]; k++) if (!strcmp(id, app_blocked_ids[k])) return 1; return 0; }
+/* app externa en primer plano: hereda la reserva del shell (oom_score_adj -800). Antes quedaba
+ * en 0, por debajo del reproductor y de todo lo del sistema: la primera victima del OOM era la
+ * app que el usuario tenia abierta. Al salir el valor muere con el proceso (no hay nada que
+ * restaurar). */
+static void ext_app_protect(int pid)
+{
+    char p[48], b[16]; snprintf(p, sizeof p, "/proc/%d/oom_score_adj", (int)pid);
+    snprintf(b, sizeof b, "%d", -800);
+    int f = open(p, O_WRONLY | O_CLOEXEC);
+    if (f < 0) { lg("app externa: sin oom_score_adj (%s)", strerror(errno)); return; }
+    if (write(f, b, 4) != 4) lg("app externa: oom_score_adj no se pudo escribir");
+    close(f);
+}
 static void run_ext_app(int a, int ix, int iy)
 {
     struct hpk_info *pk = apps[a].ext;
@@ -128,6 +141,7 @@ static void run_ext_app(int a, int ix, int iy)
     lcd_boost();
     lg("abrir app externa %s", pk->id);
     if (posix_spawn(&pid, exe, 0, 0, argv, envp)) { lg("no se pudo lanzar %s", exe); toast(tr("No se pudo abrir")); pid = -1; }
+    else ext_app_protect(pid);
     /* reenviar la tactil a la app; la barra de inicio la cierra */
     struct pkt p; double term_t = 0; int stt = 0;
     while (pid > 0) {
@@ -189,6 +203,7 @@ static void run_ext_app(int a, int ix, int iy)
     /* 99 = la app se cerro sola por falta de memoria (vigilante del Navegador) */
     if (pid > 0 && !term_t && WIFEXITED(stt) && WEXITSTATUS(stt) == 99) toast(tr("La app se cerró por falta de memoria"));
     launcher_present();
+    app_exit_release();                       /* lo que la app usaba vuelve al sistema (syspop.inc.c) */
 }
 
 /* ------------------------------------------------------------------ paquetes de la tarjeta SD */

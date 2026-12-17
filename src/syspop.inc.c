@@ -12,7 +12,7 @@
 #define SP_IN_MS 420.0
 #define SP_OUT_MS 260.0
 #define SP_HOLD_MS 6000.0
-static int sp_cap, sp_closing, sp_open_req, sp_in_tick, sp_kind;   /* sp_kind: 0 auriculares, 1 biblioteca, 2 volumen alto, 3 apagado (boton), 4 dialogo de HiBy (dlgpop) */
+static int sp_cap, sp_closing, sp_open_req, sp_in_tick, sp_kind;   /* sp_kind: 0 auriculares, 1 biblioteca, 2 ventana del limite de volumen, 3 apagado (boton), 4 dialogo de HiBy (dlgpop) */
 static double sp_t0, sp_tc, sp_last_check; static float sp_close_from = 1;
 static uint16_t *sp_tmp, *sp_base;
 
@@ -27,7 +27,7 @@ static void sp_close(void)
 {
     if (!sp_on || sp_closing) return;
     sp_close_from = sp_progress(); sp_closing = 1; sp_tc = now_ms();
-    if (sp_kind == 1) lib_popup_dismiss(); else if (sp_kind == 0) buds_popup_dismiss(); else if (sp_kind == 4) hd_popup_dismiss();
+    if (sp_kind == 1) lib_popup_dismiss(); else if (sp_kind == 0) buds_popup_dismiss(); else if (sp_kind == 4) hd_popup_dismiss(); else if (sp_kind == 2) vl_popup_dismiss();
 }
 /* compone la tarjeta sobre src (fotograma completo) en el bufer compartido y lo presenta */
 static void sp_present_over(const uint16_t *src)
@@ -163,8 +163,10 @@ static int syspop_touch(const struct pkt *p)
         else if (e.type == EV_ABS && e.code == ABS_MT_POSITION_X) cur_x = e.value;
     }
     if (sp_kind == 4) { if (hd_popup_hit(cur_x, cur_y, 1) == hit && hd_popup_tap(hit)) sp_close(); }   /* HiBy's dialog: its button, lifted on it */
-    else if (sp_kind == 2) { if (!moved && hit == 3) vl_accept(); if (moved || hit == 1 || hit == 3) sp_close(); }   /* volumen: Mantener / Subir */
-    else if (moved || hit == 1) sp_close();
+    else if (sp_kind == 2) {            /* ventana del limite: modal, solo sus dos botones */
+        if (!moved && hit == 3) { vl_accept(); sp_close(); }
+        else if (!moved && hit == 1) sp_close();
+    } else if (moved || hit == 1) sp_close();
     else if (sp_kind == 1) { if (sp_cap) sp_close(); }   /* biblioteca: tocar la tarjeta no hace nada */
     else { sp_close(); sp_open_req = 1; }      /* tocar la tarjeta: abrir Auriculares */
     return 1;
@@ -186,7 +188,10 @@ static void shell_trim_extra(void)
 /* Al cerrar una app: sus lienzos y pilas de paginas vuelven al sistema. Las paginas devueltas se
  * leen como ceros, igual que al arrancar el shell, y cada app las rehace al abrirse (raiz nueva,
  * profundidad 0); las caches con indice se vacian a la vez. Sin esto el shell crecia de 5 a 8 MB
- * despues de recorrer las apps y el aparato quedaba con 3 MB libres. */
+ * despues de recorrer las apps y el aparato quedaba con 3 MB libres.
+ * 17-12: ademas mem_trim (lienzos comunes, buferes lazy, monticulo devuelto por musl) en el
+ * propio cierre, no solo en reposo cada 20 s: al salir de una app el shell debe volver a su
+ * tamano de recien arrancado. */
 static void app_exit_release(void)
 {
     double t0 = now_ms();
@@ -195,11 +200,14 @@ static void app_exit_release(void)
     drop_pages(bu_pages, sizeof bu_pages);                   /* Auriculares: idem */
     drop_pages(kb_ovbuf, sizeof kb_ovbuf);                   /* teclado: lo que tapaba */
     kb_nmk = kb_mk_used = 0; drop_pages(kb_mk_pool, sizeof kb_mk_pool);   /* teclado: mascaras */
+    tx_nl = 0; drop_pages(tx_lines, sizeof tx_lines);        /* Files: visor de texto (revisor de lineas) */
     ab_feed_drop(); drop_pages(&ab_feed, sizeof ab_feed);     /* Libros: catalogo abierto */
     ab_res.n = 0; ab_res_state = 0; ab_res_key[0] = 0; drop_pages(&ab_res, sizeof ab_res);   /* busqueda */
     drop_pages(img_app, sizeof img_app); drop_pages(img_base, sizeof img_base);   /* zoom de apertura: se rehacen */
     have_under = 0; drop_pages(img_under, sizeof img_under); drop_pages(img_sheet, sizeof img_sheet);
     have_cache_plane = 0; drop_pages(img_cache_plane, sizeof img_cache_plane);
+    if (!sp_on && !hud_active) mem_trim("cierre de app");   /* con un aviso o la pilula de volumen en
+                                              * pantalla no: el reposo lo recortara 20 s despues */
 
     lg("app cerrada: memoria devuelta en %.0f ms (%d KB libres)", now_ms() - t0, mem_avail_kb());
 }

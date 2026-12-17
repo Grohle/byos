@@ -127,8 +127,12 @@ design (both checked on the device):
 - it does **not** play files in `/tmp` (tmpfs): the list is accepted but nothing sounds. The same
   file on the SD card (exFAT) plays with its plain Linux path. And `/tmp` is RAM: with 3–6 MB free,
   buffering audio there starved the whole system. So the audio goes to the SD card, never to RAM.
-- it follows a file that keeps growing, **but stops if playback reaches the end of the file**.
-  With 5 s written before it started it stopped; with 15 s it kept playing.
+- it asks for the file size when it opens it (`fseeko64(f, 0, SEEK_END)` and then `ftello64(f)`)
+  and fixes the end of the track to that size, ignoring later growth: a file that grows from the
+  initial pre-buffer made it stop by itself after ~15–25 s, and an end that did not fall on a whole
+  frame could also take the player down. The preload shim (`hibymod_disp.so`) answers **512 MiB** to
+  that size query for `/cache/radio/*.aac` and `.mp3` files only; reads and every other query are
+  left untouched.
 
 So when you start a station:
 
@@ -168,10 +172,14 @@ So when you start a station:
      shell stops it, or if the shell dies.
 5. **Session limit**: the file cannot be trimmed while it plays, so a session is limited to 128 MB
    on the card (`cap_mb`; never more than the free space minus 16 MB): about 2 h 20 min at 128
-   kbit/s, 1 h 30 min at 192 kbit/s. At the limit the helper stops downloading, the player plays
-   what is written and the card shows *Session limit reached* (tap play to start again). The file
-   is not rotated to a new one at the limit because handing the stock engine another file always
-   interrupts the sound (a new list), and a clean end is better than an unannounced gap.
+   kbit/s, 1 h 30 min at 192 kbit/s. At the limit the helper stops downloading at the end of a whole
+   MP3/AAC frame (never beyond the cap), closes the file and marks the end as `cap` in its state;
+   the player reads to that real end of file as it would with any local track. The shell answers
+   HiBy's transient "can't play this file" dialog for a radio end automatically, without showing an
+   error sheet, and the card shows *Session limit reached* (tap play to start again). A broadcast
+   that ends on its own (`#EXT-X-ENDLIST`) takes the same path and shows *The broadcast has ended*.
+   The file is not rotated to a new one at the limit because handing the stock engine another file
+   always interrupts the sound (a new list), and a clean end is better than an unannounced gap.
 
 Leftover stream files (after a crash) are deleted the next time a station starts or stops.
 

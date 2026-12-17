@@ -7,7 +7,8 @@
  *   thread (sync_tick reaps it). Memory: the daemon owns its oom_score_adj (-700 while a session
  *   or the pairing window is open, 600 idle). The shell never stops it while it is needed
  *   (sy_needed: a session, a pairing, a transfer, an install, or activity in the last 2 min);
- *   low memory stops an idle USB-only daemon, the critical watcher an idle one. The Wi-Fi option
+ *   memory does NOT stop it (17-12: it holds ~168-300 KB and cutting it broke syncs and made it
+ *   reconnect every 30-90 s; only hibyguard may, under severe pressure). The Wi-Fi option
  *   is switched at run time (WIFI line), and a shell rejuvenation (exec) hands the running daemon
  *   over to the new shell (sync_handover / sync_adopt) instead of stopping it.
  * - Control pipe: line based, read without blocking from sync_tick (called from read_pkt, so it
@@ -50,7 +51,7 @@ static struct {
     int ad_rescan, ad_up;                             /* adopted: RESCAN / UPDATE read before the RESYNC answer */
 } SY = { .fd = -1 };
 static volatile pid_t sy_pid_v;                       /* for mem_watch (another thread) */
-static volatile int sy_busy_v, sy_crit;
+static volatile int sy_busy_v;
 static int sync_wifi_ui;
 
 static void sy_unpct(const char *s, char *o, int cap)
@@ -178,7 +179,6 @@ static void sy_reap(void)
 static void sy_policy(void)
 {
     double t = now_ms();
-    if (sy_crit) { sy_crit = 0; SY.lowmem_t = t; }
     if (SY.dying) return;                                          /* the next one waits for the port and the lock */
     int want = sync_wifi_on || SY.page || SY.up_phase != UP_NONE;
     if (SY.pid > 0) {
@@ -555,26 +555,11 @@ static void sync_tick(void)
         SY.modal = 1; sy_ui_events(); SY.modal = 0;
     }
 }
-/* Low memory (mem_guard, below 7 MB): stop an idle USB-only daemon. Before, it was stopped
- * even with a phone connected (only a transfer in its last 5 s or an install protected it),
- * several times per session at the 4.6-5 MB this player usually has free. Never while it is
- * needed (sy_needed), and never with Wi-Fi sync on: idle it holds ~300 KB, and without it the
- * phone cannot find the player; the critical watcher below still cuts it when idle. */
-static void sync_lowmem(void)
-{
-    if (SY.pid <= 0 || sy_needed() || sync_wifi_on) return;
-    sy_stop("low memory"); SY.lowmem_t = now_ms();
-}
-/* critical memory (mem_watch thread): SIGTERM an idle daemon, the main thread reaps it; 1 =
- * signalled. sy_busy_v is sy_needed() from the last tick; -700 means the daemon has a session
- * the shell may not have heard of yet. */
-static int sync_crit_kill(void)
-{
-    pid_t p = sy_pid_v;
-    if (p <= 0 || sy_busy_v || oom_adj_pid((int)p) <= -500) return 0;
-    sy_crit = 1;
-    return kill(p, SIGTERM) == 0;
-}
+/* Low memory (mem_guard, below 7 MB): this no longer stops the daemon (17-12). It holds ~300 KB
+ * idle: cutting it freed nothing that mattered, dropped the phone from the network and made it
+ * reconnect every 30-90 s (measured: cut over and over in Files, Headphones, Podcasts, Vinyl and
+ * Settings while browsing normally). The daemon owns its oom_score_adj, and only hibyguard may
+ * cut it, and only under severe pressure with more than 1 MB held (hibyguard.c). */
 /* shell exit or rejuvenation: QUIT, up to 2 s, then SIGTERM (the daemon also exits on EOF) */
 static void sync_shutdown(void)
 {

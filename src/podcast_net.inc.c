@@ -817,7 +817,9 @@ static int pd_tick(void)
     }
     return ch;
 }
-/* the shell's idle loop: progress + background refresh (every PD_REFRESH_S with Wi-Fi up) */
+/* the shell's idle loop: progress + background refresh (every PD_REFRESH_S with Wi-Fi up).
+ * 17-12: not with little memory (the cover threads of Music and this job would fight for the
+ * same 1-2 MB of margin; the refresh can wait). */
 static void pd_bg_tick(void)
 {
     if (pd_cur.key) pd_tick();
@@ -829,6 +831,7 @@ static void pd_bg_tick(void)
         if (access(p, F_OK) || !pd_load()) return;                  /* never used: nothing to do */
     }
     if (!pd_S->n || pd_refreshing) return;
+    if (mu_mem_avail_kb() < 6144) return;                           /* poca memoria ahora: otro dia/rato */
     if (!pd_last_refresh) { char p[240]; snprintf(p, sizeof p, "%s/last_refresh", pd_data); FILE *f = fopen(p, "rb"); long long v = 0; if (f) { if (fscanf(f, "%lld", &v) != 1) v = 0; fclose(f); } pd_last_refresh = v ? v : 1; }
     if ((int64_t)time(0) - pd_last_refresh < PD_REFRESH_S || !pd_wifi_up()) return;
     pd_last_refresh = (int64_t)time(0);                              /* one try per period even if it fails */

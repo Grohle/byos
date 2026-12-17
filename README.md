@@ -435,7 +435,12 @@ The player applies the command once and renames the file to `<name>.done`.
   writes it to its log.
 - **Volume limit** (Settings › Sound), as on iOS and as the EU asks: the volume stops at 50
   until you confirm that you want more; after 20 hours of listening it asks again. It can be
-  turned off, with a confirmation.
+  turned off, with a confirmation. Going above 50 opens **its own centred window** (modal, over
+  any app or the home screen; it waits for an answer instead of timing out), even when the
+  wheel is turned in a quick burst: ByOS also follows the wheel steps, because the player's
+  published level lags behind. Its switch, **High volume warning (EU)**, turns that window off
+  (with a confirmation); turning it off does not leave the volume silently capped — the limit
+  only stays active while the warning can explain it.
 - **Rounded screen corners** on every screen, HiBy's included (Settings › Display &
   Brightness).
 - **Home indicator** in the apps: it rises when an app opens and slides away when you

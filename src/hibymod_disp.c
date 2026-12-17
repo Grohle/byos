@@ -1576,6 +1576,67 @@ off64_t lseek64(int fd, off64_t off, int wh)
     return r;
 }
 
+/* Radio en directo: el reproductor pregunta el tamano del fichero al abrirlo y usa lo que
+ * le digan como final fijo de la "pista" (ignorando lo que crezca despues): a los 15-20 s
+ * se paraba solo y a veces caia. Para los ficheros de /ByOS/cache/radio/ se responde
+ * 512 MiB en la lectura tras un SEEK_END; el ayudante escribe el flujo de verdad hasta el
+ * tope de la sesion, donde lo corta en un final de trama (EOF normal) y el reproductor
+ * sigue creciendo hasta ahi sin toparse con un final virtual a mitad de trama. Las
+ * lecturas y los demas ftello64 siguen siendo reales. */
+#define HM_RADIO_VSIZE (512LL << 20)
+static int hm_radio_file_name(const char *p)
+{
+    if (!p || !strstr(p, "/cache/radio/")) return 0;
+    const char *b = strrchr(p, '/'); if (!b) return 0;
+    const char *d = strrchr(b, '.'); if (!d) return 0;
+    return !strcasecmp(d, ".aac") || !strcasecmp(d, ".mp3");
+}
+static int hm_radio_file(FILE *f)
+{
+    char l[40], b[512]; int fd = f ? fileno(f) : -1;
+    if (fd < 0 || !r_open) return 0;
+    snprintf(l, sizeof l, "/proc/self/fd/%d", fd);
+    ssize_t k = readlink(l, b, sizeof b - 1);
+    if (k <= 0) return 0;
+    b[k] = 0;
+    return hm_radio_file_name(b);
+}
+static struct { FILE *f; int endq; } hm_rsz[6];
+static int hm_rsz_slot(FILE *f, int add)
+{
+    for (int i = 0; i < 6; i++) if (hm_rsz[i].f == f) return i;
+    if (!add) return -1;
+    for (int i = 0; i < 6; i++) if (!hm_rsz[i].f) { hm_rsz[i].f = f; hm_rsz[i].endq = 0; return i; }
+    memmove(&hm_rsz[1], &hm_rsz[0], 5 * sizeof hm_rsz[0]);
+    hm_rsz[0].f = f; hm_rsz[0].endq = 0;
+    return 0;
+}
+int fseeko64(FILE *f, off64_t off, int wh)
+{
+    static int (*real)(FILE *, off64_t, int);
+    if (!real) real = dlsym(RTLD_NEXT, "fseeko64");
+    int r = real ? real(f, off, wh) : -1;
+    if (r == 0 && off == 0 && wh == SEEK_END && hm_radio_file(f)) {
+        int s = hm_rsz_slot(f, 1);
+        if (s >= 0) hm_rsz[s].endq = 1;
+    }
+    return r;
+}
+off64_t ftello64(FILE *f)
+{
+    static off64_t (*real)(FILE *);
+    if (!real) real = dlsym(RTLD_NEXT, "ftello64");
+    off64_t r = real ? real(f) : -1;
+    if (r >= 0) {
+        int s = hm_rsz_slot(f, 0);
+        if (s >= 0 && hm_rsz[s].endq) {
+            hm_rsz[s].endq = 0;
+            if (r < HM_RADIO_VSIZE) r = HM_RADIO_VSIZE;
+        }
+    }
+    return r;
+}
+
 /* libasound (Bluetooth por bluealsa, DAC USB). El reproductor la enlaza, asi que estas
  * definiciones tapan las suyas; se llama a la real con dlsym(RTLD_NEXT). */
 long snd_pcm_writei(void *pcm, const void *buf, unsigned long n)
