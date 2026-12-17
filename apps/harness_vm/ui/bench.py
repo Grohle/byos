@@ -43,6 +43,7 @@ STATIC = os.path.join(HERE, "static")
 SCREEN_W, SCREEN_H = 320, 480
 PROFILES = ["own", "real", "coexist", "solo", "none"]
 CPUS = ["24Kf", "24KEc"]
+MACHINES = ["malta", "x1600"]
 KEY_NAMES = {
     "POWER", "VOLUMEUP", "VOLUMEDOWN", "PLAYPAUSE", "NEXTSONG", "PREVIOUSSONG",
     "VOLUP", "VOLDOWN", "PLAY", "NEXT", "PREV",
@@ -56,6 +57,8 @@ DEFAULTS = {
     "cpu": "24Kf",
     "kernel": None,
     "firmware": None,
+    "machine": "malta",
+    "uboot": None,
 }
 
 # RGB565 (little endian) -> RGB888 lookup table, built once.
@@ -109,9 +112,17 @@ class Bench:
         self.uploads = os.path.join(self.vm, "uploads")
         self.kernels_dir = os.path.join(self.uploads, "kernels")
         self.firmware_dir = os.path.join(self.uploads, "firmware")
+        self.uboot_dir = os.path.join(self.uploads, "uboot")
         self.bench_dir = os.path.join(self.vm, "logs", "bench")
-        for d in (self.uploads, self.kernels_dir, self.firmware_dir, self.bench_dir):
+        for d in (self.uploads, self.kernels_dir, self.firmware_dir, self.uboot_dir, self.bench_dir):
             os.makedirs(d, exist_ok=True)
+        self.mon_sock = os.path.join(self.bench_dir, "x1600-mon.sock")
+        self.nand_path = os.path.join(self.bench_dir, "x1600-nand.bin")
+        self.x1600_runner = os.path.join(self.vm, "x1600", "qemu-system-mipsel")
+        # x1600/nand_image.py lives in the harness tree, not copied into the VM dir
+        here_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        self.nand_script = os.path.join(here_root, "x1600", "nand_image.py")
+        self.active_machine = None
         self.state_path = os.path.join(self.bench_dir, "state.json")
         self.meta_path = os.path.join(self.uploads, "meta.json")
         self.lock = threading.RLock()       # VM lifecycle / state
@@ -141,6 +152,11 @@ class Bench:
         fws = self.firmwares()
         if self.state["firmware"] not in [f["id"] for f in fws]:
             self.state["firmware"] = None
+        if self.state["machine"] not in MACHINES:
+            self.state["machine"] = DEFAULTS["machine"]
+        ubs = self.uboots()
+        if self.state["uboot"] not in [u["id"] for u in ubs]:
+            self.state["uboot"] = self._default_uboot(ubs)
         if self.state["profile"] not in PROFILES:
             self.state["profile"] = DEFAULTS["profile"]
         if self.state["cpu"] not in CPUS:
@@ -248,6 +264,7 @@ class Bench:
             out.append({
                 "id": "u:" + n,
                 "name": n,
+                "path": p,
                 "size": meta.get("size", os.path.getsize(p)),
                 "sha256": meta.get("sha256", ""),
                 "uploaded": meta.get("uploaded", os.path.getmtime(p)),
@@ -259,6 +276,42 @@ class Bench:
         for f in self.firmwares():
             if f["id"] == fid:
                 return f
+        return None
+
+    def uboots(self):
+        out = []
+        # Local mtd0 dumps already on the host (the user's own read-only dump).
+        for base in (os.path.expanduser("~/hiby/bootloader/mtd0_uboot.bin"),
+                     os.path.join(self.vm, "x1600", "mtd0_uboot.bin")):
+            if os.path.isfile(base):
+                out.append({"id": "b:mtd0_uboot.bin", "name": "mtd0_uboot.bin",
+                            "path": base, "size": os.path.getsize(base),
+                            "kind": "builtin", "label": "mtd0_uboot.bin (volcado local)"})
+                break
+        try:
+            names = sorted(os.listdir(self.uboot_dir))
+        except OSError:
+            names = []
+        for n in names:
+            p = os.path.join(self.uboot_dir, n)
+            if not os.path.isfile(p) or n.startswith("."):
+                continue
+            out.append({"id": "u:" + n, "name": n, "path": p,
+                        "size": os.path.getsize(p), "kind": "uploaded",
+                        "label": n + " (subido)"})
+        return out
+
+    @staticmethod
+    def _default_uboot(uboots):
+        for wanted in ("b:mtd0_uboot.bin",):
+            if any(u["id"] == wanted for u in uboots):
+                return wanted
+        return uboots[0]["id"] if uboots else None
+
+    def uboot_by_id(self, uid):
+        for u in self.uboots():
+            if u["id"] == uid:
+                return u
         return None
 
     # ---- VM lifecycle ------------------------------------------------------------------
@@ -286,7 +339,12 @@ class Bench:
             return ""
 
     def ready(self):
-        return self.running() and "HIBY-VM READY" in self.serial_text(200000)
+        if not self.running():
+            return False
+        text = self.serial_text(200000)
+        if self.active_machine == "x1600":
+            return "U-Boot SPL" in text or "Linux version" in text
+        return "HIBY-VM READY" in text
 
     def activity_add(self, text):
         self.activity.appendleft({"t": time.strftime("%H:%M:%S"), "text": text})
@@ -296,9 +354,68 @@ class Bench:
             if self.running():
                 raise RuntimeError("La VM ya está en marcha")
             overrides = overrides or {}
-            for k in ("profile", "zram_on", "zram_size", "cpu", "kernel", "firmware"):
+            for k in ("profile", "zram_on", "zram_size", "cpu", "kernel", "firmware",
+                      "machine", "uboot"):
                 if k in overrides:
                     self.state[k] = overrides[k]
+            if self.state["machine"] not in MACHINES:
+                raise RuntimeError("Máquina no válida")
+            if self.state["machine"] == "x1600":
+                fw = self.firmware_by_id(self.state["firmware"]) if self.state["firmware"] else None
+                if not fw or not os.path.isfile(fw["path"]):
+                    raise RuntimeError("Carga un firmware .upt para arrancar la máquina X1600")
+                ub = self.uboot_by_id(self.state["uboot"]) if self.state["uboot"] else None
+                if not ub or not os.path.isfile(ub["path"]):
+                    raise RuntimeError("Carga el volcado mtd0 (U-Boot SPL) para la máquina X1600")
+                if not os.path.isfile(self.x1600_runner):
+                    raise RuntimeError("Falta %s: ejecuta scripts/build_qemu_x1600.sh" % self.x1600_runner)
+                if not os.path.isfile(self.nand_script):
+                    raise RuntimeError("Falta %s" % self.nand_script)
+                self._save_state()
+                os.makedirs(os.path.join(self.vm, "logs"), exist_ok=True)
+                try:
+                    os.remove(self.serial_path)
+                except OSError:
+                    pass
+                try:
+                    os.remove(self.mon_sock)
+                except OSError:
+                    pass
+                self.activity.clear()
+                self.activity_add("Construyendo NAND X1600 · %s + %s" % (ub["name"], fw["name"]))
+                res = subprocess.run([sys.executable, self.nand_script, "--out", self.nand_path,
+                                      "--uboot", ub["path"], "--upt", fw["path"], "--ota", "kernel"],
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                if res.returncode != 0:
+                    raise RuntimeError("nand_image.py falló: " + (res.stdout or "")[-600:])
+                env = dict(os.environ)
+                deps = os.path.join(self.vm, "qemu-deps")
+                libs = [os.path.join(deps, "usr", "lib", "x86_64-linux-gnu"),
+                        os.path.join(deps, "lib", "x86_64-linux-gnu")]
+                old_ld = env.get("LD_LIBRARY_PATH", "")
+                env["LD_LIBRARY_PATH"] = ":".join([p for p in libs if os.path.isdir(p)] +
+                                                  ([old_ld] if old_ld else []))
+                self.active_machine = "x1600"
+                self.active_kernel = {"name": "X1600 · " + fw["name"], "path": fw["path"],
+                                      "id": fw["id"]}
+                self.active_port = self.vm_port
+                self.last_frame_raw = None
+                self.last_frame_png = None
+                self.stats_cache = {"t": 0.0, "data": None}
+                cmd = [self.x1600_runner, "-M", "x1600", "-m", "64M", "-nographic",
+                       "-monitor", "unix:%s,server,nowait" % self.mon_sock,
+                       "-machine", "flash-file=" + self.nand_path,
+                       "-serial", "file:" + self.serial_path]
+                out_path = os.path.join(self.bench_dir, "vm.out")
+                self.proc_out = open(out_path, "wb")
+                self.activity_add("Arrancando X1600 · firmware %s · U-Boot %s" %
+                                  (fw["name"], ub["name"]))
+                self.proc = subprocess.Popen(cmd, cwd=self.vm, stdout=self.proc_out,
+                                             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                             env=env, start_new_session=True)
+                self.started_at = time.time()
+                self.last_exit = None
+                return self.proc.pid
             if self.state["profile"] not in PROFILES:
                 raise RuntimeError("Perfil de memoria no válido")
             if self.state["cpu"] not in CPUS:
@@ -325,6 +442,7 @@ class Bench:
                 os.remove(self.serial_path)
             except OSError:
                 pass
+            self.active_machine = "malta"
             self.active_kernel = k
             self.active_port = self.vm_port
             self.last_frame_raw = None
@@ -383,6 +501,10 @@ class Bench:
             self.last_frame_raw = None
             self.last_frame_png = None
             self.stats_cache = {"t": 0.0, "data": None}
+            try:
+                os.remove(self.mon_sock)
+            except OSError:
+                pass
             self.activity_add("VM detenida")
             return True
 
@@ -458,6 +580,8 @@ class Bench:
                     pass
 
     def frame(self):
+        if self.active_machine == "x1600":
+            return self._x1600_frame()
         w, h, raw = self.guest_cmd("shot", raw_shot=True, timeout=12)
         if w != SCREEN_W or h != SCREEN_H:
             # Accept the frame anyway; the browser scales it.
@@ -469,7 +593,74 @@ class Bench:
         self.last_frame_png = png
         return png
 
+    def _x1600_frame(self):
+        """Grab the QEMU DPU console via the HMP monitor's screendump (PPM -> PNG)."""
+        ppm = os.path.join(self.bench_dir, "frame.ppm")
+        try:
+            os.remove(ppm)
+        except OSError:
+            pass
+        try:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.settimeout(2.0)
+            s.connect(self.mon_sock)
+        except OSError as e:
+            raise RuntimeError("No se puede abrir el monitor X1600: %s" % e)
+        try:
+            try:
+                s.settimeout(0.05)
+                s.recv(4096)
+            except OSError:
+                pass
+            s.settimeout(1.0)
+            s.sendall(("screendump %s\n" % ppm).encode())
+            deadline = time.time() + 1.5
+            while time.time() < deadline:
+                if os.path.isfile(ppm) and os.path.getsize(ppm) > 20:
+                    break
+                try:
+                    if not s.recv(4096):
+                        break
+                except socket.timeout:
+                    pass
+                time.sleep(0.01)
+        finally:
+            try:
+                s.close()
+            except Exception:
+                pass
+        try:
+            data = open(ppm, "rb").read()
+        except OSError:
+            raise RuntimeError("screendump no generó imagen DPU")
+        # QEMU writes a plain binary PPM: P6\n<w> <h>\n255\n<pixels>
+        parts = data.split(b"\n", 3)
+        if len(parts) != 4 or parts[0].strip() != b"P6":
+            raise RuntimeError("PPM inesperado del DPU")
+        w, h = (int(v) for v in parts[1].split()[:2])
+        rgb = parts[3]
+        if len(rgb) < w * h * 3:
+            raise RuntimeError("PPM del DPU incompleto")
+        if rgb == self.last_frame_raw and self.last_frame_png is not None:
+            return self.last_frame_png
+
+        def chunk(tag, payload):
+            c = struct.pack(">I", len(payload)) + tag + payload
+            return c + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+        rows = bytearray()
+        for y in range(h):
+            rows.append(0)
+            rows.extend(rgb[y * w * 3:(y + 1) * w * 3])
+        png = (b"\x89PNG\r\n\x1a\n" +
+               chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) +
+               chunk(b"IDAT", zlib.compress(bytes(rows), 6)) + chunk(b"IEND", b""))
+        self.last_frame_raw = rgb
+        self.last_frame_png = png
+        return png
+
     def stats(self):
+        if self.active_machine == "x1600":
+            return {"ok": False, "error": "X1600: sin shell de invitado (consola serie)"}
         now = time.time()
         if self.stats_cache["data"] is not None and now - self.stats_cache["t"] < 0.7:
             return self.stats_cache["data"]
@@ -531,11 +722,12 @@ class Bench:
         name = safe_name(name)
         if not name:
             raise ValueError("Nombre de archivo no válido")
-        if kind not in ("kernel", "firmware"):
+        if kind not in ("kernel", "firmware", "uboot"):
             raise ValueError("Tipo de archivo no válido")
         if length < 0 or length > MAX_UPLOAD:
             raise ValueError("Archivo demasiado grande")
-        dest_dir = self.kernels_dir if kind == "kernel" else self.firmware_dir
+        dest_dir = self.kernels_dir if kind == "kernel" else (
+            self.firmware_dir if kind == "firmware" else self.uboot_dir)
         dest = os.path.join(dest_dir, name)
         tmp = dest + ".part"
         h = hashlib.sha256()
@@ -562,10 +754,15 @@ class Bench:
             with self.lock:
                 self.state["kernel"] = "u:" + name
                 self._save_state()
-        else:
+        elif kind == "firmware":
             self.meta.setdefault("firmware", {})[name] = entry
             with self.lock:
                 self.state["firmware"] = "u:" + name
+                self._save_state()
+        else:
+            self.meta.setdefault("uboot", {})[name] = entry
+            with self.lock:
+                self.state["uboot"] = "u:" + name
                 self._save_state()
         return entry
 
@@ -584,8 +781,11 @@ class Bench:
                     "active_kernel": self.active_kernel["name"] if self.active_kernel else None,
                 },
                 "state": dict(self.state),
+                "machines": MACHINES,
+                "active_machine": self.active_machine,
                 "kernels": self.kernels(),
                 "firmwares": self.firmwares(),
+                "uboots": self.uboots(),
                 "profiles": PROFILES,
                 "cpus": CPUS,
                 "activity": list(self.activity)[:60],
@@ -726,6 +926,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True, "stopped": stopped, "state": BENCH.snapshot_state()})
             if u.path == "/api/select":
                 with BENCH.lock:
+                    if "machine" in body:
+                        if body["machine"] not in MACHINES:
+                            return self._error("Máquina no válida")
+                        BENCH.state["machine"] = body["machine"]
+                    if "uboot" in body:
+                        if body["uboot"] is not None and not BENCH.uboot_by_id(body["uboot"]):
+                            return self._error("Volcado U-Boot no encontrado")
+                        BENCH.state["uboot"] = body["uboot"]
                     if "profile" in body:
                         if body["profile"] not in PROFILES:
                             return self._error("Perfil no válido")
@@ -770,6 +978,8 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/input":
                 if not BENCH.running():
                     return self._error("La VM no está en marcha", 409)
+                if BENCH.active_machine == "x1600":
+                    return self._error("Entrada táctil/botones X1600: fase M4 (aún no modelada)", 409)
                 typ = body.get("type")
                 try:
                     if typ in ("tap", "down", "move"):
@@ -818,6 +1028,8 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e:
                     return self._error(str(e), 503)
             if u.path == "/api/sh":
+                if BENCH.active_machine == "x1600":
+                    return self._error("La máquina X1600 no tiene shell de invitado todavía", 409)
                 cmd = str(body.get("cmd", "")).replace("\r", " ").replace("\n", "; ").strip()
                 if not cmd:
                     return self._error("Comando vacío")

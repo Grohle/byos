@@ -45,7 +45,7 @@
           </label>
         </section>
 
-        <section class="group">
+        <section class="group malta-only">
           <div class="group-head">
             <h2>Kernel</h2>
             <span class="tag">MIPS</span>
@@ -58,35 +58,57 @@
           <input type="file" id="kernel-input" hidden>
         </section>
 
+        <section class="group x1600-only" hidden>
+          <div class="group-head">
+            <h2>U-Boot SPL (mtd0)</h2>
+            <span class="tag">.bin</span>
+          </div>
+          <select id="uboot-select" class="control" aria-label="Volcado U-Boot mtd0"></select>
+          <label class="btn subtle full" for="uboot-input">
+            <svg viewBox="0 0 24 24"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 15v3.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            Cargar mtd0_uboot.bin…
+          </label>
+          <input type="file" id="uboot-input" hidden>
+        </section>
+
         <section class="group">
           <div class="group-head">
             <h2>Arranque</h2>
             <span class="tag" id="machine-tag">QEMU malta</span>
           </div>
           <div class="field">
-            <label for="profile-select">Perfil de memoria</label>
-            <select id="profile-select" class="control"></select>
+            <label for="machine-select">Máquina</label>
+            <select id="machine-select" class="control"></select>
           </div>
-          <div class="inline-row">
-            <label class="switch-row">
-              <input type="checkbox" id="zram-toggle">
-              <span class="switch"></span>
-              <span>ZRAM (swap comprimido)</span>
-            </label>
-            <div class="num-input">
-              <input type="number" id="zram-size" min="4" max="256" step="4" value="32" aria-label="Tamaño zram en MB">
-              <span>MB</span>
+          <div id="malta-options" class="malta-only stack">
+            <div class="field">
+              <label for="profile-select">Perfil de memoria</label>
+              <select id="profile-select" class="control"></select>
+            </div>
+            <div class="inline-row">
+              <label class="switch-row">
+                <input type="checkbox" id="zram-toggle">
+                <span class="switch"></span>
+                <span>ZRAM (swap comprimido)</span>
+              </label>
+              <div class="num-input">
+                <input type="number" id="zram-size" min="4" max="256" step="4" value="32" aria-label="Tamaño zram en MB">
+                <span>MB</span>
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="cpu-select">CPU</label>
+                <select id="cpu-select" class="control"></select>
+              </div>
+              <div class="field">
+                <label>Puerto</label>
+                <div class="readonly" id="port-label">5555</div>
+              </div>
             </div>
           </div>
-          <div class="field-row">
-            <div class="field">
-              <label for="cpu-select">CPU</label>
-              <select id="cpu-select" class="control"></select>
-            </div>
-            <div class="field">
-              <label>Puerto</label>
-              <div class="readonly" id="port-label">5555</div>
-            </div>
+          <div class="x1600-only note" hidden>
+            Arranca el firmware real: U-Boot SPL + kernel 4.4 + rootfs squashfs desde la NAND emulada (SPI NAND 1 Gbit, DPU 320×480).
           </div>
         </section>
 
@@ -210,7 +232,7 @@
       <div class="drop-icon big">
         <svg viewBox="0 0 24 24"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 15v3.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </div>
-      <h3>Arrastra un firmware (.upt) o un kernel</h3>
+      <h3>Arrastra un firmware (.upt), kernel o mtd0_uboot.bin</h3>
       <p>Se guarda en la carpeta de subidas del banco de pruebas. Nada sale de este equipo.</p>
     </div>
   </div>

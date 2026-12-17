@@ -25,10 +25,18 @@ launches QEMU and talks to the guest's `hibyinput` daemon.
 - **Capture**: saves the current screen as PNG under `$VM/logs/bench/` and downloads
   it to the browser.
 
-Firmware `.upt` files are staged for the X1600 lab (`apps/harness_vm/x1600/`): the
-Malta L1 harness boots a kernel + rootfs, while the real firmware/partition path is
-part of the L2 machine being built. The UI shows the selected firmware and its
-SHA-256.
+**X1600 mode (real firmware)**: the *Máquina* selector switches to `X1600 · firmware
+real (NAND)`. In that mode load a `.upt` firmware and an `mtd0_uboot.bin` dump (the
+local `~/hiby/bootloader/mtd0_uboot.bin` is detected automatically, or upload one).
+**Arrancar** builds a NAND image from the user's own files (MD5-verified extraction),
+boots the custom QEMU `-M x1600` machine with the real HiBy SPL, stock Linux 4.4.94
+and squashfs rootfs, streams the 320×480 DPU screen via QEMU's HMP `screendump`, and
+shows the real serial boot log. Touch/physical-button injection for X1600 is still a
+later milestone (M4); Malta mode already provides it.
+
+The UI never shortcuts firmware checks: in X1600 mode the firmware/MD5 chain is
+verified by `x1600/nand_image.py` before booting, and neither dump nor firmware is
+committed to git.
 
 ## Run
 
@@ -67,6 +75,9 @@ frame PNG, sends a tap and keys, runs a guest command, takes a snapshot and stop
 
 ```bash
 python3 apps/harness_vm/scripts/bench_smoke.py --vm ~/hiby/vm --port 8899
+# X1600 real firmware (needs the QEMU x1600 machine built and the user's .upt):
+python3 apps/harness_vm/scripts/bench_smoke.py --machine x1600 --port 8898 \
+    --firmware ~/hiby/orig/r3ii_2025.upt
 ```
 
 ## HTTP API (used by the page)

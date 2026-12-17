@@ -115,6 +115,13 @@ button:focus-visible, select:focus-visible, input:focus-visible {
   display: flex; align-items: center; color: var(--secondary); background-image: none;
   font-variant-numeric: tabular-nums;
 }
+.stack { display: flex; flex-direction: column; gap: 9px; }
+.note {
+  font-size: 11px; line-height: 1.45; color: var(--secondary);
+  background: rgba(10, 132, 255, 0.08); border-radius: 10px; padding: 9px 10px;
+}
+.device.input-off .side-btn { opacity: 0.55; }
+.device.input-off .screen-wrap { cursor: default; }
 .field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .field > label { font-size: 11px; color: var(--secondary); padding-left: 2px; }
 .field-row { display: grid; grid-template-columns: 1.4fr 1fr; gap: 8px; }

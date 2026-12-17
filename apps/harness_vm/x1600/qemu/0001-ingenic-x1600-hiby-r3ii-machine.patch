@@ -1,0 +1,508 @@
+--- a/include/hw/mips/ingenic.h
++++ b/include/hw/mips/ingenic.h
+@@ -21,6 +21,7 @@
+     INGENIC_T31,
+     INGENIC_T40,
+     INGENIC_T41,
++    INGENIC_X1600,      /* XBurst1, HiBy R3 II (2025): X1600/X1600E */
+ } IngenicSoc;
+ 
+ /* XBurst2 parts: CCU, per-core INTC/OST, SFC v2, 4.4 kernels. */
+--- a/hw/mips/ingenic.c
++++ b/hw/mips/ingenic.c
+@@ -330,6 +330,10 @@
+      * with another DDR skew, so its images boot on t41zx. */
+     { "t41zx", INGENIC_T41, 0x01, 0x6666 },
+     { "t41a",  INGENIC_T41, 0x01, 0x4444 },
++    /* HiBy R3 II (2025) / Halley6: XBurst1 X1600/X1600E, 64 MiB.
++     * SoC ID is the HARB ID seen by ipctool; no grade variants so far. */
++    { "x1600", INGENIC_X1600, 0x01, 0 },
++    { "x1600e", INGENIC_X1600, 0x01, 0 },
+ };
+ 
+ static const IngenicVariant *ingenic_variant(IngenicSoc soc, const char *name)
+@@ -620,6 +624,18 @@
+     0x06, 0x05, 0x04, 0x03, 0x02, 0x55, 0xaa, 0x55, 0xaa,
+ };
+ 
++/*
++ * Where the mask ROM/stand-in places the SPL.  T-series SPLs run from the
++ * locked-cache CAR window; the HiBy X1600 SPL modifies the bootargs string
++ * in place and hands the kernel a pointer to it (0x80004b3x), so keep it
++ * in ordinary DDR at the same KSEG0 physical addresses (car-size 0).
++ */
++static uint64_t ingenic_spl_gpa(const IngenicSocInfo *info)
++{
++    return info->soc == INGENIC_X1600 ? SPL_LOAD - 0x80000000ULL
++                                      : CAR_BASE + (SPL_LOAD & (CAR_SIZE - 1));
++}
++
+ static uint8_t crc7(const uint8_t *p, size_t len)
+ {
+     uint8_t crc = 0;
+@@ -654,7 +670,8 @@
+                      "(06 05 04 03 02 55 aa 55 aa)", ims->flash_file);
+         exit(1);
+     }
+-    spl_len = ldl_le_p(spl + 12);
++    /* The length is a 16-bit field at 0xC (0xE-0xF carry other data on X1600/HiBy) */
++    spl_len = (uint32_t)spl[12] | ((uint32_t)spl[13] << 8);
+     if (spl_len <= 0x800 || spl_len > SPL_MAX || spl_len > len) {
+         error_report("ingenic: SPL length 0x%x in %s is out of range",
+                      spl_len, ims->flash_file);
+@@ -666,7 +683,7 @@
+     }
+ 
+     rom_add_blob_fixed("ingenic.spl", spl, spl_len,
+-                       CAR_BASE + (SPL_LOAD & (CAR_SIZE - 1)));
++                       ingenic_spl_gpa(ims->info));
+     bl_gen_jump_kernel(&p, true, SPL_SP, false, 0, false, 0, false, 0,
+                        false, 0, SPL_ENTRY);
+     rom_add_blob_fixed("ingenic.bootrom", rom, (uint8_t *)p - rom,
+@@ -732,7 +749,8 @@
+                     ims->flash_file, hdr_ppb, hdr_bpp,
+                     object_get_typename(OBJECT(ims->nand)), ppb, page, oob);
+     }
+-    spl_len = ldl_le_p(spl + 12);
++    /* The length is a 16-bit field at 0xC (0xE-0xF carry other data on X1600/HiBy) */
++    spl_len = (uint32_t)spl[12] | ((uint32_t)spl[13] << 8);
+     if (spl_len <= 0x800 || spl_len > SPL_MAX_NAND) {
+         error_report("ingenic: SPL length 0x%x in %s is out of range",
+                      spl_len, ims->flash_file);
+@@ -744,7 +762,7 @@
+     }
+ 
+     rom_add_blob_fixed("ingenic.spl", spl, spl_len,
+-                       CAR_BASE + (SPL_LOAD & (CAR_SIZE - 1)));
++                       ingenic_spl_gpa(ims->info));
+     bl_gen_jump_kernel(&p, true, SPL_SP, false, 0, false, 0, false, 0,
+                        false, 0, SPL_ENTRY);
+     rom_add_blob_fixed("ingenic.bootrom", rom, (uint8_t *)p - rom,
+@@ -1102,7 +1120,8 @@
+         qdev_connect_clock_in(dev, "clk-in", ims->cpuclk);
+         object_property_set_bool(OBJECT(dev), "big-endian", false,
+                                  &error_abort);
+-        object_property_set_uint(OBJECT(dev), "car-size", CAR_SIZE,
++        object_property_set_uint(OBJECT(dev), "car-size",
++                                 info->soc == INGENIC_X1600 ? 0 : CAR_SIZE,
+                                  &error_abort);
+         object_property_set_uint(OBJECT(dev), "car-phys", CAR_BASE,
+                                  &error_abort);
+@@ -1291,7 +1310,17 @@
+      * leaves heavy console output stalled with data queued.
+      */
+     for (i = 0; i < info->num_uarts; i++) {
+-        int hd = i == 1 ? 0 : (i == 0 ? 1 : i);
++        int hd;
++        /*
++         * The console is UART1 on the camera boards, UART2 (ttyS2) on
++         * the X1600/HiBy: give the first -serial to that port so the
++         * SPL, U-Boot and kernel console reach the harness serial log.
++         */
++        if (info->soc == INGENIC_X1600) {
++            hd = i == 2 ? 0 : (i == 0 ? 1 : (i == 1 ? 2 : i));
++        } else {
++            hd = i == 1 ? 0 : (i == 0 ? 1 : i);
++        }
+ 
+         dev = qdev_new(TYPE_SERIAL_MM);
+         qdev_prop_set_uint8(dev, "regshift", 2);
+@@ -1312,10 +1341,12 @@
+         qdev_set_legacy_instance_id(dev, UART_BASE + i * 0x1000, 2);
+         qdev_prop_set_uint8(dev, "endianness", DEVICE_LITTLE_ENDIAN);
+         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+-        /* UART0..3 on 51..48; T41's UART4 / UART5 on 57 / 56 */
++        /* UART0..3 on 51..48 (X1600: 47..44); T41 UART4/5 on 57 / 56 */
+         sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
+-                           ingenic_irq(ims, i < 4 ? IRQ_UART0 - i
+-                                                  : IRQ_UART4 + 4 - i));
++                           ingenic_irq(ims, i < 4 ?
++                                       (info->soc == INGENIC_X1600 ? 47 - i
++                                                                   : IRQ_UART0 - i)
++                                       : IRQ_UART4 + 4 - i));
+         memory_region_add_subregion(sysmem, UART_BASE + i * 0x1000,
+                                     sysbus_mmio_get_region(SYS_BUS_DEVICE(dev),
+                                                            0));
+@@ -1353,9 +1384,11 @@
+         exit(1);
+     }
+     for (i = 0; i < info->num_i2c; i++) {
++        int i2c_irq0 = info->soc == INGENIC_X1600 ? 61 : IRQ_I2C0;
++
+         dev = i2c[i] = sysbus_create_simple("ingenic-i2c",
+                                             I2C_BASE + i * 0x1000,
+-                                            ingenic_irq(ims, IRQ_I2C0 - i));
++                                            ingenic_irq(ims, i2c_irq0 - i));
+         if (i == sensor_bus && !info->sensor_gpio_sda && ims->sensor &&
+             strcmp(ims->sensor, "none")) {
+             ims->sensor_dev = image_sensor_create(I2C_BUS(qdev_get_child_bus(dev, "i2c")), ims->sensor);
+@@ -1508,8 +1541,10 @@
+         memory_region_add_subregion(sysmem, 0x13090000, ncu);
+     }
+ 
+-    /* the IPU: libimp's OSD blender, the same block on every part */
+-    sysbus_create_simple("ingenic-ipu", IPU_BASE, ingenic_irq(ims, IRQ_IPU));
++    /* the IPU: libimp's OSD blender, the same block on every camera part */
++    if (info->soc != INGENIC_X1600) {
++        sysbus_create_simple("ingenic-ipu", IPU_BASE, ingenic_irq(ims, IRQ_IPU));
++    }
+ 
+     /* XBurst2's rotator (frame channel rotation) and OSD box drawer */
+     if (ingenic_is_xburst2(info->soc)) {
+@@ -1527,7 +1562,8 @@
+     sbd = SYS_BUS_DEVICE(pdma);
+     sysbus_realize_and_unref(sbd, &error_fatal);
+     sysbus_mmio_map(sbd, 0, PDMA_BASE);
+-    sysbus_connect_irq(sbd, 0, ingenic_irq(ims, IRQ_PDMA));
++    sysbus_connect_irq(sbd, 0, ingenic_irq(ims, info->soc == INGENIC_X1600 ?
++                                                3 : IRQ_PDMA));
+     /* UART n requests the PDMA on lines 0x14 - 2n (TX) and 0x15 - 2n (RX) */
+     for (i = 0; i < ARRAY_SIZE(uart) && uart[i]; i++) {
+         DeviceState *ser = DEVICE(object_resolve_path_component(
+@@ -1545,39 +1581,46 @@
+         qdev_connect_gpio_out_named(i2c[i], "drq-rx", 0,
+             qdev_get_gpio_in_named(pdma, "drq", 0x25 + 2 * i));
+     }
+-    dev = qdev_new("ingenic-aic");
+-    switch (info->soc) {
+-    case INGENIC_T10: case INGENIC_T20: case INGENIC_T21: case INGENIC_T30:
+-        qdev_prop_set_string(dev, "codec", "t10");
+-        break;
+-    case INGENIC_T23: case INGENIC_T31:
+-        qdev_prop_set_string(dev, "codec", "t31");
+-        break;
+-    case INGENIC_T40:
+-        qdev_prop_set_string(dev, "codec", "t40");
+-        break;
+-    case INGENIC_T41:
+-        qdev_prop_set_string(dev, "codec", "t41");
+-        break;
+-    default:
+-        break;
+-    }
+-    object_property_set_link(OBJECT(dev), "cpm", OBJECT(cpm), &error_fatal);
+-    if (ms->audiodev) {
+-        qdev_prop_set_string(dev, "audiodev", ms->audiodev);
++    /*
++     * X1600's I2S/AIC is a different block at 0x10079000 (IRQ 0) with no
++     * internal codec; the camera T-series AIC does not apply.  Skip it
++     * until the X1600 audio/DPU milestone.
++     */
++    if (info->soc != INGENIC_X1600) {
++        dev = qdev_new("ingenic-aic");
++        switch (info->soc) {
++        case INGENIC_T10: case INGENIC_T20: case INGENIC_T21: case INGENIC_T30:
++            qdev_prop_set_string(dev, "codec", "t10");
++            break;
++        case INGENIC_T23: case INGENIC_T31:
++            qdev_prop_set_string(dev, "codec", "t31");
++            break;
++        case INGENIC_T40:
++            qdev_prop_set_string(dev, "codec", "t40");
++            break;
++        case INGENIC_T41:
++            qdev_prop_set_string(dev, "codec", "t41");
++            break;
++        default:
++            break;
++        }
++        object_property_set_link(OBJECT(dev), "cpm", OBJECT(cpm), &error_fatal);
++        if (ms->audiodev) {
++            qdev_prop_set_string(dev, "audiodev", ms->audiodev);
++        }
++        object_property_add_child(OBJECT(ims), "aic", OBJECT(dev));
++        sbd = SYS_BUS_DEVICE(dev);
++        sysbus_realize_and_unref(sbd, &error_fatal);
++        sysbus_mmio_map(sbd, 0, AIC_BASE);
++        sysbus_mmio_map(sbd, 1, CODEC_BASE);
++        sysbus_connect_irq(sbd, 0, ingenic_irq(ims, IRQ_AIC));
++        qdev_connect_gpio_out_named(dev, "drq-tx", 0,
++                                    qdev_get_gpio_in_named(pdma, "drq", 6));
++        qdev_connect_gpio_out_named(dev, "drq-rx", 0,
++                                    qdev_get_gpio_in_named(pdma, "drq", 7));
++        qdev_connect_gpio_out_named(dev, "drq-loop", 0,
++                                    qdev_get_gpio_in_named(pdma, "drq", 5));
+     }
+-    object_property_add_child(OBJECT(ims), "aic", OBJECT(dev));
+-    sbd = SYS_BUS_DEVICE(dev);
+-    sysbus_realize_and_unref(sbd, &error_fatal);
+-    sysbus_mmio_map(sbd, 0, AIC_BASE);
+-    sysbus_mmio_map(sbd, 1, CODEC_BASE);
+-    sysbus_connect_irq(sbd, 0, ingenic_irq(ims, IRQ_AIC));
+-    qdev_connect_gpio_out_named(dev, "drq-tx", 0,
+-                                qdev_get_gpio_in_named(pdma, "drq", 6));
+-    qdev_connect_gpio_out_named(dev, "drq-rx", 0,
+-                                qdev_get_gpio_in_named(pdma, "drq", 7));
+-    qdev_connect_gpio_out_named(dev, "drq-loop", 0,
+-                                qdev_get_gpio_in_named(pdma, "drq", 5));
+ 
+     /*
+      * The SPI masters, on PDMA lines 0x16 / 0x17 (SSI0) and 0x18 / 0x19
+@@ -1585,7 +1628,7 @@
+      */
+     for (i = 0; i < 2; i++) {
+         if (i && (info->soc == INGENIC_T10 || info->soc == INGENIC_T20 ||
+-                  info->soc == INGENIC_T23)) {
++                  info->soc == INGENIC_T23 || info->soc == INGENIC_X1600)) {
+             break;
+         }
+         dev = ssi[i] = qdev_new("ingenic-ssi");
+@@ -1680,10 +1723,22 @@
+ 
+     /* the auxiliary ADC (jz_adc_v13 / ingenic_adc_v13): /machine/sadc */
+     dev = qdev_new("ingenic-sadc");
++    if (info->soc == INGENIC_X1600) {
++        /* No key pressed on the HiBy boot ADC: mid-scale default would be
++         * read as the forced-recovery key combo and select kernel2. */
++        int n;
++        for (n = 0; n < 8; n++) {
++            g_autofree char *pname = g_strdup_printf("aux%d", n);
++            if (object_property_find(OBJECT(dev), pname)) {
++                object_property_set_int(OBJECT(dev), pname, 0, &error_abort);
++            }
++        }
++    }
+     object_property_add_child(OBJECT(ims), "sadc", OBJECT(dev));
+     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, SADC_BASE);
+-    sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, ingenic_irq(ims, IRQ_SADC));
++    sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
++                       ingenic_irq(ims, info->soc == INGENIC_X1600 ? 11 : IRQ_SADC));
+     qdev_connect_gpio_out_named(dev, "drq", 0,
+                                 qdev_get_gpio_in_named(pdma, "drq", 9));
+ 
+@@ -1715,14 +1770,21 @@
+         sysbus_connect_irq(sbd, 0, ingenic_irq(ims, IRQ_VO));
+     }
+ 
+-    /* the LCD controller (fb_v12's DPU): /machine/dpu */
+-    if (ingenic_is_xburst2(info->soc)) {
++    /* the LCD controller (fb_v12's DPU): /machine/dpu; X1600 shares this
++     * register map (X1600_LCD_* in the mainline ingenic-dpu-x1600 driver) */
++    if (ingenic_is_xburst2(info->soc) || info->soc == INGENIC_X1600) {
+         dev = qdev_new("ingenic-dpu");
+         dev->id = g_strdup("dpu");      /* screendump device=dpu */
++        if (info->soc == INGENIC_X1600) {
++            qdev_prop_set_uint32(dev, "width", 320);
++            qdev_prop_set_uint32(dev, "height", 480);
++        }
+         object_property_add_child(OBJECT(ims), "dpu", OBJECT(dev));
+         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+         sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, DPU_BASE);
+-        sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, ingenic_irq(ims, IRQ_LCD));
++        sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
++                           ingenic_irq(ims, info->soc == INGENIC_X1600 ?
++                                       31 : IRQ_LCD));
+     }
+ 
+     /*
+@@ -1777,19 +1839,27 @@
+      * T31, T40 and T41.
+      */
+     sysbus_create_simple("ingenic-aes", AES_BASE, ingenic_irq(ims, IRQ_AES));
+-    dev = sysbus_create_simple("ingenic-des", DES_BASE, NULL);
+-    qdev_connect_gpio_out_named(dev, "drq-tx", 0,
+-                                qdev_get_gpio_in_named(pdma, "drq", 0x2E));
+-    qdev_connect_gpio_out_named(dev, "drq-rx", 0,
+-                                qdev_get_gpio_in_named(pdma, "drq", 0x2F));
+-    if (info->soc != INGENIC_T10 && info->soc != INGENIC_T20 &&
+-        info->soc != INGENIC_T30) {
+-        sysbus_create_simple("ingenic-hash", HASH_BASE,
++    if (info->soc == INGENIC_X1600) {
++        /* X1600: HASH is at 0x13470000; no DES and no RSA block */
++        sysbus_create_simple("ingenic-hash", 0x13470000,
+                              ingenic_irq(ims, IRQ_HASH));
+         sysbus_create_simple("ingenic-dtrng", DTRNG_BASE,
+                              ingenic_irq(ims, IRQ_DTRNG));
+-        if (info->soc != INGENIC_T21) {
+-            sysbus_create_simple("ingenic-rsa", RSA_BASE, NULL);
++    } else {
++        dev = sysbus_create_simple("ingenic-des", DES_BASE, NULL);
++        qdev_connect_gpio_out_named(dev, "drq-tx", 0,
++                                    qdev_get_gpio_in_named(pdma, "drq", 0x2E));
++        qdev_connect_gpio_out_named(dev, "drq-rx", 0,
++                                    qdev_get_gpio_in_named(pdma, "drq", 0x2F));
++        if (info->soc != INGENIC_T10 && info->soc != INGENIC_T20 &&
++            info->soc != INGENIC_T30) {
++            sysbus_create_simple("ingenic-hash", HASH_BASE,
++                                 ingenic_irq(ims, IRQ_HASH));
++            sysbus_create_simple("ingenic-dtrng", DTRNG_BASE,
++                                 ingenic_irq(ims, IRQ_DTRNG));
++            if (info->soc != INGENIC_T21) {
++                sysbus_create_simple("ingenic-rsa", RSA_BASE, NULL);
++            }
+         }
+     }
+ 
+@@ -1848,14 +1918,16 @@
+      * asking GHWCFG2 (MAX_EPS_CHANNELS); with 8, every ninth transfer of a
+      * USB device went nowhere and enumeration never finished
+      */
+-    dev = qdev_new("dwc2-usb");
+-    object_property_add_const_link(OBJECT(dev), "dma-mr", OBJECT(sysmem));
+-    qdev_prop_set_bit(dev, "otg-a-device", true);
+-    qdev_prop_set_uint32(dev, "host-channels", 16);
+-    sbd = SYS_BUS_DEVICE(dev);
+-    sysbus_realize_and_unref(sbd, &error_fatal);
+-    sysbus_mmio_map(sbd, 0, OTG_BASE);
+-    sysbus_connect_irq(sbd, 0, ingenic_irq(ims, IRQ_OTG));
++    if (info->soc != INGENIC_X1600) {
++        dev = qdev_new("dwc2-usb");
++        object_property_add_const_link(OBJECT(dev), "dma-mr", OBJECT(sysmem));
++        qdev_prop_set_bit(dev, "otg-a-device", true);
++        qdev_prop_set_uint32(dev, "host-channels", 16);
++        sbd = SYS_BUS_DEVICE(dev);
++        sysbus_realize_and_unref(sbd, &error_fatal);
++        sysbus_mmio_map(sbd, 0, OTG_BASE);
++        sysbus_connect_irq(sbd, 0, ingenic_irq(ims, IRQ_OTG));
++    }
+ 
+     /* Ethernet: Synopsys GMAC, an IP101G PHY */
+     dev = qdev_new("ingenic-gmac");
+@@ -2376,6 +2448,21 @@
+         .isp = "t41", .isp_base = ISP_BASE, .vic_base = 0x13380000,
+         .csi_base = 0x10023000, .dphy_base = DPHY_BASE,
+         .irq_isp = 31, .irq_vic = 30,
++    }, {
++        /*
++         * X1600/X1600E (HiBy R3 II 2025): XBurst1, 64 MiB LPDDR2 in
++         * package, 4 UARTs (console UART2), 2 I2C, 4 GPIO ports, SFC v1
++         * with 1 Gbit SPI NAND.  No camera ISP; DPU at 0x13050000 is
++         * modelled separately later.
++         */
++        .name = "x1600", .desc = "Ingenic X1600/X1600E (HiBy R3 II 2025)",
++        .soc = INGENIC_X1600, .cpu = MIPS_CPU_TYPE_NAME("XBurst1"),
++        .ram_default = 64 * MiB, .num_uarts = 4,
++        .gpio_ports = 4, .gpio_stride = 0x1000, .gpio_shadow = 0x7000,
++        .sfc_version = 2, .mtd_id = "sfc", .nand_mtd_id = "sfc_nand",
++        .rtc_base = RTC_BASE, .max_cpus = 1, .num_i2c = 2,
++        .soc_id = 0x10016003, .prid = 0, .l1_kib = 16,
++        .msc0_cd = 0,
+     },
+ };
+ 
+--- a/hw/misc/ingenic-cpm.c
++++ b/hw/misc/ingenic-cpm.c
+@@ -157,10 +157,23 @@
+     /* APLL 1008, MPLL 1200, VPLL 1200 */
+     [INGENIC_T41] = { 0x9A0B5510, PLL_C(83, 0, 1, 1, 3), PLL_C(99, 0, 1, 1, 3),
+                       PLL_C(99, 0, 1, 1, 3), 0, 0x40000002 },
++    /*
++     * X1600: same PLL_A encoding as T23/T31/T40, but the third PLL is
++     * EPLL at 0x18 (x1600-cgu.c), not VPLL at 0xE0.  Reset values are
++     * only for -kernel boots: the HiBy SPL programs the real PLL/divider
++     * registers before U-Boot or Linux read them.
++     */
++    [INGENIC_X1600] = { 0x9A073310, PLL_A(117, 1, 2, 1), PLL_A(125, 1, 3, 1),
++                        0, PLL_A(100, 1, 2, 1), 0x80000001 },
+ };
+ 
++#define R_EPLL_X1600    0x18       /* X1600 EPLL: APLL 0x10, MPLL 0x14, EPLL 0x18 */
++
+ static bool cpm_is_pll(IngenicCpmState *s, hwaddr off)
+ {
++    if (s->soc == INGENIC_X1600 && off == R_EPLL_X1600) {
++        return true;
++    }
+     switch (off) {
+     case R_CPAPCR:
+     case R_CPMPCR:
+@@ -262,6 +275,7 @@
+         break;
+     case INGENIC_T23:
+     case INGENIC_T31:
++    case INGENIC_X1600:
+         break;
+     default:
+         return 0;
+@@ -305,6 +319,10 @@
+ 
+     if ((off & ~3) == R_CPCSR) {
+         v &= ~7u;
++        if (s->soc == INGENIC_X1600) {
++            /* X1600 U-Boot polls CPCSR[31:28] as the divider-change done bits */
++            v |= 0xf0000000u;
++        }
+     } else if ((off & ~3) == R_LCR) {
+         /*
+          * the power domains: bit 28 + m asks domain m off, bit 24 + m
+@@ -377,6 +395,9 @@
+     if (cpm_is_pll(s, R_CPEPCR)) {
+         s->regs[R_CPEPCR >> 2] = r->epll;
+     }
++    if (s->soc == INGENIC_X1600) {
++        s->regs[R_EPLL_X1600 >> 2] = r->epll;
++    }
+     s->regs[R_DDRCDR >> 2] = r->ddrcdr;
+     if (s->soc == INGENIC_T23) {
+         /* MPLL-sourced peripheral dividers so Linux clk_set_rate() finds a valid parent rate */
+--- a/hw/misc/ingenic-ddr.c
++++ b/hw/misc/ingenic-ddr.c
+@@ -78,6 +78,16 @@
+     { PHY + 0x184, 0xf, 3 },
+     { APB + 0x04, 1, 1 },
+ };
++/* X1600 Inno PHY: the SPL waits on PHY+0x108 bit 3 (CALIB_DONE) */
++static const DdrForce force_x1600[] = {
++    { PHY + 0x108, 1u << 3, 1u << 3 },
++    { PHY + 0x10C, 0x13, 3 },     /* CALIB_DONE: bits 0-1 set, bit 4 clear */
++    { PHY + 0xC8, 1u << 3, 1u << 3 },
++    { PHY + 0xD0, 1u << 0, 1u << 0 },
++    { PHY + 0xCC, 0xffffffff, 3 },
++    { PHY + 0xC0, 0xffffffff, 3 },
++    { APB + 0x8C, 6, 6 },
++};
+ 
+ static void ddr_forces(IngenicDdrState *s, const DdrForce **f, int *n)
+ {
+@@ -95,6 +105,10 @@
+         *f = force_t41;
+         *n = ARRAY_SIZE(force_t41);
+         break;
++    case INGENIC_X1600:
++        *f = force_x1600;
++        *n = ARRAY_SIZE(force_x1600);
++        break;
+     default:
+         *f = force_inno;
+         *n = ARRAY_SIZE(force_inno);
+--- a/hw/display/ingenic-dpu.c
++++ b/hw/display/ingenic-dpu.c
+@@ -155,6 +155,7 @@
+     uint32_t rcur;                  /* RDMA: the descriptor to show next */
+     bool rdma;                      /* the simple-read channel is showing */
+     bool rstopping;
++    uint32_t width, height;         /* panel size (RDMA default / console) */
+ };
+ 
+ #define DREG(s, off)    ((s)->regs[(off) >> 2])
+@@ -515,8 +516,8 @@
+ {
+     uint32_t d[5], fmt, order, stride;
+     DisplaySurface *surf = qemu_console_surface(s->con);
+-    int w = surf ? surface_width(surf) : 640;
+-    int h = surf ? surface_height(surf) : 480;
++    int w = s->width ? s->width : (surf ? surface_width(surf) : 640);
++    int h = s->height ? s->height : (surf ? surface_height(surf) : 480);
+     int x, y, bpp;
+     g_autofree uint32_t *fb = g_new0(uint32_t, (size_t)w * h);
+     g_autofree uint8_t *line = NULL;
+@@ -736,7 +737,8 @@
+     IngenicDpuState *s = INGENIC_DPU(dev);
+ 
+     s->con = graphic_console_init(dev, 0, &ingenic_dpu_gfx_ops, s);
+-    qemu_console_resize(s->con, 640, 480);
++    qemu_console_resize(s->con, s->width ? s->width : 640,
++                        s->height ? s->height : 480);
+ }
+ 
+ static void ingenic_dpu_init(Object *obj)
+@@ -754,6 +756,8 @@
+ 
+ static const Property ingenic_dpu_props[] = {
+     DEFINE_PROP_UINT32("fps", IngenicDpuState, fps, 60),
++    DEFINE_PROP_UINT32("width", IngenicDpuState, width, 640),
++    DEFINE_PROP_UINT32("height", IngenicDpuState, height, 480),
+ };
+ 
+ static const VMStateDescription vmstate_ingenic_dpu = {

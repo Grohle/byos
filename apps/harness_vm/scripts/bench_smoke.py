@@ -17,6 +17,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -55,6 +56,9 @@ def main():
     ap.add_argument("--keep-running", action="store_true")
     ap.add_argument("--profile", default=None, help="override memory profile (own/real/solo/coexist/none)")
     ap.add_argument("--kernel", default=None, help="kernel id (e.g. b:vmlinux-hiby-7.4)")
+    ap.add_argument("--machine", choices=["malta", "x1600"], default="malta")
+    ap.add_argument("--firmware", default=None, help="for --machine x1600: .upt firmware to upload")
+    ap.add_argument("--uboot", default=None, help="for --machine x1600: mtd0 dump to upload (else local dump)")
     args = ap.parse_args()
 
     web_port = free_port(args.port)
@@ -75,29 +79,60 @@ def main():
             raise RuntimeError("bench.py did not start (log: %s)" % log_path)
         if st["vm"]["running"]:
             raise RuntimeError("a VM is already running on port %d" % args.vm_port)
-        change = {}
+
+        def upload(path, kind):
+            name = os.path.basename(path)
+            body = open(path, "rb").read()
+            r = urllib.request.Request(
+                base + "/api/upload?kind=%s&name=%s" % (kind, urllib.parse.quote(name)),
+                data=body, method="POST", headers={"Content-Type": "application/octet-stream"})
+            with urllib.request.urlopen(r, timeout=120) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+
+        change = {"machine": args.machine}
         if args.profile:
             change["profile"] = args.profile
         if args.kernel:
             change["kernel"] = args.kernel
-        if change:
-            st = req(base, "/api/select", change)["state"]
+        if args.machine == "x1600":
+            if not args.firmware:
+                raise RuntimeError("--machine x1600 needs --firmware FILE.upt")
+            st = upload(args.firmware, "firmware")["state"]
+            if args.uboot:
+                st = upload(args.uboot, "uboot")["state"]
+            change = {"machine": "x1600"}
+        st = req(base, "/api/select", change)["state"]
 
         started = req(base, "/api/start", {})
         assert started.get("ok"), started
-        deadline = time.time() + 45
+        deadline = time.time() + 60
         st = None
-        while time.time() < deadline:
-            st = req(base, "/api/state")
-            if st["vm"]["ready"]:
-                break
-            if not st["vm"]["running"]:
-                raise RuntimeError("VM exited during boot:\n" + req(base, "/api/serial?tail=4000")["text"])
-            time.sleep(0.3)
+        if args.machine == "x1600":
+            while time.time() < deadline:
+                st = req(base, "/api/state")
+                ser = req(base, "/api/serial?tail=8000")["text"]
+                if "Finish display" in ser:
+                    break
+                if not st["vm"]["running"]:
+                    raise RuntimeError("X1600 exited during boot:\n" + ser)
+                time.sleep(0.3)
+            else:
+                raise RuntimeError("X1600 did not reach display init:\n" +
+                                   req(base, "/api/serial?tail=8000")["text"])
+            time.sleep(0.5)
+            print("booted machine: x1600 kernel:", st["vm"]["active_kernel"])
         else:
-            raise RuntimeError("VM did not reach HIBY-VM READY:\n" +
-                               req(base, "/api/serial?tail=4000")["text"])
-        print("booted kernel:", st["vm"]["active_kernel"], "profile:", st["state"]["profile"])
+            while time.time() < deadline:
+                st = req(base, "/api/state")
+                if st["vm"]["ready"]:
+                    break
+                if not st["vm"]["running"]:
+                    raise RuntimeError("VM exited during boot:\n" + req(base, "/api/serial?tail=4000")["text"])
+                time.sleep(0.3)
+            else:
+                raise RuntimeError("VM did not reach HIBY-VM READY:\n" +
+                                   req(base, "/api/serial?tail=4000")["text"])
+            print("booted kernel:", st["vm"]["active_kernel"], "profile:", st["state"]["profile"])
 
         status, png = req(base, "/api/frame", raw=True)
         assert status == 200 and png[:8] == b"\x89PNG\r\n\x1a\n", "bad frame"
@@ -105,29 +140,45 @@ def main():
         assert (w, h) == (320, 480), "unexpected frame %dx%d" % (w, h)
         print("frame: %dx%d, %d bytes PNG" % (w, h, len(png)))
 
-        stats = req(base, "/api/stats", timeout=10)
-        assert stats.get("ok"), stats
-        assert stats.get("mem_total", 0) > 10000, stats
-        print("stats: mem_available=%d kB swap_total=%d kB kernel=%s" %
-              (stats.get("mem_available", 0), stats.get("swap_total", 0), stats.get("kernel")))
+        if args.machine == "x1600":
+            ser = req(base, "/api/serial?tail=8000")["text"]
+            assert "Linux version 4.4.94" in ser, ser[-2000:]
+            assert "Starting display" in ser, ser[-2000:]
+            # The DPU shows the stock boot logo once display init finishes.
+            logo = b""
+            for _ in range(20):
+                _, logo = req(base, "/api/frame", raw=True)
+                if len(logo) > 1500:
+                    break
+                time.sleep(0.25)
+            assert len(logo) > 1500, "DPU frame still blank (%d bytes)" % len(logo)
+            snap = req(base, "/api/snapshot", {})
+            assert snap.get("ok") and os.path.isfile(snap["path"]), snap
+            print("snapshot:", snap["name"], "frame:", len(logo), "bytes PNG")
+        else:
+            stats = req(base, "/api/stats", timeout=10)
+            assert stats.get("ok"), stats
+            assert stats.get("mem_total", 0) > 10000, stats
+            print("stats: mem_available=%d kB swap_total=%d kB kernel=%s" %
+                  (stats.get("mem_available", 0), stats.get("swap_total", 0), stats.get("kernel")))
 
-        for inp in ({"type": "tap", "x": 160, "y": 240},
-                    {"type": "key", "key": "PLAYPAUSE", "mode": "click"},
-                    {"type": "key", "key": "VOLUMEUP", "mode": "down"},
-                    {"type": "key", "key": "VOLUMEUP", "mode": "up"}):
-            r = req(base, "/api/input", inp)
-            assert r.get("ok"), r
-        out = req(base, "/api/sh", {"cmd": "uname -a; cat /proc/swaps"})
-        assert out.get("ok") and "Linux" in out.get("out", ""), out
-        print("sh ok:", out["out"].splitlines()[0])
+            for inp in ({"type": "tap", "x": 160, "y": 240},
+                        {"type": "key", "key": "PLAYPAUSE", "mode": "click"},
+                        {"type": "key", "key": "VOLUMEUP", "mode": "down"},
+                        {"type": "key", "key": "VOLUMEUP", "mode": "up"}):
+                r = req(base, "/api/input", inp)
+                assert r.get("ok"), r
+            out = req(base, "/api/sh", {"cmd": "uname -a; cat /proc/swaps"})
+            assert out.get("ok") and "Linux" in out.get("out", ""), out
+            print("sh ok:", out["out"].splitlines()[0])
 
-        snap = req(base, "/api/snapshot", {})
-        assert snap.get("ok") and os.path.isfile(snap["path"]), snap
-        print("snapshot:", snap["name"])
+            snap = req(base, "/api/snapshot", {})
+            assert snap.get("ok") and os.path.isfile(snap["path"]), snap
+            print("snapshot:", snap["name"])
 
-        acts = [a["text"] for a in req(base, "/api/activity")["activity"]]
-        assert any("tap (160, 240)" == a for a in acts), acts
-        assert any(a.startswith("key PLAYPAUSE") for a in acts), acts
+            acts = [a["text"] for a in req(base, "/api/activity")["activity"]]
+            assert any("tap (160, 240)" == a for a in acts), acts
+            assert any(a.startswith("key PLAYPAUSE") for a in acts), acts
 
         if not args.keep_running:
             stop = req(base, "/api/stop", {})

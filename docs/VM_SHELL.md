@@ -77,11 +77,16 @@ out/vmlinux-hiby-7.4` (or `HIBY_KERNEL=...`, and `KERNEL=... fidelity_smoke.sh`)
 This tests the actual kernel version/config, zram/swap, suspend/watchdog code and
 our rootfs/init/player, while still using malta (not X1600 peripherals).
 
-`apps/harness_vm/x1600/` is the L2 skeleton: `nand_image.py` builds a raw NAND
-image with the real R3 II partition layout and `ota:kernel`/`ota:kernel2` flag from
-the user's own dumps; `README.md` lists the X1600 MMIO map and QEMU machine
-milestones (U-Boot -> kernel -> recovery/.upt -> DPU/audio). No firmware is stored
-in the repo.
+`apps/harness_vm/x1600/` is the L2 machine: `nand_image.py` builds a raw 128 MiB
+SPI NAND image with the real R3 II partition layout and `ota:kernel` flag from the
+user's own dumps, and can extract + MD5-verify `xImage`/`rootfs.squashfs` from a
+HiBy `.upt` (`--upt`); `scripts/build_qemu_x1600.sh` builds the custom QEMU 10.2
+machine `-M x1600` (reusing OpenIPC/qemu-bench device models + our patch),
+`scripts/run_x1600.sh` runs it and `scripts/x1600_smoke.sh` asserts that the real
+`mtd0` U-Boot SPL boots the stock Linux 4.4.94 kernel, 7 MTD partitions, squashfs
+rootfs and the 320×480 DPU display init. `README.md` has the MMIO map, current
+status and next milestones (I2C/PMIC/touch, HBC3000/ES9219 audio, recovery/.upt on
+SD, input injection). No firmware is stored in the repo.
 
 ### ByOS Bench web UI
 
