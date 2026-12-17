@@ -181,6 +181,9 @@ static void shell_trim_extra(void)
     drop_pages(ab_gen_buf, sizeof ab_gen_buf);               /* audiolibros: idem */
     drop_pages(wg_scr, sizeof wg_scr);                       /* widgets: lienzo de un widget */
     st_tabbar_key = -1; drop_pages(st_tabbar, sizeof st_tabbar);   /* tienda: barra de pestanas en cache */
+    ab_tabbar_key = -1; drop_pages(ab_tabbar_cache, sizeof ab_tabbar_cache);   /* libros/audiolibros: pestanas */
+    drop_pages(fs_row_tmp, sizeof fs_row_tmp);               /* Archivos: fila temporal del icono */
+    sel_mode = 0; nsel = 0; drop_pages(selmask, sizeof selmask);   /* Archivos: seleccion */
     if (!widgets_on) wg_wall_blur_release();                 /* widgets: fondo desenfocado (fuera de su pagina) */
     pc_have = 0; drop_pages(pc_base, sizeof pc_base);         /* tarjeta de progreso (no hay ninguna en reposo) */
 }

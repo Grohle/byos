@@ -141,6 +141,7 @@ static void fs_header(uint16_t *d, const char *title, int back, const char *righ
     if (right) { int w = tw_n(right, 24, -1); draw_text(d, W - 16 - w, 66, right, 24, rgb(10, 132, 255), 0, 0, H); }
     for (int x = 0; x < W; x++) d[(LIST_Y - 1) * W + x] = rgb(38, 38, 40);
 }
+static uint16_t fs_row_tmp[W * 40];            /* fila temporal del icono (se suelta en reposo) */
 static void fs_row(uint16_t *d, int y, int icon, int type, const char *name, const char *sub, int chevron, int sel)
 {
     int y0 = LIST_Y, y1 = H - bar_h();
@@ -150,7 +151,7 @@ static void fs_row(uint16_t *d, int y, int icon, int type, const char *name, con
     static uint16_t ib[40 * 40];
     for (int i = 0; i < 40 * 40; i++) ib[i] = 0;
     {
-        static uint16_t tmp[W * 40];
+        uint16_t *tmp = fs_row_tmp;
         for (int yy = 0; yy < 40; yy++) for (int x = 0; x < 48; x++) { int sy = y + 8 + yy - 4; tmp[yy * W + x] = (sy >= 0 && sy < H) ? d[sy * W + x] : 0; }
         uint16_t *t2 = tmp - 0;
         if (icon == 0) icon_folder(t2, 12, 4); else if (icon == 1) icon_file(t2, 12, 4, type);

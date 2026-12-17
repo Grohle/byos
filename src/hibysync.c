@@ -149,6 +149,18 @@ static uint8_t RXB[MAX_SESS][RXSTRIDE] __attribute__((aligned(PGA)));
 static uint8_t TXB[MAX_SESS][TXSTRIDE] __attribute__((aligned(PGA)));
 static uint8_t HOLDB[MAX_SESS][PG_ROUND(HOLDCAP)] __attribute__((aligned(PGA)));
 static uint8_t FBUF[65536] __attribute__((aligned(PGA)));   /* file hashing */
+/* El kernel 4.4 de estos aparatos no trae madvise (ENOSYS): MADV_DONTNEED no devolvia
+ * nada. Un mapeo anonimo nuevo con MAP_FIXED sobre las paginas interiores devuelve las
+ * paginas al sistema (y se leen como ceros al volver a usarlas). */
+static void drop_pages(void *p, size_t n)
+{
+    static uintptr_t pg;
+    if (!pg) { long v = sysconf(_SC_PAGESIZE); pg = v > 0 ? (uintptr_t)v : 4096; }
+    uintptr_t a = ((uintptr_t)p + pg - 1) & ~(pg - 1), e = ((uintptr_t)p + n) & ~(pg - 1);
+    if (e <= a) return;
+    void *r = mmap((void *)a, e - a, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    if (r == MAP_FAILED) return;
+}
 
 struct put_state {
     int active, fd, dfd, ns; uint32_t stream; int mode;
@@ -1338,10 +1350,10 @@ static void sess_close(struct sess *s)
     s->st = SS_FREE; s->fd = -1; s->hq_n = 0; s->hq_bytes = 0;
     /* give the session's buffer pages back (they are zero-filled again on next use) */
     int idx = (int)(s - S);
-    madvise(RXB[idx], RXSTRIDE, MADV_DONTNEED); madvise(TXB[idx], TXSTRIDE, MADV_DONTNEED);
-    madvise(HOLDB[idx], sizeof HOLDB[idx], MADV_DONTNEED);
+    drop_pages(RXB[idx], RXSTRIDE); drop_pages(TXB[idx], TXSTRIDE);
+    drop_pages(HOLDB[idx], sizeof HOLDB[idx]);
     int any = 0; for (int i = 0; i < MAX_SESS; i++) if (S[i].st) any = 1;
-    if (!any) { G.idle_since = mono(); madvise(FBUF, sizeof FBUF, MADV_DONTNEED); }
+    if (!any) { G.idle_since = mono(); drop_pages(FBUF, sizeof FBUF); }
     oom_update();
 }
 /* Time spent blocked inside one request (helper processes, hashing a payload tar, deleting a

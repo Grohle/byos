@@ -1020,11 +1020,11 @@ static void ab_tab_glyph(uint16_t *d, int t, int cx, int cy, uint16_t col)
 /* Libros: Biblioteca (0), Audiolibros (1) y Explorar (2); Gutenberg: Explorar (2) y Descargas (3) */
 static int ab_tab_id(int i) { return bk_gut ? 2 + i : i; }
 static int ab_ntabs(void) { return bk_gut ? 2 : 3; }
+static uint16_t ab_tabbar_cache[(H - AB_TABY) * W]; static int ab_tabbar_key = -1;
 static void ab_tabbar(uint16_t *d, int tab, int rec)
 {
-    static uint16_t cache[(H - AB_TABY) * W]; static int key = -1;
     int k = tab + (bk_gut << 3) + (ui_lang << 4);
-    if (k != key) {
+    if (k != ab_tabbar_key) {
         ab_fill(d, AB_TABY, H, rgb(20, 20, 22));
         for (int x = 0; x < W; x++) d[AB_TABY * W + x] = rgb(48, 48, 52);
         static const char *tl[4] = { "Biblioteca", "Audiolibros", "Explorar", "Descargas" };
@@ -1035,8 +1035,8 @@ static void ab_tabbar(uint16_t *d, int tab, int rec)
             const char *l = tr(tl[id]); int lw = tw_n(l, 10, -1); if (lw > W / nt - 4) lw = W / nt - 4;
             draw_text(d, cx - lw / 2, AB_TABY + 44, l, 10, col, W / nt - 4, 0, H);
         }
-        memcpy(cache, d + AB_TABY * W, sizeof cache); key = k;
-    } else memcpy(d + AB_TABY * W, cache, sizeof cache);
+        memcpy(ab_tabbar_cache, d + AB_TABY * W, sizeof ab_tabbar_cache); ab_tabbar_key = k;
+    } else memcpy(d + AB_TABY * W, ab_tabbar_cache, sizeof ab_tabbar_cache);
     if (rec) for (int i = 0, nt = ab_ntabs(); i < nt; i++) ab_hit(W * i / nt, AB_TABY, W * (i + 1) / nt, H, H_TAB, ab_tab_id(i), 0, H);
 }
 static int ab_np_ours(void);

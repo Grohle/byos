@@ -874,7 +874,7 @@ static void launcher_enter_ex(int instant)
     memcpy(fr0, fr0_shm, HM_FRAME_BYTES);        /* la imagen congelada (inicio de fabrica) */
     launcher_on = 1;
     V.scroll = cur_page * W; V.pressed_app = -1; V.drag_app = -1; V.edit = 0;
-    if (instant) { launcher_present(); lg("launcher activo (directo)"); return; }
+    if (instant) { launcher_present(); lg("launcher activo (directo)"); mem_trim("inicio directo"); return; }
     /* fundido corto desde el inicio de fabrica */
     uint16_t *from = img_under, *to = img_sheet;          /* reutilizados: no hay hoja abierta */
     have_under = 0;
@@ -890,6 +890,7 @@ static void launcher_enter_ex(int instant)
     }
     launcher_present();
     lg("launcher activo");
+    mem_trim("vuelta al inicio");               /* fundido y zoom: sus lienzos ya no hacen falta */
 }
 
 /* imagen del launcher para la libreria (sustituye al inicio de fabrica al volver):
@@ -942,6 +943,7 @@ static void mirror_save(void)
         uint16_t p = img_sheet[30 * W + i];
         rgbb[i * 3] = (uint8_t)((p >> 11) * 255 / 31); rgbb[i * 3 + 1] = (uint8_t)(((p >> 5) & 63) * 255 / 63); rgbb[i * 3 + 2] = (uint8_t)((p & 31) * 255 / 31);
     }
+    drop_pages(img_sheet, sizeof img_sheet);   /* solo era el fotograma del espejo */
     stbi_write_png_compression_level = 3;
     int len = 0;
     unsigned char *png = stbi_write_png_to_mem(rgbb, W * 3, W, H - 30, 3, &len);

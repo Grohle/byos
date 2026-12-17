@@ -710,6 +710,11 @@ static void nu_free(void)
 {
     free(nu.bg); free(nu.page); free(nu.art); free(nu.shm); nu_lyrics_free();
     memset(&nu, 0, sizeof nu); nu.trk = nu.alb = -1;
+    drop_pages(&nu, sizeof nu);                /* la pagina de Reproduciendo vacia: fuera */
+    pthread_mutex_lock(&nu_bc_mu);
+    nu_bc_ready = 0; nu_bc_want++; nu_bc_path[0] = 0;   /* cancela una caratula en curso */
+    drop_pages(nu_bc_px, sizeof nu_bc_px);
+    pthread_mutex_unlock(&nu_bc_mu);
 }
 
 /* ------------------------------------------------------------------ animaciones de la hoja */

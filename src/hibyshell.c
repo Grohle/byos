@@ -781,8 +781,17 @@ static void fwd(const struct pkt *p) { inj(p->ev, p->n); }
 /* devuelve al sistema las paginas enteras de [p, p+n): vuelven a cero al tocarlas */
 static void drop_pages(void *p, size_t n)
 {
-    uintptr_t a = ((uintptr_t)p + 4095) & ~(uintptr_t)4095, e = ((uintptr_t)p + n) & ~(uintptr_t)4095;
-    if (e > a) madvise((void *)a, e - a, MADV_DONTNEED);
+    static uintptr_t pg;
+    if (!pg) { long v = sysconf(_SC_PAGESIZE); pg = v > 0 ? (uintptr_t)v : 4096; }
+    uintptr_t a = ((uintptr_t)p + pg - 1) & ~(pg - 1), e = ((uintptr_t)p + n) & ~(pg - 1);
+    if (e <= a) return;
+    /* El kernel 4.4 de este aparato no trae madvise (devuelve ENOSYS): MADV_DONTNEED no
+     * devolvia nada y los lienzos grandes se quedaban residentes tras su primer uso.
+     * Un mapeo anonimo nuevo con MAP_FIXED sobre las paginas interiores hace lo mismo que
+     * DONTNEED (las devuelve al sistema y vuelven a cero al tocarlas); los bordes parciales
+     * se dejan intactos porque pueden compartir pagina con otros simbolos. */
+    void *r = mmap((void *)a, e - a, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    if (r == MAP_FAILED) return;
 }
 static void **lazy_slot[32]; static int lazy_n;
 static void *lazy_alloc(void **slot, size_t n, int zero)
@@ -1855,19 +1864,39 @@ static void memmap_dump(void)
     if (access("/tmp/hibymod/memmap", F_OK)) return;
     unlink("/tmp/hibymod/memmap");
     FILE *m = fopen("/proc/self/maps", "r"); if (!m) return;
-    char l[256]; unsigned long a0 = 0, a1 = 0; int next = 0;
+    char l[256]; unsigned long a0 = 0, a1 = 0, prev = 0; int found = 0;
     while (fgets(l, sizeof l, m)) {
         unsigned long x, y; char perm[8]; if (sscanf(l, "%lx-%lx %7s", &x, &y, perm) != 3) continue;
-        if (next && perm[1] == 'w' && !strchr(l, '/')) { a0 = x; a1 = y; break; }
-        next = strstr(l, "hibyshell") && perm[1] == 'w';
+        if (!found) {
+            if (strstr(l, "hibyshell") && perm[1] == 'w') { prev = y; continue; }  /* segmento de datos */
+            if (prev && x == prev && perm[1] == 'w' && !strchr(l, '/')) { a0 = x; a1 = prev = y; found = 1; }
+        } else if (x == prev && perm[1] == 'w' && !strchr(l, '/')) { a1 = prev = y; }   /* trozos tras drop_pages */
+        else break;
     }
     fclose(m);
     if (!a0) return;
-    size_t n = (a1 - a0) / 4096; unsigned char *v = malloc(n); if (!v) return;
-    if (mincore((void *)a0, a1 - a0, v)) { free(v); return; }
-    FILE *o = fopen("/tmp/hibymod/memmap.txt", "w");
-    if (o) { fprintf(o, "bss %lx %lx\n", a0, a1); for (size_t i = 0; i < n; i += 4) { int k = 0; for (int j = 0; j < 4 && i + j < n; j++) k += v[i + j] & 1; if (k) fprintf(o, "%lx %d\n", a0 + i * 4096, k * 4); } fclose(o); }
+    FILE *o = fopen("/tmp/hibymod/memmap.txt", "w"); if (!o) return;
+    size_t n = (a1 - a0) / 4096; unsigned char *v = malloc(n); if (!v) { fclose(o); return; }
+    if (mincore((void *)a0, a1 - a0, v)) { free(v); fclose(o); return; }
+    fprintf(o, "bss %lx %lx\n", a0, a1);
+    for (size_t i = 0; i < n; i += 4) { int k = 0; for (int j = 0; j < 4 && i + j < n; j++) k += v[i + j] & 1; if (k) fprintf(o, "%lx %d\n", a0 + i * 4096, k * 4); }
     free(v);
+    /* todas las asignaciones anonimas escribibles (monticulo musl, pilas de hilos, lienzos
+     * malloc): KB mapeados y residentes segun mincore */
+    m = fopen("/proc/self/maps", "r");
+    while (m && fgets(l, sizeof l, m)) {
+        unsigned long x, y; char perm[8]; if (sscanf(l, "%lx-%lx %7s", &x, &y, perm) != 3) continue;
+        if (perm[0] != 'r' || perm[1] != 'w' || strchr(l, '/')) continue;
+        size_t np = (y - x) / 4096; if (!np || np > 16384) continue;
+        unsigned char *vv = malloc(np); if (!vv) continue;
+        if (!mincore((void *)x, y - x, vv)) {
+            int res = 0; for (size_t k = 0; k < np; k++) res += vv[k] & 1;
+            if (res) fprintf(o, "map %lx %lx %d %d\n", x, y, (int)(np * 4), res * 4);
+        }
+        free(vv);
+    }
+    if (m) fclose(m);
+    fclose(o);
 }
 /* ------------------------------------------------------------------ servicios bajo demanda
  * El reproductor arranca/para shairport (AirPlay) y dmrd (DLNA) con los mensajes ui_post que la
@@ -2070,6 +2099,9 @@ static void mem_trim(const char *why)
     lazy_release();
     have_cache_plane = 0; drop_pages(img_cache_plane, sizeof img_cache_plane);
     have_under = 0; drop_pages(img_under, sizeof img_under); drop_pages(img_sheet, sizeof img_sheet);
+    /* img_app/img_base: solo son lienzos de apertura/guardado; en edicion img_app guarda el
+     * fondo y no se sueltan hasta salir de ella. */
+    if (!V.edit && V.drag_app < 0) { drop_pages(img_app, sizeof img_app); drop_pages(img_base, sizeof img_base); }
     shell_trim_extra();
     memg_trims++; memg_last_t = now_ms(); memg_last_before = kb; memg_last_after = mem_avail_kb();
     /* se cuenta siempre (pagina Memoria), pero si no solto nada no hace falta escribirlo en el
@@ -2087,8 +2119,13 @@ static void mem_trim(const char *why)
  * el shell hinchado a 6-7,4 MB casi nunca se cumplia (el propio shell era quien se comia la
  * memoria) y el inicio seguia pesado. Ahora al volver al inicio con el shell hinchado se
  * rejuvenece siempre que no haya app/edicion/dialogo, con un enfriamiento de 90 s entre
- * rejuvenecimientos para no convertirlo en un exec continuo. */
-#define REJUV_RSS_KB 5600
+ * rejuvenecimientos para no convertirlo en un exec continuo.
+ * 17-12 (tarde): el recrecimiento era que madvise() no existe en este kernel 4.4 (ENOSYS), asi
+ * que drop_pages() no devolvia nada; ya se devuelven los lienzos/caches de verdad (drop_pages
+ * con MAP_FIXED). Tras recorrer todas las apps el shell queda en ~5,2-5,3 MB; se restaura 6500
+ * para no rejuvenecer por caches legitimos (tarjeta de multitarea, glifos), y quedan la peticion
+ * de hibyguard y el umbral para una fuga real. */
+#define REJUV_RSS_KB 6500
 #define REJUV_COOLDOWN_MS 90000
 static double shell_t0;
 static int self_rss_kb(void)
