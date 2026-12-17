@@ -57,6 +57,7 @@ static char pd_catpath[200] = PD_CATALOG;
 static char pd_ulang[8] = "es";                      /* the UI language (catalog codes): Apple's country */
 #ifdef PD_HOST
 static int pd_sd_ok(void) { return !access(pd_root, W_OK); }
+static int mu_mem_avail_kb(void) { return 16384; }   /* PC tests: no memory guard */
 #else
 static int pd_sd_ok(void) { return sd_present(); }
 #endif
@@ -579,6 +580,22 @@ static int pd_q_get(uint32_t key, struct pd_dl *o)
 static void pd_paths(const char *show, const struct pd_ep *e, char *dl, char *st, int n) { if (dl) pd_ep_path(pd_root, show, e, dl, n); if (st) pd_stream_path(pd_root, e, st, n); }
 static int pd_is_downloaded(const char *show, const struct pd_ep *e) { char p[600]; pd_paths(show, e, p, 0, sizeof p); return !access(p, R_OK); }
 static int pd_stream_complete(uint32_t key) { char m[300]; pd_stream_mark(pd_root, key, m, sizeof m); return !access(m, F_OK); }
+/* sidecar beside an episode file: episode title and show, for Now Playing (np_read_meta) */
+static void pd_meta_path(const char *path, char *o, int n) { snprintf(o, n, "%s.meta", path); }
+static void pd_meta_clean(const char *s, char *o, int n)
+{
+    int k = 0; for (; s && *s && k < n - 1; s++) { char c = *s; if (c == '\r' || c == '\n' || c == '\t') c = ' '; o[k++] = c; }
+    while (k > 0 && o[k - 1] == ' ') k--;
+    o[k] = 0;
+}
+static void pd_meta_write(const char *path, const char *show, const char *title)
+{
+    if (!path || !path[0] || !title || !title[0]) return;
+    char mp[620], t[PD_TITLE + 1], s[129];
+    pd_meta_path(path, mp, sizeof mp); pd_meta_clean(title, t, sizeof t); pd_meta_clean(show ? show : "", s, sizeof s);
+    FILE *f = fopen(mp, "wb"); if (!f) return;
+    fprintf(f, "%s\n%s\n", t, s); fclose(f);
+}
 /* queue a download (stream: the listening cache, first in line). 1 queued, 0 already, <0 error */
 static int pd_enqueue(const struct pd_ep *e, uint32_t sub, const char *show, const char *img, int stream)
 {
@@ -616,7 +633,7 @@ static void pd_stream_trim(const char *keep)
         DIR *d = opendir(dir); if (!d) return;
         long long tot = 0; time_t oldest = 0; char victim[300] = ""; struct dirent *e;
         while ((e = readdir(d))) {
-            if (e->d_name[0] == '.' || strstr(e->d_name, ".ok")) continue;
+            if (e->d_name[0] == '.' || strstr(e->d_name, ".ok") || strstr(e->d_name, ".meta")) continue;
             char p[300]; snprintf(p, sizeof p, "%s/%s", dir, e->d_name); struct stat s;
             if (stat(p, &s)) continue;
             tot += s.st_size;
@@ -625,7 +642,8 @@ static void pd_stream_trim(const char *keep)
         closedir(d);
         if (tot <= PD_STREAM_CAP || !victim[0]) return;
         unlink(victim);
-        char m[310]; snprintf(m, sizeof m, "%.*s.ok", (int)(strrchr(victim, '.') - victim), victim); unlink(m);
+        char m[310], x[340]; snprintf(m, sizeof m, "%.*s.ok", (int)(strrchr(victim, '.') - victim), victim); unlink(m);
+        pd_meta_path(victim, x, sizeof x); unlink(x);
     }
 }
 static void pd_show_cover(const char *dest, const char *img)
@@ -684,7 +702,10 @@ static void pd_run_dl(int uid)
         if (killed) { ok = 0; if (!d.stream) { char part[500]; snprintf(part, sizeof part, "%s.part", d.dest); unlink(part); } }
         else if (!ok) err = 1;
     }
-    if (ok && d.stream) { char m[300]; snprintf(m, sizeof m, "%.*s.ok", (int)(strrchr(d.dest, '.') - d.dest), d.dest); FILE *o = fopen(m, "wb"); if (o) fclose(o); }
+    if (ok) {
+        pd_meta_write(d.dest, d.show, d.title);
+        if (d.stream) { char m[300]; snprintf(m, sizeof m, "%.*s.ok", (int)(strrchr(d.dest, '.') - d.dest), d.dest); FILE *o = fopen(m, "wb"); if (o) fclose(o); }
+    }
     if (ok && !d.stream) { pd_files_add(d.key, d.dest); pd_show_cover(d.dest, d.img); }
     pthread_mutex_lock(&pd_mu);
     for (int i = 0; i < pd_nq; i++) if (pd_q[i].uid == uid) {
@@ -695,7 +716,12 @@ static void pd_run_dl(int uid)
         if (ok && d.stream && !q->stream) {
             char st[480]; snprintf(st, sizeof st, "%s", d.dest);
             char dir2[480]; snprintf(dir2, sizeof dir2, "%s", q->dest); char *s2 = strrchr(dir2, '/'); if (s2) { *s2 = 0; pd_mkdir_p(dir2); }
-            if (!rename(st, q->dest)) { char m[300]; snprintf(m, sizeof m, "%.*s.ok", (int)(strrchr(st, '.') - st), st); unlink(m); pd_files_add(q->key, q->dest); }
+            if (!rename(st, q->dest)) {
+                char m[300]; snprintf(m, sizeof m, "%.*s.ok", (int)(strrchr(st, '.') - st), st); unlink(m);
+                char oldm[620], newm[620]; pd_meta_path(st, oldm, sizeof oldm); pd_meta_path(q->dest, newm, sizeof newm); unlink(oldm);
+                pd_meta_write(q->dest, q->show, q->title);
+                pd_files_add(q->key, q->dest);
+            }
         }
     }
     pd_q_save_locked(); pd_gen++;
@@ -720,9 +746,10 @@ static void *pd_dl_main(void *a)
 /* delete a downloaded episode (and its listening copy) */
 static void pd_delete(const char *show, const struct pd_ep *e)
 {
-    char dl[600], st[600], m[300]; pd_paths(show, e, dl, st, sizeof dl); pd_stream_mark(pd_root, e->key, m, sizeof m);
+    char dl[600], st[600], m[300], x[620]; pd_paths(show, e, dl, st, sizeof dl); pd_stream_mark(pd_root, e->key, m, sizeof m);
     pd_cancel(e->key);
     unlink(dl); unlink(st); unlink(m);
+    pd_meta_path(dl, x, sizeof x); unlink(x); pd_meta_path(st, x, sizeof x); unlink(x);
     pthread_mutex_lock(&pd_mu); int i = pd_q_find_locked(e->key); if (i >= 0) { pd_q[i].state = PQ_CANCEL; pd_q_save_locked(); } pd_gen++; pthread_mutex_unlock(&pd_mu);
 }
 
@@ -747,9 +774,15 @@ static int pd_play(const struct pd_ep *e, uint32_t sub, const char *show, const 
     pd_cur.key = e->key; pd_cur.sub = sub; pd_cur.pos0 = pos; pd_cur.dur = e->dur; pd_cur.last_pos = -1;
     fm_cpy(pd_cur.title, sizeof pd_cur.title, e->title); fm_cpy(pd_cur.show, sizeof pd_cur.show, show); fm_cpy(pd_cur.img, sizeof pd_cur.img, img ? img : "");
     snprintf(pd_cur.dl, sizeof pd_cur.dl, "%s", dl);
-    if (!access(dl, R_OK) || pd_stream_complete(e->key)) {
-        snprintf(pd_cur.path, sizeof pd_cur.path, "%s", !access(dl, R_OK) ? dl : sp);
-        if (access(dl, R_OK)) { struct utimbuf ut = { time(0), time(0) }; utime(sp, &ut); }
+    int have_dl = !access(dl, R_OK), have_stream = pd_stream_complete(e->key) && !access(sp, R_OK);
+    if (pd_stream_complete(e->key) && !have_stream) {          /* marca .ok sin audio (cache borrada a mano): rehacer */
+        char m[300]; pd_stream_mark(pd_root, e->key, m, sizeof m); unlink(m);
+        lg("podcasts: marca completa sin audio para %08x; se vuelve a bajar", e->key);
+    }
+    if (have_dl || have_stream) {
+        snprintf(pd_cur.path, sizeof pd_cur.path, "%s", have_dl ? dl : sp);
+        pd_meta_write(pd_cur.path, show, e->title);
+        if (!have_dl) { struct utimbuf ut = { time(0), time(0) }; utime(sp, &ut); }
         if (pd_player_send(pd_cur.path, e->title, pos * 1000) < 0) { pd_cur.key = 0; return -2; }
         pd_cur.sent = 1; pd_cur.t_sent = now_ms(); pd_state_set(e->key, pos, e->dur, -1);
         return 1;
@@ -759,6 +792,7 @@ static int pd_play(const struct pd_ep *e, uint32_t sub, const char *show, const 
     int r = pd_enqueue(e, sub, show, img, stream || !inq);
     if (r < 0) { pd_cur.key = 0; return r; }
     snprintf(pd_cur.path, sizeof pd_cur.path, "%s", inq && !q.stream ? dl : sp);
+    pd_meta_write(pd_cur.path, show, e->title);
     /* the whole file first when the player cannot follow it growing, or when it is a download in progress (.part) */
     pd_cur.lead = pd_streamable(e) && !(inq && !q.stream) ? pd_stream_lead(e->size, e->dur, pos) : -1;
     pd_cur.waiting = 1;

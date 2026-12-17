@@ -10,7 +10,7 @@ static volatile int ccbt_busy;
 static void *ccbt_thread(void *a)
 {
     int v = (int)(intptr_t)a;
-    if (hs_set("bt", v) < 0) { int r = -1; if (!hs_get("bt", &r) && r >= 0) ccbt_on = r; }
+    if (wl_bt_apply(v) < 0) { int r = -1; if (!hs_get("bt", &r) && r >= 0) ccbt_on = r; }
     ccbt_busy = 0;
     return 0;
 }

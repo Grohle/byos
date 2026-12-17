@@ -63,6 +63,9 @@ static uint32_t np_ms(void)
     struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
     return (uint32_t)t.tv_sec * 1000u + (uint32_t)(t.tv_nsec / 1000000);
 }
+/* pub: el hilo de nowplay.inc.c mira cada 200 ms hasta este instante tras una orden */
+static volatile double npx_kick_until;
+static void npx_kick(int ms) { npx_kick_until = (double)np_ms() + ms; }
 static uint32_t np_hash(const char *s, uint32_t h)
 {
     while (*s) h = (h ^ (unsigned char)*s++) * 16777619u;
@@ -247,6 +250,49 @@ static void np_dur_dsf(int fd, uint64_t size, struct np_meta *m)
     m->data_start = 28 + np_le64(b + 4) + 12; m->data_end = size;
 }
 
+/* Podcasts: the episode sidecar written by the Podcasts engine (<audio>.meta: title, show) and,
+ * for downloads without one, the "YYYY-MM-DD Title.ext" name under Podcasts/<show>/. */
+static void np_meta_podcast(const char *path, struct np_meta *m)
+{
+    if (!strstr(path, "/Podcasts/")) return;
+    char mp[520]; snprintf(mp, sizeof mp, "%s.meta", path);
+    FILE *f = fopen(mp, "rb");
+    if (f) {
+        char l[256];
+        if (fgets(l, sizeof l, f)) {
+            l[strcspn(l, "\r\n")] = 0;
+            if (l[0] && !m->title[0]) snprintf(m->title, sizeof m->title, "%s", l);
+        }
+        if (fgets(l, sizeof l, f)) {
+            l[strcspn(l, "\r\n")] = 0;
+            if (l[0]) {
+                if (!m->album[0]) snprintf(m->album, sizeof m->album, "%s", l);
+                if (!m->artist[0]) snprintf(m->artist, sizeof m->artist, "%s", l);
+            }
+        }
+        fclose(f);
+    }
+    if (!m->title[0]) {
+        const char *b = strrchr(path, '/'); b = b ? b + 1 : path;
+        snprintf(m->title, sizeof m->title, "%s", b);
+        char *d = strrchr(m->title, '.'); if (d) *d = 0;
+        if (strlen(m->title) > 11 && isdigit((unsigned char)m->title[0]) && isdigit((unsigned char)m->title[1]) &&
+            isdigit((unsigned char)m->title[2]) && isdigit((unsigned char)m->title[3]) && m->title[4] == '-' &&
+            isdigit((unsigned char)m->title[5]) && isdigit((unsigned char)m->title[6]) && m->title[7] == '-' &&
+            isdigit((unsigned char)m->title[8]) && isdigit((unsigned char)m->title[9]) && m->title[10] == ' ')
+            memmove(m->title, m->title + 11, strlen(m->title + 11) + 1);
+    }
+    if (!m->album[0] || !m->artist[0]) {
+        char tmp[400]; snprintf(tmp, sizeof tmp, "%s", path);
+        char *s1 = strrchr(tmp, '/'); if (s1) *s1 = 0;
+        char *s2 = strrchr(tmp, '/');
+        if (s2 && strcmp(s2 + 1, ".stream") && strcmp(s2 + 1, "Podcasts") && strcmp(s2 + 1, "sd_0")) {
+            if (!m->album[0]) snprintf(m->album, sizeof m->album, "%s", s2 + 1);
+            if (!m->artist[0]) snprintf(m->artist, sizeof m->artist, "%s", s2 + 1);
+        }
+    }
+}
+
 static void np_read_meta(const char *path, struct np_meta *m)
 {
     memset(m, 0, sizeof *m);
@@ -277,6 +323,7 @@ static void np_read_meta(const char *path, struct np_meta *m)
     }
     ht_tags_free(&t);
 #endif
+    if (strstr(path, "/Podcasts/")) { np_meta_podcast(path, m); return; }
     if (!m->title[0]) {                             /* sin etiqueta: el nombre del fichero */
         const char *b = strrchr(path, '/'); b = b ? b + 1 : path;
         snprintf(m->title, sizeof m->title, "%s", b);

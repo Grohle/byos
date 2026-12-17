@@ -47,6 +47,8 @@
  *        - si tiene mas de HIGH segundos sin leer (pausa)  -> deja de pedir a la red; al volver,
  *          Icecast se reconecta y HLS sigue por donde iba (o salta si ya no esta en la lista)
  *   5. SIGTERM / muerte del padre: trunca y borra sus ficheros y sale. No deja nada atras.
+ *   El estado incluye vsize= (bytes): el tamano virtual que el shim (hibymod_disp.so) anuncia al
+ *   reproductor para este fichero, max(512 MiB, tope de la sesion + 16 MiB).
  *
  * Estado para el shell en STATEDIR/state (por defecto DIR; escritura atomica), clave=valor:
  *   st=connecting|buffering|ready|stopped|error  gen=N  file=RUTA  codec=MP3|AAC  br=KBPS
@@ -86,7 +88,7 @@ static struct {
     const char *codec, *st;
     char title[256];
     const char *player; int noreader, ppid;
-    long long cap, wpos, rpos;
+    long long cap, wpos, rpos, vsize;
     struct rs_dur dur;
     int need_sync, nsb;            /* el proximo audio debe empezar en una trama (bufer rd_sb) */
 } rd = { .fd = -1, .oldfd = -1 };
@@ -96,9 +98,9 @@ static void rd_state(const char *st, const char *err)
 {
     char b[1200];
     rd.st = st;
-    int n = snprintf(b, sizeof b, "st=%s\ngen=%d\nfile=%s\ncodec=%s\nbr=%d\npct=%d\nopen=%d\nlead=%d\nhls=%d\nend=%s\ntitle=%s\nerr=%s\n",
+    int n = snprintf(b, sizeof b, "st=%s\ngen=%d\nfile=%s\ncodec=%s\nbr=%d\npct=%d\nopen=%d\nlead=%d\nhls=%d\nend=%s\ntitle=%s\nerr=%s\nvsize=%lld\n",
                      st, rd.gen, rd.file, rd.codec ? rd.codec : "", rd.br, rd.pct, rd.opened, (int)rd_lead(), rd.hls,
-                     rd.capped ? "cap" : rd.eos ? "end" : "", rd.title, err ? err : "");
+                     rd.capped ? "cap" : rd.eos ? "end" : "", rd.title, err ? err : "", rd.vsize ? rd.vsize : (512LL << 20));
     int f = open(rd.tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (f < 0) return;
     if (write(f, b, n) == n) { close(f); rename(rd.tmp, rd.state); } else close(f);
@@ -631,6 +633,7 @@ static int cmd_radio(int argc, char **argv)
     long long avail = (long long)vf.f_bavail * (long long)vf.f_frsize;
     if (avail - RD_MINFREE < (8LL << 20)) rd_end("error", "space", E_IO);
     rd.cap = cap < avail - RD_MINFREE ? cap : avail - RD_MINFREE;
+    rd.vsize = rs_radio_vsize(rd.cap);
 
     static rd_src s;
     memset(&s, 0, sizeof s); s.c.fd = -1;

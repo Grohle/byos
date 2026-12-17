@@ -82,6 +82,7 @@ static int pc_key(int code, int hold_ms)
     nanosleep(&d, 0);
     if (pc_send(f, code, 0)) r = -EIO;
     close(f);
+    npx_kick(4000);
     return r;
 }
 
@@ -171,6 +172,7 @@ static int pc_toggle_or_replay(void)
         lg("play: la cola habia terminado; otra vez %s", i.path);
         /* unscanned: lo ultimo puede ser un audiolibro, la radio o Vinyl (no estan en MEDIA_TABLE:
          * sin esto la libreria contestaba "lista vacia" y no sonaba nada) */
+        npx_kick(4000);
         return pc_list_send(&pp, 1, 0, i.title[0] ? i.title : 0, 0 | PC_UNSCANNED) > 0 ? 0 : -1;
     }
     return pc_toggle();

@@ -1576,14 +1576,32 @@ off64_t lseek64(int fd, off64_t off, int wh)
     return r;
 }
 
-/* Radio en directo: el reproductor pregunta el tamano del fichero al abrirlo y usa lo que
- * le digan como final fijo de la "pista" (ignorando lo que crezca despues): a los 15-20 s
- * se paraba solo y a veces caia. Para los ficheros de /ByOS/cache/radio/ se responde
- * 512 MiB en la lectura tras un SEEK_END; el ayudante escribe el flujo de verdad hasta el
+/* El fichero de estado dice vsize= con el tamano virtual de esta sesion (max(512 MiB, tope +
+ * 16 MiB): con topes > 512 MB el reproductor no debe creer terminada la pista antes); si no
+ * esta o no se lee, 512 MiB como siempre. Para los ficheros de /ByOS/cache/radio/ se responde
+ * ese tamano en la lectura tras un SEEK_END; el ayudante escribe el flujo de verdad hasta el
  * tope de la sesion, donde lo corta en un final de trama (EOF normal) y el reproductor
  * sigue creciendo hasta ahi sin toparse con un final virtual a mitad de trama. Las
  * lecturas y los demas ftello64 siguen siendo reales. */
 #define HM_RADIO_VSIZE (512LL << 20)
+#define HM_RADIO_STATE "/tmp/hibyradio/state"
+static long long hm_radio_vsize(void)
+{
+    int f = r_open ? r_open(HM_RADIO_STATE, O_RDONLY | O_CLOEXEC) : -1;
+    if (f < 0) return HM_RADIO_VSIZE;
+    char b[512]; ssize_t n = read(f, b, sizeof b - 1); r_close(f);
+    if (n <= 0) return HM_RADIO_VSIZE;
+    b[n] = 0; long long v = 0;
+    for (char *l = b; l && *l; ) {
+        char *e = strchr(l, '\n'); if (e) *e = 0;
+        if (!strncmp(l, "vsize=", 6)) { v = atoll(l + 6); break; }
+        l = e ? e + 1 : 0;
+    }
+    if (v < HM_RADIO_VSIZE) v = HM_RADIO_VSIZE;
+    if (v > (4100LL << 20)) v = 4100LL << 20;
+    comp_log("radio: tamano virtual al reproductor %lld", v);
+    return v;
+}
 static int hm_radio_file_name(const char *p)
 {
     if (!p || !strstr(p, "/cache/radio/")) return 0;
@@ -1631,7 +1649,8 @@ off64_t ftello64(FILE *f)
         int s = hm_rsz_slot(f, 0);
         if (s >= 0 && hm_rsz[s].endq) {
             hm_rsz[s].endq = 0;
-            if (r < HM_RADIO_VSIZE) r = HM_RADIO_VSIZE;
+            long long vs = hm_radio_vsize();
+            if (r < vs) r = vs;
         }
     }
     return r;

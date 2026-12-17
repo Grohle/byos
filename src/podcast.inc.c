@@ -33,9 +33,20 @@ static int pd_player_send(const char *path, const char *title, int pos_ms)
     npx_kick_until = now_ms() + 4000;
     return id;
 }
+/* optimista tras tocar play/pausa: pd_is_playing_key responde ya aunque el shim tarde en
+ * ver la pausa (hasta 3,5 s sin escrituras al PCM) */
+static int pd_opt_playing = -1; static double pd_opt_until; static uint32_t pd_opt_key;
+static void pd_play_opt(uint32_t key, int playing)
+{
+    pd_opt_key = key; pd_opt_playing = playing; pd_opt_until = now_ms() + 4000; npx_kick(4000);
+}
 static int pd_is_playing_key(uint32_t key)
 {
     if (!key || pd_cur.key != key || !pd_cur.sent) return 0;
+    if (pd_opt_playing >= 0 && pd_opt_key == key) {
+        if (now_ms() < pd_opt_until) return pd_opt_playing;
+        pd_opt_playing = -1;
+    }
     struct pd_npi n; pd_np(&n);
     return pd_np_is_cur(&n) && n.playing;
 }
@@ -215,11 +226,11 @@ static void pd_more_menu(void)
 static uint32_t pd_cur_sub(void) { return pd_show_subbed() ? pd_sid : 0; }
 static void pd_play_tap(const struct pd_ep *e, uint32_t sub, const char *show, const char *img)
 {
-    if (pd_is_playing_key(e->key)) { pc_toggle(); return; }
+    if (pd_is_playing_key(e->key)) { pc_toggle(); pd_play_opt(e->key, 0); return; }
     if (pd_cur.key == e->key && pd_cur.waiting) { pd_cancel(e->key); pd_cur.key = 0; return; }   /* a second tap stops the loading */
     if (pd_cur.key == e->key && pd_cur.sent) {                    /* paused: go on */
         struct pd_npi n; pd_np(&n);
-        if (pd_np_is_cur(&n) && !n.stopped) { pc_toggle(); return; }
+        if (pd_np_is_cur(&n) && !n.stopped) { pc_toggle(); pd_play_opt(e->key, 1); return; }
     }
     int r = pd_play(e, sub, show, img);
     if (r == -3) toast(tr("No hay tarjeta SD"));
@@ -475,7 +486,11 @@ static void pd_tap(int k, int i)
     case PH_MINI: pd_open_player(); break;
     case PH_MPLAY:
         if (pd_cur.waiting) { pd_cancel(pd_cur.key); pd_cur.key = 0; }
-        else if (pd_cur.sent) { struct pd_npi n; pd_np(&n); if (pd_np_is_cur(&n) && !n.stopped) pc_toggle(); else if (pd_player_send(pd_cur.path, pd_cur.title, (pd_cur.last_pos > 3 ? pd_cur.last_pos - 3 : 0) * 1000) >= 0) pd_cur.t_sent = now_ms(); }
+        else if (pd_cur.sent) {
+            struct pd_npi n; pd_np(&n);
+            if (pd_np_is_cur(&n) && !n.stopped) { int was = pd_is_playing_key(pd_cur.key); pc_toggle(); pd_play_opt(pd_cur.key, !was); }
+            else if (pd_player_send(pd_cur.path, pd_cur.title, (pd_cur.last_pos > 3 ? pd_cur.last_pos - 3 : 0) * 1000) >= 0) pd_cur.t_sent = now_ms();
+        }
         break;
     case PH_REFRESH: pd_job_add(PJ_REFRESH, 0, 0, "", 0); break;
     }

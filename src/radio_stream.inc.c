@@ -520,4 +520,16 @@ static void rs_safe_name(const char *name, char *o, int cap)
     while (t[0] == '.') memmove(t, t + 1, strlen(t));
     snprintf(o, cap, "%s", t[0] ? t : "Radio");
 }
+
+/* tamano virtual que se anuncia al reproductor al abrir un fichero de radio: al menos 512 MiB
+ * (lo de siempre) y siempre por encima del tope real de la sesion, para que con topes > 512 MiB
+ * el reproductor no crea terminada la pista antes de tiempo; redondeado a MiB. */
+static long long rs_radio_vsize(long long cap)
+{
+    long long v = cap > 0 ? cap + (16LL << 20) : (512LL << 20);
+    if (v < (512LL << 20)) v = 512LL << 20;
+    v = (v + (1LL << 20) - 1) & ~((1LL << 20) - 1);
+    if (v > (4100LL << 20)) v = 4100LL << 20;
+    return v;
+}
 #endif

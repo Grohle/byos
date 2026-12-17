@@ -152,6 +152,7 @@ int main(void)
     char sp[600]; pd_paths(F.title, &E[0], 0, sp, sizeof sp);
     CHECK(nsent == 1 && !strcmp(sent_path, sp) && sent_pos == 0, "sent %d '%s'", nsent, sent_path);
     CHECK(sent_size >= pd_cur.lead && sent_size < 3200000 && dl_state() == PQ_RUN, "announced at the lead while growing: %lld (lead %lld) state %d", sent_size, pd_cur.lead, dl_state());
+    { char mp[620]; snprintf(mp, sizeof mp, "%s.meta", sp); CHECK(pd_fsize(mp) > 0, "stream metadata sidecar"); }
     wait_for(dl_finished, 30000);
     CHECK(dl_state() == PQ_DONE && pd_stream_complete(E[0].key) && same_bytes(sp, "a3", 3200000), "stream complete");
     /* the player plays it: position saved, then played */
@@ -170,6 +171,16 @@ int main(void)
     nsent = 0; r = pd_play(&E[1], ida, F.title, F.img);
     pd_paths(F.title, &E[1], dl, 0, sizeof dl);
     CHECK(r == 1 && !strcmp(sent_path, dl) && sent_pos == 297000, "resume downloaded at %d", sent_pos);
+
+    printf("7b. an orphan complete mark (.ok without audio) downloads again\n");
+    unlink(sp);
+    CHECK(pd_stream_complete(E[0].key), "orphan mark still there");
+    nsent = 0; r = pd_play(&E[0], ida, F.title, F.img);
+    CHECK(r == 2 && pd_cur.waiting, "orphan mark re-enqueues (%d)", r);
+    wait_for(sent_cond, 20000);
+    CHECK(nsent == 1 && !strcmp(sent_path, sp), "orphan re-stream sent %d '%s'", nsent, sent_path);
+    wait_for(dl_finished, 30000);
+    CHECK(dl_state() == PQ_DONE && pd_stream_complete(E[0].key) && same_bytes(sp, "a3", 3200000), "orphan re-download");
 
     printf("8. OPML\n");
     char op[300]; snprintf(op, sizeof op, "%s/in.opml", tmp);

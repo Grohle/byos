@@ -130,9 +130,10 @@ design (both checked on the device):
 - it asks for the file size when it opens it (`fseeko64(f, 0, SEEK_END)` and then `ftello64(f)`)
   and fixes the end of the track to that size, ignoring later growth: a file that grows from the
   initial pre-buffer made it stop by itself after ~15–25 s, and an end that did not fall on a whole
-  frame could also take the player down. The preload shim (`hibymod_disp.so`) answers **512 MiB** to
-  that size query for `/cache/radio/*.aac` and `.mp3` files only; reads and every other query are
-  left untouched.
+  frame could also take the player down. The preload shim (`hibymod_disp.so`) answers the
+  session's virtual size to that size query for `/cache/radio/*.aac` and `.mp3` files only:
+  `max(512 MiB, cap + 16 MiB)` (from `vsize=` in the helper's state, so caps above 512 MiB
+  work too); reads and every other query are left untouched.
 
 So when you start a station:
 

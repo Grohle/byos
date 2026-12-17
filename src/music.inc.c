@@ -765,6 +765,8 @@ static int mu_press = -1, mu_press_cell, mu_spin_on;
 static int mu_pend_id = -1, mu_pend_row = -1, mu_pend_cell; static double mu_pend_t;
 static struct mpg *mu_pend_pg;
 static struct np_info mu_np; static uint16_t mu_npcov[128 * 128]; static int mu_npcov_ok, mu_np_trk = -1;
+/* optimista tras tocar el mini reproductor: el shim tarda hasta 3,5 s en ver la pausa */
+static int mu_np_hold = -1; static double mu_np_hold_t;
 
 static void it_add(struct mpg *p, int type, int h, int a, int b, const char *s)
 {
@@ -1701,6 +1703,11 @@ static int mu_poll(void)
         last_np = now_ms(); npx_changed = 0;
         struct np_info n; static uint16_t cov[128 * 128]; int ok;
         npx_snapshot(&n, cov, &ok);
+        if (mu_np_hold >= 0) {
+            if (n.track_id != mu_np.track_id || now_ms() - mu_np_hold_t >= 4000) mu_np_hold = -1;
+            else if (n.playing == mu_np_hold) mu_np_hold = -1;
+            else n.playing = mu_np_hold;
+        }
         if (n.track_id != mu_np.track_id || n.playing != mu_np.playing || n.source != mu_np.source || ok != mu_npcov_ok || strcmp(n.title, mu_np.title)) {
             int was = mu_mini_on();
             mu_np = n; memcpy(mu_npcov, cov, sizeof cov); mu_npcov_ok = ok;
@@ -1819,7 +1826,7 @@ static void music_app(int ix, int iy)
             while (cur_down && read_pkt(&p, 3000)) {}
             if (abs(cur_x - sx) > 30) continue;
             if (sx >= W - 54) { pc_next(); continue; }
-            if (sx >= W - 100) { pc_toggle_or_replay(); mu_np.playing = !mu_np.playing; mu_present(); continue; }
+            if (sx >= W - 100) { pc_toggle_or_replay(); mu_np.playing = !mu_np.playing; mu_np_hold = mu_np.playing; mu_np_hold_t = now_ms(); mu_present(); continue; }
             mu_present(); continue;
         }
         if (sy >= 456) continue;

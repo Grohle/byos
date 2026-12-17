@@ -40,7 +40,7 @@ static void *air_thread(void *a)
     int v = (int)(intptr_t)a;
     if (v & 4) {
         int bv = v >> 3 & 1;
-        if (wl_hs_set("bt", bv) < 0) { int r = -1; if (!hs_get("bt", &r) && r >= 0) ccbt_on = r; }
+        if (wl_bt_apply(bv) < 0) { int r = -1; if (!hs_get("bt", &r) && r >= 0) ccbt_on = r; }
     }
     if (v & 1) wl_hs_set("wifi", v >> 1 & 1);
     if (wl_started) { wl_push(&wl_qw, J_HSREAD, 0, 0, 0); wl_push(&wl_qw, J_REFRESH, 0, 0, 0); wl_push(&wl_qb, J_REFRESH, 0, 0, 0); }
