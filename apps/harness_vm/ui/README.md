@@ -69,6 +69,24 @@ Options:
 The UI only uses the Python 3 standard library on the server and plain
 HTML/CSS/JS in the browser (no Node modules, no external fonts/assets).
 
+## Standalone Windows `.exe` (terminal)
+
+For agents/devs there is also a standalone console executable built with
+PyInstaller: `byos-bench.exe` (see `EXE.md`). It embeds the web UI, `bench.py`
+and `nand_image.py`, starts the backend inside WSL from the Windows terminal and
+adds CLI subcommands (`check`, `status`, `start`, `stop`, `tap`, `snapshot`,
+`serial`, `battery`, `api`, ...) on top of the same HTTP API.
+
+```powershell
+byos-bench.exe check
+byos-bench.exe serve --port 8790 --model r1 --autostart
+byos-bench.exe serve --port 8790 --model r1 --firmware C:\dumps\r1.upt --uboot C:\dumps\mtd0.bin --autostart
+```
+
+Build it on Windows with `powershell -ExecutionPolicy Bypass -File
+apps\harness_vm\ui\build_exe.ps1` (requires `pip install pyinstaller`; output in
+`apps\harness_vm\ui\dist\byos-bench.exe`).
+
 ## Smoke test
 
 `scripts/bench_smoke.py` starts `bench.py` against a harness, boots it, checks the
