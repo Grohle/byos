@@ -44,6 +44,29 @@ The guest's `/usr/data` is a tmpfs: it survives shell restarts but not a VM rebo
 `share/hs/noauto` (do not start the shell at boot). The default ByOS repository is fetched for
 real from GitHub through QEMU's user-mode network (`hibynet`, TLS) and works.
 
+### Kernel/memory fidelity options (custom-kernel track)
+
+`build_kernel.sh` now matches the R3 II constraints more closely: **PREEMPT**,
+**HZ=100** by default (`HIBY_HZ=250`/`1000` for comparison), **SWAP + ZRAM
+LZ4 + COMPACTION**, optional modules as before, and **ALSA `snd-dummy`/`snd-aloop`**
+cards for PCM/period tests. `config-6.1.192-hiby` is the resulting config.
+
+`run_vm.sh` options:
+
+- `--zram MB[,MEM_LIMIT_MB]` adds `hiby.zram=...`: the guest runs
+  `guest/zram.sh`, creates `/dev/zram0` (LZ4), sets `mem_limit`, `mkswap` and
+  `swapon` before the memory profile. `/proc/swaps` and `zram0/mm_stat` are logged.
+- `hiby.mem=real` / `--profile real`: same ~10 MB target as `coexist`, but the
+  pressure is split as 60 % anonymous (swappable) + 40 % file-backed/evictable
+  (real code/page-cache behaviour) instead of `memhog` + `mlock` only.
+- `hiby.mem=own` / `--profile own`: custom-OS budget (~24 MB available), same
+  realistic split (no `hiby_player`/HGL DMA).
+
+The old `coexist`/`solo` profiles remain unchanged (`memhog` + `mlock`).
+`guest/fidelity_test.sh` prints kernel/zram/ALSA/memory state into `share/fidelity.log`;
+`apps/harness_vm/scripts/fidelity_smoke.sh` boots the VM, runs it and fails unless the
+kernel is PREEMPT, `/dev/zram0` is active and `sndprobe` sees the dummy/loopback PCMs.
+
 ### Script commands (`vmdrive.py`)
 
 `mark LABEL` names the next touch in the report; `tap X Y [MS]`, `swipe X1 Y1 X2 Y2 [MS]`,

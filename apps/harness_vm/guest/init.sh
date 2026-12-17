@@ -16,10 +16,23 @@ ip link set eth0 up && ip addr add 10.0.2.15/24 dev eth0 && ip route add default
 sleep 1
 for e in /sys/class/input/event*; do echo "$(basename $e): $(cat $e/device/name)"; done
 grep -E "MemTotal|MemFree|MemAvailable" /proc/meminfo
-# Perfil de memoria (hiby.mem=coexist|solo en la cmdline del kernel)
+# Disco zram opcional (hiby.zram=<disksize_MB>[,mem_limit_MB]) antes de los perfiles de memoria
+zram_arg=
+for a in $(cat /proc/cmdline); do
+    case "$a" in hiby.zram=*) zram_arg=${a#hiby.zram=} ;; esac
+done
+if [ -n "$zram_arg" ]; then
+    zsize=${zram_arg%,*}
+    zlim=${zram_arg#*,}
+    [ "$zlim" = "$zram_arg" ] && zlim=16
+    /hiby/zram.sh "$zsize" "$zlim"
+fi
+# Perfil de memoria (hiby.mem=coexist|solo|real|own en la cmdline del kernel)
 case "$(cat /proc/cmdline)" in
   *hiby.mem=coexist*) /hiby/mem_profile.sh coexist ;;
   *hiby.mem=solo*)    /hiby/mem_profile.sh solo ;;
+  *hiby.mem=real*)    /hiby/mem_profile.sh real ;;
+  *hiby.mem=own*)     /hiby/mem_profile.sh own ;;
 esac
 [ -x /mnt/share/autorun.sh ] && /mnt/share/autorun.sh
 echo "HIBY-VM READY"
