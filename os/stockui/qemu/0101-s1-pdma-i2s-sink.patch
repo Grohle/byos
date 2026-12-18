@@ -1,0 +1,106 @@
+--- a/hw/dma/ingenic-pdma.c
++++ b/hw/dma/ingenic-pdma.c
+@@ -56,6 +56,8 @@
+ #include "qom/object.h"
+ #include "system/address-spaces.h"
+ #include "system/dma.h"
++#include "qemu/timer.h"
++#include "hw/qdev-properties.h"
+ 
+ #define TYPE_INGENIC_PDMA "ingenic-pdma"
+ OBJECT_DECLARE_SIMPLE_TYPE(IngenicPdmaState, INGENIC_PDMA)
+@@ -130,6 +132,13 @@
+     uint32_t drq[NREQ / 32];
+     bool busy;              /* inside pdma_run: no re-entry */
+     bool again;             /* a request changed meanwhile */
++    /* S1 I2S sink: paced discard of one request type (unmodelled AIC) */
++    uint32_t sink_drq;      /* request type paced as a sink (0x3E: X1600 AIC TX) */
++    uint32_t sink_bps;      /* bytes per second; 0 = off */
++    int64_t sink_budget;    /* bytes the sink may still take */
++    int64_t sink_last;      /* last refill, QEMU_CLOCK_VIRTUAL ns */
++    uint64_t sink_bytes;    /* total bytes consumed (debug) */
++    QEMUTimer *sink_timer;
+ };
+ 
+ static uint32_t *pdma_global(IngenicPdmaState *s, hwaddr off)
+@@ -270,7 +279,9 @@
+         sai = c->dcm & DCM_SAI;
+         dai = c->dcm & DCM_DAI;
+         paced = (c->drt & 0x3f) != DRT_AUTO && !(sai && dai);
+-        if (paced && !pdma_drq(s, c->drt)) {
++        bool sink = paced && s->sink_bps &&
++                    (c->drt & 0x3f) == (s->sink_drq & 0x3f);
++        if (paced && !sink && !pdma_drq(s, c->drt)) {
+             break;
+         }
+         sw = pdma_port(extract32(c->dcm, 14, 2));
+@@ -290,7 +301,13 @@
+             w = (sai && dai) ? sizeof(buf) : MIN(sw, dw);
+         }
+         w = MIN(w, left);
+-        if (dma_memory_read(&address_space_memory, PDMA_ADDR(c->dsa), buf, w,
++        if (sink) {
++            if (s->sink_budget < (int64_t)w) {
++                break;
++            }
++            s->sink_budget -= w;
++            s->sink_bytes += w;
++        } else if (dma_memory_read(&address_space_memory, PDMA_ADDR(c->dsa), buf, w,
+                             MEMTXATTRS_UNSPECIFIED) != MEMTX_OK ||
+             dma_memory_write(&address_space_memory, PDMA_ADDR(c->dta), buf, w,
+                              MEMTXATTRS_UNSPECIFIED) != MEMTX_OK) {
+@@ -367,6 +384,24 @@
+     }
+ }
+ 
++static void pdma_sink_tick(void *opaque)
++{
++    IngenicPdmaState *s = opaque;
++    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++
++    if (s->sink_bps) {
++        int64_t cap = s->sink_bps / 25;         /* at most 40 ms of burst */
++        s->sink_budget += (now - s->sink_last) * (int64_t)s->sink_bps
++                          / NANOSECONDS_PER_SECOND;
++        if (s->sink_budget > cap) {
++            s->sink_budget = cap;
++        }
++        pdma_run(s);
++    }
++    s->sink_last = now;
++    timer_mod(s->sink_timer, now + 2 * SCALE_MS);
++}
++
+ static uint64_t ingenic_pdma_read(void *opaque, hwaddr off, unsigned size)
+ {
+     IngenicPdmaState *s = opaque;
+@@ -487,6 +522,11 @@
+     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->iomem);
+     sysbus_init_irq(SYS_BUS_DEVICE(obj), &s->irq);
+     qdev_init_gpio_in_named(DEVICE(obj), pdma_set_drq, "drq", NREQ);
++    s->sink_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, pdma_sink_tick, s);
++    s->sink_last = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++    timer_mod(s->sink_timer, s->sink_last + 2 * SCALE_MS);
++    object_property_add_uint64_ptr(obj, "sink-bytes", &s->sink_bytes,
++                                   OBJ_PROP_FLAG_READ);
+ }
+ 
+ static const VMStateDescription vmstate_ingenic_pdma_chan = {
+@@ -525,10 +565,17 @@
+     }
+ };
+ 
++static const Property ingenic_pdma_props[] = {
++    DEFINE_PROP_UINT32("sink-drq", IngenicPdmaState, sink_drq, 0x3e),
++    DEFINE_PROP_UINT32("sink-bps", IngenicPdmaState, sink_bps, 0),
++};
++
+ static void ingenic_pdma_class_init(ObjectClass *klass, const void *data)
+ {
+     DeviceClass *dc = DEVICE_CLASS(klass);
+ 
++    device_class_set_props(dc, ingenic_pdma_props);
++
+     device_class_set_legacy_reset(dc, ingenic_pdma_reset);
+     dc->vmsd = &vmstate_ingenic_pdma;
+ }
