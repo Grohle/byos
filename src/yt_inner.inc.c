@@ -1,4 +1,5 @@
-/* yt_inner.inc.c - pure parts of the on-device YouTube Music direct mode
+/* yt_inner.inc.c - pure parts of the Online Music app's on-device direct mode (a third-party
+ * client for YouTube Music)
  * (no sockets, no TLS, no threads): lazy JSON navigation of InnerTube answers -> the same
  * TSV protocol the hibytube relay speaks, player-format selection, and a fragmented-M4A
  * (DASH AAC) -> ADTS .aac remuxer (+ ID3v2.4 tags) for the stock player.
@@ -684,7 +685,7 @@ static int yt_write_home(FILE *out, const char *json)
             }
         }
         if (nr > 0) {
-            fprintf(out, "#S\t%s\n", title[0] ? title : "YouTube Music");
+            fprintf(out, "#S\t%s\n", title[0] ? title : "Music");
             for (int i = 0; i < nr; i++) yt_row_write(out, &rows[i]);
             nsec++;
         }

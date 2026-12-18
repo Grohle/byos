@@ -1,6 +1,7 @@
-/* ytmusic_core.inc.c - YouTube Music app: pure data, TSV protocol, URLs, config, cache paths
- * and the small thumbnail cache. No network, no threads, no drawing: the same code is compiled
- * into hibyshell and into the PC tests (tests/ytmusic_test.c, tests/ytmusic_render.c).
+/* ytmusic_core.inc.c - Online Music app (a third-party client for YouTube Music): pure data,
+ * TSV protocol, URLs, config, cache paths and the small thumbnail cache. No network, no
+ * threads, no drawing: the same code is compiled into hibyshell and into the PC tests
+ * (tests/ytmusic_test.c, tests/ytmusic_render.c).
  *
  * Default mode is DIRECT: the device itself talks to YouTube Music (through `hibynet yt`, see
  * src/hibynet_yt.inc.c + src/yt_inner.inc.c) and gets the same compact UTF-8 TSV pages the

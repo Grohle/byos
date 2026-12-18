@@ -1,11 +1,18 @@
-# YT Music
+# Online Music
 
-A native YouTube Music app for ByOS, with the system's iOS-style UI. It plays **YouTube Music
-directly on the HiBy**, without ads, without a relay and without an external device:
+> **Independent project.** Online Music is an independent open-source client. It is not
+> affiliated with, endorsed by or sponsored by Google or YouTube. YouTube and YouTube Music are
+> trademarks of Google LLC. You are responsible for using it in line with the terms of the
+> service you connect to.
 
-- **YouTube** (default, on the device): search, home shelves, albums, artists and playlists
-  through YouTube Music's InnerTube API from a small static helper (`hibynet yt`) built into
-  ByOS. Audio is resolved directly (AAC `.m4a`), downloaded in bounded Range chunks, remuxed on
+A native ByOS app, with the system's iOS-style UI, to **search and listen on the HiBy through
+its DAC**. It is a third-party client: its default source tab connects to YouTube Music from
+the device itself, without a relay and without an external device. (The app id, file names
+and paths keep the internal name `ytmusic`.)
+
+- **YouTube** (default, on the device): this tab connects to YouTube Music. Search, home
+  shelves, albums, artists and playlists through its InnerTube API from a small static helper
+  (`hibynet yt`) built into ByOS. Audio is resolved directly (AAC `.m4a`), downloaded in bounded Range chunks, remuxed on
   the device to ADTS `.aac` with ID3 tags and played by the HiBy's own player and DAC, with
   cover, title and artist in Now Playing.
 - **Relay** (optional): the same catalog through a small **hibytube** server on your computer,
@@ -18,7 +25,7 @@ DAC/device is pending. The direct mode uses YouTube's private InnerTube API, so 
 versions or fallbacks may need updating if YouTube changes.
 
 <p align="center">
-  <img src="../../docs/media/apps/ytmusic/01_home.png" width="160" alt="YouTube Music: direct home shelves">
+  <img src="../../docs/media/apps/ytmusic/01_home.png" width="160" alt="Online Music: home shelves of the YouTube tab">
   <img src="../../docs/media/apps/ytmusic/02_search.png" width="160" alt="Search results">
   <img src="../../docs/media/apps/ytmusic/03_album.png" width="160" alt="Album page">
   <img src="../../docs/media/apps/ytmusic/04_artist.png" width="160" alt="Artist page">
@@ -28,7 +35,7 @@ versions or fallbacks may need updating if YouTube changes.
 
 ## Use it
 
-Open **YT Music** from the launcher. With Wi-Fi on, the **YouTube** tab loads the home shelves
+Open **Online Music** from the launcher. With Wi-Fi on, the **YouTube** tab loads the home shelves
 and covers on its own. No configuration, no account and no relay are required.
 
 - **Home**: shelves of playlists, albums, artists and songs with covers; tap a card to play or
@@ -59,7 +66,7 @@ up from the bottom bar to go home.
    Full instructions, options (`--auth`, `--cookies`, `--cache`, systemd) and the API are in
    [relay/ytmusic/README.md](../../relay/ytmusic/README.md).
 
-2. On the HiBy: **YT Music** -> **...** (top right) -> **Relay** -> type
+2. On the HiBy: **Online Music** -> **...** (top right) -> **Relay** -> type
    `http://<your-computer-ip>:8765` -> **Aceptar**. Tap **Probar conexión**: *Conectado*. Go
    back, tap the **Relay** tab to use the relay, or stay on **YouTube** for direct mode.
 
@@ -68,9 +75,11 @@ up from the bottom bar to go home.
 - Direct mode uses YouTube Music's private InnerTube API; it is a thin client and may need a
   client-version or fallback update if YouTube changes. It does not sign in, so personal
   playlists/recommendations need the optional relay with `--auth`.
-- Audio is cached temporarily on the SD card and removed with **Borrar caché** (or LRU). Use
-  of YouTube Music is personal; respect YouTube's terms and local law. Never expose the relay
-  to the Internet.
+- Audio is cached temporarily on the SD card and removed with **Borrar caché** (or LRU).
+  Personal use only: you are responsible for using the app in line with the terms of the
+  service you connect to and with local law. Never expose the relay to the Internet.
+- The app's own name, icon and artwork are ByOS's. "YouTube" appears only as the plain-text
+  label of the source tab and in the help text that says which service that tab connects to.
 - This app does not scan `Music/` on the card; use the stock Music app for local files.
 - Technical notes, API, tests, VM bench results and the device test plan:
   [docs/YT_MUSIC.md](../../docs/YT_MUSIC.md).

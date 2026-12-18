@@ -1,4 +1,4 @@
-/* ytmusic_render.c - frames of the YouTube Music app (src/ytmusic_ui.inc.c) on the PC, as PNG,
+/* ytmusic_render.c - frames of the Online Music app (src/ytmusic_ui.inc.c) on the PC, as PNG,
  * to review the design without the device: Home (shelves), Home with the mini player, Search
  * (songs and albums), an album, an artist (songs and albums), Settings and the first-run setup
  * card, in several languages. Network, threads, touch and the keyboard are stubs; the data and
@@ -122,7 +122,7 @@ static struct ym_home *make_home(void)
     struct ym_section *s0 = &h->sec[h->nsec++]; snprintf(s0->title, sizeof s0->title, "Escuchado hoy");
     struct ym_item a;
     a = IT(YMK_ALBUM, "MPREb_1", "Random Access Memories", "Daft Punk", "2013"); ym_list_add(&s0->items, &a);
-    a = IT(YMK_PLAYLIST, "VLPL_1", "Éxitos del momento", "YouTube Music", "50"); ym_list_add(&s0->items, &a);
+    a = IT(YMK_PLAYLIST, "VLPL_1", "Éxitos del momento", "Radio Aurora", "50"); ym_list_add(&s0->items, &a);
     a = IT(YMK_ALBUM, "MPREb_2", "Midnights", "Taylor Swift", "2022"); ym_list_add(&s0->items, &a);
     a = IT(YMK_ARTIST, "UC_radiohead", "Radiohead", "8,4 M suscriptores", ""); ym_list_add(&s0->items, &a);
     a = IT(YMK_PLAYLIST, "VLPL_2", "Lo-fi para estudiar", "Chill Lab", "84"); ym_list_add(&s0->items, &a);

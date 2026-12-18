@@ -1,4 +1,4 @@
-/* ytmusic_net.inc.c - YouTube Music: API jobs (direct `hibynet yt` or optional relay), thumbnails
+/* ytmusic_net.inc.c - Online Music app: API jobs (direct `hibynet yt` or optional relay), thumbnails
  * (low worker), streaming cache and play queue (download worker), and the config/cache files
  * on the card. Only compiled into hibyshell (not in the UI render test). */
 
@@ -962,7 +962,7 @@ static int ym_play_list(const struct ym_item *items, int n, int start, const cha
     ym_qs.gen++;
     ym_qs.mode = shuffle ? 2 : 0xff;
     ym_qs.started = 0; ym_qs.sent_id = 0; ym_qs.t0 = now_ms();
-    ym_cpy(ym_qs.title, sizeof ym_qs.title, title && *title ? title : "YouTube Music");
+    ym_cpy(ym_qs.title, sizeof ym_qs.title, title && *title ? title : tr("Música online"));
     if (nq[cur].path[0] && !access(nq[cur].path, R_OK) && ym_file_size(nq[cur].path) > 1024) {
         nq[cur].state = YQ_DONE;
         ym_send_play_locked();

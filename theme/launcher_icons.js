@@ -397,15 +397,15 @@ ICONS.freemusic = s => {
      </g>`);
 };
 
-// YouTube Music: anillo blanco y triángulo de reproducción sobre un degradado rojo (propio,
-// adaptado a la luz y al squircle del launcher de ByOS)
-ICONS.ytmusic = s => tile(s, [[0, '#ff6a6a'], [.45, '#f0243f'], [1, '#b4001e']],
-  rad('gl', [[0, '#ffffff', .22], [1, '#ffffff', 0]], .5, .1, .78) + shadow('sh', 1.6, 1.8, .35, '#4a0010') + lin('ring', [[0, '#ffffff'], [1, '#ffe6e6']]),
+// Música online (id "ytmusic"): cinco barras de onda de sonido blancas, de alturas irregulares,
+// sobre un degradado azul -> violeta. Marca PROPIA: sin rojo, sin círculo y sin triángulo de
+// reproducción, para que no se parezca al logotipo de ningún servicio de terceros.
+// YM_BARS = [x del centro, altura]; las mismas medidas están en theme/ytmusic_icon.py.
+const YM_BARS = [[24, 24], [37, 50], [50, 34], [63, 60], [76, 22]];
+ICONS.ytmusic = s => tile(s, [[0, '#4b9bff'], [.5, '#5868f2'], [1, '#6b34d6']],
+  rad('gl', [[0, '#ffffff', .20], [1, '#ffffff', 0]], .5, .1, .78) + shadow('sh', 1.6, 1.8, .34, '#1c0a66') + lin('bar', [[0, '#ffffff'], [1, '#e6e4ff']]),
   `<rect width="100" height="100" fill="url(#gl)"/>
-   <g filter="url(#sh)"><circle cx="50" cy="50" r="30" fill="none" stroke="url(#ring)" stroke-width="4.4"/></g>
-   <circle cx="50" cy="50" r="27.8" fill="none" stroke="#fff" stroke-opacity=".22" stroke-width=".8"/>
-   <path d="M42 34.8 67 50 42 65.2Z" fill="#fff" stroke="#fff" stroke-width="1.4" stroke-linejoin="round"/>
-   <path d="M42 36.6 63.8 50 42 63.4Z" fill="#fff" opacity=".18"/>`);
+   <g filter="url(#sh)" fill="url(#bar)">${YM_BARS.map(([x, h]) => `<rect x="${x - 4.5}" y="${50 - h / 2}" width="9" height="${h}" rx="4.5"/>`).join('')}</g>`);
 
 // ---------------------------------------------------------------- glifos del Centro de control (26x26, peso tipo SF Symbols "semibold")
 const W2 = 2.2;   // trazo comun

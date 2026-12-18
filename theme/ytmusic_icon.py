@@ -1,14 +1,27 @@
 #!/usr/bin/env python3
-"""Draws the ytmusic launcher icon (same artwork as ICONS.ytmusic in theme/launcher_icons.js)
-when playwright-core is not available, and writes shell/icons/ytmusic_{48,56,64}.ov.
+"""Draws the launcher icon of the Online Music app (id "ytmusic") without a browser: the same
+artwork as ICONS.ytmusic in theme/launcher_icons.js (five white sound-wave bars of irregular
+heights on a blue-to-violet gradient), for when playwright-core is not available. Writes
+shell/icons_png/ytmusic_{48,56,64}.png and shell/icons/ytmusic_{48,56,64}.ov.
+
+The artwork is our own: no red, no circle and no play triangle, so it cannot be mistaken for
+the logo of any third-party service.
+
+The files in the repository come from theme/launcher_icons.js (iOS squircle mask, as every
+other icon); this fallback uses a plain rounded rectangle, so its corners differ by a pixel.
 Run with ~/hiby/venv/bin/python from the repository root."""
 import math
 import os
 import struct
-import sys
 from PIL import Image, ImageDraw, ImageFilter
 
 BAYER4 = ((0, 8, 2, 10), (12, 4, 14, 6), (3, 11, 1, 9), (15, 7, 13, 5))
+# gradient stops (offset, colour) and bars (centre x, height) on the 100-unit grid: keep in
+# step with ICONS.ytmusic / YM_BARS in theme/launcher_icons.js
+STOPS = ((0.0, (0x4b, 0x9b, 0xff)), (0.5, (0x58, 0x68, 0xf2)), (1.0, (0x6b, 0x34, 0xd6)))
+BARS = ((24, 24), (37, 50), (50, 34), (63, 60), (76, 22))
+BAR_W = 9
+SHADOW = (0x1c, 0x0a, 0x66, 87)      # flood-opacity .34
 
 
 def rgb565_dither(img):
@@ -29,46 +42,39 @@ def rgb565_dither(img):
     return bytes(out)
 
 
+def grad(t):
+    for (o0, c0), (o1, c1) in zip(STOPS, STOPS[1:]):
+        if t <= o1:
+            k = (t - o0) / (o1 - o0)
+            return [c0[i] + (c1[i] - c0[i]) * k for i in range(3)]
+    return list(STOPS[-1][1])
+
+
 def make_icon(size):
     S = 8
     n = 100 * S
     # rounded rectangle mask (close to the iOS squircle of the launcher)
     mask = Image.new("L", (n, n), 0)
     ImageDraw.Draw(mask).rounded_rectangle((0, 0, n - 1, n - 1), radius=int(22.4 * S), fill=255)
-    # vertical gradient + top highlight
+    # vertical gradient + radial highlight near the top
     base = Image.new("RGBA", (n, n), (0, 0, 0, 0))
     px = base.load()
-    c0, c1 = (0xff, 0x6a, 0x6a), (0xb4, 0x00, 0x1e)
     for y in range(n):
-        t = y / (n - 1)
+        c = grad(y / (n - 1))
         for x in range(n):
-            fx, fy = x / n, y / n
-            # radial highlight near the top
-            dx, dy = (fx - .5) / .78, (fy - .1) / .78
-            rad = max(0.0, 1.0 - math.sqrt(dx * dx + dy * dy))
-            r = c0[0] + (c1[0] - c0[0]) * t
-            g = c0[1] + (c1[1] - c0[1]) * t
-            b = c0[2] + (c1[2] - c0[2]) * t
-            a = rad * 0.22
-            r = r * (1 - a) + 255 * a
-            g = g * (1 - a) + 255 * a
-            b = b * (1 - a) + 255 * a
-            px[x, y] = (int(r), int(g), int(b), 255)
-    # shadow layer for ring and triangle
+            dx, dy = (x / n - .5) / .78, (y / n - .1) / .78
+            a = max(0.0, 1.0 - math.sqrt(dx * dx + dy * dy)) * 0.20
+            px[x, y] = (int(c[0] * (1 - a) + 255 * a), int(c[1] * (1 - a) + 255 * a), int(c[2] * (1 - a) + 255 * a), 255)
+
+    def bars(draw, dy, fill):
+        for cx, h in BARS:
+            draw.rounded_rectangle(((cx - BAR_W / 2) * S, (50 - h / 2 + dy) * S, (cx + BAR_W / 2) * S, (50 + h / 2 + dy) * S),
+                                   radius=BAR_W / 2 * S, fill=fill)
+    # soft shadow below the bars (light from above), then the bars
     sh = Image.new("RGBA", (n, n), (0, 0, 0, 0))
-    dsh = ImageDraw.Draw(sh)
-    cx = cy = 50 * S
-    r = 30 * S
-    w = 4.4 * S
-    dsh.ellipse((cx - r - w / 2, cy - r - w / 2 + 1.6 * S, cx + r + w / 2, cy + r + w / 2 + 1.6 * S), outline=(74, 0, 16, 110), width=int(w))
-    tri = [(42 * S, 34.8 * S + 1.6 * S), (67 * S, 50 * S + 1.6 * S), (42 * S, 65.2 * S + 1.6 * S)]
-    dsh.polygon(tri, fill=(74, 0, 16, 110))
-    sh = sh.filter(ImageFilter.GaussianBlur(1.6 * S))
-    base.alpha_composite(sh)
-    d = ImageDraw.Draw(base)
-    d.ellipse((cx - r - w / 2, cy - r - w / 2, cx + r + w / 2, cy + r + w / 2), outline=(255, 255, 255, 255), width=int(w))
-    d.ellipse((cx - 27.8 * S, cy - 27.8 * S, cx + 27.8 * S, cy + 27.8 * S), outline=(255, 255, 255, 55), width=int(0.8 * S))
-    d.polygon([(42 * S, 34.8 * S), (67 * S, 50 * S), (42 * S, 65.2 * S)], fill=(255, 255, 255, 255), outline=(255, 255, 255, 255))
+    bars(ImageDraw.Draw(sh), 1.6, SHADOW)
+    base.alpha_composite(sh.filter(ImageFilter.GaussianBlur(1.8 * S)))
+    bars(ImageDraw.Draw(base), 0, (255, 255, 255, 255))
     base.putalpha(mask)
     return base.resize((size, size), Image.LANCZOS)
 

@@ -1,8 +1,14 @@
-# hibytube - YouTube Music relay for ByOS
+# hibytube - optional relay for the Online Music app of ByOS
 
-An optional, small, ad-free YouTube Music relay for the HiBy R3 II running **ByOS**. It runs
+> **Independent project.** hibytube and the Online Music app are independent open-source
+> software. They are not affiliated with, endorsed by or sponsored by Google or YouTube. YouTube
+> and YouTube Music are trademarks of Google LLC. You are responsible for using them in line
+> with the terms of the service you connect to.
+
+An optional, small relay for the HiBy R3 II running **ByOS**: it connects to YouTube Music
+through ytmusicapi and yt-dlp. It runs
 on a computer, Raspberry Pi or NAS on the same Wi-Fi network as the player and serves a compact
-HTTP API that the native **YT Music** app in `hibyshell` understands (plain TSV, M4A audio
+HTTP API that the native **Online Music** app in `hibyshell` understands (plain TSV, M4A audio
 ready for the stock HiBy player). The app works directly on the device by default and does not
 need this relay; the relay is the optional **Relay** tab (useful for personal `--auth` cookies
 or as a fallback).
@@ -40,7 +46,7 @@ inspiration (no code copied).
 python3 hibytube.py --port 8765
 ```
 
-On the HiBy: open **YT Music** -> **...** (top right) -> **Relay**, enter `http://<this-computer-ip>:8765` and tap **Probar conexion** (it should say *Conectado*). Go back and select the **Relay** tab; the shelves load. The relay binds all local interfaces by default. Use `--host 127.0.0.1` if only the same machine should reach it.
+On the HiBy: open **Online Music** -> **...** (top right) -> **Relay**, enter `http://<this-computer-ip>:8765` and tap **Probar conexion** (it should say *Conectado*). Go back and select the **Relay** tab; the shelves load. The relay binds all local interfaces by default. Use `--host 127.0.0.1` if only the same machine should reach it.
 
 Options:
 
@@ -63,7 +69,7 @@ it is your account session. Without `--auth` the relay needs no account.
 
 ```ini
 [Unit]
-Description=hibytube (YouTube Music relay for ByOS)
+Description=hibytube (Online Music relay for ByOS)
 After=network-online.target
 
 [Service]
@@ -126,8 +132,8 @@ cleared in the app's Settings.
 ## Notes and limits
 
 - **LAN only.** Do not expose the relay to the Internet: it has no authentication and uses
-  your optional YouTube cookies on the server side. Personal use only; respect YouTube's terms
-  and local law.
+  your optional YouTube cookies on the server side. Personal use only: you are responsible for
+  using it in line with the terms of the service you connect to and with local law.
 - YouTube changes its player frequently. Keep yt-dlp and ytmusicapi updated
   (`pip install -U -r requirements.txt`); if a stream returns 403 or "stream error", run
   `yt-dlp -v <url>` on the relay to update its JS runtime / PoToken setup.

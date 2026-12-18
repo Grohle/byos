@@ -1,5 +1,5 @@
 #!/bin/bash
-# Frames of the YouTube Music app as PNG ($YTM_OUT, default out/ytmusic_render/), with the
+# Frames of the Online Music app (id ytmusic) as PNG ($YTM_OUT, default out/ytmusic_render/), with the
 # firmware font, to review the design without the device. The drawing code is the real one
 # (src/ytmusic_ui.inc.c and the shell's primitives copied as they are); network, threads and
 # touch are stubs. Also checks that no touch zone leaves the screen or overlaps another one.

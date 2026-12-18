@@ -1,8 +1,16 @@
-# YouTube Music app (YT Music)
+# Online Music app (id `ytmusic`)
 
-A native app in `hibyshell` (id `ytmusic`) for **YouTube Music without ads** on the HiBy R3 II
-running ByOS, adapted to the system's iOS-style UI. **Status: Beta** — implemented and tested
-on PC and in the renovated QEMU bench with real YouTube; final verification on the HiBy
+> **Independent project.** Online Music is an independent open-source client. It is not
+> affiliated with, endorsed by or sponsored by Google or YouTube. YouTube and YouTube Music are
+> trademarks of Google LLC. You are responsible for using it in line with the terms of the
+> service you connect to.
+
+**Online Music** (Spanish: *Música online*) is a native app in `hibyshell` to search and listen
+on the HiBy R3 II through its DAC, adapted to the system's iOS-style UI. It is a third-party
+client for YouTube Music; the app id, the file names, the function prefixes (`ym_*`,
+`ytmusic_*`) and the cache/config paths keep the internal name `ytmusic`.
+
+**Status: Beta** — implemented and tested on PC and in the renovated QEMU bench with real YouTube; final verification on the HiBy
 DAC/device is pending (see the device test plan below). It works **directly on the device by
 default**: no relay, no computer, no account and no external device are needed for search,
 home shelves, albums, playlists, artists and playback. A relay tab is kept as an optional
@@ -18,14 +26,15 @@ alternative.
 | Mock relay | `python3 tests/ytrelay_mock.py --port 8765` (fixed shelves, generated covers, M4A stand-ins; optional relay tests) |
 | Data | `/usr/data/hibymod/appdata/ytmusic/config` (`url`, `cache_mb`, `mode=direct` or `mode=relay`), `appdata/ytmusic/tmp/` (small request/TSV files) |
 | Audio cache | Direct: `/usr/data/mnt/sd_0/ByOS/cache/ytmusic/audio/<videoId>/track.aac` (ADTS + ID3 tags). Relay: `.../track.m4a`. `cover.jpg` beside it; thumbnails in `.../thumbs/` and `.../big/`; default cap 300 MB, LRU, cleared in Settings |
-| Screen images | `docs/media/apps/ytmusic/` (rendered frames and VM bench screenshots) |
+| Screen images | `docs/media/apps/ytmusic/` (frames rendered by `tests/ytmusic_render.sh` with made-up covers) |
 
 ## What it does
 
 - **Root** with a search bar, a **YouTube / Relay** source control, settings (`...`) and an
   iOS-style collapsing large title. Scroll physics, edge-back, the bottom home gesture,
   multitasking and the home indicator are the same as in the other ByOS apps.
-- **YouTube tab (default, direct on the device)**
+- **YouTube tab (default, direct on the device)**: the tab label is the plain name of the
+  third-party service it connects to (YouTube Music), never the app's name or a logo
   - home shelves (mixes, new releases, playlists) in the interface language, three cards per
     row with cached covers;
   - **Search** with the ByOS keyboard (all 13 languages), debounced as you type, four filters:
@@ -45,7 +54,11 @@ alternative.
   (`track.m4a`). Without a relay address the tab shows a short setup card that opens Settings;
   the YouTube tab keeps working regardless.
 - **Settings (`...`)**: relay address (only needed for the Relay tab), **Probar conexión**,
-  cache size and **Borrar caché** (with confirmation), help text and credits.
+  cache size and **Borrar caché** (with confirmation), help text (`YTM_HELP`) and the
+  not-affiliated notice (`YTM_NOTE`: independent open-source client, not affiliated with,
+  endorsed or sponsored by Google or YouTube; trademarks of Google LLC; the user is responsible
+  for using it in line with the terms of the service; audio cached temporarily on the card;
+  which API each tab uses), in the 13 languages.
 - **13 languages**: all texts are in `src/lang/ytmusic_tr.inc.c`; icons, separators and the
   dark palette follow the house style.
 - **Memory**: API jobs and thumbnails run in detached 256 KB-stack worker threads; the
@@ -60,7 +73,7 @@ alternative.
 ## How the direct mode works
 
 ```
-[HiBy: YT Music in hibyshell]
+[HiBy: Online Music in hibyshell]
    |  UI job -> `hibynet yt ...` (static MIPS helper, TLS via mbedtls)
    v
 [music.youtube.com / www.youtube.com InnerTube API]
@@ -111,10 +124,15 @@ direct mode and keep their relay URL for the Relay tab.
 - It does not sign in: home shelves are the public ones and personal library/playlists are not
   shown. For account features use the optional relay with `--auth`.
 - No lyrics view in this app (Now Playing/Lyrics from the stock player still work).
-- Legal: personal use only; respect YouTube's terms and local law. The relay must not be
-  exposed to the Internet.
+- Legal: independent client, not affiliated with, endorsed or sponsored by Google or YouTube
+  (see the notice at the top). Personal use only; the user is responsible for using it in line
+  with the terms of the service and local law. The relay must not be exposed to the Internet.
+- Naming: the app is called Online Music / Música online (translated in the 13 languages in
+  `YMTR`). "YouTube" is used only as the plain-text label of the source tab and in the
+  help/notice texts that say which service the tab connects to; the launcher icon is our own
+  artwork (white sound-wave bars on a blue-to-violet tile).
 - The app no longer scans the SD card's `Music` folder — local music belongs to the stock Music
-  app; this app is only for YouTube Music.
+  app; this app only plays from its two online source tabs.
 
 ## Tests (PC, no device, no Internet)
 
@@ -136,7 +154,7 @@ bash tests/ytmusic_test.sh
 4. `tests/ytrelay_test.py`: 13 tests over the real relay HTTP handler with a fake backend and
    resolver: `/ping`, `/search`, `/home`, detail headers, errors, stream cache reuse, metadata,
    `Range`/206/416, HEAD, normalisation, auth/public home fallback, cache LRU.
-5. `tests/ytmusic_render.sh`: 36 frames in `out/ytmusic_render/` (es/en/fr: home, mini player
+5. `tests/ytmusic_render.sh`: 51 frames in `out/ytmusic_render/` (es/en/fr: home, mini player
    preparing/playing, search songs/albums, album, artist top/albums, settings, direct home and
    relay setup) with the real UI code and firmware font; checks no touch zone leaves the screen
    or overlaps.
@@ -152,10 +170,9 @@ for `mipsel-linux-musleabihf` and staged in `~/hiby/vm_yt`; the guest reached
 `music.youtube.com` and `www.youtube.com` through QEMU user networking (real Internet, no mock
 relay).
 
-**Results** (screenshots in `out/vm_direct2/` and `docs/media/apps/ytmusic/08_vm_direct_home.png`,
-`09_vm_playing.png`):
+**Results** (screenshots in `out/vm_direct2/`, not kept in the repository):
 
-1. Fresh install (no config): opening **YT Music** starts in **direct** mode, loads the real
+1. Fresh install (no config): opening the app starts in **direct** mode, loads the real
    Spanish home shelves and downloads/caches covers in
    `SD/ByOS/cache/ytmusic/thumbs/`. `config` is written as `mode=direct` with no URL needed.
 2. Search `Daft` with the Spanish keyboard, **Álbumes** filter, open **Daft** (The Art of Noise)
@@ -176,7 +193,7 @@ relay).
 ## Device test plan (when authorised)
 
 1. Install the build (shell + new `hibynet` + `cacert.pem`).
-2. Wi-Fi on; open **YT Music** without any config: direct home shelves load and covers appear.
+2. Wi-Fi on; open **Online Music** without any config: direct home shelves load and covers appear.
 3. Search songs/albums/artists/playlists; open an album/artist/playlist; play a song: the first
    track starts after download + remux; check DAC output, ID3 title/artist/album and cover in
    Now Playing, next-track prefetch, pause/resume/next and home gesture.

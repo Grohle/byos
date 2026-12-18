@@ -5,7 +5,7 @@ static void settings_app(int ix, int iy);
 static void usbdac_app_at(int ix, int iy);
 static void dac_app_at(int ix, int iy);      /* dac app (15-12): dacamp.inc.c */
 static void podcasts_app_at(int ix, int iy); /* Podcasts (15-12): podcast.inc.c */
-static void ytmusic_app_at(int ix, int iy);  /* YouTube Music: ytmusic.inc.c */
+static void ytmusic_app_at(int ix, int iy);  /* Música online: ytmusic.inc.c */
 static void wireless_app_at(int ix, int iy);
 static void personalize_app(int ix, int iy);
 static void settings_deep_app(int ix, int iy, int start);

@@ -1,4 +1,4 @@
-/* ytdirect_test.c - PC tests of the direct on-device YouTube Music core (src/yt_inner.inc.c):
+/* ytdirect_test.c - PC tests of the Online Music app's direct on-device core (src/yt_inner.inc.c):
  * InnerTube search/home/album/playlist/artist JSON -> TSV, ANDROID_VR audio format choice,
  * fragmented M4A -> ADTS remux + ID3 tags. No network: fixtures in tests/fixtures/ytmusic
  * (trimmed real answers) and a synthetic fMP4 built here. ASan/UBSan.

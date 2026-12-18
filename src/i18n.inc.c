@@ -626,12 +626,12 @@ static const struct trp *const TRX[LANG_N] = { 0, 0, 0, TR_DE, TR_IT, TR_JA, TR_
 #include "lang/podcast_tr.inc.c"         /* Podcasts app (15-12): { clave, es, en, ... uk } */
 #include "lang/companion_tr.inc.c"       /* companion sync (15-12): { clave, es, en, ... uk } */
 #include "lang/backup_tr.inc.c"          /* backups (15-12): Ajustes > General > Copia de seguridad */
-#include "lang/ytmusic_tr.inc.c"         /* app YouTube Music: { clave, es, en, ... uk } */
+#include "lang/ytmusic_tr.inc.c"         /* app Música online (id ytmusic): { clave, es, en, ... uk } */
 
 /* traduccion de s al idioma l sin reservas (0 si no hay); en espanol, el texto largo o s */
 static const char *tr_lang(const char *s, int l)
 {
-    { const char *x = ymtr_lookup(s, l); if (x) return x; }     /* app YouTube Music */
+    { const char *x = ymtr_lookup(s, l); if (x) return x; }     /* app Música online (ytmusic) */
     { const char *x = trs_lookup(s, l); if (x) return x; }
     { const char *x = wtr_lookup(s, l); if (x) return x; }     /* app Inalambrico */
     { const char *x = mtr_lookup(s, l); if (x) return x; }     /* Musica y Reproduciendo */

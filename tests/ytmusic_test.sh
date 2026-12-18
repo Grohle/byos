@@ -1,5 +1,5 @@
 #!/bin/bash
-# YouTube Music app tests on the PC (WSL; no device, no Internet):
+# Online Music app (id ytmusic) tests on the PC (WSL; no device, no Internet):
 #   1. pure logic (tests/ytmusic_test.c, ASan/UBSan): TSV protocol, URLs, config, paths,
 #      thumbnail cache
 #   2. direct on-device mode (tests/ytdirect_test.c): InnerTube fixtures -> TSV, ANDROID_VR

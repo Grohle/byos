@@ -5,8 +5,9 @@
  *   hibynet yt album|playlist|artist LANG ID OUT.tsv
  *   hibynet yt play LANG VIDEOID OUT.aac [TITLE ARTIST ALBUM]
  *
- * Modo directo de la app YouTube Music: el propio aparato habla con la API interna de
- * YouTube Music (InnerTube WEB_REMIX para catalogo y ANDROID_VR para el player) y escribe el
+ * Modo directo de la app Musica online (id ytmusic; cliente de terceros para YouTube Music):
+ * el propio aparato habla con la API interna de ese servicio (InnerTube WEB_REMIX para
+ * catalogo y ANDROID_VR para el player) y escribe el
  * mismo TSV que el relay hablaba, o remuxea el M4A fragmentado (AAC) a ADTS/.aac con
  * etiquetas ID3 para el reproductor de fabrica. Sin relay, sin ordenador, sin cuentas.
  * Memoria: un buffer JSON acotado (1.2 MB como mucho) que se libera al escribir el TSV;

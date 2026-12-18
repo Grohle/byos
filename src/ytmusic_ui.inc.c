@@ -1,4 +1,5 @@
-/* ytmusic_ui.inc.c - drawing of the YouTube Music app (iOS style, ByOS palette and primitives).
+/* ytmusic_ui.inc.c - drawing of the Online Music app (a third-party client for YouTube Music;
+ * iOS style, ByOS palette and primitives).
  * Included by ytmusic.inc.c and by tests/ytmusic_render.c, which stubs the network, keyboard and
  * touch layers. */
 
@@ -90,7 +91,7 @@ static uint16_t ym_tile_col(const char *name)
     return rgb(c[0], c[1], c[2]);
 }
 
-/* artists are round (as in YouTube Music and Apple Music), everything else a rounded square */
+/* artists are round (the usual convention in music apps), everything else a rounded square */
 static float ym_cover_rad(int kind, int sz) { return kind == YMK_ARTIST ? sz / 2.f : sz * 0.17f; }
 
 /* initial-letter tile while the picture is not there (or the item has none) */
@@ -266,7 +267,7 @@ static void ym_mini(uint16_t *d)
     fill_rrect(d, 8, y, W - 16, 56, 14, card, 255);
     ym_cover(d, &ym_now.cur, 18, y + 10, 36, 0);
     int tw = W - 62 - 64;
-    draw_text(d, 62, y + 24, ym_now.cur.title[0] ? ym_now.cur.title : tr("YouTube Music"), 14, 0xFFFF, tw, 30, H);
+    draw_text(d, 62, y + 24, ym_now.cur.title[0] ? ym_now.cur.title : tr("Música online"), 14, 0xFFFF, tw, 30, H);
     char st[160]; uint16_t col = YMC_GREY;
     switch (ym_now.state) {
     case YM_NOW_PREP: snprintf(st, sizeof st, tr("Preparando… %d%%"), ym_now.pct); col = YMC_BLUE; break;
@@ -318,7 +319,7 @@ static void ym_render_root(uint16_t *d)
 
     if (relay_tab && !ym_conf.url[0]) {
         int y = hb + 60;
-        const char *m = tr("Configura el relay de YouTube Music en tu red local para buscar y escuchar sin anuncios.");
+        const char *m = tr("Esta pestaña se conecta a YouTube Music a través de un relay en tu red local. Configúralo para buscar y escuchar en el aparato.");
         int mh = draw_wrapped(0, 26, y, W - 52, m, 14, 0, 20, 0);
         draw_wrapped(d, 26, y, W - 52, m, 14, rgb(200, 200, 206), 20, 1);
         y += mh + 18;
@@ -371,9 +372,9 @@ static void ym_render_root(uint16_t *d)
     for (int yy = 30; yy < hb && yy < H; yy++) memset(d + yy * W, 0, (size_t)W * 2);
     float ta = 1 - c / 22.f; if (ta < 0) ta = 0;
     int tby = 72 - (int)(c / 2);
-    if (ta > 0.02f && tby - 22 >= 30) draw_text(d, 16, tby, "YouTube Music", 27, mix565(0xFFFF, 0, (unsigned)(255 * ta)), W - 72, 30, H);
+    if (ta > 0.02f && tby - 22 >= 30) draw_text(d, 16, tby, tr("Música online"), 27, mix565(0xFFFF, 0, (unsigned)(255 * ta)), W - 72, 30, H);
     float ia = (c - 18) / 22.f; if (ia < 0) ia = 0; if (ia > 1) ia = 1;
-    if (ia > 0.02f) ym_center(d, W / 2, 54, "YouTube Music", 17, mix565(0xFFFF, 0, (unsigned)(255 * ia)), W - 72);
+    if (ia > 0.02f) ym_center(d, W / 2, 54, tr("Música online"), 17, mix565(0xFFFF, 0, (unsigned)(255 * ia)), W - 72);
     uint16_t mc = fm_pressed(YH_MORE, 0) ? rgb(5, 66, 128) : YMC_BLUE;
     fm_glyph_more(d, W - 24, 52, mc);
     fm_hit(W - 46, 34, W, 72, YH_MORE, 0);
@@ -381,7 +382,8 @@ static void ym_render_root(uint16_t *d)
     fm_glyph_search(d, 32, by + 18, YMC_GREY);
     draw_text(d, 46, by + 24, tr("Buscar música"), 16, YMC_GREY, W - 46 - 24, 30, H);
     fm_hit(16, by - 4, W - 16, by + 40, FH_BAR, 0);
-    /* source tabs: YouTube (direct on the device) / Relay (optional LAN server) */
+    /* source tabs: YouTube (direct on the device) / Relay (optional LAN server). "YouTube" is
+     * plain text naming the third-party service the tab connects to, never the app's name */
     int sx = 16, sw = W - 32, pw = (sw - 4) / 2;
     fill_rrect(d, sx, ty, sw, 30, 9, YMC_FIELD, 255);
     fill_rrect(d, sx + 2 + (relay_tab ? pw : 0), ty + 2, pw, 26, 7, rgb(99, 99, 104), 255);

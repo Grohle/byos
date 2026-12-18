@@ -50,7 +50,7 @@ static struct lapp apps[40] = {
     { "gutenberg",  "Gutenberg",     ACT_BOOKS,    1,   0 },   /* Libros abierto en su tienda (audiolibros + libros) */
     { "dac",        "DAC",           ACT_DAC,      0,   0 },   /* dac app (15-12): el modo DAC USB como un ampli de valvulas (dacamp.inc.c) */
     { "podcasts",   "Podcasts",      ACT_PODCASTS, 0,   0 },   /* Podcasts (15-12): directorio, suscripciones, descargas y escucha (podcast.inc.c) */
-    { "ytmusic",    "YT Music",      ACT_YTMUSIC,  0,   0 },   /* YouTube Music: cliente del relay hibytube (ytmusic.inc.c) */
+    { "ytmusic",    "Música online", ACT_YTMUSIC,  0,   0 },   /* Música online: cliente de terceros para YouTube Music, directo o por el relay hibytube (ytmusic.inc.c) */
 };
 static int napps = 15;              /* internas + instaladas (register_installed_apps) */
 #define NAPPS napps

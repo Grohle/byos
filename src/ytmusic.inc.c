@@ -1,6 +1,8 @@
-/* ytmusic.inc.c - YouTube Music app for ByOS (id "ytmusic"). A thin native client for the
- * hibytube relay on the local network: search, home shelves, albums, playlists and artists,
- * ad-free playback through the stock HiBy player (M4A files cached on the SD card).
+/* ytmusic.inc.c - Online Music app (a third-party client for YouTube Music) for ByOS (id
+ * "ytmusic"). A thin native client, direct on the device or through the hibytube relay on the
+ * local network: search, home shelves, albums, playlists and artists, playback through the
+ * stock HiBy player (audio files cached on the SD card). Independent: not affiliated with,
+ * endorsed or sponsored by Google or YouTube.
  * See docs/YT_MUSIC.md and relay/ytmusic/README.md. */
 #include "ytmusic_core.inc.c"
 #include "ytmusic_net.inc.c"

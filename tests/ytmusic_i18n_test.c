@@ -1,4 +1,4 @@
-/* ytmusic_i18n_test.c - PC check of lang/ytmusic_tr.inc.c (YouTube Music app): every row has a
+/* ytmusic_i18n_test.c - PC check of lang/ytmusic_tr.inc.c (Online Music app): every row has a
  * non-empty text in the 13 languages, tr_lang() returns it, same %s/%d sequence as Spanish, and
  * every character has a glyph in the firmware fonts. Every tr("...") key used by the app
  * (argv[1], one per line) resolves in every language (from this table or the shared ones).

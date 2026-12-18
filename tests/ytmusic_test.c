@@ -1,4 +1,4 @@
-/* ytmusic_test.c - PC tests of the YouTube Music app's pure parts (src/ytmusic_core.inc.c):
+/* ytmusic_test.c - PC tests of the Online Music app's pure parts (src/ytmusic_core.inc.c):
  * TSV protocol (items, home sections, detail header, #err codes), URL normalisation and
  * encoding, stream URL with metadata, cache paths, config (direct / relay modes), durations
  * and the small thumbnail cache. ASan/UBSan.  Run: bash tests/ytmusic_test.sh */

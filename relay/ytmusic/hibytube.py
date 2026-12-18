@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""hibytube - a small, ad-free YouTube Music relay for the ByOS YouTube Music app.
+"""hibytube - a small, optional relay for the Online Music app of ByOS (a third-party client
+for YouTube Music). Independent open-source software: not affiliated with, endorsed or
+sponsored by Google or YouTube; YouTube and YouTube Music are trademarks of Google LLC. You are
+responsible for using it in line with the terms of the service you connect to.
 
 Runs on a PC, Raspberry Pi or NAS on the same Wi-Fi network as the HiBy R3 II. It exposes a
 compact HTTP API designed for a C client (plain TSV, a few KB per page) and serves M4A audio
@@ -336,7 +339,7 @@ class YtMusicBackend:
                     pass
                 try:
                     for row in client.get_home(limit=4) or []:
-                        title = row.get("title") or "YouTube Music"
+                        title = row.get("title") or "Music"
                         items = [r for r in (normalize_item(x) for x in row.get("contents", [])) if r]
                         if items:
                             sections.append((title, items[:6]))
@@ -752,7 +755,7 @@ def build_server(host: str, port: int, app: HibytubeApp) -> HibytubeServer:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="Ad-free YouTube Music relay for ByOS (HiBy R3 II)")
+    ap = argparse.ArgumentParser(description="Optional relay for the Online Music app of ByOS (HiBy R3 II); connects to YouTube Music through ytmusicapi and yt-dlp")
     ap.add_argument("--host", default="0.0.0.0", help="bind address (default: all local interfaces)")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--cache", default=os.path.expanduser("~/.cache/hibytube"), help="M4A cache folder")
@@ -768,7 +771,7 @@ def main(argv=None) -> int:
     app = HibytubeApp(backend, streams)
     srv = build_server(args.host, args.port, app)
     print(f"hibytube {VERSION} ready on http://{args.host}:{args.port} (cache {args.cache}, {args.cap_mb} MB)", flush=True)
-    print("In the HiBy: YouTube Music > ··· > Relay > http://<this-computer-ip>:%d" % args.port, flush=True)
+    print("In the HiBy: Online Music > ··· > Relay > http://<this-computer-ip>:%d" % args.port, flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
