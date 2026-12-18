@@ -103,8 +103,8 @@ static uint16_t blend565(uint16_t a, uint16_t b, int k)    /* k 0..32: 0 = a, 32
 static void cc_blur(const uint16_t *src, uint16_t *dst)
 {
     /* enteros: en MIPS la version en coma flotante tardaba ~150 ms */
-    static int acc[61][41][3];
-    for (int by = 0; by < 60; by++) for (int bx = 0; bx < 40; bx++) {
+    static int acc[CB_ROWS][41][3];
+    for (int by = 0; by < CB_N; by++) for (int bx = 0; bx < 40; bx++) {
         int r = 0, g = 0, b = 0;
         for (int y = 0; y < 8; y += 2) for (int x = 0; x < 8; x += 2) { uint16_t q = src[(by * 8 + y) * W + bx * 8 + x]; r += q >> 11; g += (q >> 5) & 63; b += q & 31; }
         r = r * 255 / 496; g = g * 255 / 1008; b = b * 255 / 496;          /* 0..255 */
@@ -113,8 +113,11 @@ static void cc_blur(const uint16_t *src, uint16_t *dst)
         acc[by][bx][1] = ((g * 166 + l * 90) >> 8) * 107 >> 8;
         acc[by][bx][2] = ((b * 166 + l * 90) >> 8) * 107 >> 8;
     }
-    for (int by = 0; by < 60; by++) for (int k = 0; k < 3; k++) acc[by][40][k] = acc[by][39][k];
-    for (int bx = 0; bx <= 40; bx++) for (int k = 0; k < 3; k++) acc[60][bx][k] = acc[59][bx][k];
+    for (int by = 0; by < CB_N; by++) for (int k = 0; k < 3; k++) acc[by][40][k] = acc[by][39][k];
+    for (int bx = 0; bx <= 40; bx++) for (int k = 0; k < 3; k++) acc[CB_N][bx][k] = acc[CB_N - 1][bx][k];
+#if HM_H != 480
+    for (int by = CB_N + 1; by < CB_ROWS; by++) for (int bx = 0; bx <= 40; bx++) for (int k = 0; k < 3; k++) acc[by][bx][k] = acc[CB_N - 1][bx][k];
+#endif
     static short xi[W], xw[W];
     for (int x = 0; x < W; x++) { int f = (x * 2 + 1) * 16 - 128; if (f < 0) f = 0; xi[x] = f >> 8; xw[x] = f & 255; }   /* 8.8 */
     for (int y = 0; y < H; y++) {
@@ -895,7 +898,7 @@ static void cc_session_body(uint16_t *under, uint16_t *panel, uint16_t *blur, do
             }
         }
         if (dir == 1) { if (cc_to_player(panel, sx)) return; continue; }
-        if (dir == 2) { if (cc_close_drag(under, panel, blur, sy, from_launcher, sy >= 440)) return; continue; }
+        if (dir == 2) { if (cc_close_drag(under, panel, blur, sy, from_launcher, sy >= YB(440))) return; continue; }
         if (dir == 3) { while (cur_down && read_pkt(&p, 3000)) {} cc_render(panel, blur, -1); cc_mask_build(panel, blur); memcpy(fr0, panel, HM_FRAME_BYTES); present(); continue; }
         if (hit < 0) break;                                   /* toque fuera: cerrar */
         /* controles: play/pausa = todo lo que hay a la derecha de la caratula (arriba); abajo,
@@ -952,7 +955,11 @@ static void cc_session_body(uint16_t *under, uint16_t *panel, uint16_t *blur, do
             int n; const int *vv = filt_vals(&n), cur = au_filt_cur; int i = 0;
             for (int k = 0; k < n; k++) if (vv[k] == cur) i = k;
             au_filt_i = (i + 1) % n; apply_filter();
+#ifdef HM_MODEL_R1
+            cc_set_caption(tr(O_FILT_CS[au_filt_i])); break; }
+#else
             cc_set_caption(tr(n == 7 ? O_FILT8[au_filt_i] : O_FILT2[au_filt_i])); break; }
+#endif
         case CT_BT:                                            /* el modulo: auriculares conectados o Inalambrico */
             if (cc_bt_connected()) cc_go_app(under, panel, "headphones"); else cc_go_settings(under, panel, SET_WIRELESS); return;
         case CT_DAC: cc_go_app(under, panel, "dac"); return;          /* dac app (15-12); mantener pulsado: Ajustes > USB */

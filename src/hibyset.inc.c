@@ -156,7 +156,7 @@ static int hs_check(void)
 static const struct { const char *k; short off, lo, hi; } hs_ini_tab[] = {
     { "bt", 0x394, 0, 1 }, { "wifi", 0x3c8, 0, 1 }, { "dlna", 0x3d0, 0, 1 }, { "airplay", 0x3cc, 0, 1 }, { "hibylink", 0x3b4, 0, 1 },
     { "gain", 0x24c, 0, 1 }, { "mseb", 0x420, 0, 1 }, { "lineout", 0x280, 0, 1 }, { "usbmode", 0x274, 0, 2 }, { "balance", 0x254, -10, 10 },
-    { "gapless", 0x234, 0, 1 }, { "fade", 0x3c4, 0, 1 }, { "filter", 0x3c0, 0, 1 }, { "sleep", 0x270, 0, 1 }, { "sleepmin", 0x0c, 5, 120 },
+    { "gapless", 0x234, 0, 1 }, { "fade", 0x3c4, 0, 1 }, { "filter", 0x3c0, 0, HM_FILTER_HI }, { "sleep", 0x270, 0, 1 }, { "sleepmin", 0x0c, 5, 120 },
     { "playmode", 0x250, 0, 3 }, { "volume", 0x23c, 0, 255 }, { "volmax", 0x238, 0, 255 }, { "speed", 0x710, 50, 200 },
     { "bright", 0x18, 1, 100 }, { "bklon", 0x3d4, 0, 1 }, { "bkltime", 0x10, 10, 120 }, { "idle", 0x26c, 0, 1 }, { "idlemin", 0x14, 1, 10 },
     { "update", 0x20, 0, 1 }, { "lang", 0x08, 0, 12 },

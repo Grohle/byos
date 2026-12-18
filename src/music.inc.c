@@ -1805,7 +1805,7 @@ static void music_app(int ix, int iy)
         pg = mu_st[mu_sp]; maxs = mu_maxscroll(pg);
         int sx = p.x, sy = p.y; double ts = now_ms();
         /* desde abajo: inicio (la ventana sigue al dedo; mantener 1 s: multitarea) */
-        if (sy >= 456) {
+        if (sy >= YB(456)) {
             int up = 0; double tw = now_ms();
             while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); if (sy - cur_y > 12) up = 1; }
             if (up) { mu_render(fr0, pg, 1); if (own_home_gesture(sx, sy, app_by_id("music"))) { mu_gone = 1; break; } mu_present(); continue; }
@@ -1829,7 +1829,7 @@ static void music_app(int ix, int iy)
             if (sx >= W - 100) { pc_toggle_or_replay(); mu_np.playing = !mu_np.playing; mu_np_hold = mu_np.playing; mu_np_hold_t = now_ms(); mu_present(); continue; }
             mu_present(); continue;
         }
-        if (sy >= 456) continue;
+        if (sy >= YB(456)) continue;
         /* desde cualquiera de los dos bordes: atras (gesto comun, con la burbuja) */
         if (back_zone(sx, sy)) {                       /* en la raiz: salir de la app */
             int bk = app_back_gesture(sx, sy);

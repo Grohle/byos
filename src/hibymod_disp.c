@@ -469,6 +469,9 @@ static void st_kick(void);     /* v7 ajustes, al final del fichero */
 static void qc_kick(void);     /* v8 posicion/cola/volumen, al final del fichero */
 static void lu_kick(void);     /* actualizar la biblioteca ('U'), al final del fichero */
 static void *lu_monitor(void *a);   /* publica st->lib_scan, al final del fichero */
+#ifdef HM_MODEL_R1
+static void al_kick(void);     /* R1: activity for the Auto-Lock ('A'), end of the file */
+#endif
 
 /* ---------------------------------------------------------------- registro de lo que se ve
  * Diagnostico (solo con /usr/data/hibymod/scanlog_on): un hilo lee cada 2 ms cuatro franjas del
@@ -946,6 +949,9 @@ static void *control(void *arg)
             if (c == 'S') { st_kick(); continue; }   /* v7: ajustes del reproductor, idem */
             if (c == 'Q') { qc_kick(); continue; }   /* v8: posicion/salto, cola, volumen, idem */
             if (c == 'U') { lu_kick(); continue; }   /* actualizar la biblioteca de HiBy */
+#ifdef HM_MODEL_R1
+            if (c == 'A') { al_kick(); continue; }   /* R1: activity for the player's Auto-Lock */
+#endif
             if (c != 'P' && c != 'O') {          /* v9: the shell drives the player: let the held threads go at once */
                 park_act_ms = np_now() | 1;
                 if (park_want) park_release(c == 'R' ? "R: stock page" : c == 'H' ? "H" : "shell command");
@@ -1043,6 +1049,10 @@ static int create_uinput(void)
     d.id.bustype = BUS_VIRTUAL; d.id.vendor = 0x4859; d.id.product = 0x4d44;
     r_ioctl(uin, UI_SET_EVBIT, EV_SYN); r_ioctl(uin, UI_SET_EVBIT, EV_KEY); r_ioctl(uin, UI_SET_EVBIT, EV_ABS);
     r_ioctl(uin, UI_SET_KEYBIT, BTN_TOUCH);
+    /* 1.2.4: the shell's Auto-Lock notice (player_poke) is an EV_MSC/MSC_TIMESTAMP: the player's
+     * reader counts it as input, but it carries no position, so it cannot disturb a touch or a
+     * dialog the way an ABS_X change did (VM 18-12) */
+    r_ioctl(uin, UI_SET_EVBIT, EV_MSC); r_ioctl(uin, UI_SET_MSCBIT, MSC_TIMESTAMP);
 #ifdef HM_MODEL_R1
     /* Exactly the real device's axes (EVIOCGABS answers for any axis): the R1 player does not know
      * "hyn_ts" by name, and a clone with ABS_X/ABS_Y is a single-touch screen to it (every tap at
@@ -1878,6 +1888,19 @@ int ioctl(int fd, unsigned long req, ...)
         }
         return r;
     }
+    if (active && comp && fd == fb_fd && req == FBIOBLANK) {
+        /* Waking the panel (POWER) on a ByOS screen: the player unblanks, but its pans are not
+         * presented while the shell holds the panel, and the DPU only starts scanning again at a
+         * pan: the panel stayed dark until the next touch made the shell present (R1 VM; the App
+         * Store on the R3 II VM in the 1.2.4 run). Present the current composition at once. */
+        int r = r_ioctl(fd, req, arg);
+        if (!r && (int)(intptr_t)arg == FB_BLANK_UNBLANK) {
+            pthread_mutex_lock(&mu);
+            comp_mark(0, PH); comp_present();
+            pthread_mutex_unlock(&mu);
+        }
+        return r;
+    }
     if (active && comp && fd == fb_fd && req == FBIOPAN_DISPLAY && arg) return comp_player_pan(arg);
 #ifdef HM_MODEL_R1
     if (active && fd == fb_fd && req == FBIOPAN_DISPLAY && arg) { st->frames++; return r_ioctl(fd, req, arg); }   /* no compositor: as stock */
@@ -2588,16 +2611,12 @@ static const struct { uint32_t addr, w[4]; } st_sig[] = {
 };
 /* casos de las tablas de saltos: STC(R3 II get, set, R1 get, set) */
 #define STC(g3, s3, g1, s1) g1, s1
-/* digital filter of the CS43131: setting_set(0x21) stores 0..2 as given (fast roll-off, slow roll-off,
- * minimum phase; R1 default 2). The R3 II case turns 2 into 0 (ES9219): 0..1 there */
-#define ST_FILTER_HI 2
 #else
 #define HP_SETTINGS  0x969590u            /* void* -> estructura de ajustes (0xad0 bytes) */
 #define HP_SGET_TBL  0x7f09c0u            /* tabla de saltos de setting_get (0x8f entradas) */
 #define HP_SSET_TBL  0x7f0bfcu            /* tabla de saltos de setting_set (0x8f entradas) */
 #define HP_NSET      0x8f
 #define STC(g3, s3, g1, s1) g3, s3
-#define ST_FILTER_HI 1
 static const struct { uint32_t addr, w[4]; } st_sig[] = {
     { 0x42a500, { 0x3c020097, 0x8c429590, 0x27bdffe0, 0x1040013b } },   /* 0 setting_get(id) */
     { 0x42baa0, { 0x27bdfdd0, 0xafb10224, 0x3c110097, 0xafb20228 } },   /* 1 setting_set(id, v) */
@@ -2643,7 +2662,7 @@ static const struct st_opt {
     { "balance",   0x14, -10,  10, SF_LOCK,     0,     0,     STC(0x42a93c, 0x42c078, 0x41579c, 0x41708c) },
     { "gapless",   0x1b,   0,   1, 0,           0,     0,     STC(0x42a90c, 0x42c2b0, 0x41576c, 0x4172c4) },
     { "fade",      0x32,   0,   1, 0,           0,     0,     STC(0x42a85c, 0x42c354, 0x4156bc, 0x417358) },
-    { "filter",    0x21,   0,   ST_FILTER_HI, SF_LOCK, 0, 0, STC(0x42a8e4, 0x42c330, 0x415744, 0x417344) },
+    { "filter",    0x21,   0,   HM_FILTER_HI, SF_LOCK, 0, 0, STC(0x42a8e4, 0x42c330, 0x415744, 0x417344) },
     { "sleep",     0x09,   0,   1, 0,           0,     0,     STC(0x42a994, 0x42c708, 0x4157f4, 0x4176cc) },
     { "sleepmin",  0x0a,   5, 120, 0,           0,     0,     STC(0x42a98c, 0x42c6e8, 0x4157ec, 0x4176ac) },
     { "playmode",  0x1a,   0,   3, 0,           0,     0,     STC(0x42a914, 0x42c2f8, 0x415774, 0x41730c) },
@@ -3553,6 +3572,37 @@ static void lu_kick(void)
     if (pthread_create(&t, &at, lu_watch, 0)) lu_write("done");
     pthread_attr_destroy(&at);
 }
+
+#ifdef HM_MODEL_R1
+/* ================================================================ Auto-Lock activity ('A', R1)
+ * Touches that ByOS keeps (home, gestures, its own apps) never reach the player, so its Auto-Lock
+ * took them for idle time. The R3 II notice (an ABS_X change on the clone) cannot be used: on the
+ * R1 a clone with ABS_X is a single-touch screen to the player. Nothing else that leaves touches
+ * alone counts either (VM, event written into the clone 18 s into a 30 s Auto-Lock: ABS_MISC,
+ * ABS_MT_PRESSURE alone, a lone SYN_MT_REPORT: panel off at 32 s, not counted).
+ * The player's touch handlers (0x433ff4, 0x4eb62c) and its "backlight on" path end in one
+ * function, 0x415fe0: two calls of 0x477ec0 (ids 3 and 5) that zero the idle counters of its
+ * timer object (backlight, Auto Power-Off) under that object's mutex; with no object yet it does
+ * nothing. The shell's notice calls that same function: no input event at all, so it can never
+ * land inside a touch forwarded to a HiBy page. Checked: the 32 bytes of the function and the 16
+ * of its callee; on any other build nothing is called ("al: nosig" once in disp.log). */
+#define AL_FN 0x415fe0
+#define AL_SIG { 0x27bdffe0, 0x00002825, 0xafbf001c, 0x0c11dfb0, 0x24040003, 0x8fbf001c, 0x00002825, 0x24040005 }
+#define AL_SET 0x477ec0
+#define AL_SET_SIG { 0x3c02008b, 0x00a03025, 0x00802825, 0x0811df48 }
+static void al_kick(void)
+{
+    static const uint32_t s_fn[8] = AL_SIG, s_set[4] = AL_SET_SIG;
+    static int ok;                         /* 0 not checked yet, 1 this build, -1 another build */
+    if (!ok) {
+        ok = pl_mapped(AL_FN, 32, 1) && !memcmp((const void *)(uintptr_t)AL_FN, s_fn, 32) &&
+             pl_mapped(AL_SET, 16, 1) && !memcmp((const void *)(uintptr_t)AL_SET, s_set, 16) ? 1 : -1;
+        int g = r_open("/usr/data/hibymod/disp.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (g >= 0) { const char *m = ok > 0 ? "al: ok\n" : "al: nosig\n"; if (write(g, m, strlen(m)) < 0) {} r_close(g); }
+    }
+    if (ok > 0) ((void (*)(void))(uintptr_t)AL_FN)();
+}
+#endif
 
 /* Vigila el escaneo de la biblioteca (lo lance ByOS, el menu de HiBy o la tarjeta al insertarse)
  * y lo publica en st->lib_scan para el aviso del shell. Lee una palabra cada 0,7 s: nada mas.

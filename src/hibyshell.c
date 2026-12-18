@@ -42,6 +42,20 @@
 
 #define W HM_W
 #define H HM_H
+/* Layouts drawn for the 480-row screen of the R3 II on a taller one (HiBy R1: 533 logical rows):
+ * YB(y) keeps y's distance to the bottom edge (home-swipe zone, home bar, tab bars, mini players,
+ * controls), YM(y) moves it by half the extra rows (a block centred on the screen). At H = 480
+ * both are y. HP_PH: height of the 96-wide previews of the screen (144 at 480 rows). */
+#define YB(y) ((y) + (H - 480))
+#define YM(y) ((y) + (H - 480) / 2)
+#define HP_PH (144 * H / 480)
+/* blurs on 8x8 blocks (Control Centre, widget glass): H / 8 block rows, and the bilinear pass reads
+ * up to block ((2H - 1) * 16 - 128) >> 8 plus one (60 and 61 at 480 rows; 66 and 68 at 533, where a
+ * table of 61 was read past its end: the band of garbage under the R1 Control Centre) */
+#define CB_N (H / 8)
+#define CB_ROWS ((((2 * H - 1) * 16 - 128) >> 8) + 2)
+#define STR_(x) #x
+#define XSTR(x) STR_(x)
 /* Touch: the shell works in its own (logical) pixels. HiBy R1 (-DHM_MODEL_R1): the CST816S reports
  * panel pixels (480x800) and the shell's screen is 320x533: TS_IN to the shell, TS_OUT back for
  * the events the shell makes up for the player. R3 II: the touch is the screen, both are no-ops. */
@@ -269,6 +283,7 @@ static void present(void)
 }
 
 /* ------------------------------------------------------------------ entrada al reproductor */
+static double hiby_touch_ms;   /* ultimo toque (reenviado o sintetico) que se mando a HiBy */
 static void inj(const struct input_event *e, int n)
 {
     pthread_mutex_lock(&sock_mu);
@@ -287,16 +302,30 @@ static int mkev(struct input_event *e, int type, int code, int value)
  * 0 eventos en su "goodix-ts" virtual y pantalla apagada a los 30 s tocando). Ahora va un ABS_X que
  * cambia (0/1) + SYN_REPORT: la tactil real no tiene ABS_X (solo ABS_MT_*; la libreria lo declara en
  * el uinput porque copia los ejes), asi que no es un toque ni mueve nada, pero llega y el bloqueo
- * automatico lo cuenta (VM: apagado 32 s despues del aviso, no 30 s despues del ultimo toque real). */
+ * automatico lo cuenta (VM: apagado 32 s despues del aviso, no 30 s despues del ultimo toque real).
+ * 18-12 (2): pero un ABS_X es un dato de posicion: cerca de un toque que ByOS manda a HiBy (Cancelar
+ * de un dialogo de HiBy desde la hoja de ByOS) HiBy dejaba de aceptar ese toque (VM: 0 de 5). Ahora
+ * es un EV_MSC/MSC_TIMESTAMP, que la libreria declara en el uinput y no lleva posicion, y nunca
+ * sale en los 2 s siguientes a un toque mandado a HiBy (ese toque ya cuenta como actividad). */
 static void player_poke(void)
 {
     static double last; static int v; double t = now_ms();
-    if (t - last < 2000) return;
+    if (t - last < 2000 || t - hiby_touch_ms < 2000) return;
     last = t;
-    struct input_event e[2]; mkev(&e[0], EV_ABS, ABS_X, v ^= 1); mkev(&e[1], EV_SYN, SYN_REPORT, 0); inj(e, 2);
+#ifdef HM_MODEL_R1
+    /* R1: no input event. Its player's Auto-Lock counts none that leaves touches alone (VM: ABS_MISC,
+     * ABS_MT_PRESSURE, a lone SYN_MT_REPORT and the R3 II's EV_MSC/MSC_TIMESTAMP, all delivered to
+     * its readers, panel off 30 s after the last real touch; ABS_X would make the clone a
+     * single-touch screen): the library calls the player's own activity function ('A',
+     * hibymod_disp.c al_kick) */
+    (void)v; cmd('A');
+#else
+    struct input_event e[2]; mkev(&e[0], EV_MSC, MSC_TIMESTAMP, (v += 1000) & 0x3fffffff); mkev(&e[1], EV_SYN, SYN_REPORT, 0); inj(e, 2);
+#endif
 }
 static void inj_contact(int x, int y, int down)
 {
+    hiby_touch_ms = now_ms();
 #ifdef HM_MODEL_R1
     struct input_event e[10]; int n = 0;
     n += mkev(&e[n], EV_ABS, ABS_MT_PRESSURE, 64);     /* hyn_ts reports a pressure with every point */
@@ -315,6 +344,7 @@ static void inj_contact(int x, int y, int down)
 }
 static void inj_up(void)
 {
+    hiby_touch_ms = now_ms();
     struct input_event e[3]; int n = 0;
     n += mkev(&e[n], EV_KEY, BTN_TOUCH, 0);
     n += mkev(&e[n], EV_SYN, SYN_MT_REPORT, 0);
@@ -365,12 +395,32 @@ static void load_home_sig(void)
     }
     FILE *f = fopen(ASSETS "/mirror.sig", "r");
     if (f) { if (!fgets(line, sizeof line, f)) { fclose(f); f = 0; } }
+    int mirror = f != 0;
     if (!f) f = fopen(ASSETS "/home.sig", "r");
     if (!f) return;
     while (home_sig_n < 8 && fscanf(f, "%d %d %d %d %d %d", &home_sig[home_sig_n][0], &home_sig[home_sig_n][1],
                &home_sig[home_sig_n][2], &home_sig[home_sig_n][3], &home_sig[home_sig_n][4], &home_sig[home_sig_n][5]) == 6)
         home_sig_n++;
     fclose(f);
+    /* Hasta 232b213 la firma del espejo se tomaba de una imagen ya soltada (paginas a cero): queda
+     * guardada con todos los puntos en negro, sobrevive a la actualizacion (es estado del usuario)
+     * y ByOS ya no reconoce el inicio de HiBy (VM, actualizacion desde 1.2.3). Una firma asi no
+     * vale: se borra y se usa la de serie; la buena se vuelve a tomar en este arranque. */
+    if (mirror && home_sig_n) {
+        int dark = 1;
+        for (int i = 0; i < home_sig_n; i++) if (home_sig[i][2] || home_sig[i][3] || home_sig[i][4]) dark = 0;
+        if (dark) {
+            lg("firma del inicio en negro (de una version anterior): se descarta");
+            unlink(ASSETS "/mirror.sig");
+            home_sig_n = 0;
+            if ((f = fopen(ASSETS "/home.sig", "r"))) {
+                while (home_sig_n < 8 && fscanf(f, "%d %d %d %d %d %d", &home_sig[home_sig_n][0], &home_sig[home_sig_n][1],
+                           &home_sig[home_sig_n][2], &home_sig[home_sig_n][3], &home_sig[home_sig_n][4], &home_sig[home_sig_n][5]) == 6)
+                    home_sig_n++;
+                fclose(f);
+            }
+        }
+    }
 }
 /* is_home sin los puntos de la firma que caen en filas < ymin (la franja de volumen de HiBy) */
 static int is_home_below(const uint16_t *img, int ymin)
@@ -529,9 +579,9 @@ static int launcher_resume(void);
 static int open_app_nav(void);
 static void mem_trim(const char *why);   /* gestor de memoria (mas abajo); cierre de Now Playing */
 
-#define CHEV_Y_PLANE 468
-#define CHEV_Y 468
-#define BAR_Y 469
+#define CHEV_Y_PLANE YB(468)
+#define CHEV_Y YB(468)
+#define BAR_Y YB(469)
 /* 1 mientras la barra de inicio tenga que moverse (entrar o salir) */
 static int homebar_moving(void)
 {
@@ -708,6 +758,19 @@ static int nav_wait(int ms)
 /* ------------------------------------------------------------------ tactil real */
 struct pkt { struct input_event ev[24]; int n; int x, y, down; };
 static int cur_x, cur_y, cur_down;
+/* Aviso de actividad diferido (player_poke): read_pkt lo apunta al levantar el dedo y se manda
+ * 200 ms despues, sin dedo y solo con ByOS delante. Mandarlo en el momento (30746ca) lo metia
+ * ANTES de que quien llama reenviara ese mismo levantar a una pagina de HiBy: desde que el aviso
+ * es un ABS_X de verdad (753eee5), HiBy veia un fotograma de mas dentro de cada toque y no
+ * aceptaba los toques (asistente de idioma, Tidal, Inalambrico; VM 18-12). Los toques que se
+ * reenvian a HiBy ya cuentan como actividad por si mismos. */
+static double poke_at;
+static void poke_service(void)
+{
+    if (!poke_at || cur_down || now_ms() - poke_at < 200) return;
+    poke_at = 0;
+    if (st && st->capture && !st->held) player_poke();
+}
 static unsigned touch_drops;          /* veces que el nucleo descarto eventos (SYN_DROPPED) */
 /* tras SYN_DROPPED: el estado real de la tactil (dedo y posicion) leido del nucleo */
 static void touch_resync(void)
@@ -729,7 +792,7 @@ static int fake_pkt(struct pkt *p)
 {
     /* 16 puntos con aceleracion suave (476 -> 160 en ~250 ms): con 9 puntos en ~100 ms la tarjeta
      * de cierre salia de golpe 100 px arriba en el primer fotograma (revisor, 12-11) */
-    static const int ys[] = { 476, 474, 470, 463, 453, 440, 424, 405, 383, 358, 330, 299, 266, 232, 197, 160 };
+    static const int ys[] = { YB(476), YB(474), YB(470), YB(463), YB(453), YB(440), YB(424), YB(405), YB(383), YB(358), YB(330), YB(299), YB(266), YB(232), YB(197), YB(160) };
     enum { NFK = (int)(sizeof ys / sizeof ys[0]) };
     int n = 0, k = fk_step++;
     if (k < NFK) {
@@ -762,6 +825,8 @@ static int read_pkt(struct pkt *p, int timeout_ms)
         int left = p->n ? 50 : timeout_ms, r;
         do {   /* en tramos cortos para mantener el latido (y mover los avisos del sistema) */
             int lim = sp_on || hud_active || homebar_moving() ? 16 : 250, slice = left > lim ? lim : left;
+            if (poke_at && slice > 50) slice = 50;    /* el aviso diferido sale a tiempo */
+            poke_service();
             st->shell_beat++;
             struct pollfd pk[2] = { { ts, POLLIN, 0 }, { keys, POLLIN, 0 } };
             r = poll(pk, keys >= 0 ? 2 : 1, slice);
@@ -820,14 +885,14 @@ static int read_pkt(struct pkt *p, int timeout_ms)
             /* Las apps propias y las hojas leen el tactil con sus propios bucles y nunca pasan
              * por el bucle principal, donde estaba el unico aviso de actividad: dentro de
              * Podcasts, Musica, Ajustes... el bloqueo automatico del reproductor apagaba la
-             * pantalla a los 30 s aunque se estuviera tocando. Se avisa aqui, al levantar el
-             * dedo (nunca a mitad de un toque que se este reenviando a una pagina de HiBy). */
-            if (!p->down) player_poke();
+             * pantalla a los 30 s aunque se estuviera tocando. Se apunta aqui, al levantar el
+             * dedo, y poke_service() lo manda despues (nunca dentro de un toque reenviado). */
+            if (!p->down) poke_at = now_ms();
             return 1;
         }
     }
 }
-static void fwd(const struct pkt *p) { inj(p->ev, p->n); }
+static void fwd(const struct pkt *p) { if (p->n) hiby_touch_ms = now_ms(); inj(p->ev, p->n); }
 /* Bufers de trabajo de pantalla completa (300 KB) que antes se reservaban al primer uso y no se
  * soltaban nunca: con el uso iban sumando varios MB de RAM en un aparato de 57 MB. Ahora se
  * registran y se sueltan todos en reposo (bucle principal, sin gesto ni app en curso); musl los
@@ -2466,7 +2531,7 @@ int main(int argc, char **argv)
              * de inicio, ni gestos de borde; cada toque va entero al reproductor */
             if (pr > 0 && (pf[0].revents & POLLIN)) {
                 struct pkt mp;
-                if (read_pkt(&mp, 300)) { fwd(&mp); while (cur_down && read_pkt(&mp, 5000)) fwd(&mp); player_poke(); }
+                if (read_pkt(&mp, 300)) { fwd(&mp); while (cur_down && read_pkt(&mp, 5000)) fwd(&mp); }
             }
             continue;
         }
@@ -2525,10 +2590,10 @@ int main(int argc, char **argv)
             if (k == 1) cc_open_app(pend_id); else cc_open_settings(pend_start);
             continue;
         }
+        poke_service();
         if (pr <= 0 || !(pf[0].revents & POLLIN)) { if (!cur_down) { if (!hud_active) lazy_release(); if (!hud_active) { mem_guard(); wifi_tcpack_off(); first_setup_tick(); guard_tick(); park_tick(); vl_service(); sync_tick(); podcast_bg_tick(); cfg_tick(); bak_tick(); } } continue; }
         struct pkt p;
         if (!read_pkt(&p, 300)) continue;
-        player_poke();
         if (launcher_on && p.down && p.n) { launcher_touch(&p); last_cap = st->cap_frames; continue; }
         if (!p.down || p.n == 0) { fwd(&p); continue; }
         /* inicio de un toque */

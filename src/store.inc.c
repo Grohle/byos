@@ -154,7 +154,7 @@ static void run_ext_app(int a, int ix, int iy)
         if (waitpid(pid, &stt, WNOHANG) == pid) break;
         if (term_t && now_ms() - term_t > 1000) { kill(pid, SIGKILL); waitpid(pid, &stt, 0); break; }
         if (!read_pkt(&p, 50)) continue;
-        int ez = p.down && !term_t && p.y < 456 ? back_zone(p.x, p.y) : 0;
+        int ez = p.down && !term_t && p.y < YB(456) ? back_zone(p.x, p.y) : 0;
         if (ez == 5 || (ez && !pk->back_app)) {
             /* gesto del sistema (arriba, o un borde): retener hasta saber si el dedo se aleja */
             struct pkt held[16]; int nh = 0; held[nh++] = p; int sx = p.x, sy = p.y, go = 0; double tg = now_ms();
@@ -180,7 +180,7 @@ static void run_ext_app(int a, int ix, int iy)
             if (p.n) write(app_uin, p.ev, p.n * sizeof p.ev[0]);
             continue;
         }
-        if (p.down && p.y >= 456 && !term_t) {
+        if (p.down && p.y >= YB(456) && !term_t) {
             struct pkt held[16]; int nh = 0; held[nh++] = p; int sy = p.y, quit = 0;
             while (read_pkt(&p, 600)) { if (!p.down) break; if (sy - p.y > 30) { quit = 1; break; } if (nh < 16) held[nh++] = p; }
             if (quit) { kill(pid, SIGTERM); term_t = now_ms(); drain_until_up(); continue; }
@@ -1171,7 +1171,7 @@ static void st_start_download(int i, int to_sd)
  * pestana o desplazar es solo volver a pintar (sin E/S ni red). La red solo se usa al tocar el
  * boton de actualizar, al tirar hacia abajo o la primera vez, sin cache (docs/STORE.md). */
 #define ST_TOP 94           /* bajo la cabecera */
-#define ST_TABY 424         /* barra de pestanas */
+#define ST_TABY YB(424)         /* barra de pestanas */
 #define ST_ROW 64
 #define ST_VIEW (ST_TABY - ST_TOP)
 #define ST_PTR_ARM 64       /* tirar mas de esto (px visibles) arranca la actualizacion */
@@ -2118,9 +2118,9 @@ static void store_app_ui(int ix, int iy)
                     /* en la franja inferior puede ser el gesto de inicio: la pestana cambia al
                      * soltar (como iOS); cambiarla al bajar el dedo y deshacerla despues hacia que
                      * la tarjeta de cierre mostrara otra pestana (revisor, 12-11) */
-                    st_pend_tab = sy >= 456 && kind == HT_TAB ? idx : -1;
-                    if (kind == HT_TAB && sy < 456) { st_select_tab(idx); st_resp_mark(&p, "pestana"); }
-                    ts = sy >= 456 ? TS_BOTTOM : TS_TAB; dirty = 1;
+                    st_pend_tab = sy >= YB(456) && kind == HT_TAB ? idx : -1;
+                    if (kind == HT_TAB && sy < YB(456)) { st_select_tab(idx); st_resp_mark(&p, "pestana"); }
+                    ts = sy >= YB(456) ? TS_BOTTOM : TS_TAB; dirty = 1;
                     break;
                 }
                 if (back_zone(sx, sy)) {                 /* en la raiz: salir de la app */

@@ -27,6 +27,13 @@
 #endif
 #define HM_FRAME_BYTES (HM_W * HM_H * 2)
 #define HM_PFRAME_BYTES (HM_PW * HM_PH * 2)
+/* highest value of the player's digital filter setting (0x21, user.ini 0x3c0): ES9219 0..1 (the R3 II
+ * player turns 2 into 0), CS43131 of the R1 0..2 (fast roll-off, slow roll-off, minimum phase) */
+#ifdef HM_MODEL_R1
+#define HM_FILTER_HI 2
+#else
+#define HM_FILTER_HI 1
+#endif
 #define HM_OV_MAX (100 * 100)
 #define HM_VLOG 16
 

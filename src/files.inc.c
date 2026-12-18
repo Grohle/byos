@@ -424,9 +424,9 @@ static void image_viewer(int idx)
     for (;;) {
         char path[800]; snprintf(path, sizeof path, "%s/%s", cwd, ents[idx].name);
         for (int i = 0; i < W * H; i++) fr0[i] = 0;
-        draw_text(fr0, (W - tw_n(tr("Cargando…"), 14, -1)) / 2, 240, tr("Cargando…"), 14, rgb(142, 142, 147), 0, 0, H);
+        draw_text(fr0, (W - tw_n(tr("Cargando…"), 14, -1)) / 2, H / 2, tr("Cargando…"), 14, rgb(142, 142, 147), 0, 0, H);
         present();
-        char *argv[] = { ASSETS "/hibywall", path, "/tmp/hibymod/view.raw", "320", "480", "fit", 0 };
+        char *argv[] = { ASSETS "/hibywall", path, "/tmp/hibymod/view.raw", XSTR(W), XSTR(H), "fit", 0 };
         pid_t pid; int ok = 0, stt;
         if (!posix_spawn(&pid, argv[0], 0, 0, argv, environ)) {
             while (waitpid(pid, &stt, WNOHANG) == 0) { msleep(20); st->shell_beat++; }
@@ -457,7 +457,7 @@ static void image_viewer(int idx)
                 if (n >= 0 && n < nents) { idx = n; break; }
                 continue;
             }
-            if (sy >= 456 || (chrome && sy < 74 && sx < 60)) return;
+            if (sy >= YB(456) || (chrome && sy < 74 && sx < 60)) return;
             chrome = !chrome;
         }
     }
@@ -557,7 +557,7 @@ static void text_editor(const char *path, const char *name)
             int ol = tx.len, r = kb_touch(&p, &tx, fr0, tx_redraw, 1); if (tx.len != ol) dirty = 1;
             if (r != K_HOME) continue;
             home = 1;                                     /* inicio con el teclado abierto */
-        } else if (p.y >= 456) {                          /* desde abajo: inicio (como en la lista) */
+        } else if (p.y >= YB(456)) {                          /* desde abajo: inicio (como en la lista) */
             double tw = now_ms();
             while (cur_down && !home && now_ms() - tw < 400) { read_pkt(&p, 20); if (hy - cur_y > 12) home = 1; }
         }
@@ -649,7 +649,7 @@ static void files_app(int ix, int iy)
         if (!p.down) continue;
         int sx = p.x, sy = p.y; double ts = now_ms();
         /* desde abajo: inicio (la ventana sigue al dedo; mantener 1 s: multitarea) */
-        if (sy >= 456) {
+        if (sy >= YB(456)) {
             int up = 0; double tw = now_ms();
             while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); if (sy - cur_y > 12) up = 1; }
             if (up) { fs_render(fr0, -1); if (own_home_gesture(sx, sy, app_by_id("files"))) { fs_gone = 1; break; } fs_present(-1); continue; }

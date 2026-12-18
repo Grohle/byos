@@ -202,7 +202,7 @@ static void cover_search(char *const *paths, int n, const char *artist, const ch
         struct pkt p;
         if (!read_pkt(&p, now_ms() < toast_until + 40 ? 30 : 400) || !p.down) continue;
         int x = p.x, y = p.y; while (cur_down && read_pkt(&p, 3000)) {}
-        if (y >= 456 && cur_y < y - 20) return;
+        if (y >= YB(456) && cur_y < y - 20) return;
         if (y < 94 && x < 100) return;
         if (y < 94 && x > W - 90) {                       /* buscar a mano: otros terminos */
             /* sobre copias: Cancelar no deja texto a medias; un campo vacio vale (buscar solo
@@ -624,7 +624,7 @@ static int lyrics_preview(const char *audio, int i)
         int wait = 100; if (v.L.synced && ck.playing) { int nx = lrc_next_in(&v.L, pos, off); if (nx >= 0 && nx < wait) wait = nx; }
         if (!read_pkt(&p, anim ? 0 : wait) || !p.down) continue;
         int sx = p.x, sy = p.y, h = -1, moved = 0, off0 = off; float psc0 = psc;
-        if (sy >= 456 && sx > 60 && sx < W - 60) { while (cur_down && read_pkt(&p, 1000)) {} if (sy - cur_y > 20) break; continue; }
+        if (sy >= YB(456) && sx > 60 && sx < W - 60) { while (cur_down && read_pkt(&p, 1000)) {} if (sy - cur_y > 20) break; continue; }
         if (sy < 94 && sx < 120) { drain_until_up(); break; }
         if (sy >= H - 62) h = 4;
         else if (v.L.synced && !follow && sy >= card && sy < card + 36 && sx < 50) h = 3;
@@ -733,7 +733,7 @@ static void lyrics_search(const char *path, const char *artist, const char *titl
             }
         }
         if (moved) continue;
-        if (y >= 456 && cur_y < y - 20) break;
+        if (y >= YB(456) && cur_y < y - 20) break;
         if (y < 94 && x < 100) break;
         if ((y < 94 && x > W - 90) || (!nlc && lc_rc != -1 && lc_rc != 2 && lc_rc != 99 && y > 180 && y < 320)) {
             if (line_edit(tr("Título"), tr("Título"), t, sizeof t) && line_edit(tr("Artista"), tr("Artista"), a, sizeof a)) { lc_start(a, t, "", want); sc = 0; }

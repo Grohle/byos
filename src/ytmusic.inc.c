@@ -457,7 +457,7 @@ static void omusic_open(int a, int ix, int iy)
             if (down_edge) {
                 sx = p.x; sy = p.y; tdown = tmove = now_ms(); ly = sy; vy = 0; moving = 0; nav->vel = 0;
                 kind = fm_hit_at(sx, sy, &idx);
-                if (sy >= 456) { ts = YS_BOTTOM; break; }
+                if (sy >= YB(456)) { ts = YS_BOTTOM; break; }
                 if (back_zone(sx, sy)) {
                     fm_press_kind = kind; fm_press_idx = idx;
                     if (kind) { ym_render(); present(); }
@@ -474,7 +474,7 @@ static void omusic_open(int a, int ix, int iy)
             }
             if (p.down && !up_edge) {
                 if (ts == YS_BOTTOM) {
-                    if (sy >= 456 && sy - cur_y > 12 && now_ms() - tdown < 500) {
+                    if (sy >= YB(456) && sy - cur_y > 12 && now_ms() - tdown < 500) {
                         ym_render(); present();
                         if (own_home_gesture(sx, sy, ym_app_idx)) { gone = 1; quit = 1; break; }
                         was_down = cur_down; ts = YS_IDLE; dirty = 1; break;

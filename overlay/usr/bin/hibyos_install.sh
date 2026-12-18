@@ -470,7 +470,24 @@ dark_theme() {
     fi
 }
 
+# Right before hiby_player: its first open of /dev/sa_hgl_dma allocates the 6 MiB HGL DMA buffer as ONE
+# order-11 block ("rmem: no remem set, use kmalloc"). After an install has filled the page cache with
+# the copied files it can fail ("sahd_open: malloc hgl memory error", "hgl_fb: Access hgl dma failed")
+# and the player never draws: the HiBy logo stays for good (fresh R1 VM boots; the R3 II uses the
+# same module, kernel and SPL). Clean pages back and compact them first.
+mem_settle()
+{
+    sync
+    echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
+    [ -w /proc/sys/vm/compact_memory ] && echo 1 > /proc/sys/vm/compact_memory 2>/dev/null
+    log "memoria liberada antes del reproductor ($(awk '/MemFree/ {print $2}' /proc/meminfo) KB libres)"
+}
+
 case "$1" in
+  settle)
+    mem_settle
+    exit 0
+    ;;
   boot)
     clean_partial
     dark_theme
@@ -490,6 +507,7 @@ case "$1" in
     sd_migrate
     if pending; then
         do_install
+        mem_settle
     elif [ -z "$(installed_ver)" ] && [ ! -f $PL/VERSION ]; then
         mkdir -p $HM && [ ! -f $HM/install_nowait ] && touch $HM/install_nowait && log "no hay ByOS/payload en la SD"
     fi

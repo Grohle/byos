@@ -42,6 +42,7 @@ cp "$B/hibyshell" "$B/hibymod_disp.so" "$B/hibyplay" "$B/hibysetctl" "$X/opt/r1p
 # the shell's helpers do not depend on the model (library reader, tags, wallpapers): the payload's
 for h in hibymix hibytag hibywall; do [ -f "$ASSETS/../bin/$h" ] && install -m 755 "$ASSETS/../bin/$h" "$X/opt/r1port/shell/"; done
 tr -d '\r' < "$HERE/hiby_player_r1test.sh" > "$X/usr/bin/hiby_player.sh"; chmod 755 "$X/usr/bin/hiby_player.sh"
+tr -d '\r' < "$R/overlay/usr/bin/hibyos_install.sh" > "$X/usr/bin/hibyos_install.sh"; chmod 755 "$X/usr/bin/hibyos_install.sh"   # its 'settle'
 cp "$R/apps/harness_vm/x1600/nand_image.py" "$W/nand_image.py"      # private copy (mkvm.py)
 SDX=(); [ -n "$MUSIC" ] && SDX=(--sd-extra "$MUSIC")
 rm -rf "$W/vm/byos"

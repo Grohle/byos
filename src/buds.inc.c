@@ -1507,7 +1507,7 @@ static void bu_page(int kind, const char *addr, int p1, int p2, const char *back
         if (!read_pkt(&p, fast ? 1 : anim ? 20 : 250)) continue;
         if (!p.down) continue;
         int sx = p.x, sy = p.y; double ts = now_ms(); float s0 = bu_scroll; int moved = 0, ly = sy; double lt = ts;
-        if (sy >= 456) {                                     /* from the bottom bar: home / multitasking */
+        if (sy >= YB(456)) {                                     /* from the bottom bar: home / multitasking */
             int up = 0; double tw = now_ms();
             while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); if (sy - cur_y > 12) up = 1; }
             if (up) { bu_render(fr0, pg, -1); if (own_home_gesture(sx, sy, bu_self >= 0 ? bu_self : app_by_id("headphones"))) { bu_gone = 1; break; } bu_present(pg, -1); continue; }

@@ -20,7 +20,7 @@ static int run_wall(const char *in, const char *out, int w, int h)
  * inicio y de la pagina de widgets (miniaturas 96x144 rehechas al cambiar algo). */
 static struct sprite s_title;          /* (hoja antigua; relabel_apps la libera) */
 static int home_prev_ok;
-static uint16_t hp_home[98 * 146], hp_wg[98 * 146];   /* miniatura con filo, ya sobre el fondo negro de Ajustes */
+static uint16_t hp_home[98 * (HP_PH + 2)], hp_wg[98 * (HP_PH + 2)];   /* miniatura con filo, ya sobre el fondo negro de Ajustes */
 static void wg_compose(void);
 static uint8_t *wg_rrmask(int w, int h, float r, float inset);
 static int wg_page_on, wg_cache_ok;
@@ -29,10 +29,10 @@ static uint16_t *wg_cache;
 static void hp_shrink(const uint16_t *src, uint16_t *dst)
 {
     static uint8_t *mo, *mi;
-    if (!mo) { mo = wg_rrmask(98, 146, 13, 0); mi = wg_rrmask(96, 144, 12, 0); }
-    for (int y = 0; y < 146; y++) for (int x = 0; x < 98; x++) dst[y * 98 + x] = mo ? mix565(rgb(72, 72, 76), 0, mo[y * 98 + x]) : 0;
-    for (int y = 0; y < 144; y++) for (int x = 0; x < 96; x++) {
-        int xa = x * W / 96, xb = (x + 1) * W / 96, ya = y * H / 144, yb = (y + 1) * H / 144, r = 0, g = 0, b = 0, n = 0;
+    if (!mo) { mo = wg_rrmask(98, HP_PH + 2, 13, 0); mi = wg_rrmask(96, HP_PH, 12, 0); }
+    for (int y = 0; y < HP_PH + 2; y++) for (int x = 0; x < 98; x++) dst[y * 98 + x] = mo ? mix565(rgb(72, 72, 76), 0, mo[y * 98 + x]) : 0;
+    for (int y = 0; y < HP_PH; y++) for (int x = 0; x < 96; x++) {
+        int xa = x * W / 96, xb = (x + 1) * W / 96, ya = y * H / HP_PH, yb = (y + 1) * H / HP_PH, r = 0, g = 0, b = 0, n = 0;
         for (int yy = ya; yy < yb; yy++) for (int xx = xa; xx < xb; xx++) { uint16_t q = src[yy * W + xx]; r += q >> 11; g += (q >> 5) & 63; b += q & 31; n++; }
         uint16_t c = (uint16_t)((r / n) << 11 | (g / n) << 5 | (b / n)), *o = &dst[(y + 1) * 98 + x + 1];
         *o = mi ? mix565(c, *o, mi[y * 96 + x]) : c;
@@ -57,7 +57,7 @@ static void home_prev_build(void)
 }
 static void hp_blit(uint16_t *d, const uint16_t *src, int x0, int y0, int dim)
 {
-    for (int y = 0; y < 146; y++) {
+    for (int y = 0; y < HP_PH + 2; y++) {
         int Y = y0 + y; if (Y < 0 || Y >= H) continue;
         if (!dim) { memcpy(d + Y * W + x0, src + y * 98, 98 * 2); continue; }
         for (int x = 0; x < 98; x++) d[Y * W + x0 + x] = dim565(src[y * 98 + x], 12);
@@ -72,8 +72,8 @@ static void home_hero(uint16_t *d, int y, int h)
     hp_blit(d, hp_wg, x2, ty, !wg_page_on);
     const char *a = tr("Inicio"), *b = wg_page_on ? tr("Widgets") : tr("Desactivado");
     int aw = tw_n(a, 13, -1), bw = tw_n(b, 13, -1); if (aw > 110) aw = 110; if (bw > 110) bw = 110;
-    draw_text(d, x1 + 49 - aw / 2, ty + 146 + 21, a, 13, rgb(142, 142, 147), 110, 0, H);
-    draw_text(d, x2 + 49 - bw / 2, ty + 146 + 21, b, 13, rgb(142, 142, 147), 110, 0, H);
+    draw_text(d, x1 + 49 - aw / 2, ty + HP_PH + 2 + 21, a, 13, rgb(142, 142, 147), 110, 0, H);
+    draw_text(d, x2 + 49 - bw / 2, ty + HP_PH + 2 + 21, b, 13, rgb(142, 142, 147), 110, 0, H);
 }
 
 static void wallpaper_picker(void);
@@ -98,7 +98,7 @@ static void launcher_settings(void)
 /* ------------------------------------------------------------------ selector de fondos */
 #define MAXIMG 30
 #define TW 96
-#define TH 144
+#define TH HP_PH
 static char img_path[MAXIMG][200];
 static int nimg;
 static uint16_t *thumbs[MAXIMG + 1];   /* [0] = Aurora (por defecto) */

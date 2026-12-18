@@ -34,11 +34,10 @@ export LD_PRELOAD=$HM/preload/hibymod_disp.so
         sync
     done
 ) </dev/null >/dev/null 2>&1 &
-# The player's first open of /dev/sa_hgl_dma allocates its 6 MiB DMA buffer as ONE order-11 block
-# ("rmem: no remem set, use kmalloc"): after the copies above fill the page cache it can fail
-# ("sahd_open: malloc hgl memory error", "hgl_fb: Access hgl dma failed") and the player never
-# draws (HiBy logo for good). Give it back clean memory first.
-sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null; [ -w /proc/sys/vm/compact_memory ] && echo 1 > /proc/sys/vm/compact_memory
+# The player's first open of /dev/sa_hgl_dma allocates its 6 MiB DMA buffer as ONE order-11 block:
+# after the copies above it can fail and the player never draws. The real install path does the
+# same (hibyos_install.sh mem_settle after an install): use it.
+/usr/bin/hibyos_install.sh settle
 # stdin not the console: keep the console's input for vmsh.py
 /usr/bin/hiby_player </dev/null
 sleep 1

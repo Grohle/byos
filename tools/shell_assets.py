@@ -119,17 +119,18 @@ def hibyos_logo():
     save_ov(src.resize((w, round(src.height * w / src.width)), Image.LANCZOS), "hibyos_logo")
 
 
-def default_wall():
-    """Fondo por defecto del launcher = el del tema (Aurora), 320x480 RGB565 (filas 0-29 bajo la barra)."""
+def default_wall(out=None, screen_h=480):
+    """Fondo por defecto del launcher = el del tema (Aurora), 320 x screen_h RGB565 (filas 0-29 bajo la
+    barra). screen_h: the shell's screen (480 R3 II, 533 the R1 build); out: folder (default shell/)."""
     sys.path.insert(0, os.path.join(HERE, "..", "theme"))
     import wallpaper
-    wall = wallpaper.aurora()                       # 320x450, la zona bajo la barra de estado
+    wall = wallpaper.aurora(screen_h - 30)          # 320x450 (R3 II), la zona bajo la barra de estado
     # mismo tramado que el tema (fase del patron desde y=30), para que encaje pixel a pixel
-    full = Image.new("RGB", (320, 480))
+    full = Image.new("RGB", (320, screen_h))
     full.paste(wallpaper.dither565(wall).convert("RGB"), (0, 30))
     full.paste(full.crop((0, 30, 320, 60)).transpose(Image.FLIP_TOP_BOTTOM), (0, 0))   # reflejo: sin corte en la fila 30
     px = list(full.getdata())
-    with open(os.path.join(OUT, "wall.raw"), "wb") as o:
+    with open(os.path.join(out or OUT, "wall.raw"), "wb") as o:
         o.write(b"".join(struct.pack("<H", ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)) for r, g, b in px))
     print("fondo por defecto: wall.raw")
 

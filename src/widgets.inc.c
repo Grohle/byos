@@ -449,18 +449,21 @@ static const uint8_t *wg_shadow_get(int s)
     return wg_shadow[s];
 }
 /* fondo desenfocado 40x60 (bloques de 8x8) del fondo actual */
-static uint8_t wg_bl[61][41][3]; static int wg_bl_gen = -1;
+static uint8_t wg_bl[CB_ROWS][41][3]; static int wg_bl_gen = -1;
 static void wg_blur_build(void)
 {
-    for (int by = 0; by < 60; by++) for (int bx = 0; bx < 40; bx++) {
+    for (int by = 0; by < CB_N; by++) for (int bx = 0; bx < 40; bx++) {
         int r = 0, g = 0, b = 0;
         for (int y = 0; y < 8; y += 2) for (int x = 0; x < 8; x += 2) { uint16_t q = wall[(by * 8 + y) * W + bx * 8 + x]; r += q >> 11; g += (q >> 5) & 63; b += q & 31; }
         r = r * 255 / 496; g = g * 255 / 1008; b = b * 255 / 496;
         int l = (77 * r + 151 * g + 28 * b) >> 8;          /* 25 % desaturado */
         wg_bl[by][bx][0] = (uint8_t)((r * 192 + l * 64) >> 8); wg_bl[by][bx][1] = (uint8_t)((g * 192 + l * 64) >> 8); wg_bl[by][bx][2] = (uint8_t)((b * 192 + l * 64) >> 8);
     }
-    for (int by = 0; by < 60; by++) memcpy(wg_bl[by][40], wg_bl[by][39], 3);
-    memcpy(wg_bl[60], wg_bl[59], sizeof wg_bl[0]);
+    for (int by = 0; by < CB_N; by++) memcpy(wg_bl[by][40], wg_bl[by][39], 3);
+    memcpy(wg_bl[CB_N], wg_bl[CB_N - 1], sizeof wg_bl[0]);
+#if HM_H != 480
+    for (int by = CB_N + 1; by < CB_ROWS; by++) memcpy(wg_bl[by], wg_bl[CB_N - 1], sizeof wg_bl[0]);
+#endif
     wg_bl_gen = wall_gen;
 }
 /* cristal: fondo desenfocado de esa zona de la pantalla, oscurecido (el texto blanco se lee
@@ -1443,7 +1446,7 @@ static uint16_t *wg_wblur;                         /* fondo desenfocado y oscure
 static uint16_t wg_wblur_of;                       /* firma del fondo del que salio */
 static const uint16_t *wg_wall_blur(void)
 {
-    uint16_t sig = (uint16_t)(wall[40 * W + 7] ^ wall[200 * W + 160] ^ wall[460 * W + 300] ^ wall[300 * W + 31]);
+    uint16_t sig = (uint16_t)(wall[40 * W + 7] ^ wall[200 * W + 160] ^ wall[YB(460) * W + 300] ^ wall[300 * W + 31]);
     if (wg_wblur && wg_wblur_of == sig) return wg_wblur;
     /* se conserva mientras se use la pagina de widgets (como lienzo "en reposo" se soltaba a cada
      * momento y se recalculaba, 22-35 ms: tirones); wg_wall_blur_release() lo suelta al salir */
@@ -1706,7 +1709,7 @@ static void wg_edit(int press, int embedded)
                 gdx = sx - wg_it[drag].ax; gdy = sy - (topc + wg_it[drag].ay);
             }
             if (down && tst == 1 && (abs(fx - sx) > 8 || abs(fy - sy) > 8)) {
-                if (sy >= 452 && sy - fy > 6) { exiting = 1; exit_t = t; }   /* gesto de inicio: salir */
+                if (sy >= YB(452) && sy - fy > 6) { exiting = 1; exit_t = t; }   /* gesto de inicio: salir */
                 else if (target >= 0 && t - dn_t >= 350) {     /* arrastrar el widget */
                     drag = target; slot = target; tst = 2;
                     gdx = sx - wg_it[drag].ax; gdy = sy - (topc + wg_it[drag].ay);

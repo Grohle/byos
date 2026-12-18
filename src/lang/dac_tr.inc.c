@@ -16,6 +16,19 @@ static const char *const DACTR[][LANG_N + 1] = {
     { "MODO DAC", "MODO DAC", "DAC MODE", "MODE DAC", "DAC-MODUS", "MODALITÀ DAC", "DACモード", "DAC 모드", "TRYB DAC", "РЕЖИМ ЦАП", "DAC 模式", "โหมด DAC", "DAC 模式", "РЕЖИМ ЦАП" },
     { "DAC_GAIN_HI", "Alta", "High", "Élevé", "Hoch", "Alto", "ハイ", "높음", "Wysokie", "Высокое", "高", "สูง", "高", "Високе" },
     { "DAC_GAIN_LO", "Baja", "Low", "Faible", "Niedrig", "Basso", "ロー", "낮음", "Niskie", "Низкое", "低", "ต่ำ", "低", "Низьке" },
+#ifdef HM_MODEL_R1
+    /* HiBy R1: los 3 filtros del CS43131 (settings_app.inc.c O_FILT_CS) y su seccion de Sonido */
+    { "Caída rápida", "Caída rápida", "Fast roll-off", "Coupure rapide", "Schneller Abfall", "Pendenza rapida", "高速ロールオフ", "빠른 롤오프", "Szybkie opadanie", "Быстрый спад", "快速滚降", "โรลออฟเร็ว", "快速滾降", "Швидкий спад" },
+    { "Caída lenta", "Caída lenta", "Slow roll-off", "Coupure lente", "Langsamer Abfall", "Pendenza lenta", "低速ロールオフ", "느린 롤오프", "Wolne opadanie", "Медленный спад", "慢速滚降", "โรลออฟช้า", "慢速滾降", "Повільний спад" },
+    { "Fase mínima", "Fase mínima", "Minimum phase", "Phase minimale", "Minimalphasig", "Fase minima", "最小位相", "최소 위상", "Faza minimalna", "Минимальная фаза", "最小相位", "เฟสต่ำสุด", "最小相位", "Мінімальна фаза" },
+    { "DAC CS43131", "DAC CS43131", "CS43131 DAC", "DAC CS43131", "CS43131-DAC", "DAC CS43131", "CS43131 DAC", "CS43131 DAC", "DAC CS43131", "ЦАП CS43131", "CS43131 DAC", "DAC CS43131", "CS43131 DAC", "ЦАП CS43131" },
+    { "FILT_HELP_CS", "Los 3 filtros del DAC CS43131 del R1. Es pura preferencia de escucha: ninguno puede dañar nada. Se aplica al instante y se conserva al reiniciar.",
+      "The 3 filters of the R1's CS43131 DAC. Purely a listening preference: none can harm anything. Applies at once and is kept after a restart.",
+      "Les 3 filtres du DAC CS43131 du R1. Pure préférence d'écoute : aucun ne peut rien endommager. S'applique aussitôt et reste après un redémarrage.",
+      "Die 3 Filter des CS43131-DAC im R1. Reine Hörvorliebe: keiner kann etwas beschädigen. Wirkt sofort und bleibt nach einem Neustart erhalten.",
+      "I 3 filtri del DAC CS43131 dell'R1. Pura preferenza d'ascolto: nessuno può danneggiare nulla. Si applica subito e resta dopo il riavvio.",
+      "", "", "", "", "", "", "", "" },
+#endif
     /* nombres cortos de los filtros del ES9219 para el mando (el nombre completo sale al cambiarlo) */
     { "DAC_FILT_0", "Rápido lineal", "Fast linear", "Rapide linéaire", "Schnell linear", "Veloce lineare", "高速・直線", "빠름·선형", "Szybki liniowy", "Быстрый лин.", "快速线性", "เร็ว เชิงเส้น", "快速線性", "Швидкий лін." },
     { "DAC_FILT_1", "Lento lineal", "Slow linear", "Lent linéaire", "Langsam linear", "Lento lineare", "低速・直線", "느림·선형", "Wolny liniowy", "Медл. лин.", "慢速线性", "ช้า เชิงเส้น", "慢速線性", "Повільний лін." },

@@ -34,7 +34,7 @@ enum { PS_BT, PS_WIFI, PS_DLNA, PS_AIRPLAY, PS_HLINK, PS_GAIN, PS_MSEB, PS_LINEO
 static const struct { const char *key; short off, lo, hi; } ps_def[PS_N] = {
     { "bt", 0x394, 0, 1 }, { "wifi", 0x3c8, 0, 1 }, { "dlna", 0x3d0, 0, 1 }, { "airplay", 0x3cc, 0, 1 }, { "hibylink", 0x3b4, 0, 1 },
     { "gain", 0x24c, 0, 1 }, { "mseb", 0x420, 0, 1 }, { "lineout", 0x280, 0, 1 }, { "usbmode", 0x274, 0, 2 }, { "balance", 0x254, -10, 10 },
-    { "gapless", 0x234, 0, 1 }, { "fade", 0x3c4, 0, 1 }, { "filter", 0x3c0, 0, 1 }, { "sleep", 0x270, 0, 1 }, { "sleepmin", 0x0c, 5, 120 },
+    { "gapless", 0x234, 0, 1 }, { "fade", 0x3c4, 0, 1 }, { "filter", 0x3c0, 0, HM_FILTER_HI }, { "sleep", 0x270, 0, 1 }, { "sleepmin", 0x0c, 5, 120 },
     { "playmode", 0x250, 0, 3 }, { "volume", 0x23c, 0, 255 }, { "volmax", 0x238, 0, 255 }, { "speed", 0x710, 50, 200 },
     { "bright", 0x18, 1, 100 }, { "bklon", 0x3d4, 0, 1 }, { "bkltime", 0x10, 10, 120 }, { "idle", 0x26c, 0, 1 }, { "idlemin", 0x14, 1, 10 },
     { "update", 0x20, 0, 1 },
@@ -659,8 +659,13 @@ static void page_sound(struct spage *p)
     p->secs[2] = (struct ssec){ "ECUALIZACIÓN", "SE_SOUND_HELP", { ROW("Ecualizador", R_NAV, 0, 0, 0, nav_eq, v_eq, 0),
                                                            ROW("MSEB", R_NAV, 0, 0, 0, nav_mseb, v_mseb, 0),
                                                            ROW("Ecualizador paramétrico", R_NAV, 0, 0, 0, nav_peq, v_peq, 0) }, 3 };
+#ifdef HM_MODEL_R1
+    p->secs[3] = (struct ssec){ "DAC CS43131", "FILT_HELP_CS", {
+        ROW("Filtro digital", R_CHOICE, &au_filt_i, O_FILT_CS, n, apply_filter, 0, 0) }, 1 };
+#else
     p->secs[3] = (struct ssec){ "DAC ES9219", au_filt_max >= 7 ? "FILT_HELP" : "FILT_HELP_OLD", {
         ROW("Filtro digital", R_CHOICE, &au_filt_i, n == 7 ? O_FILT8 : O_FILT2, n, apply_filter, 0, 0) }, 1 };
+#endif
     ui_vlim = vl_on; ui_vlimwarn = vl_warn;
     p->secs[4] = (struct ssec){ "VOLUMEN", "VLIM_HELP", { ROWC("Indicador de volumen", &vol_ui, O_VOLUI, 2, ssa_volui, 0),
                                                          ROWT("Limitar el volumen (UE)", &ui_vlim, ssa_vlim, ps_dis(PS_VOLMAX)),
@@ -876,7 +881,7 @@ static void ss_time_picker(void)
             if (b == 1) { save = 1; break; }
             continue;
         }
-        if (sy >= 456 && sp_self >= 0) {                       /* desde abajo: inicio */
+        if (sy >= YB(456) && sp_self >= 0) {                       /* desde abajo: inicio */
             int up = 0; double tw = now_ms();
             while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); if (sy - cur_y > 12) up = 1; }
             if (up && own_home_gesture(sx, sy, sp_self)) { sp_gone = 1; return; }

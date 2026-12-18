@@ -1431,7 +1431,7 @@ static int kb_touch(struct pkt *p, struct ebuf *e, uint16_t *dst, void (*redraw)
         double tw = now_ms();   /* en medio: hacia arriba desde el borde = inicio; hacia abajo = ocultar */
         while (cur_down && now_ms() - tw < 400) {
             read_pkt(p, 20);
-            if (y >= 456 && y - cur_y > 12) return K_HOME;
+            if (y >= YB(456) && y - cur_y > 12) return K_HOME;
             if (cur_y - y > 8) { kb_drag_dismiss(p, y); return 0; }
         }
         while (kb_pump(p, 3000)) {}

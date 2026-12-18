@@ -27,30 +27,30 @@
 
 #define NU_HM (H - MU_MINI_H)           /* borde superior del mini reproductor */
 #define NU_S MU_BS                      /* caratula grande (232, la de la pagina del album) */
-#define NU_AY 50                        /* y de la caratula grande */
+#define NU_AY YM(50)                        /* y de la caratula grande */
 #define NU_PAUSE 0.80f                  /* escala de la caratula en pausa */
 #define NU_SP 22                        /* margen de la sombra */
 #define NU_SHD 8                        /* desplazamiento de la sombra hacia abajo */
-#define NU_TY 324                       /* linea base del titulo */
-#define NU_RY 346                       /* linea base del artista */
-#define NU_BY 366                       /* barra de progreso */
-#define NU_TMY 386                      /* tiempos */
-#define NU_CY 422                       /* controles */
+#define NU_TY YB(324)                       /* linea base del titulo */
+#define NU_RY YB(346)                       /* linea base del artista */
+#define NU_BY YB(366)                       /* barra de progreso */
+#define NU_TMY YB(386)                      /* tiempos */
+#define NU_CY YB(422)                       /* controles */
 #define NU_LBX 52                       /* boton de la letra (abajo a la izquierda) */
-#define NU_LBY 466
+#define NU_LBY YB(466)
 #define NU_SA 52                        /* caratula pequena (modo letra) */
 #define NU_SAX 20
 #define NU_SAY 46
 /* franjas que se repintan por separado (no se solapan) */
 #define NU_AB0 30
-#define NU_AB1 304                      /* caratula grande y su sombra (el titulo empieza en ~309) */
+#define NU_AB1 YM(304)                      /* caratula grande y su sombra (el titulo empieza en ~309) */
 #define NU_SB1 108                      /* caratula pequena (modo letra) */
 #define NU_LY0 108
-#define NU_LY1 354                      /* letra */
-#define NU_PB0 354
-#define NU_PB1 392                      /* progreso y tiempos */
-#define NU_CB0 392
-#define NU_CB1 451                      /* controles (con el circulo de pulsacion) */
+#define NU_LY1 YB(354)                      /* letra */
+#define NU_PB0 YB(354)
+#define NU_PB1 YB(392)                      /* progreso y tiempos */
+#define NU_CB0 YB(392)
+#define NU_CB1 YB(451)                      /* controles (con el circulo de pulsacion) */
 #define NU_SM (NU_S + 2 * NU_SP)
 
 
@@ -1233,7 +1233,7 @@ static int nu_loop(int *arg)
         mu_last_input = now_ms();
         int sx = p.x, sy = p.y, hit = nu_hit(sx, sy), moved = 0, lp = 0; double tdown = now_ms();
         /* abajo del todo: subir = al inicio */
-        if (sy >= 456) {
+        if (sy >= YB(456)) {
             /* en cuanto sube (sin esperar a soltar: antes la respuesta llegaba ~190 ms tarde) */
             while (cur_down && read_pkt(&p, 1000)) if (sy - cur_y > 20) { moved = 1; break; }
             if (moved || sy - cur_y > 20) return NU_HOME;

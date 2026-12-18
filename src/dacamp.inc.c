@@ -29,25 +29,25 @@
 #define DA_HELP_B 78            /* linea base de la ayuda */
 #define DA_CH_X 12
 #define DA_CH_W 296
-#define DA_CH_Y 198             /* chasis: tapa (198..208) y frontal hasta 366 */
-#define DA_CH_FRONT 208
-#define DA_CH_B 366
+#define DA_CH_Y YM(198)             /* chasis: tapa (198..208) y frontal hasta 366 */
+#define DA_CH_FRONT YM(208)
+#define DA_CH_B YM(366)
 #define DA_NX_X 52              /* ventana de las nixies */
-#define DA_NX_Y 216
+#define DA_NX_Y YM(216)
 #define DA_NX_W 216
 #define DA_NX_H 52
-#define DA_VU_Y 278             /* VU: marco */
+#define DA_VU_Y YM(278)             /* VU: marco */
 #define DA_VU_H 80
 #define DA_VU_W 134
 #define DA_VU_X0 22
 #define DA_VU_X1 164
-#define DA_CTL_Y 404            /* centro de los mandos */
+#define DA_CTL_Y YM(404)            /* centro de los mandos */
 #define DA_KNOB_X0 66
 #define DA_KNOB_X1 254
 #define DA_KNOB_R 23
 #define DA_PWR_R 29
 #define DA_L0 84                /* filas con luz (mascara) */
-#define DA_L1 370
+#define DA_L1 YM(370)
 #define DA_NXN 4                /* tubos nixie */
 #define DA_NXTW 30              /* tubo nixie: ancho y alto */
 #define DA_NXTH 42
@@ -931,7 +931,11 @@ static void da_poll(struct da_in *in, int now)
     int n; const int *vv = filt_vals(&n);
     if (!da_filt_busy) { au_filt_i = 0; for (int i = 0; i < n; i++) if (vv[i] == au_filt_cur) au_filt_i = i; }
     in->nfilt = n; in->filt = au_filt_i < n ? au_filt_i : 0;
+#ifdef HM_MODEL_R1
+    in->filt_name = tr(O_FILT_CS[in->filt]);
+#else
     in->filt_name = tr(DA_FILT_KEY[n == 7 ? in->filt : in->filt ? 5 : 0]);
+#endif
 }
 /* filtro en un hilo: amixer tarda y el mando tiene que girar ya */
 static void *da_filt_th(void *a)
@@ -949,7 +953,11 @@ static void da_filter_next(void)
     au_filt_i = (au_filt_i + 1) % n; da_filt_busy = 1;
     pthread_t th;
     if (pthread_create(&th, 0, da_filt_th, (void *)(intptr_t)au_filt_i)) da_filt_th((void *)(intptr_t)au_filt_i); else pthread_detach(th);
+#ifdef HM_MODEL_R1
+    toast(tr(O_FILT_CS[au_filt_i]));
+#else
     toast(tr(n == 7 ? O_FILT8[au_filt_i] : O_FILT2[au_filt_i]));
+#endif
 }
 static void da_gain_toggle(void)
 {
@@ -1109,7 +1117,7 @@ static void dac_app_at(int ix, int iy)
         int got = read_pkt(&p, anim && da_bl ? 1 : da_bl ? 120 : 600);
         if (got && p.down && p.n && !tdown) {
             int sx = p.x, sy = p.y;
-            if (sy >= 456) {                                     /* desde abajo: inicio */
+            if (sy >= YB(456)) {                                     /* desde abajo: inicio */
                 int up = 0; double tw = now_ms();
                 while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); if (sy - cur_y > 12) up = 1; }
                 if (up) { da_full_frame(fr0); if (own_home_gesture(sx, sy, self)) { gone = 1; break; } da_full_frame(fr0); present(); continue; }
