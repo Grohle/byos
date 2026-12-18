@@ -826,6 +826,10 @@ stock interface and plays the audio. Around it:
 | [research_overclock_power.md](docs/research_overclock_power.md) | Clocks, overclock, power saving, charging |
 | [research_60fps.md](docs/research_60fps.md) | Panel refresh rate, tearing, 60 fps |
 | [research_display_ownership.md](docs/research_display_ownership.md) | Why the UI flickered; the compositor that owns the panel |
+| [research_custom_os_perf.md](docs/research_custom_os_perf.md) | REA/Ghidra decompile of v1.3: performance levers for a clean-room custom OS |
+| [research_custom_kernel.md](docs/research_custom_kernel.md) | Own kernel feasibility: Letux 7.4 support, zram/swap, CPU frequency, unlocks, UI reuse |
+| [research_vm_fidelity.md](docs/research_vm_fidelity.md) | Making the app harness closer to the real DAC/SoC; bootloader/recovery/kernel simulation |
+| [research_bootloader.md](docs/research_bootloader.md) | Bootloader (`mtd0`) inventory and roadmap: slots, OTA flag, verification |
 | [research_playback.md](docs/research_playback.md) | Controlling the stock player |
 | [research_play_list.md](docs/research_play_list.md) | Starting playlists inside the stock player |
 | [research_youtube_music.md](docs/research_youtube_music.md) | YouTube Music on the device (research) |
