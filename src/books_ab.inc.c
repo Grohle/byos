@@ -18,7 +18,7 @@
 #include <sys/prctl.h>
 #include "books_abcore.inc.c"
 
-#define AB_TABY 424                      /* barra de pestanas (como la Tienda de apps) */
+#define AB_TABY YB(424)                      /* barra de pestanas (como la Tienda de apps) */
 #define AB_HDR 92                        /* cabecera grande de las paginas raiz */
 #define AB_NAV 76                        /* barra de navegacion de las paginas apiladas */
 #define AB_MINIH 52                      /* mini reproductor */
@@ -2408,7 +2408,7 @@ static int ab_run(void)
             continue;
         }
         int tabhit = -1, idx = -1, k = H_NONE;
-        if (sy >= 456) {   /* desde abajo: inicio; si no sube, es un toque en la barra de pestanas */
+        if (sy >= YB(456)) {   /* desde abajo: inicio; si no sube, es un toque en la barra de pestanas */
             int up = 0; double tw = now_ms();
             while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); if (sy - cur_y > 12) up = 1; }
             if (up) { if (ab_searching && !kb_off) kb_hide(); ab_render(fr0); if (own_home_gesture(sx, sy, app_by_id(BK_APPID))) return 1; ab_present(); continue; }

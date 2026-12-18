@@ -738,7 +738,7 @@ static void se_run(const struct se_ui *u)
         need = 1;
         if (!p.down) continue;
         int sx = p.x, sy = p.y; double ts = now_ms();
-        if (sy >= 456 && sp_self >= 0) {                         /* inicio, como open_page */
+        if (sy >= YB(456) && sp_self >= 0) {                         /* inicio, como open_page */
             int up = 0; double tw = now_ms();
             while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); if (sy - cur_y > 12) up = 1; }
             if (up) { se_frame(u, fr0); if (own_home_gesture(sx, sy, sp_self)) { sp_gone = 1; break; } continue; }

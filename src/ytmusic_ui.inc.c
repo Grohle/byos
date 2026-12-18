@@ -12,8 +12,8 @@
 #define YMC_FIELD  rgb(44, 44, 48)
 #define YMC_ROW    rgb(38, 38, 42)
 
-#define YM_MINI_Y    392
-#define YM_MINI_TOP  386
+#define YM_MINI_Y    YB(392)
+#define YM_MINI_TOP  YB(386)
 #define YM_TAB_Y     82
 
 enum {

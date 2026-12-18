@@ -1500,7 +1500,7 @@ static void wl_page(int kind, const char *param, const char *back)
         if (!p.down) continue;
         int sx = p.x, sy = p.y; double ts = now_ms(); float s0 = wl_scroll; int moved = 0, ly = sy; double lt = ts;
         /* desde abajo: inicio (la ventana sigue al dedo; mantener 1 s: multitarea) */
-        if (sy >= 456) {
+        if (sy >= YB(456)) {
             int up = 0; double tw = now_ms();
             while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); if (sy - cur_y > 12) up = 1; }
             if (up) { wl_render(fr0, pg, -1); if (own_home_gesture(sx, sy, wl_host >= 0 ? wl_host : app_by_id("wireless"))) { wl_gone = 1; break; } wl_present(pg, -1); continue; }

@@ -203,16 +203,16 @@ static void sp_draw_playing(uint16_t *d, const struct sp_track *t, int pos_ms, i
     int pw = sp_tw(pill, 12) + 36; fill_rrect(d, (W - pw) / 2, 40, pw, 24, 12, 0xFFFF, 40);
     sp_waves(d, (W - pw) / 2 + 10, 48, 12, 1.3f, 2, SP_BLUE2);
     sp_text(d, (W - pw) / 2 + 28, 57, pill, 12, 0xFFFF, pw - 32);
-    sp_cover_at(d, t->cover, 40, 76, 240, 12);
-    sp_text(d, 28, 352, t->title, 21, 0xFFFF, W - 56);
-    sp_text(d, 28, 375, t->artist, 16, rgb(220, 220, 226), W - 56);
+    sp_cover_at(d, t->cover, 40, YM(76), 240, 12);
+    sp_text(d, 28, YB(352), t->title, 21, 0xFFFF, W - 56);
+    sp_text(d, 28, YB(375), t->artist, 16, rgb(220, 220, 226), W - 56);
     /* progress */
     int bx = 28, bw = W - 56, fp = t->dur_ms ? (int)((long long)pos_ms * bw / t->dur_ms) : 0;
-    fill_rrect(d, bx, 392, bw, 5, 2.5f, 0xFFFF, 70); fill_rrect(d, bx, 392, fp < 5 ? 5 : fp, 5, 2.5f, 0xFFFF, 235);
+    fill_rrect(d, bx, YB(392), bw, 5, 2.5f, 0xFFFF, 70); fill_rrect(d, bx, YB(392), fp < 5 ? 5 : fp, 5, 2.5f, 0xFFFF, 235);
     char a[16], c[16]; sp_mmss(a, sizeof a, pos_ms); sp_mmss(c + 1, sizeof c - 1, t->dur_ms - pos_ms); c[0] = '-';
-    sp_text(d, bx, 414, a, 11, rgb(220, 220, 226), 60); sp_text(d, bx + bw - sp_tw(c, 11), 414, c, 11, rgb(220, 220, 226), 60);
+    sp_text(d, bx, YB(414), a, 11, rgb(220, 220, 226), 60); sp_text(d, bx + bw - sp_tw(c, 11), YB(414), c, 11, rgb(220, 220, 226), 60);
     /* controls */
-    int cy = 442;
+    int cy = YB(442);
     if (playing) { fill_rrect(d, W / 2 - 11, cy - 15, 8, 30, 2.5f, 0xFFFF, 255); fill_rrect(d, W / 2 + 3, cy - 15, 8, 30, 2.5f, 0xFFFF, 255); }
     else sp_tri(d, W / 2 - 10, cy, 26, 15, 1, 0xFFFF);
     sp_tri(d, W / 2 - 64, cy, 13, 10, -1, 0xFFFF); sp_tri(d, W / 2 - 51, cy, 13, 10, -1, 0xFFFF);

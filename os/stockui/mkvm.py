@@ -53,7 +53,10 @@ def build_rootfs(src_img, work, extra_dirs, hook_dir):
     out = []
     for line in lines:
         s = line.lstrip()
-        if "cywdhd.sh" in s and not s.startswith("#"):
+        # R1 V2.0 loads its Wi-Fi through r1_wireless_select.sh (BCM cywdhd.r1 or AIC8800): with no chip
+        # in the VM the failed cywdhd init leaves a stale driver and every later insmod oopses
+        # (sound card included: no /dev/snd)
+        if ("cywdhd.sh" in s or "r1_wireless_select.sh" in s) and not s.startswith("#"):
             line = line[:len(line) - len(s)] + "# " + s
         out.append(line)
     open(script, "w", encoding="utf-8", newline="\n").writelines(out)

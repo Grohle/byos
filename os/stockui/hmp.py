@@ -70,11 +70,14 @@ def shot(sock_path, png_path):
     if os.path.exists(ppm):
         os.unlink(ppm)
     hmp(sock_path, f"screendump {ppm}")
-    for _ in range(50):
+    for _ in range(100):   # until the whole image is there (a busy host wrote half files at 0.2 s)
         if os.path.exists(ppm) and os.path.getsize(ppm) > 100:
-            break
+            head = open(ppm, "rb").read(64).split(maxsplit=4)
+            if len(head) >= 4 and os.path.getsize(ppm) >= int(head[1]) * int(head[2]) * 3 + 15:
+                parts = open(ppm, "rb").read().split(maxsplit=4)
+                if len(parts) == 5 and len(parts[4]) >= int(head[1]) * int(head[2]) * 3:
+                    break
         time.sleep(0.1)
-    time.sleep(0.2)
     w, h = ppm_to_png(ppm, png_path)
     os.unlink(ppm)
     return w, h

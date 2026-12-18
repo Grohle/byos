@@ -495,7 +495,44 @@ dark_theme() {
     fi
 }
 
+# Right before hiby_player: its first open of /dev/sa_hgl_dma allocates the 6 MiB HGL DMA buffer as ONE
+# order-11 block ("rmem: no remem set, use kmalloc"). After an install has filled the page cache with
+# the copied files it can fail ("sahd_open: malloc hgl memory error", "hgl_fb: Access hgl dma failed")
+# and the player never draws: the HiBy logo stays for good (fresh R1 VM boots; the R3 II uses the
+# same module, kernel and SPL). Clean pages back and compact them first.
+mem_settle()
+{
+    sync
+    echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
+    [ -w /proc/sys/vm/compact_memory ] && echo 1 > /proc/sys/vm/compact_memory 2>/dev/null
+    log "memoria liberada antes del reproductor ($(awk '/MemFree/ {print $2}' /proc/meminfo) KB libres, $(big_free) bloques de 8 MiB)"
+}
+# Restart, not power off: a plain "reboot" switches these players off. hibyguard restarts through
+# the watchdog it holds when asked (guard_reboot); without the guard, the watchdog is armed here and
+# not fed (it resets in about 30 s). "reboot" only as the last resort.
+restart_player()
+{
+    sync
+    if pidof hibyguard >/dev/null 2>&1; then
+        mkdir -p $TMPD 2>/dev/null; : > $TMPD/guard_reboot; sleep 45
+    fi
+    # an unexpected close (no 'V') leaves the watchdog running unfed
+    if echo 1 > /dev/watchdog 2>/dev/null; then sleep 45; fi
+    reboot; sleep 30
+}
+# free blocks of order >= 11 (the HGL buffer's size) in /proc/buddyinfo ("Node 0, zone Normal" then
+# one count per order from 0): a kernel without compaction (HiBy R1 V2.0: no compact_memory) cannot
+# rebuild one once the page cache has broken them up
+big_free()
+{
+    awk '{ for (i = 16; i <= NF; i++) n += $i } END { print n + 0 }' /proc/buddyinfo 2>/dev/null
+}
+
 case "$1" in
+  settle)
+    mem_settle
+    exit 0
+    ;;
   boot)
     clean_partial
     dark_theme
@@ -515,6 +552,13 @@ case "$1" in
     sd_migrate
     if pending; then
         do_install
+        mem_settle
+        # no 8 MiB block left and no way to make one: the player would never draw (HiBy logo for
+        # good). The install is complete; the next boot starts with clean memory and installs nothing.
+        if [ "$(big_free)" = 0 ] && [ ! -w /proc/sys/vm/compact_memory ] && [ -n "$(installed_ver)" ]; then
+            log "sin bloque de 8 MiB para la pantalla tras instalar: reinicio"
+            restart_player
+        fi
     elif [ -z "$(installed_ver)" ] && [ ! -f $PL/VERSION ]; then
         mkdir -p $HM && [ ! -f $HM/install_nowait ] && touch $HM/install_nowait && log "no hay ByOS/payload en la SD"
     fi

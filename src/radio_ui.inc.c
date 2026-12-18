@@ -1,8 +1,8 @@
 /* Radio: dibujo. Reutiliza las piezas de Vinyl (zonas tactiles fm_hit, barra de navegacion,
  * glifos, colores); lo propio lleva el prefijo ra_ y los toques RH_*. */
 #define RA_RH 60                 /* alto de una fila de emisora */
-#define RA_MINI_Y 392            /* tarjeta de "sonando" */
-#define RA_MINI_TOP 386          /* hasta aqui llegan las listas cuando hay tarjeta */
+#define RA_MINI_Y YB(392)            /* tarjeta de "sonando" */
+#define RA_MINI_TOP YB(386)          /* hasta aqui llegan las listas cuando hay tarjeta */
 enum { RG_ROOT, RG_LIST, RG_CTRY, RG_SRCS, RG_N };
 enum { RH_ST = 100, RH_STAR, RH_TAB, RH_NAV, RH_GENRE, RH_CTRY, RH_ADD, RH_OWNMORE, RH_RETRY, RH_MINI, RH_MSTAR, RH_MPLAY,
        RH_SRC, RH_SRCMGR, RH_SRCROW, RH_SRCSW, RH_SRCADD };

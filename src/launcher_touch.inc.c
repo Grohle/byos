@@ -518,7 +518,7 @@ static void launcher_touch(struct pkt *p)
         return;
     }
     /* desde abajo: Now Playing */
-    if (sy >= 456 && !V.edit) {
+    if (sy >= YB(456) && !V.edit) {
         int decided = 0;
         while (!decided && read_pkt(p, 1000)) {
             if (!p->down) { decided = 1; break; }

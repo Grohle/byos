@@ -10,9 +10,30 @@
 #define HM_FIFO       "/tmp/hibymod_disp"
 #define HM_SOCK       "/tmp/hibymod_input.sock"
 #define HM_FRAMES     "/dev/shm/hibymod_frames"  /* [0] imagen del shell, [1] ultimo fotograma del reproductor */
+/* Model (compile time). Default: HiBy R3 II (2025), 320x480 panel; the shell draws at the panel's
+ * size. -DHM_MODEL_R1: HiBy R1, 480x800 panel; the shell keeps its 320-wide layouts on a logical
+ * 320x533 screen and the library scales it by 1.5 into the panel (src/hm_scale.h). HM_W/HM_H are
+ * always the shell's (logical) screen, frames[] and HM_HOME use it; HM_PW/HM_PH are the panel. */
+#ifdef HM_MODEL_R1
+#define HM_W 320
+#define HM_H 533
+#define HM_PW 480
+#define HM_PH 800
+#else
 #define HM_W 320
 #define HM_H 480
+#define HM_PW HM_W
+#define HM_PH HM_H
+#endif
 #define HM_FRAME_BYTES (HM_W * HM_H * 2)
+#define HM_PFRAME_BYTES (HM_PW * HM_PH * 2)
+/* highest value of the player's digital filter setting (0x21, user.ini 0x3c0): ES9219 0..1 (the R3 II
+ * player turns 2 into 0), CS43131 of the R1 0..2 (fast roll-off, slow roll-off, minimum phase) */
+#ifdef HM_MODEL_R1
+#define HM_FILTER_HI 2
+#else
+#define HM_FILTER_HI 1
+#endif
 #define HM_OV_MAX (100 * 100)
 #define HM_VLOG 16
 
@@ -26,6 +47,7 @@
  *      (la atiende un hilo aparte; ver playctl.inc.c pc_play_list y docs/research_play_list.md)
  *  'S' (v7) leer/cambiar un ajuste del reproductor pedido en /tmp/hibymod_setreq; respuesta en
  *      /tmp/hibymod_setres (hilo aparte; ver hibyset.inc.c y docs/research_settings_api.md)
+ *  'A' (v10) actividad para el bloqueo automatico del reproductor (solo con HM_CAP_ACTIVITY en caps)
  */
 struct hm_state {
     volatile uint32_t magic;
@@ -136,7 +158,13 @@ struct hm_state {
     volatile uint32_t svc_niced, pcm_xruns, pcm_xrun_ms;
     volatile uint32_t park_ver, park_lease_ms, park_n, park_off, park_events, park_trips;
     volatile uint32_t pcm_xruns_tc;
+    /* v10: what this library can do, added AT THE END (an older library leaves it 0).
+     *  HM_CAP_ACTIVITY: 'A' calls the player's own activity function (zeroes its Auto-Lock and
+     *  Auto Power-Off idle counters), checked against this player build; the shell then sends 'A'
+     *  instead of its input-event notice. */
+    volatile uint32_t caps;
 };
+#define HM_CAP_ACTIVITY 1u
 #define HM_NP_MAGIC 0x3650504eu   /* "NPP6" */
 #define HM_NP_SLOTS 8
 #define HM_HOME "/dev/shm/hibymod_home"   /* imagen actual del launcher (RGB565 320x480) */

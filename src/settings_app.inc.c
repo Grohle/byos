@@ -628,7 +628,7 @@ static void page_lang(struct spage *p)
 static void page_home(struct spage *p)
 {
     *p = (struct spage){ "Inicio" };
-    p->hero = 186; p->hero_fn = home_hero;
+    p->hero = 186 + HP_PH - 144; p->hero_fn = home_hero;
     p->secs[0] = (struct ssec){ "DISEÑO", 0, { ROW("Tamaño de iconos", R_CHOICE, &set_icon_idx, O_ICON, 3, apply_home, 0, 0),
                                                ROW("Columnas", R_CHOICE, &set_cols_idx, O_COLS, 3, apply_home, 0, 0),
                                                ROW("Nombres de las apps", R_TOGGLE, &set_labels, 0, 0, apply_look, 0, 0),
@@ -712,10 +712,24 @@ static const char *const O_FILT8[] = { "Rápido, fase lineal", "Lento, fase line
 static const int V_FILT8[] = { 0, 1, 2, 3, 4, 6, 7 };
 static const char *const O_FILT2[] = { "Rápido, fase lineal", "Híbrido, fase mínima" };
 static const int V_FILT2[] = { 0, 6 };
+#ifdef HM_MODEL_R1
+/* HiBy R1: CS43131, 3 filters, through the player's own setting (0x21: applied by the player and
+ * kept in user.ini), not amixer: same names as the player's ("fast rolloff", "slow rolloff",
+ * "minimum phase"); translations in lang/dac_tr.inc.c */
+static const char *const O_FILT_CS[] = { "Caída rápida", "Caída lenta", "Fase mínima" };
+static const int V_FILT_CS[] = { 0, 1, 2 };
+static int hs_set(const char *name, int val);      /* hibyset.inc.c (included further down) */
+static int hs_get(const char *name, int *val);
+#endif
 static int au_filt_i, au_filt_max = -1, au_volwarn = 1, au_tfdb, au_tfimg, au_reboot;
 
 static int amixer_filter(int set)        /* set < 0: solo lee; devuelve el valor actual o -1 */
 {
+#ifdef HM_MODEL_R1
+    int cur = -1; au_filt_max = HM_FILTER_HI;
+    if (set >= 0) hs_set("filter", set);
+    return hs_get("filter", &cur) == 0 ? cur : -1;
+#endif
     char v[8]; snprintf(v, sizeof v, "%d", set);
     char *ga[] = { "/usr/bin/amixer", "-c", "0", "cget", "name=Digital Filter", 0 };
     char *sa[] = { "/usr/bin/amixer", "-c", "0", "-q", "cset", "name=Digital Filter", v, 0 };
@@ -725,7 +739,11 @@ static int amixer_filter(int set)        /* set < 0: solo lee; devuelve el valor
     char *m = strstr(out, "max="); if (m) au_filt_max = atoi(m + 4);
     char *c = strstr(out, ": values="); return c ? atoi(c + 9) : -1;
 }
+#ifdef HM_MODEL_R1
+static const int *filt_vals(int *n) { *n = 3; return V_FILT_CS; }
+#else
 static const int *filt_vals(int *n) { if (au_filt_max >= 7) { *n = 7; return V_FILT8; } *n = 2; return V_FILT2; }
+#endif
 static volatile int au_filt_cur = -1;
 static void *audio_boot_th(void *a)      /* amixer tarda: en segundo plano, nunca en la interfaz */
 {
@@ -891,7 +909,7 @@ static void choice_page(const struct srow *rw, const char *back)
         if (!read_pkt(&p, demo ? 0 : (ps_busy() || now_ms() < toast_until + 40) ? 30 : 300)) continue;
         if (!p.down) continue;
         int x = p.x, yy = p.y;
-        if (yy >= 456 && sp_self >= 0) {                  /* desde abajo: inicio */
+        if (yy >= YB(456) && sp_self >= 0) {                  /* desde abajo: inicio */
             int up = 0; double tw = now_ms();
             while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); if (yy - cur_y > 12) up = 1; }
             if (up && own_home_gesture(x, yy, sp_self)) { sp_gone = 1; break; }
@@ -946,7 +964,7 @@ static void open_page(void (*build)(struct spage *), const char *back)
         int sx = p.x, sy = p.y; double ts = now_ms(); float s0 = sp_scroll; int moved = 0, ly = sy; double lt = ts;
         const struct srow *rw = 0; int hi = sp_hit(&pg, sx, sy, &rw);
         /* desde abajo: inicio (la ventana sigue al dedo; mantener 1 s: multitarea) */
-        if (sy >= 456 && sp_self >= 0) {   /* (sp_self < 0: abierta desde el modo edicion del inicio) */
+        if (sy >= YB(456) && sp_self >= 0) {   /* (sp_self < 0: abierta desde el modo edicion del inicio) */
             int up = 0; double tw = now_ms();
             while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); if (sy - cur_y > 12) up = 1; }
             if (up) {

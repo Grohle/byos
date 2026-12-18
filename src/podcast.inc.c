@@ -629,7 +629,7 @@ static void podcasts_app_at(int ix, int iy)
             if (down_edge) {
                 sx = cur_x; sy = cur_y; tdown = tmove = now_ms(); ly = sy; vy = 0; moving = 0; pd_vel = 0;
                 kind = fm_hit_at(sx, sy, &idx);
-                if (sy >= 456) { ts = RT_BOTTOM; break; }
+                if (sy >= YB(456)) { ts = RT_BOTTOM; break; }
                 if (back_zone(sx, sy)) {
                     fm_press_kind = kind; fm_press_idx = idx;
                     if (kind) { pd_render(); present(); }
@@ -646,7 +646,7 @@ static void podcasts_app_at(int ix, int iy)
             }
             if (p.down && !up_edge) {
                 if (ts == RT_BOTTOM) {
-                    if (sy >= 456 && sy - cur_y > 12 && now_ms() - tdown < 500) {
+                    if (sy >= YB(456) && sy - cur_y > 12 && now_ms() - tdown < 500) {
                         pd_render();
                         if (own_home_gesture(sx, sy, app_by_id("podcasts"))) { gone = 1; quit = 1; break; }
                         was_down = cur_down; ts = RT_IDLE; dirty = 1; break;

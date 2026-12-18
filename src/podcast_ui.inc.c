@@ -4,8 +4,8 @@
  * episode page with Play / Download / Mark as played; a now-playing card at the bottom. */
 #define PD_RH 64                 /* show row */
 #define PD_ERH 88                /* episode row */
-#define PD_MINI_Y 392
-#define PD_MINI_TOP 386
+#define PD_MINI_Y YB(392)
+#define PD_MINI_TOP YB(386)
 #define PDC_ACC rgb(191, 90, 242)          /* the app's tint (iOS purple) */
 #define PDC_ACCP rgb(110, 50, 140)
 #define PDC_DIM rgb(110, 110, 116)
