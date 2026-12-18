@@ -211,7 +211,7 @@ Both are trivial on a relay and very expensive to do on the HiBy.
 - The practical risk for personal use is low: IP or account blocks. Even so:
   - **strictly personal** use;
   - no redistribution and no exposing the relay to the Internet;
-  - preferably without login, or with a secondary account. With YouTube Music **Premium**, the use is more defensible, the GVS PoToken is avoided and 256 kbps is available.
+  - preferably without login, or with a secondary account.
 - The offline copy (3c) is the one that clashes most with the ToS, because Premium only allows downloads inside its own app.
 
 ---

@@ -66,6 +66,23 @@ static void save(const char *name)
 }
 static void status_bar(void) { for (int i = 0; i < 30 * W; i++) fr1[i] = 0; draw_text(fr1, 20, 21, "9:41", 15, 0xFFFF, 0, 0, H); draw_text(fr1, 270, 21, "87 %", 13, 0xFFFF, 0, 0, H); }
 
+/* the provider package's texts, as the shell loads them when the app is opened; lang 0 = a
+ * package that brings none (the interface must still be complete) */
+static void load_service(const char *lang)
+{
+    static char buf[96 * 1024];
+    const char *p = getenv("YTM_SVC") ? getenv("YTM_SVC") : "apps/ytmusic/service.ini";
+    ym_svc_free(ym_prov.txt);
+    ym_prov_paths(&ym_prov, "org.byos.onlinemusic.yt");
+    snprintf(ym_prov.name, sizeof ym_prov.name, "%s", tr("Música online"));
+    if (!lang) return;
+    FILE *f = fopen(p, "rb");
+    if (!f) { printf("cannot open %s\n", p); exit(2); }
+    size_t n = fread(buf, 1, sizeof buf - 1, f); buf[n] = 0; fclose(f);
+    ym_svc_parse(buf, lang, ym_prov.txt);
+    if (!ym_prov.txt[YS_SOURCE] || !ym_prov.txt[YS_HELP] || !ym_prov.txt[YS_NOTICE] || !ym_prov.txt[YS_RELAY]) { printf("LAYOUT service.ini [%s] incomplete\n", lang); lfails++; }
+}
+
 static struct ym_item IT(int kind, const char *id, const char *title, const char *sub, const char *extra)
 {
     struct ym_item it; memset(&it, 0, sizeof it);
@@ -199,6 +216,7 @@ int main(void)
     static const char *const lc[] = { "es", "en", "fr" };
     for (int li = 0; li < 3; li++) {
         ui_lang = langs[li]; char n[64];
+        load_service(LANG_CODES[ui_lang]);
         for (int s = 1; s < 5; s++) ym_detail_free(&ym_navs[s].det);
         ym_list_free(&ym_search.items);
         ym_conf_default(&ym_conf);
@@ -263,8 +281,17 @@ int main(void)
         ym_home_free(ym_home); ym_home = 0;
         ym_navs[0].page = YP_ROOT; ym_navs[0].pos = 0;
         snprintf(n, sizeof n, "%s_12_relay_setup", lc[li]); frame(0, n);
+        if (li == 1) {      /* a provider without service.ini: generic tab label, no help, no notice */
+            load_service(0);
+            snprintf(n, sizeof n, "%s_15_relay_setup_no_service_texts", lc[li]); frame(0, n);
+            ym_conf.mode = 0; ym_home = make_home(); seed_home();
+            snprintf(n, sizeof n, "%s_16_home_no_service_texts", lc[li]); frame(0, n);
+            ym_navs[4].page = YP_SET; ym_navs[4].pos = 0; ym_navs[4].t0 = 0;
+            snprintf(n, sizeof n, "%s_17_settings_no_service_texts", lc[li]); frame(4, n);
+        }
         ym_conf.mode = 0;
     }
+    ym_svc_free(ym_prov.txt);
     ym_home_free(ym_home); ym_home = 0;
     ym_list_free(&ym_search.items);
     for (int s = 1; s < 5; s++) ym_detail_free(&ym_navs[s].det);

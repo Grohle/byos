@@ -1,10 +1,12 @@
-/* ytmusic_net.inc.c - Online Music app: API jobs (direct `hibynet yt` or optional relay), thumbnails
+/* ytmusic_net.inc.c - Online Music app: API jobs (the provider's backend program, or the optional
+ * LAN relay), thumbnails
  * (low worker), streaming cache and play queue (download worker), and the config/cache files
  * on the card. Only compiled into hibyshell (not in the UI render test). */
 
 #include <sys/wait.h>
 
-static const char *YM_UA = "ByOS-YouTubeMusic/1.0 (https://github.com/Grohle/byos)";
+/* how hibynet identifies itself for this app (covers, relay); a backend names itself */
+static const char *YM_UA = "ByOS-OnlineMusic/1.0 (https://github.com/Grohle/byos)";
 
 /* ------------------------------------------------------------------ files and dirs */
 static void ym_mkdir_p(const char *path)
@@ -82,19 +84,20 @@ static void ym_conf_load(void)
 {
     ym_conf_default(&ym_conf);
     ym_mkdir_p(YM_DATA);
-    char *t = fm_slurp(YM_DATA "/config", 4096, 0);
+    char cf[200]; snprintf(cf, sizeof cf, "%s/config", YM_DATA);
+    char *t = fm_slurp(cf, 4096, 0);
     if (t) { ym_conf_parse(&ym_conf, t); free(t); }
 }
 
 static void ym_conf_save(void)
 {
     ym_mkdir_p(YM_DATA);
-    char tmp[200]; snprintf(tmp, sizeof tmp, YM_DATA "/config.tmp");
+    char tmp[200], cf[200]; snprintf(tmp, sizeof tmp, "%s/config.tmp", YM_DATA); snprintf(cf, sizeof cf, "%s/config", YM_DATA);
     FILE *f = fopen(tmp, "w");
     if (!f) return;
     ym_conf_write(&ym_conf, f);
     int bad = ferror(f); bad |= fclose(f);
-    if (bad) unlink(tmp); else rename(tmp, YM_DATA "/config");
+    if (bad) unlink(tmp); else rename(tmp, cf);
 }
 
 static const char *ym_lang_code(void)
@@ -104,8 +107,9 @@ static const char *ym_lang_code(void)
 }
 
 /* ------------------------------------------------------------------ spawning helpers
- * hibynet under our own environment (timeouts, resume), optionally protected from the memory
- * guard (oom_score_adj -700) while the app is open or a YouTube queue is active. */
+ * hibynet or the provider's backend under our own environment (timeouts, resume, the firmware's
+ * CA bundle), optionally protected from the memory guard (oom_score_adj -700) while the app is
+ * open or a queue of this app is active. */
 static pid_t ym_spawn(char *const argv[], int *errfd, const char *const *extra, int protect)
 {
     int fd[2] = { -1, -1 }; if (errfd && pipe(fd)) return -1;
@@ -121,6 +125,7 @@ static pid_t ym_spawn(char *const argv[], int *errfd, const char *const *extra, 
     }
     char ua[220]; snprintf(ua, sizeof ua, "HIBYNET_UA=%s", YM_UA);
     ev[ne++] = ua;
+    ev[ne++] = "HIBYNET_CA=" ASSETS "/cacert.pem";
     for (int i = 0; extra && extra[i] && ne < 108; i++) ev[ne++] = (char *)extra[i];
     ev[ne] = 0;
     pid_t pid; int r = posix_spawn(&pid, argv[0], &fa, 0, argv, ev);
@@ -217,7 +222,7 @@ static struct ym_job *ym_job_pop(int lo)
 }
 
 /* temp file for an API response (RAM is precious: they go to appdata, and are removed at once) */
-static void ym_req_file(int uid, char *o, int n) { snprintf(o, n, YM_TMP "/r%d.tmp", uid); }
+static void ym_req_file(int uid, char *o, int n) { snprintf(o, n, "%s/r%d.tmp", YM_TMP, uid); }
 
 /* runs hibynet req GET url out; returns YM_ERR_* */
 static int ym_http_get(const char *url, const char *out, int protect)
@@ -238,14 +243,18 @@ static char *ym_slurp_tmp(const char *path, long max, long *len)
     return b;
 }
 
-/* runs `hibynet yt ...` for one direct-mode API job; returns YM_ERR_* */
+/* runs the provider's backend for one direct-mode API job; returns YM_ERR_*.
+ * Contract (docs/APP_FORMAT.md): <exec> home LANG OUT | search TYPE LANG QUERY OUT |
+ * album|playlist|artist LANG ID OUT; exit 0 = OUT written, 1 = not found, other = network. */
 static int ym_direct_api(struct ym_job *j, char *out, int n)
 {
     ym_req_file(j->uid, out, n);
     char lang[16];
     ym_cpy(lang, sizeof lang, j->lang_code[0] ? j->lang_code : "en");
     char *argv[10]; int na = 0;
-    argv[na++] = NETBIN; argv[na++] = "yt";
+    char exe[sizeof ym_prov.exe]; ym_cpy(exe, sizeof exe, ym_prov.exe);
+    if (!exe[0] || access(exe, X_OK)) return YM_ERR_BACKEND;     /* package gone, or its SD card is out */
+    argv[na++] = exe;
     if (j->kind == YJ_HOME) {
         argv[na++] = "home"; argv[na++] = lang; argv[na++] = out;
     } else if (j->kind == YJ_SEARCH) {
@@ -298,8 +307,8 @@ static void ym_run_api(struct ym_job *j)
     if (ym_job_stale(j)) { j->rc = YM_ERR_BAD; return; }
     char out[220]; ym_req_file(j->uid, out, sizeof out);
     ym_dirs();
-    if (access(NETBIN, X_OK)) { ym_job_fail(j, YM_ERR_NET); return; }
     int direct = j->mode != 1 && j->kind != YJ_PING;
+    if (!direct && access(NETBIN, X_OK)) { ym_job_fail(j, YM_ERR_NET); return; }
     if (direct) {
         int rc = ym_direct_api(j, out, sizeof out);
         if (rc) { ym_job_fail(j, rc); return; }
@@ -310,7 +319,7 @@ static void ym_run_api(struct ym_job *j)
     char *body = ym_slurp_tmp(out, 256 * 1024, 0);
     if (!body) { ym_job_fail(j, YM_ERR_NET); return; }
     if (j->kind == YJ_PING) {
-        j->rc = !strncmp(body, "hibytube", 8) ? 0 : YM_ERR_BACKEND;
+        j->rc = ym_ping_ok(body) ? 0 : YM_ERR_BACKEND;
     } else if (j->kind == YJ_HOME) {
         struct ym_home *h = ym_home_new();
         if (!h) { j->rc = YM_ERR_BACKEND; free(body); return; }
@@ -578,7 +587,7 @@ static void ym_req_ping(void)
 }
 
 /* ------------------------------------------------------------------ play queue and stream cache
- * Each queued song is cached whole on the card under ByOS/cache/ytmusic/audio/<id>/track.m4a
+ * Each queued song is cached whole on the card under ByOS/cache/<package id>/audio/<id>/track.m4a
  * (with cover.jpg beside it). The stock player opens M4A files from the SD card; hibytag reads
  * the tags the relay wrote into the M4A, and Now Playing finds cover.jpg in the folder. */
 enum { YQ_NONE = 0, YQ_QUEUED, YQ_RUN, YQ_DONE, YQ_FAIL };
@@ -651,7 +660,7 @@ static void ym_send_play_locked(void)
     }
     unlink(PC_RES);
     ym_qs.sent_id = pc_list_send((const char *const *)pp, ym_qs.n, ym_qs.cur, ym_qs.title, PC_UNSCANNED | ym_qs.mode);
-    lg("ytmusic: reproducir %d pistas desde %d -> %d", ym_qs.n, ym_qs.cur, ym_qs.sent_id);
+    lg("musica online: reproducir %d pistas desde %d -> %d", ym_qs.n, ym_qs.cur, ym_qs.sent_id);
     for (int i = 0; i < ym_qs.n; i++) free(pp[i]);
     free(pp);
     if (ym_qs.sent_id > 0) {
@@ -685,7 +694,7 @@ static void ym_q_sync(const struct np_info *ni, int update_now)
             }
         } else if (now_ms() - ym_qs.t0 > 12000) {
             /* the player went back to local music: end the session quietly */
-            lg("ytmusic: el reproductor dejo la cola (path %s)", ni->path);
+            lg("musica online: el reproductor dejo la cola (path %s)", ni->path);
             ym_qs.on = 0; ym_qs.started = 0;
             if (update_now) memset(&ym_now, 0, sizeof ym_now);
             pthread_mutex_unlock(&ym_qmu);
@@ -739,7 +748,7 @@ static void ym_audio_evict(long long need)
         long long tot = 0; time_t oldest = 0; char victim[400] = ""; int nv = 0; struct dirent *e;
         while ((e = readdir(d))) {
             if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-            char dir[420], tr[460]; snprintf(dir, sizeof dir, YM_AUDIO "/%s", e->d_name);
+            char dir[420], tr[460]; snprintf(dir, sizeof dir, "%s/%s", YM_AUDIO, e->d_name);
             struct stat s;
             int have_tr = 0;
             snprintf(tr, sizeof tr, "%s/track.m4a", dir);
@@ -795,15 +804,19 @@ static int ym_dl_item(int idx, unsigned gen, const struct ym_item *it, const cha
     char part[360]; snprintf(part, sizeof part, "%s.part", path);
     char url[900] = "", lang[16] = "";
     char *rargv[5] = { 0 };
-    char *dargv[11] = { 0 };
+    char *dargv[11] = { 0 }; char dexe[sizeof ym_prov.exe];
     const char *env_res[] = { "HIBYNET_RESUME=1", "HIBYNET_TIMEOUT=90", 0 };
     const char *env_dir[] = { "HIBYNET_TIMEOUT=60", 0 };
     char **argv; const char *const *env;
     if (direct) {
         ym_cpy(lang, sizeof lang, ym_lang_code());
-        dargv[0] = NETBIN; dargv[1] = "yt"; dargv[2] = "play"; dargv[3] = lang;
-        dargv[4] = (char *)it->id; dargv[5] = (char *)path;
-        dargv[6] = (char *)it->title; dargv[7] = (char *)it->artist; dargv[8] = (char *)it->extra; dargv[9] = 0;
+        /* <exec> play LANG ID OUT TITLE ARTIST ALBUM: writes OUT (its temporary files are
+         * OUT.*.part), "progress GOT TOTAL" lines on stderr */
+        ym_cpy(dexe, sizeof dexe, ym_prov.exe);
+        if (!dexe[0] || access(dexe, X_OK)) return YM_ERR_BACKEND;
+        dargv[0] = dexe; dargv[1] = "play"; dargv[2] = lang;
+        dargv[3] = (char *)it->id; dargv[4] = (char *)path;
+        dargv[5] = (char *)it->title; dargv[6] = (char *)it->artist; dargv[7] = (char *)it->extra; dargv[8] = 0;
         argv = dargv; env = env_dir;
     } else {
         if (ym_stream_url(ym_conf.url, it, url, sizeof url)) return YM_ERR_BAD;

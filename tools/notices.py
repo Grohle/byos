@@ -120,6 +120,13 @@ ARTEFACTS = {
     "hpk:org.hibymod.hola": _MIPS_RUNTIME + [
         "LICENSES/OFL-1.1-Terminus.txt",
     ],
+
+    # Online Music service package (apps/ytmusic): bin/omusic-yt, an HTTPS client with Mbed TLS.
+    # It uses the CA list of the firmware (sd-payload), so it carries no copy of it.
+    "hpk:org.byos.onlinemusic.yt": _MIPS_RUNTIME + [
+        "LICENSES/MbedTLS-LICENSE.txt",
+        "LICENSES/Apache-2.0.txt",
+    ],
 }
 
 

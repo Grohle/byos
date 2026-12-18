@@ -1,17 +1,18 @@
-/* hibynet_yt.inc.c - subcomando "yt" de hibynet (se incluye desde hibynet.c).
+/* yt_cmd.inc.c - the commands of the backend program of the package org.byos.onlinemusic.yt
+ * (included by backend.c, after src/hibynet_core.inc.c).
  *
- *   hibynet yt search songs|albums|artists|playlists LANG QUERY OUT.tsv
- *   hibynet yt home LANG OUT.tsv
- *   hibynet yt album|playlist|artist LANG ID OUT.tsv
- *   hibynet yt play LANG VIDEOID OUT.aac [TITLE ARTIST ALBUM]
+ *   omusic-yt search songs|albums|artists|playlists LANG QUERY OUT.tsv
+ *   omusic-yt home LANG OUT.tsv
+ *   omusic-yt album|playlist|artist LANG ID OUT.tsv
+ *   omusic-yt play LANG VIDEOID OUT.aac [TITLE ARTIST ALBUM]
  *
- * Modo directo de la app Musica online (id ytmusic; cliente de terceros para YouTube Music):
- * el propio aparato habla con la API interna de ese servicio (InnerTube WEB_REMIX para
- * catalogo y ANDROID_VR para el player) y escribe el
- * mismo TSV que el relay hablaba, o remuxea el M4A fragmentado (AAC) a ADTS/.aac con
- * etiquetas ID3 para el reproductor de fabrica. Sin relay, sin ordenador, sin cuentas.
- * Memoria: un buffer JSON acotado (1.2 MB como mucho) que se libera al escribir el TSV;
- * el audio va siempre a la tarjeta, nunca a un buffer en RAM. */
+ * This is the service side of the Online Music UI of ByOS (docs/YT_MUSIC.md): the device talks
+ * to the internal API of YouTube Music (InnerTube WEB_REMIX for the catalogue and IOS_PRODUCER /
+ * IOS / ANDROID_VR for the player) and writes the TSV pages the UI reads, or remuxes the
+ * fragmented M4A (AAC) into ADTS .aac with ID3 tags for the stock player. No relay, no computer,
+ * no account. It ships only inside the package; the ByOS firmware has no copy of this code.
+ * Memory: one bounded JSON buffer (1.2 MB at most) that is freed when the TSV is written; the
+ * audio always goes to the card, never to a buffer in RAM. */
 #include "yt_inner.inc.c"
 
 #define YTY_CAP (1200 * 1024)

@@ -1,14 +1,17 @@
-/* ytmusic.inc.c - Online Music app (a third-party client for YouTube Music) for ByOS (id
- * "ytmusic"). A thin native client, direct on the device or through the hibytube relay on the
- * local network: search, home shelves, albums, playlists and artists, playback through the
- * stock HiBy player (audio files cached on the SD card). Independent: not affiliated with,
- * endorsed or sponsored by Google or YouTube.
- * See docs/YT_MUSIC.md and relay/ytmusic/README.md. */
+/* ytmusic.inc.c - the Online Music interface of ByOS: search, home shelves, albums, playlists
+ * and artists, playback through the stock HiBy player (audio files cached on the SD card).
+ *
+ * It is an interface without a service. An app package whose manifest says
+ * provides=onlinemusic brings the service (a backend program and the service's own texts); it
+ * appears in the launcher with its own name and icon, and tapping it opens this interface on
+ * that backend (omusic_open). Without such a package there is no icon and nothing to open. The
+ * optional relay tab speaks the same pages over HTTP to a server on the local network.
+ * See docs/YT_MUSIC.md and docs/APP_FORMAT.md ("Service providers"). */
 #include "ytmusic_core.inc.c"
 #include "ytmusic_net.inc.c"
 #include "ytmusic_ui.inc.c"
 
-static int ym_conf_loaded;
+static int ym_app_idx = -1;          /* the provider's entry in apps[] while the interface is open */
 static int ym_edit_tap_k, ym_edit_tap_i;
 static int ym_gone_req;
 static double ym_search_typed;
@@ -248,7 +251,7 @@ static void ym_tap(int k, int i)
         }
         break;
     case YH_RTAB: {
-        int mode = i == 1 ? 1 : 0;            /* tab 0: YouTube directo en el aparato; tab 1: relay */
+        int mode = i == 1 ? 1 : 0;            /* tab 0: the provider's backend on the device; tab 1: relay */
         if (mode != ym_conf.mode) {
             ym_conf.mode = mode; ym_conf_save();
             nav->pos = 0; nav->vel = 0;
@@ -321,13 +324,64 @@ static void ym_tap(int k, int i)
     }
 }
 
-/* ------------------------------------------------------------------ the app */
-static void ytmusic_app_at(int ix, int iy)
+/* ------------------------------------------------------------------ the service provider */
+static int omusic_is_provider(const struct hpk_info *in) { return in && !strcmp(in->provides, YM_PROVIDES); }
+
+static void ym_queue_stop(void)
 {
-    if (!ym_conf_loaded) {
-        ym_conf_load(); ym_conf_loaded = 1;
-        if (ym_conf.mode < 0) { ym_conf.mode = 0; ym_conf_save(); }   /* default: direct on-device YouTube */
+    pthread_mutex_lock(&ym_qmu);
+    ym_qs.on = 0; ym_qs.started = 0; ym_qs.gen++;      /* a download in flight sees it and stops */
+    pthread_cond_broadcast(&ym_qcv);
+    pthread_mutex_unlock(&ym_qmu);
+}
+
+/* makes the package pk the provider in use: backend path (the real directory when the app
+ * lives on the SD card), data and cache folders, config and the service's texts in the
+ * language in use. Another provider's queue is stopped first. */
+static void ym_prov_use(const struct hpk_info *pk)
+{
+    if (strcmp(ym_prov.id, pk->id)) {
+        ym_queue_stop();
+        ym_thumb_clear();
+        ym_prov_paths(&ym_prov, pk->id);
+        ym_conf_load();
+        if (ym_conf.mode < 0) { ym_conf.mode = 0; ym_conf_save(); }   /* default: the backend, on the device */
     }
+    char adir[256]; app_real_dir(pk, adir, sizeof adir);
+    snprintf(ym_prov.exe, sizeof ym_prov.exe, "%s/%s", adir, pk->exec);
+    ym_cpy(ym_prov.name, sizeof ym_prov.name, pkg_name(pk));
+    char ini[300]; snprintf(ini, sizeof ini, "%s/service.ini", adir);
+    char *t = fm_slurp(ini, 96 * 1024, 0);
+    ym_svc_parse(t, lang_code(), ym_prov.txt);
+    free(t);
+}
+
+/* the package is going away (uninstall): its queue stops; with "delete its data" the cache on
+ * the card goes too (appdata/<id> is removed by the installer) */
+static void omusic_pkg_removed(const struct hpk_info *in, int purge)
+{
+    if (!omusic_is_provider(in)) return;
+    struct ym_prov gone; memset(&gone, 0, sizeof gone);
+    ym_prov_paths(&gone, in->id);
+    if (!strcmp(ym_prov.id, in->id)) {
+        ym_queue_stop();
+        ym_now_refresh();
+        ym_thumb_clear();
+        ym_svc_free(ym_prov.txt);
+        ym_prov.id[0] = 0; ym_prov.exe[0] = 0;
+    }
+    if (purge && sd_present()) ym_rm_tree(gone.cache, 0);
+    lg("musica online: proveedor %s desinstalado%s", in->id, purge ? " (con sus datos)" : "");
+}
+
+/* ------------------------------------------------------------------ the app
+ * a = the provider's entry in apps[] (an installed package with provides=onlinemusic) */
+static void omusic_open(int a, int ix, int iy)
+{
+    struct hpk_info *pk = a >= 0 && a < NAPPS ? apps[a].ext : 0;
+    if (!omusic_is_provider(pk)) { launcher_present(); return; }
+    ym_prov_use(pk);
+    ym_app_idx = a; last_app = a;
     ym_dirs();
     ym_thumb_want_fn = ym_thumb_want;
     ym_app_open = 1;
@@ -349,7 +403,7 @@ static void ytmusic_app_at(int ix, int iy)
     ym_now_refresh();
     ym_cache_measure();
     if (ym_conf.mode == 0 || ym_conf.url[0]) ym_req_home();
-    lg("ytmusic: abrir (%s%s)", ym_conf.mode == 1 ? "relay" : "direct", ym_conf.mode == 1 ? (ym_conf.url[0] ? " configurado" : " sin configurar") : "");
+    lg("musica online: abrir %s (%s%s)", ym_prov.id, ym_conf.mode == 1 ? "relay" : "direct", ym_conf.mode == 1 ? (ym_conf.url[0] ? " configurado" : " sin configurar") : "");
 
     render_launcher(img_base, now_ms());
     ym_render_page(fm_pb, YP_ROOT, 1);
@@ -422,7 +476,7 @@ static void ytmusic_app_at(int ix, int iy)
                 if (ts == YS_BOTTOM) {
                     if (sy >= 456 && sy - cur_y > 12 && now_ms() - tdown < 500) {
                         ym_render(); present();
-                        if (own_home_gesture(sx, sy, app_by_id("ytmusic"))) { gone = 1; quit = 1; break; }
+                        if (own_home_gesture(sx, sy, ym_app_idx)) { gone = 1; quit = 1; break; }
                         was_down = cur_down; ts = YS_IDLE; dirty = 1; break;
                     }
                     continue;

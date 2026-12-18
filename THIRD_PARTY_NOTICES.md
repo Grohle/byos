@@ -29,6 +29,7 @@ marked **Uncertain**.
 | `patcher-windows` | `ByOS-Patcher.exe` (and the zip that contains it): the same patcher frozen with PyInstaller, with a Python runtime inside, and a copy of the `firmware` files. |
 | `hpk:org.hibymod.navegador` | The "Browser" app package: `bin/nsfb` (NetSurf), `bin/navegador` (launcher), `res/` (NetSurf resources), `ca.pem`. |
 | `hpk:org.hibymod.hola` | The "Hello" sample app package: `bin/hola`. |
+| `hpk:org.byos.onlinemusic.yt` | The "Online Music" service package of the App Store: `bin/omusic-yt` (section 8). It is not part of the firmware files or of the SD payload. |
 | `byos-cli` | `byos-cli.jar`: the command-line client for computers (section 7). Not yet handled by `tools/notices.py`; the jar carries its own copy of the notices. |
 
 ## 2. Which component is in which file set
@@ -142,11 +143,11 @@ The two patcher packages contain a copy of the `firmware` files, so everything l
 - Licence: dual, at the recipient's choice: `Apache-2.0 OR GPL-2.0-or-later`.
 - Copyright: `Copyright The Mbed TLS Contributors`
 - Where: `hibynet` in the SD payload; `bin/nsfb` in the Browser app (as the TLS back end of
-  curl).
+  curl); `bin/omusic-yt` in the Online Music package (section 8).
 - Licence text: `LICENSES/MbedTLS-LICENSE.txt` (the upstream `LICENSE` file, which contains
   both licence texts). `LICENSES/Apache-2.0.txt` and `LICENSES/GPL-2.0.txt` are the same
   two texts as separate files.
-- Notes: in `hibynet` Mbed TLS is used under the Apache License 2.0. In the Browser app it
+- Notes: in `hibynet` and in `bin/omusic-yt` Mbed TLS is used under the Apache License 2.0. In the Browser app it
   is linked into NetSurf, which is under GPL version 2 only (see 5.1); there it is used
   under its GPL-2.0-or-later option. The optional `3rdparty/everest` code of the Mbed TLS
   archive is not enabled in either build.
@@ -577,3 +578,17 @@ Each one's licence travels with it in the unpacked folder (`licenses/`, `runtime
 - Tools used only to build (Zig/clang, Python packages such as Pillow, the NetSurf build
   tools apart from the generated code mentioned in 5.2): not distributed.
 - The fonts installed on the player, which `hibyshell` loads at run time: not distributed.
+
+## 8. Components in the "Online Music" package (`org.byos.onlinemusic.yt`)
+
+`bin/omusic-yt` is the service program of the Online Music app that the ByOS App Store
+offers (`apps/ytmusic`). It is distributed only inside that package: the firmware files and
+the SD payload do not contain it. It is built from ByOS's own code (`apps/ytmusic/*.c` and
+the HTTPS client `src/hibynet_core.inc.c`) and statically linked with:
+
+- Mbed TLS 2.28.9 (3.7), used under the Apache License 2.0;
+- musl libc and the Zig runtime (3.1, 3.2).
+
+It has no copy of the Mozilla CA certificate list: it reads the one of the SD payload (3.8).
+Licence texts in the package: `licenses/` (`MbedTLS-LICENSE.txt`, `Apache-2.0.txt`,
+`musl-COPYRIGHT.txt`, `Zig-LICENSE.txt`, `LLVM-LICENSE.txt`).

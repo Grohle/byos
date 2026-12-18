@@ -49,4 +49,5 @@ Every animation or screen goes through this loop **until it is impressive**, not
 - Tag editor with autocomplete and multi-edit with progress.
 - Configurable keyboard (height, number row, ES/EN/FR).
 - Radio from a song, visible mixes, wallpapers in `/Pictures`. (Online Music app: done, see
-  `docs/YT_MUSIC.md`; the Local tab works without the relay.)
+  `docs/YT_MUSIC.md`; it is a package of the App Store on top of a generic interface in the
+  shell, and it works without the relay.)

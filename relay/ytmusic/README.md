@@ -8,10 +8,10 @@
 An optional, small relay for the HiBy R3 II running **ByOS**: it connects to YouTube Music
 through ytmusicapi and yt-dlp. It runs
 on a computer, Raspberry Pi or NAS on the same Wi-Fi network as the player and serves a compact
-HTTP API that the native **Online Music** app in `hibyshell` understands (plain TSV, M4A audio
-ready for the stock HiBy player). The app works directly on the device by default and does not
-need this relay; the relay is the optional **Relay** tab (useful for personal `--auth` cookies
-or as a fallback).
+HTTP API that the **Online Music** interface of `hibyshell` understands (plain TSV, M4A audio
+ready for the stock HiBy player). The Online Music app (a package of the ByOS App Store,
+`apps/ytmusic/`) works directly on the device by default and does not need this relay; the
+relay is the optional **Relay** tab (useful for personal `--auth` cookies or as a fallback).
 
 Built on open-source components:
 
@@ -125,7 +125,7 @@ yt-dlp -f 140/139/bestaudio[ext=m4a] -o - <music.youtube.com/watch?v=ID> | ffmpe
 only a non-M4A audio format exists it falls back to `-f bestaudio` and AAC 128k). The complete
 file is cached under `--cache/<videoId>.m4a` (LRU eviction by `--cap-mb`) and served with
 `Content-Length` and `Range`; repeated plays do not resolve or download again. The HiBy caches a
-copy on its SD card under `ByOS/cache/ytmusic/audio/<videoId>/track.m4a` with `cover.jpg` beside
+copy on its SD card under `ByOS/cache/<app id>/audio/<videoId>/track.m4a` with `cover.jpg` beside
 it, so Now Playing shows the tags and artwork; the cache is bounded (default 300 MB) and can be
 cleared in the app's Settings.
 
@@ -142,4 +142,4 @@ cleared in the app's Settings.
 - Without `--auth`, `get_home` needs an account, so `/home` falls back to public searches per
   language (playlists, new releases, top songs). With `--auth` it uses your YouTube Music home
   and library playlists.
-- **No relay?** That is the default: the **YouTube** tab works directly on the HiBy without this relay, a computer or an account. This relay is optional.
+- **No relay?** That is the default: with the Online Music app installed from the App Store, its **YouTube** tab works directly on the HiBy without this relay, a computer or an account. This relay is optional.

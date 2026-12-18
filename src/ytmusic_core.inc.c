@@ -1,20 +1,46 @@
-/* ytmusic_core.inc.c - Online Music app (a third-party client for YouTube Music): pure data,
- * TSV protocol, URLs, config, cache paths and the small thumbnail cache. No network, no
- * threads, no drawing: the same code is compiled into hibyshell and into the PC tests
- * (tests/ytmusic_test.c, tests/ytmusic_render.c).
+/* ytmusic_core.inc.c - Online Music app: pure data, the TSV protocol, URLs, config, cache
+ * paths, the service provider (package paths and texts) and the small thumbnail cache. No
+ * network, no threads, no drawing: the same code is compiled into hibyshell and into the PC
+ * tests (tests/ytmusic_test.c, tests/ytmusic_render.c).
  *
- * Default mode is DIRECT: the device itself talks to YouTube Music (through `hibynet yt`, see
- * src/hibynet_yt.inc.c + src/yt_inner.inc.c) and gets the same compact UTF-8 TSV pages the
- * optional LAN relay (relay/ytmusic/hibytube.py) speaks. Audio is cached on the SD card as
- * ADTS .aac (direct) or M4A (relay) and played by the stock HiBy player (docs/YT_MUSIC.md). */
+ * The shell has the interface and no service code. The service comes from an installed app
+ * package whose manifest says provides=onlinemusic (docs/APP_FORMAT.md, "Service providers"):
+ * its exec is a backend program that the shell runs once per request and that writes compact
+ * UTF-8 TSV pages, the same pages the optional LAN relay serves over HTTP. Audio is cached on
+ * the SD card and played by the stock HiBy player (docs/YT_MUSIC.md). */
 
-#define YM_DATA    "/usr/data/hibymod/appdata/ytmusic"
-#define YM_SDROOT  "/usr/data/mnt/sd_0"
-#define YM_CACHE   YM_SDROOT "/ByOS/cache/ytmusic"
-#define YM_AUDIO   YM_CACHE "/audio"
-#define YM_THUMBS  YM_CACHE "/thumbs"
-#define YM_BIGDIR  YM_CACHE "/big"
-#define YM_TMP     YM_DATA "/tmp"
+#define YM_SDROOT   "/usr/data/mnt/sd_0"
+#define YM_PROVIDES "onlinemusic"          /* manifest: provides=onlinemusic */
+
+/* the service provider in use: the package opened from the launcher */
+enum { YS_SOURCE, YS_HELP, YS_NOTICE, YS_RELAY, YS_N };
+struct ym_prov {
+    char id[56];                 /* package id ("" until a provider is opened) */
+    char name[48];               /* its name in the launcher */
+    char exe[400];               /* the backend program: <app dir>/<exec> */
+    char data[160], tmp[168];    /* /usr/data/hibymod/appdata/<id>[/tmp]: config, answers in transit */
+    char cache[160], audio[168], thumbs[168], big[168];   /* SD/ByOS/cache/<id>/{audio,thumbs,big} */
+    char *txt[YS_N];             /* the service's own texts in the language in use (service.ini) */
+};
+static struct ym_prov ym_prov;
+#define YM_DATA    ym_prov.data
+#define YM_TMP     ym_prov.tmp
+#define YM_CACHE   ym_prov.cache
+#define YM_AUDIO   ym_prov.audio
+#define YM_THUMBS  ym_prov.thumbs
+#define YM_BIGDIR  ym_prov.big
+
+/* where a provider keeps its things; id is a valid package id (a-z 0-9 . _ -, 48 at most) */
+static void ym_prov_paths(struct ym_prov *p, const char *id)
+{
+    snprintf(p->id, sizeof p->id, "%s", id);
+    snprintf(p->data, sizeof p->data, "/usr/data/hibymod/appdata/%s", p->id);
+    snprintf(p->tmp, sizeof p->tmp, "%s/tmp", p->data);
+    snprintf(p->cache, sizeof p->cache, YM_SDROOT "/ByOS/cache/%s", p->id);
+    snprintf(p->audio, sizeof p->audio, "%s/audio", p->cache);
+    snprintf(p->thumbs, sizeof p->thumbs, "%s/thumbs", p->cache);
+    snprintf(p->big, sizeof p->big, "%s/big", p->cache);
+}
 
 #define YM_MAXSEC      8
 #define YM_MAXSECIT    12
@@ -79,7 +105,7 @@ struct ym_now {
 };
 enum { YM_NOW_IDLE, YM_NOW_PREP, YM_NOW_PLAY, YM_NOW_PAUSE, YM_NOW_ERR };
 
-struct ym_conf { char url[200]; int cache_mb; int mode; };   /* mode: 0 direct on-device YouTube, 1 LAN relay, -1 unset */
+struct ym_conf { char url[200]; int cache_mb; int mode; };   /* mode: 0 direct (the provider's backend on the device), 1 LAN relay, -1 unset */
 
 /* shared app state (declared here so the UI render test sees exactly the same objects) */
 static struct ym_conf ym_conf;
@@ -134,6 +160,21 @@ static int ym_valid_id(const char *s)
         if (n >= YM_ITEM_ID - 1) return 0;
     }
     return n > 0;
+}
+
+/* the answer of a relay to GET /ping: one line "<relay name> <protocol version>", the name of
+ * [a-z0-9_-] (1 to 32) and the version a number. Anything else (a web page, a router's login)
+ * is not a relay of this protocol. The interface does not care which relay program it is. */
+static int ym_ping_ok(const char *b)
+{
+    int n = 0, d = 0;
+    if (!b) return 0;
+    for (; (*b >= 'a' && *b <= 'z') || (*b >= '0' && *b <= '9') || *b == '_' || *b == '-'; b++) n++;
+    if (n < 1 || n > 32 || *b++ != ' ') return 0;
+    for (; *b >= '0' && *b <= '9'; b++) d++;
+    if (d < 1 || d > 4) return 0;
+    while (*b == '\r' || *b == '\n' || *b == ' ') b++;
+    return !*b;
 }
 
 static int ym_kind_code(const char *s)
@@ -392,14 +433,14 @@ static void ym_audio_dir(const char *id, char *o, int n)
 {
     if (n <= 0) return;
     if (!ym_valid_id(id)) { o[0] = 0; return; }
-    snprintf(o, n, YM_AUDIO "/%s", id);
+    snprintf(o, n, "%s/%s", YM_AUDIO, id);
 }
 
 static void ym_track_path(const char *id, char *o, int n)
 {
     if (n <= 0) return;
     if (!ym_valid_id(id)) { o[0] = 0; return; }
-    snprintf(o, n, YM_AUDIO "/%s/track.m4a", id);
+    snprintf(o, n, "%s/%s/track.m4a", YM_AUDIO, id);
 }
 
 /* track file in the cache: direct mode writes ADTS .aac, relay mode M4A */
@@ -407,14 +448,14 @@ static void ym_track_path_for(const char *id, int mode, char *o, int n)
 {
     if (n <= 0) return;
     if (!ym_valid_id(id)) { o[0] = 0; return; }
-    snprintf(o, n, YM_AUDIO "/%s/%s", id, mode == 1 ? "track.m4a" : "track.aac");
+    snprintf(o, n, "%s/%s/%s", YM_AUDIO, id, mode == 1 ? "track.m4a" : "track.aac");
 }
 
 static void ym_cover_path(const char *id, char *o, int n)
 {
     if (n <= 0) return;
     if (!ym_valid_id(id)) { o[0] = 0; return; }
-    snprintf(o, n, YM_AUDIO "/%s/cover.jpg", id);
+    snprintf(o, n, "%s/%s/cover.jpg", YM_AUDIO, id);
 }
 
 static uint32_t ym_hash(const char *s)
@@ -445,6 +486,72 @@ static int ym_stream_url(const char *base, const struct ym_item *it, char *o, in
     if (ym_urlenc(it->title, et, sizeof et) || ym_urlenc(it->artist, ea, sizeof ea) || ym_urlenc(it->extra, eb, sizeof eb)) return -1;
     int w = snprintf(o, n, "%s/stream/%s.m4a?title=%s&artist=%s&album=%s", base, it->id, et, ea, eb);
     return w > 0 && w < n ? 0 : -1;
+}
+
+/* ------------------------------------------------------------------ the service's own texts
+ * The shell's string tables have only the interface. What names or describes the service comes
+ * from the package, in its file service.ini (UTF-8, one line per value):
+ *
+ *   [en]                      one section per language: es en fr de it ja ko pl ru zh-Hans th
+ *   source=...                zh-Hant uk (the codes of the shell)
+ *   help=...                  source: label of the tab that uses the backend
+ *   notice=...                help:   paragraph at the end of the app's settings
+ *   relay=...                 notice: legal notice under it
+ *                             relay:  card of the relay tab while no relay is set
+ * A key missing in the language in use is taken from [en], then from the first section that
+ * has it; one missing everywhere leaves the interface's own generic text (or nothing). */
+#define YM_SVC_MAX 4000                 /* bytes of one value */
+static const char *const YM_SVC_KEYS[YS_N] = { "source", "help", "notice", "relay" };
+
+static void ym_svc_free(char *out[YS_N]) { for (int k = 0; k < YS_N; k++) { free(out[k]); out[k] = 0; } }
+
+/* fills out[] (malloc'ed strings or 0) from the text of a service.ini */
+static void ym_svc_parse(const char *text, const char *lang, char *out[YS_N])
+{
+    int rank[YS_N] = { 0 }, cur = 0, nsec = 0;
+    ym_svc_free(out);
+    if (!text) return;
+    if (!strncmp(text, "\xEF\xBB\xBF", 3)) text += 3;
+    for (const char *p = text; *p; ) {
+        const char *e = p; while (*e && *e != '\n') e++;
+        const char *a = p, *z = e;
+        p = *e ? e + 1 : e;
+        while (a < z && (*a == ' ' || *a == '\t')) a++;
+        while (z > a && (z[-1] == ' ' || z[-1] == '\t' || z[-1] == '\r')) z--;
+        if (a == z || *a == '#' || *a == ';') continue;
+        if (*a == '[') {
+            int n = (int)(z - a) - 2;
+            nsec++;
+            cur = 1 + (nsec == 1);                               /* any section 1, the first one 2 */
+            if (z[-1] == ']' && n > 0) {
+                if (n == 2 && !memcmp(a + 1, "en", 2)) cur = 3;
+                if (lang && (int)strlen(lang) == n && !memcmp(a + 1, lang, (size_t)n)) cur = 4;
+            }
+            continue;
+        }
+        const char *eq = memchr(a, '=', (size_t)(z - a));
+        if (!eq || !cur) continue;
+        const char *ke = eq; while (ke > a && (ke[-1] == ' ' || ke[-1] == '\t')) ke--;
+        const char *v = eq + 1; while (v < z && (*v == ' ' || *v == '\t')) v++;
+        for (int k = 0; k < YS_N; k++) {
+            if ((int)strlen(YM_SVC_KEYS[k]) != (int)(ke - a) || memcmp(a, YM_SVC_KEYS[k], (size_t)(ke - a))) continue;
+            int n = (int)(z - v);
+            if (n <= 0 || cur <= rank[k]) break;
+            if (n > YM_SVC_MAX) { n = YM_SVC_MAX; while (n > 0 && ((unsigned char)v[n] & 0xC0) == 0x80) n--; }
+            char *c = malloc((size_t)n + 1);
+            if (!c) break;
+            memcpy(c, v, (size_t)n); c[n] = 0;
+            for (char *q = c; *q; q++) if ((unsigned char)*q < 0x20) *q = ' ';
+            free(out[k]); out[k] = c; rank[k] = cur;
+            break;
+        }
+    }
+}
+
+/* a text of the service, or the interface's own fallback */
+static const char *ym_svc(int k, const char *fallback)
+{
+    return k >= 0 && k < YS_N && ym_prov.txt[k] && ym_prov.txt[k][0] ? ym_prov.txt[k] : fallback;
 }
 
 /* ------------------------------------------------------------------ config */

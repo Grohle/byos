@@ -397,16 +397,6 @@ ICONS.freemusic = s => {
      </g>`);
 };
 
-// Música online (id "ytmusic"): cinco barras de onda de sonido blancas, de alturas irregulares,
-// sobre un degradado azul -> violeta. Marca PROPIA: sin rojo, sin círculo y sin triángulo de
-// reproducción, para que no se parezca al logotipo de ningún servicio de terceros.
-// YM_BARS = [x del centro, altura]; las mismas medidas están en theme/ytmusic_icon.py.
-const YM_BARS = [[24, 24], [37, 50], [50, 34], [63, 60], [76, 22]];
-ICONS.ytmusic = s => tile(s, [[0, '#4b9bff'], [.5, '#5868f2'], [1, '#6b34d6']],
-  rad('gl', [[0, '#ffffff', .20], [1, '#ffffff', 0]], .5, .1, .78) + shadow('sh', 1.6, 1.8, .34, '#1c0a66') + lin('bar', [[0, '#ffffff'], [1, '#e6e4ff']]),
-  `<rect width="100" height="100" fill="url(#gl)"/>
-   <g filter="url(#sh)" fill="url(#bar)">${YM_BARS.map(([x, h]) => `<rect x="${x - 4.5}" y="${50 - h / 2}" width="9" height="${h}" rx="4.5"/>`).join('')}</g>`);
-
 // ---------------------------------------------------------------- glifos del Centro de control (26x26, peso tipo SF Symbols "semibold")
 const W2 = 2.2;   // trazo comun
 const st = (d, w = W2) => `<path d="${d}" fill="none" stroke="#fff" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`;

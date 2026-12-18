@@ -3,7 +3,7 @@
  * (no sockets, no TLS, no threads): lazy JSON navigation of InnerTube answers -> the same
  * TSV protocol the hibytube relay speaks, player-format selection, and a fragmented-M4A
  * (DASH AAC) -> ADTS .aac remuxer (+ ID3v2.4 tags) for the stock player.
- * Included by src/hibynet_yt.inc.c (hibynet) and by tests/ytdirect_test.c.
+ * Included by yt_cmd.inc.c (the package's backend program) and by tests/ytdirect_test.c.
  *
  * The audio path prefers itag 140 (AAC-LC 128 kbit/s, audio-only .m4a) from the ANDROID_VR
  * player response and writes standard ADTS AAC frames; the HiBy engine plays ADTS directly

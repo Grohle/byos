@@ -1,0 +1,43 @@
+Online Music (org.byos.onlinemusic.yt)
+======================================
+
+This package is an independent, open-source, third-party client. It is not affiliated with,
+endorsed by or sponsored by Google LLC or YouTube. "YouTube" and "YouTube Music" are
+trademarks of Google LLC; they are used here only to say which service the package connects to.
+
+The package is not part of the ByOS firmware. It is installed, and can be removed, from the
+ByOS App Store like any other app. ByOS itself contains no code or text of this service.
+
+You are responsible for using it in line with the terms of the service you connect to and
+with the law where you live. It is for personal use: audio is kept only on your own memory
+card as a temporary cache, it is removed when you clear the cache or uninstall the package
+with its data, and nothing is shared or redistributed. No account is used and no sign-in is
+asked for.
+
+The package talks to the service through its internal web API, which is not a public,
+documented API and can change or stop working at any time.
+
+Source code: https://github.com/Grohle/hibyos (apps/ytmusic and src/hibynet_core.inc.c).
+Third-party components inside bin/omusic-yt and their licences: the licenses/ folder of this
+package.
+
+--
+
+Música online (org.byos.onlinemusic.yt)
+
+Este paquete es un cliente de terceros, independiente y de código abierto. No está afiliado a
+Google LLC ni a YouTube, ni cuenta con su aprobación o patrocinio. «YouTube» y «YouTube
+Music» son marcas comerciales de Google LLC; aquí solo se usan para decir a qué servicio se
+conecta el paquete.
+
+El paquete no forma parte del firmware de ByOS. Se instala, y se puede quitar, desde la
+tienda de apps de ByOS como cualquier otra app. ByOS no contiene código ni textos de este
+servicio.
+
+Eres responsable de usarlo conforme a las condiciones del servicio al que te conectas y a la
+ley del lugar donde vives. Es para uso personal: el audio se guarda solo en tu tarjeta de
+memoria como caché temporal, se borra al vaciar la caché o al desinstalar el paquete con sus
+datos, y no se comparte ni se redistribuye. No se usa ninguna cuenta ni se pide iniciar sesión.
+
+El paquete habla con el servicio por su API web interna, que no es una API pública ni
+documentada y puede cambiar o dejar de funcionar en cualquier momento.

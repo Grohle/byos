@@ -1498,7 +1498,7 @@ static void mem_trim(const char *why);
 #include "autoeq.inc.c"                /* sonix gap (15-12): PEQ > Buscar en AutoEq (perfil por modelo de auriculares) */
 #include "dacamp.inc.c"                /* dac app (15-12): el modo DAC USB como un ampli de valvulas */
 #include "podcast.inc.c"               /* Podcasts (15-12): directorio, suscripciones, descargas, escucha */
-#include "ytmusic.inc.c"               /* Música online: cliente de terceros para YouTube Music (docs/YT_MUSIC.md) */
+#include "ytmusic.inc.c"               /* Música online: interfaz sin servicio; lo pone un paquete con provides=onlinemusic (docs/YT_MUSIC.md) */
 #include "ccbt.inc.c"                  /* modulo de Bluetooth del centro de control */
 #include "ccair.inc.c"                 /* modo avion y control de ruido del centro de control */
 #include "libpop.inc.c"                /* aviso "Actualizando la biblioteca" (lo presenta syspop) */

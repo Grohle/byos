@@ -1,5 +1,5 @@
-/* ytmusic_ui.inc.c - drawing of the Online Music app (a third-party client for YouTube Music;
- * iOS style, ByOS palette and primitives).
+/* ytmusic_ui.inc.c - drawing of the Online Music app (iOS style, ByOS palette and primitives).
+ * Generic: what names or describes the service comes from the provider package (ym_svc).
  * Included by ytmusic.inc.c and by tests/ytmusic_render.c, which stubs the network, keyboard and
  * touch layers. */
 
@@ -319,7 +319,7 @@ static void ym_render_root(uint16_t *d)
 
     if (relay_tab && !ym_conf.url[0]) {
         int y = hb + 60;
-        const char *m = tr("Esta pestaña se conecta a YouTube Music a través de un relay en tu red local. Configúralo para buscar y escuchar en el aparato.");
+        const char *m = ym_svc(YS_RELAY, tr("Configura el relay en Ajustes"));     /* the package says what the relay is for */
         int mh = draw_wrapped(0, 26, y, W - 52, m, 14, 0, 20, 0);
         draw_wrapped(d, 26, y, W - 52, m, 14, rgb(200, 200, 206), 20, 1);
         y += mh + 18;
@@ -382,12 +382,12 @@ static void ym_render_root(uint16_t *d)
     fm_glyph_search(d, 32, by + 18, YMC_GREY);
     draw_text(d, 46, by + 24, tr("Buscar música"), 16, YMC_GREY, W - 46 - 24, 30, H);
     fm_hit(16, by - 4, W - 16, by + 40, FH_BAR, 0);
-    /* source tabs: YouTube (direct on the device) / Relay (optional LAN server). "YouTube" is
-     * plain text naming the third-party service the tab connects to, never the app's name */
+    /* source tabs: the provider's backend (direct on the device; the package names the service
+     * in plain text) / Relay (optional LAN server) */
     int sx = 16, sw = W - 32, pw = (sw - 4) / 2;
     fill_rrect(d, sx, ty, sw, 30, 9, YMC_FIELD, 255);
     fill_rrect(d, sx + 2 + (relay_tab ? pw : 0), ty + 2, pw, 26, 7, rgb(99, 99, 104), 255);
-    ym_center(d, sx + 2 + pw / 2, ty + 20, tr("YouTube"), 13, relay_tab ? YMC_GREY : 0xFFFF, pw - 4);
+    ym_center(d, sx + 2 + pw / 2, ty + 20, ym_svc(YS_SOURCE, ym_prov.name[0] ? ym_prov.name : tr("Música online")), 13, relay_tab ? YMC_GREY : 0xFFFF, pw - 4);
     ym_center(d, sx + 2 + pw + pw / 2, ty + 20, tr("Relay"), 13, relay_tab ? 0xFFFF : YMC_GREY, pw - 4);
     fm_hit(sx + 2, ty - 2, sx + 2 + pw, ty + 32, YH_RTAB, 0);
     fm_hit(sx + 2 + pw, ty - 2, sx + sw - 2, ty + 32, YH_RTAB, 1);
@@ -609,14 +609,19 @@ static void ym_render_set(uint16_t *d)
         y += 52;
     }
     y += 18;
-    const char *help = tr("YTM_HELP");
-    int hh = draw_wrapped(0, 16, y, W - 32, help, 12, 0, 17, 0);
-    draw_wrapped(d, 16, y, W - 32, help, 12, YMC_GREY, 17, 1);
-    y += hh + 14;
-    const char *note = tr("YTM_NOTE");
-    int hh2 = draw_wrapped(0, 16, y, W - 32, note, 11, 0, 15, 0);
-    draw_wrapped(d, 16, y, W - 32, note, 11, rgb(110, 110, 116), 15, 1);
-    y += hh2 + 20;
+    /* the service's own words (what the tabs connect to, its legal notice): from the package */
+    const char *help = ym_svc(YS_HELP, "");
+    if (help[0]) {
+        int hh = draw_wrapped(0, 16, y, W - 32, help, 12, 0, 17, 0);
+        draw_wrapped(d, 16, y, W - 32, help, 12, YMC_GREY, 17, 1);
+        y += hh + 14;
+    }
+    const char *note = ym_svc(YS_NOTICE, "");
+    if (note[0]) {
+        int hh2 = draw_wrapped(0, 16, y, W - 32, note, 11, 0, 15, 0);
+        draw_wrapped(d, 16, y, W - 32, note, 11, rgb(110, 110, 116), 15, 1);
+        y += hh2 + 20;
+    }
     nav->ch = y - y0 + 20; if (nav->ch < 0) nav->ch = 0;
     fm_navbar(d, tr("Atrás"), tr("Ajustes"), pos > 44 ? 1 : pos > 24 ? (pos - 24) / 20 : 0);
     fm_chrome_status(d);

@@ -1,7 +1,8 @@
 /* ytmusic_test.c - PC tests of the Online Music app's pure parts (src/ytmusic_core.inc.c):
  * TSV protocol (items, home sections, detail header, #err codes), URL normalisation and
- * encoding, stream URL with metadata, cache paths, config (direct / relay modes), durations
- * and the small thumbnail cache. ASan/UBSan.  Run: bash tests/ytmusic_test.sh */
+ * encoding, stream URL with metadata, the provider's folders and cache paths, the service
+ * texts of a package (service.ini), config (direct / relay modes), durations and the small
+ * thumbnail cache. ASan/UBSan.  Run: bash tests/ytmusic_test.sh [apps/ytmusic/service.ini] */
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <stdint.h>
@@ -28,6 +29,11 @@ static void t_urls(void)
     CHECK(!ym_urlenc("Daft Punk & Pharrell / é", e, sizeof e) && !strcmp(e, "Daft%20Punk%20%26%20Pharrell%20%2F%20%C3%A9"), "urlenc: %s", e);
     CHECK(ym_urlenc("0123456789abcdef", e, 5) == -1 && !e[0], "urlenc truncation refused");
     CHECK(!ym_urlenc("A-z_0.9~", e, sizeof e) && !strcmp(e, "A-z_0.9~"), "unreserved kept: %s", e);
+    /* the relay's answer to /ping: "<name> <version>", whatever the relay program is called */
+    CHECK(ym_ping_ok("hibytube 1\n") && ym_ping_ok("hibytube 1") && ym_ping_ok("my-relay_2 12\r\n"), "ping accepted");
+    CHECK(!ym_ping_ok("") && !ym_ping_ok(0) && !ym_ping_ok("hibytube") && !ym_ping_ok("hibytube \n") && !ym_ping_ok(" 1"), "ping: name and version needed");
+    CHECK(!ym_ping_ok("<html><body>login</body></html>") && !ym_ping_ok("OK") && !ym_ping_ok("pong 1 extra") && !ym_ping_ok("Relay 1"), "ping: not a relay");
+    CHECK(!ym_ping_ok("relay 12345") && !ym_ping_ok("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 1") && !ym_ping_ok("relay 1\n#err\tbackend\n"), "ping: limits");
 }
 
 static void t_items(void)
@@ -141,25 +147,37 @@ static void t_conf_paths(void)
     f = fopen("/tmp/ym_conf_test", "r"); size_t n = fread(buf, 1, sizeof buf - 1, f); buf[n] = 0; fclose(f);
     ym_conf_parse(&c, buf);
     CHECK(!strcmp(c.url, "http://10.0.0.2:8765") && c.cache_mb == 400, "roundtrip");
-    char p[340];
-    ym_track_path("abc_DEF-123", p, sizeof p);
-    CHECK(!strcmp(p, YM_AUDIO "/abc_DEF-123/track.m4a"), "track path %s", p);
-    ym_track_path_for("abc_DEF-123", 0, p, sizeof p);
-    CHECK(!strcmp(p, YM_AUDIO "/abc_DEF-123/track.aac"), "direct track path %s", p);
-    ym_track_path_for("abc_DEF-123", 1, p, sizeof p);
-    CHECK(!strcmp(p, YM_AUDIO "/abc_DEF-123/track.m4a"), "relay track path %s", p);
-    ym_cover_path("abc_DEF-123", p, sizeof p);
-    CHECK(!strcmp(p, YM_AUDIO "/abc_DEF-123/cover.jpg"), "cover path %s", p);
+    /* every path hangs from the provider package's id: nothing is fixed in the shell */
+    ym_prov_paths(&ym_prov, "org.byos.onlinemusic.yt");
+    CHECK(!strcmp(YM_DATA, "/usr/data/hibymod/appdata/org.byos.onlinemusic.yt"), "data dir %s", YM_DATA);
+    CHECK(!strcmp(YM_TMP, "/usr/data/hibymod/appdata/org.byos.onlinemusic.yt/tmp"), "tmp dir %s", YM_TMP);
+    CHECK(!strcmp(YM_CACHE, "/usr/data/mnt/sd_0/ByOS/cache/org.byos.onlinemusic.yt"), "cache dir %s", YM_CACHE);
+    CHECK(!strcmp(YM_AUDIO, "/usr/data/mnt/sd_0/ByOS/cache/org.byos.onlinemusic.yt/audio"), "audio dir %s", YM_AUDIO);
+    {   /* the longest id the installer accepts (48) still fits */
+        struct ym_prov lp; memset(&lp, 0, sizeof lp);
+        char id48[49]; memset(id48, 'a', 48); id48[48] = 0;
+        ym_prov_paths(&lp, id48);
+        CHECK(strlen(lp.id) == 48 && strlen(lp.big) == strlen("/usr/data/mnt/sd_0/ByOS/cache/") + 48 + 4 && strlen(lp.tmp) == strlen("/usr/data/hibymod/appdata/") + 48 + 4, "long id paths");
+    }
+    char p[340], want[340];
+    ym_track_path("abc_DEF-123", p, sizeof p); snprintf(want, sizeof want, "%s/abc_DEF-123/track.m4a", YM_AUDIO);
+    CHECK(!strcmp(p, want), "track path %s", p);
+    ym_track_path_for("abc_DEF-123", 0, p, sizeof p); snprintf(want, sizeof want, "%s/abc_DEF-123/track.aac", YM_AUDIO);
+    CHECK(!strcmp(p, want), "direct track path %s", p);
+    ym_track_path_for("abc_DEF-123", 1, p, sizeof p); snprintf(want, sizeof want, "%s/abc_DEF-123/track.m4a", YM_AUDIO);
+    CHECK(!strcmp(p, want), "relay track path %s", p);
+    ym_cover_path("abc_DEF-123", p, sizeof p); snprintf(want, sizeof want, "%s/abc_DEF-123/cover.jpg", YM_AUDIO);
+    CHECK(!strcmp(p, want), "cover path %s", p);
     ym_track_path("../x", p, sizeof p);
     CHECK(!p[0], "unsafe id path refused");
     ym_track_path_for("../x", 0, p, sizeof p);
     CHECK(!p[0], "unsafe direct id path refused");
     char th[300]; ym_thumb_path("https://img/1.jpg", 0, th, sizeof th);
-    CHECK(strstr(th, YM_THUMBS "/") == th && strlen(th) > strlen(YM_THUMBS) + 5, "thumb path %s", th);
+    CHECK(strstr(th, YM_THUMBS) == th && th[strlen(YM_THUMBS)] == '/' && strlen(th) > strlen(YM_THUMBS) + 5, "thumb path %s", th);
     char th2[300]; ym_thumb_path("https://img/1.jpg", 0, th2, sizeof th2);
     CHECK(!strcmp(th, th2), "thumb path deterministic");
     char thb[300]; ym_thumb_path("https://img/1.jpg", 1, thb, sizeof thb);
-    CHECK(strstr(thb, YM_BIGDIR "/") == thb, "big path %s", thb);
+    CHECK(strstr(thb, YM_BIGDIR) == thb && thb[strlen(YM_BIGDIR)] == '/', "big path %s", thb);
 
     struct ym_item it; memset(&it, 0, sizeof it);
     it.kind = YMK_SONG; strcpy(it.id, "dQw4w9WgXcQ"); strcpy(it.title, "A & B / C"); strcpy(it.artist, "Daft Punk"); strcpy(it.extra, "Album Name");
@@ -190,9 +208,88 @@ static void t_thumb_cache(void)
     CHECK(ym_thumb_get("https://x/0", 0) == 0, "cleared");
 }
 
-int main(void)
+/* the service's texts come from the package (service.ini), never from the shell */
+static void t_service(const char *pkg_ini)
+{
+    char *t[YS_N] = { 0 };
+    const char *ini =
+        "\xEF\xBB\xBF# comment\r\n"
+        "orphan=ignored\n"
+        "[es]\r\n"
+        "source = Servicio \r\n"
+        "help=Ayuda en espa\xC3\xB1ol\n"
+        "notice=Aviso\n"
+        "[en]\n"
+        "source=Service\n"
+        "help=English help\n"
+        "relay=Relay card\n"
+        "unknown=x\n"
+        "[de]\n"
+        "source=Dienst\n"
+        "notice=Hinweis mit = Zeichen\n";
+    ym_svc_parse(ini, "de", t);
+    CHECK(t[YS_SOURCE] && !strcmp(t[YS_SOURCE], "Dienst"), "own language first: %s", t[YS_SOURCE]);
+    CHECK(t[YS_NOTICE] && !strcmp(t[YS_NOTICE], "Hinweis mit = Zeichen"), "value keeps '=': %s", t[YS_NOTICE]);
+    CHECK(t[YS_HELP] && !strcmp(t[YS_HELP], "English help"), "missing key falls back to [en]: %s", t[YS_HELP]);
+    CHECK(t[YS_RELAY] && !strcmp(t[YS_RELAY], "Relay card"), "relay from [en]");
+    ym_svc_parse(ini, "es", t);
+    CHECK(t[YS_SOURCE] && !strcmp(t[YS_SOURCE], "Servicio"), "trimmed value, CRLF: [%s]", t[YS_SOURCE]);
+    CHECK(t[YS_HELP] && !strcmp(t[YS_HELP], "Ayuda en espa\xC3\xB1ol"), "UTF-8 kept");
+    ym_svc_parse(ini, "ja", t);
+    CHECK(t[YS_SOURCE] && !strcmp(t[YS_SOURCE], "Service") && t[YS_NOTICE] && !strcmp(t[YS_NOTICE], "Aviso"), "unknown language: [en], then the first section that has the key");
+    ym_svc_parse("[fr]\nsource=Un\n[it]\nsource=Due\n", "ja", t);
+    CHECK(t[YS_SOURCE] && !strcmp(t[YS_SOURCE], "Un") && !t[YS_HELP], "no [en]: first section; missing key stays empty");
+    ym_svc_parse("", "en", t);
+    CHECK(!t[YS_SOURCE] && !t[YS_HELP] && !t[YS_NOTICE] && !t[YS_RELAY], "empty file");
+    ym_svc_parse(0, "en", t);
+    CHECK(!t[YS_SOURCE], "no file");
+    {   /* a value longer than the cap is cut on a character boundary, never overflows */
+        size_t n = YM_SVC_MAX + 500; char *big = malloc(n + 32);
+        strcpy(big, "[en]\nhelp=");
+        size_t o = strlen(big);
+        for (size_t i = 0; i + 1 < n; i += 2) { big[o + i] = '\xC3'; big[o + i + 1] = '\xB1'; }
+        big[o + n] = 0;
+        ym_svc_parse(big, "en", t);
+        CHECK(t[YS_HELP] && strlen(t[YS_HELP]) <= YM_SVC_MAX && strlen(t[YS_HELP]) % 2 == 0, "long value capped at %zu", t[YS_HELP] ? strlen(t[YS_HELP]) : 0);
+        free(big);
+    }
+    /* ym_svc: the package's text, or the interface's fallback */
+    ym_svc_free(ym_prov.txt);
+    CHECK(!strcmp(ym_svc(YS_SOURCE, "fallback"), "fallback") && !strcmp(ym_svc(YS_HELP, ""), ""), "fallback without a provider");
+    ym_svc_parse("[en]\nsource=Svc\n", "en", ym_prov.txt);
+    CHECK(!strcmp(ym_svc(YS_SOURCE, "fallback"), "Svc") && !strcmp(ym_svc(YS_NOTICE, "none"), "none") && !strcmp(ym_svc(99, "none"), "none"), "ym_svc");
+    ym_svc_free(ym_prov.txt);
+    ym_svc_free(t);
+
+    /* the real package: the 4 texts in each of the 13 languages, each from its own section */
+    if (pkg_ini) {
+        static const char *const LC[13] = { "es", "en", "fr", "de", "it", "ja", "ko", "pl", "ru", "zh-Hans", "th", "zh-Hant", "uk" };
+        FILE *f = fopen(pkg_ini, "rb");
+        CHECK(f != 0, "cannot open %s", pkg_ini);
+        if (f) {
+            static char buf[96 * 1024]; size_t n = fread(buf, 1, sizeof buf - 1, f); buf[n] = 0; fclose(f);
+            CHECK(n > 1000 && n < sizeof buf - 1, "service.ini size %zu (the shell reads at most 96 KB)", n);
+            char *en[YS_N] = { 0 };
+            ym_svc_parse(buf, "en", en);
+            for (int l = 0; l < 13; l++) {
+                char sec[24]; snprintf(sec, sizeof sec, "\n[%s]\n", LC[l]);
+                CHECK(strstr(buf, sec) != 0, "service.ini has no section [%s]", LC[l]);
+                ym_svc_parse(buf, LC[l], t);
+                for (int k = 0; k < YS_N; k++) {
+                    CHECK(t[k] && t[k][0], "service.ini [%s] %s missing", LC[l], YM_SVC_KEYS[k]);
+                    if (k != YS_SOURCE && l != 1 && t[k] && en[k]) CHECK(strcmp(t[k], en[k]) != 0, "service.ini [%s] %s is the English text", LC[l], YM_SVC_KEYS[k]);
+                    if (t[k]) CHECK((int)strlen(t[k]) < YM_SVC_MAX, "service.ini [%s] %s too long", LC[l], YM_SVC_KEYS[k]);
+                }
+            }
+            ym_svc_free(en); ym_svc_free(t);
+        }
+    }
+}
+
+int main(int argc, char **argv)
 {
     t_urls(); t_items(); t_lists(); t_conf_paths(); t_thumb_cache();
+    t_service(argc > 1 ? argv[1] : 0);
     printf("ytmusic_test: %d checks, %d failures\n", checks, fails);
     return fails != 0;
 }

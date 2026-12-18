@@ -89,7 +89,7 @@ known limitations: see the **[app index](apps/README.md)**.
 | <img src="docs/media/apps/icons/freemusic_64.png" width="32" alt=""> | [Vinyl](apps/freemusic/README.md) | Free and Creative Commons music (Internet Archive, Jamendo, your own sources), with format and quality | Beta |
 | <img src="docs/media/apps/icons/radio_64.png" width="32" alt=""> | Radio ([docs/RADIO.md](docs/RADIO.md)) | Internet radio: the Radio Browser directory, a built-in list of European public radio (HLS included), your own sources and stations | Beta |
 | <img src="docs/media/apps/icons/podcasts_64.png" width="32" alt=""> | Podcasts ([docs/PODCASTS.md](docs/PODCASTS.md)) | 775 shows built in (Spanish, English and French first) that open without Wi-Fi, the Apple Podcasts directory, your own sources (RSS, OPML), follow, download, listen while it downloads, resume | Beta (new sources in 1.2) |
-| <img src="docs/media/apps/icons/ytmusic_64.png" width="32" alt=""> | [Online Music](apps/ytmusic/README.md) | Search and listen on the HiBy through its DAC: an independent third-party client for YouTube Music that runs on the device (no relay, PC or account needed; search, shelves, albums, artists, playlists), plus an optional LAN relay for personal account cookies | Beta |
+| <img src="docs/media/apps/icons/ytmusic_64.png" width="32" alt=""> | [Online Music](apps/ytmusic/README.md) | **Available in the App Store, not built in.** Search and listen on the HiBy through its DAC: an independent third-party client for YouTube Music that runs on the device (no relay, PC or account needed; search, shelves, albums, artists, playlists), plus an optional LAN relay for personal account cookies | Beta (App Store) |
 | <img src="docs/media/apps/icons/dac_64.png" width="32" alt=""> | DAC ([docs/DAC_APP.md](docs/DAC_APP.md)) | USB DAC mode as a tube amp: tubes that warm up, nixie sample rate, VU needles on the real signal, gain and filter knobs | New in 1.1 |
 | <img src="docs/media/apps/icons/wavify_64.png" width="32" alt=""> | Wavify ([research](docs/research_spotify_client.md)) | The HiBy as a Spotify Connect speaker (Premium), your playlists and playlist import | Prototype (not on the home screen yet) |
 | <img src="docs/media/apps/icons/settings_64.png" width="32" alt=""> | [Settings](apps/settings/README.md) | Player and system settings, USB DAC, headphones, home screen, gestures, Control Center, keyboard, backups, updates (the old Customize app is now part of it) | Beta |
@@ -412,23 +412,26 @@ The player applies the command once and renames the file to `<name>.done`.
   an OPML file or a list. Download episodes to the card, start MP3/AAC episodes while they
   download, resume where you left off, new-episode badges, OPML export. See
   [docs/PODCASTS.md](docs/PODCASTS.md).
-- **Online Music (beta)**. A native app in the house style to search and listen on the player
-  through its DAC, with two source tabs. It is an independent open-source client, not
-  affiliated with, endorsed or sponsored by Google or YouTube (YouTube and YouTube Music are
-  trademarks of Google LLC); you are responsible for using it in line with the terms of the
-  service you connect to.
+- **Online Music (beta, available in the App Store)**. An app in the house style to search and
+  listen on the player through its DAC, with two source tabs. **It is not built into ByOS:**
+  the firmware has only a generic Online Music interface with no service in it, and no icon
+  for it. The service comes in a separate package, `org.byos.onlinemusic.yt`, that you install
+  from **Apps** (or from a `.hpk` on the card) and can uninstall like any other app. It is an
+  independent open-source client, not affiliated with, endorsed or sponsored by Google or
+  YouTube (YouTube and YouTube Music are trademarks of Google LLC); you are responsible for
+  using it in line with the terms of the service you connect to.
   - **YouTube** (default, on the device): this tab connects to YouTube Music. Search (songs,
     albums, artists, playlists), home shelves, album, playlist and artist pages, a queue with a
-    mini player and Now Playing integration, directly on the HiBy. It talks to the InnerTube API
-    through the static `hibynet` helper (`IOS_PRODUCER`/`IOS`/`ANDROID_VR` player), downloads
-    AAC in bounded chunks, remuxes it to ADTS `.aac` with ID3 tags on the device and plays it
-    with the stock player and DAC. No relay, computer or account is needed.
+    mini player and Now Playing integration, directly on the HiBy. The package's small static
+    backend talks to the InnerTube API (`IOS_PRODUCER`/`IOS`/`ANDROID_VR` player), downloads
+    AAC in bounded chunks, remuxes it to ADTS `.aac` with ID3 tags on the device, and the stock
+    player and DAC play it. No relay, computer or account is needed.
   - **Relay** (optional): the same catalog through the open-source **hibytube** relay
     (`relay/ytmusic/hibytube.py`, ytmusicapi + yt-dlp + ffmpeg) on a computer, Raspberry Pi or
     NAS on the same Wi-Fi, useful for personal `--auth` cookies or as a fallback.
-  - Audio is cached on the SD card (300 MB LRU, clearable in Settings). 13 languages, its own
-    launcher icon, removable from Apps, settings included in backups. Status **Beta**: tested on
-    PC and in the QEMU bench with real YouTube; final DAC/device verification is pending. See
+  - Audio is cached on the SD card (300 MB LRU, clearable in the app's settings). 13
+    languages, its own icon, settings included in backups. Status **Beta**: tested on PC and in
+    the QEMU bench with real YouTube; final DAC/device verification is pending. See
     [docs/YT_MUSIC.md](docs/YT_MUSIC.md) and the
     [relay guide](relay/ytmusic/README.md).
 - **Backups** (new in 1.2, Settings › General › Back up). Saves your ByOS and player
@@ -923,8 +926,9 @@ This is a work in progress, tested on one player. What is known not to work well
   dashboard; if the custom scheme cannot be saved there, this needs a change in the app.
 - **The browser app** is not available yet: it needs more memory than the player leaves free,
   and stays blocked until it passes the off-device tests.
-- **Online Music:** the **YouTube** tab works directly on the device without a relay, PC or
-  account. The optional **Relay** tab uses the **hibytube** relay (`relay/ytmusic/`) on the
+- **Online Music** is not part of the firmware: install it from the App Store. Once installed,
+  its **YouTube** tab works directly on the device without a relay, PC or account. The
+  optional **Relay** tab uses the **hibytube** relay (`relay/ytmusic/`) on the
   local network (LAN only; never expose it to the Internet). See
   [docs/YT_MUSIC.md](docs/YT_MUSIC.md).
 

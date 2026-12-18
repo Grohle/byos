@@ -15,6 +15,11 @@
 #define SD_APPS SD_ROOT "/Apps"
 static int app_sd_missing(const struct hpk_info *in);
 static void app_real_dir(const struct hpk_info *in, char *out, int cap);
+/* paquetes que son el servicio de una interfaz del shell (manifest: provides=onlinemusic): su
+ * icono abre esa interfaz, no un programa con pantalla (ytmusic.inc.c, docs/APP_FORMAT.md) */
+static int omusic_is_provider(const struct hpk_info *in);
+static void omusic_open(int a, int ix, int iy);
+static void omusic_pkg_removed(const struct hpk_info *in, int purge);
 
 /* ------------------------------------------------------------------ registro de apps instaladas */
 static struct hpk_info inst[24]; static int ninst;
@@ -103,6 +108,7 @@ static void run_ext_app(int a, int ix, int iy)
     if (app_blocked(pk->id)) { toast(tr("Esta app está en pruebas y todavía no se puede abrir")); launcher_present(); return; }
     /* apps en la tarjeta SD: el talon de /usr/data apunta a la ruta real */
     if (app_sd_missing(pk)) { toast(tr("Esta app está en la tarjeta SD: insértala para abrirla")); launcher_present(); return; }
+    if (omusic_is_provider(pk)) { omusic_open(a, ix, iy); return; }   /* su exec es el servicio de Música online */
     char adir[256]; app_real_dir(pk, adir, sizeof adir);
     if (pk->stop_player && music_on) {
         if (!confirm(tr("Esta app necesita la memoria de la música: se pausará."), tr("Abrir"))) { launcher_present(); return; }
@@ -434,6 +440,7 @@ static int hpk_install_sd(const char *path, void (*cb)(long, long, void *), char
 static int app_uninstall_any(const struct hpk_info *in, int flags)
 {
     char id[HPK_ID_MAX + 1]; snprintf(id, sizeof id, "%s", in->id);
+    omusic_pkg_removed(in, flags & HPK_PURGE_DATA);      /* un proveedor de servicio: para su cola y, con los datos, su cache de la SD */
     if (app_sd_path(in, 0, 0) && sd_present()) { hpk_set_root(SD_APPROOT); hpk_uninstall_ex(id, 0); hpk_set_root(NULL); }
     return hpk_uninstall_ex(id, flags);
 }

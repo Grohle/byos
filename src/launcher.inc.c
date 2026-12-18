@@ -19,7 +19,7 @@
 #define DOTS_Y (DOCK_Y - 13)
 
 enum { ACT_TAP, ACT_PLANE, ACT_STREAM, ACT_FILES, ACT_SETTINGS, ACT_STORE, ACT_EXT, ACT_MUSIC, ACT_BOOKS, ACT_FREEMUSIC, ACT_BUDS,
-       ACT_WIRELESS, ACT_RADIO, ACT_SOON, ACT_DAC, ACT_PODCASTS, ACT_YTMUSIC };
+       ACT_WIRELESS, ACT_RADIO, ACT_SOON, ACT_DAC, ACT_PODCASTS };
 struct hpk_info;
 /* definidas en launcher_touch.inc.c (definiciones provisionales de C, mismo objeto) */
 static double toast_until;
@@ -50,9 +50,8 @@ static struct lapp apps[40] = {
     { "gutenberg",  "Gutenberg",     ACT_BOOKS,    1,   0 },   /* Libros abierto en su tienda (audiolibros + libros) */
     { "dac",        "DAC",           ACT_DAC,      0,   0 },   /* dac app (15-12): el modo DAC USB como un ampli de valvulas (dacamp.inc.c) */
     { "podcasts",   "Podcasts",      ACT_PODCASTS, 0,   0 },   /* Podcasts (15-12): directorio, suscripciones, descargas y escucha (podcast.inc.c) */
-    { "ytmusic",    "Música online", ACT_YTMUSIC,  0,   0 },   /* Música online: cliente de terceros para YouTube Music, directo o por el relay hibytube (ytmusic.inc.c) */
 };
-static int napps = 15;              /* internas + instaladas (register_installed_apps) */
+static int napps = 14;              /* internas + instaladas (register_installed_apps) */
 #define NAPPS napps
 static const char *app_label(int a) { int l = lang3(); return apps[a].names3[l] && apps[a].names3[l][0] ? apps[a].names3[l] : tr(apps[a].label); }
 
@@ -82,7 +81,7 @@ static int app_by_id(const char *id)
 }
 /* Apps incluidas que NO son del sistema base: vienen instaladas, pero se pueden desinstalar (salen
  * del inicio) y volver a instalar desde Apps, como las que se bajan de un repositorio. */
-static const char *const sys_removable[] = { "gutenberg", "freemusic", "headphones", "dac", "podcasts", "ytmusic" };
+static const char *const sys_removable[] = { "gutenberg", "freemusic", "headphones", "dac", "podcasts" };
 #define NSYSREM ((int)(sizeof sys_removable / sizeof *sys_removable))
 static unsigned char app_removed[40];        /* por indice de apps[] (solo internas: indices fijos) */
 static int app_sys_removable(int a)
@@ -135,7 +134,7 @@ static void lconf_default(void)
     L.labels = L.dots = L.dockbg = 1; L.dim = 0;
     /* ORDEN OFICIAL de una instalacion nueva (LCONF_ORDER lo aplica una vez a las ya instaladas) */
     static const char *const p0[] = { "settings", "files", "radio", "appstore",
-                                      "tidal", "qobuz", "gutenberg", "freemusic", "dac", "podcasts", "ytmusic" };
+                                      "tidal", "qobuz", "gutenberg", "freemusic", "dac", "podcasts" };
     static const char *const d0[] = { "books", "headphones", "nowplaying", "music" };
     for (unsigned i = 0; i < sizeof p0 / sizeof *p0; i++) { int a = app_find(p0[i]); if (a >= 0) L.page[0][L.pn[0]++] = a; }
     for (unsigned i = 0; i < sizeof d0 / sizeof *d0; i++) { int a = app_find(d0[i]); if (a >= 0) L.dock[L.dn++] = a; }
