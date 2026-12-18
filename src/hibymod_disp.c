@@ -917,10 +917,6 @@ static int create_uinput(void)
     d.id.bustype = BUS_VIRTUAL; d.id.vendor = 0x4859; d.id.product = 0x4d44;
     r_ioctl(uin, UI_SET_EVBIT, EV_SYN); r_ioctl(uin, UI_SET_EVBIT, EV_KEY); r_ioctl(uin, UI_SET_EVBIT, EV_ABS);
     r_ioctl(uin, UI_SET_KEYBIT, BTN_TOUCH);
-    /* 1.2.4: the shell's Auto-Lock notice (player_poke) is an EV_MSC/MSC_TIMESTAMP: the player's
-     * reader counts it as input, but it carries no position, so it cannot disturb a touch or a
-     * dialog the way an ABS_X change did (VM 18-12) */
-    r_ioctl(uin, UI_SET_EVBIT, EV_MSC); r_ioctl(uin, UI_SET_MSCBIT, MSC_TIMESTAMP);
     int axes[] = { ABS_X, ABS_Y, ABS_MT_TOUCH_MAJOR, ABS_MT_WIDTH_MAJOR, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TRACKING_ID };
     for (unsigned i = 0; i < sizeof axes / sizeof axes[0]; i++) {
         struct input_absinfo ai;
