@@ -63,6 +63,7 @@ def main():
     E = Elf(player)
     bad = 0
     defs = {m.group(1): int(m.group(2), 16) for m in re.finditer(r"#define (HP_\w+|LU_\w+)\s+(0x[0-9a-f]+)u?\b", t)}
+    defs.setdefault("HP_DBLOCK_OFF", 0x564); defs.setdefault("HP_DBUNLOCK_OFF", 0x568)
     def ck(what, ok):
         nonlocal bad
         if not ok:
@@ -110,6 +111,19 @@ def main():
     ck("HP_DBCTX (db_lock)", hi_lo(pl[4], 0) == defs["HP_DBCTX"])
     ck("LU_IDLE (scan_idle)", ((E.u32(defs["LU_IDLE_FN"]) & 0xFFFF) << 16) + ((E.u32(defs["LU_IDLE_FN"] + 8) & 0xFFFF) - 0x10000 if E.u32(defs["LU_IDLE_FN"] + 8) & 0x8000 else E.u32(defs["LU_IDLE_FN"] + 8) & 0xFFFF) == defs["LU_IDLE"])
     ck("HP_DBLOCK/UNLOCK = pl_sig 4/5", defs["HP_DBLOCK"] == pl[4] and defs["HP_DBUNLOCK"] == pl[5])
+    # where the context keeps the lock pair: the offset db_unlock reads its mutex from + 8 / + 0xc
+    # (v1.6 / R3 II: lw a0, 0x55c -> 0x564/0x568; R1 V2.0: 0x594 -> 0x59c/0x5a0)
+    n += 1
+    mtx = E.u32(pl[5] + 12) & 0xFFFF
+    ck("HP_DBLOCK_OFF/HP_DBUNLOCK_OFF (db_unlock's mutex + 8/+0xc)", defs.get("HP_DBLOCK_OFF") == mtx + 8 and defs.get("HP_DBUNLOCK_OFF") == mtx + 12)
+    # Auto-Lock activity ('A'): user_activity() and f(id, v), jump-table cases 3 and 5
+    al = {m.group(1): m.group(2) for m in re.finditer(r"#define (AL_\w+) (.+)", t)}
+    def words(x): return [int(v, 16) for v in re.findall(r"0x[0-9a-f]+", x)]
+    fn, setf, jt = int(al["AL_FN"], 16), int(al["AL_SET"], 16), int(al["AL_JT"], 16)
+    n += 3
+    ck("AL_SIG (user_activity)", [E.u32(fn + 4 * i) for i in range(8)] == words(al["AL_SIG"]))
+    ck("AL_SET_SIG (f)", [E.u32(setf + 4 * i) for i in range(4)] == words(al["AL_SET_SIG"]))
+    ck("AL_JT cases 3/5", E.u32(jt + 12) == int(al["AL_JT3"], 16) and E.u32(jt + 20) == int(al["AL_JT5"], 16))
     print("%s: %d checks, %d mismatches" % (model, n, bad))
     sys.exit(1 if bad else 0)
 

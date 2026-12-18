@@ -480,7 +480,14 @@ mem_settle()
     sync
     echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
     [ -w /proc/sys/vm/compact_memory ] && echo 1 > /proc/sys/vm/compact_memory 2>/dev/null
-    log "memoria liberada antes del reproductor ($(awk '/MemFree/ {print $2}' /proc/meminfo) KB libres)"
+    log "memoria liberada antes del reproductor ($(awk '/MemFree/ {print $2}' /proc/meminfo) KB libres, $(big_free) bloques de 8 MiB)"
+}
+# free blocks of order >= 11 (the HGL buffer's size) in /proc/buddyinfo ("Node 0, zone Normal" then
+# one count per order from 0): a kernel without compaction (HiBy R1 V2.0: no compact_memory) cannot
+# rebuild one once the page cache has broken them up
+big_free()
+{
+    awk '{ for (i = 16; i <= NF; i++) n += $i } END { print n + 0 }' /proc/buddyinfo 2>/dev/null
 }
 
 case "$1" in
@@ -508,6 +515,12 @@ case "$1" in
     if pending; then
         do_install
         mem_settle
+        # no 8 MiB block left and no way to make one: the player would never draw (HiBy logo for
+        # good). The install is complete; the next boot starts with clean memory and installs nothing.
+        if [ "$(big_free)" = 0 ] && [ ! -w /proc/sys/vm/compact_memory ] && [ -n "$(installed_ver)" ]; then
+            log "sin bloque de 8 MiB para la pantalla tras instalar: reinicio"
+            sync; reboot; sleep 30
+        fi
     elif [ -z "$(installed_ver)" ] && [ ! -f $PL/VERSION ]; then
         mkdir -p $HM && [ ! -f $HM/install_nowait ] && touch $HM/install_nowait && log "no hay ByOS/payload en la SD"
     fi

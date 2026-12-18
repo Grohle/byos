@@ -38,6 +38,13 @@ export LD_PRELOAD=$HM/preload/hibymod_disp.so
 # after the copies above it can fail and the player never draws. The real install path does the
 # same (hibyos_install.sh mem_settle after an install): use it.
 /usr/bin/hibyos_install.sh settle
+# R1 V2.0's kernel has no compaction: when the copies above left no 8 MiB block, boot once more
+# (the copies are done; the next boot copies nothing). Same rule as the installer's boot step.
+if [ ! -w /proc/sys/vm/compact_memory ] && [ "$(awk '{ for (i = 16; i <= NF; i++) n += $i } END { print n + 0 }' /proc/buddyinfo)" = 0 ] \
+   && [ ! -f /usr/data/hibymod/r1test_rebooted ]; then
+    touch /usr/data/hibymod/r1test_rebooted; sync; reboot; sleep 30
+fi
+rm -f /usr/data/hibymod/r1test_rebooted
 # stdin not the console: keep the console's input for vmsh.py
 /usr/bin/hiby_player </dev/null
 sleep 1

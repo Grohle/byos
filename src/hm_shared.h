@@ -47,6 +47,7 @@
  *      (la atiende un hilo aparte; ver playctl.inc.c pc_play_list y docs/research_play_list.md)
  *  'S' (v7) leer/cambiar un ajuste del reproductor pedido en /tmp/hibymod_setreq; respuesta en
  *      /tmp/hibymod_setres (hilo aparte; ver hibyset.inc.c y docs/research_settings_api.md)
+ *  'A' (v10) actividad para el bloqueo automatico del reproductor (solo con HM_CAP_ACTIVITY en caps)
  */
 struct hm_state {
     volatile uint32_t magic;
@@ -157,7 +158,13 @@ struct hm_state {
     volatile uint32_t svc_niced, pcm_xruns, pcm_xrun_ms;
     volatile uint32_t park_ver, park_lease_ms, park_n, park_off, park_events, park_trips;
     volatile uint32_t pcm_xruns_tc;
+    /* v10: what this library can do, added AT THE END (an older library leaves it 0).
+     *  HM_CAP_ACTIVITY: 'A' calls the player's own activity function (zeroes its Auto-Lock and
+     *  Auto Power-Off idle counters), checked against this player build; the shell then sends 'A'
+     *  instead of its input-event notice. */
+    volatile uint32_t caps;
 };
+#define HM_CAP_ACTIVITY 1u
 #define HM_NP_MAGIC 0x3650504eu   /* "NPP6" */
 #define HM_NP_SLOTS 8
 #define HM_HOME "/dev/shm/hibymod_home"   /* imagen actual del launcher (RGB565 320x480) */

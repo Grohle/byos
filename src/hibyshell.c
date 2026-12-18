@@ -304,23 +304,26 @@ static int mkev(struct input_event *e, int type, int code, int value)
  * el uinput porque copia los ejes), asi que no es un toque ni mueve nada, pero llega y el bloqueo
  * automatico lo cuenta (VM: apagado 32 s despues del aviso, no 30 s despues del ultimo toque real).
  * 18-12 (2): pero un ABS_X es un dato de posicion: cerca de un toque que ByOS manda a HiBy (Cancelar
- * de un dialogo de HiBy desde la hoja de ByOS) HiBy dejaba de aceptar ese toque (VM: 0 de 5). Ahora
- * es un EV_MSC/MSC_TIMESTAMP, que la libreria declara en el uinput y no lleva posicion, y nunca
- * sale en los 2 s siguientes a un toque mandado a HiBy (ese toque ya cuenta como actividad). */
+ * de un dialogo de HiBy desde la hoja de ByOS) HiBy dejaba de aceptar ese toque (VM: 0 de 5). Un
+ * EV_MSC/MSC_TIMESTAMP sin posicion llega pero el bloqueo automatico no lo cuenta (VM: apagado a los
+ * 14 s tocando), asi que sigue siendo ABS_X, lejos de esos toques: nunca en los 2 s siguientes a un
+ * toque mandado a HiBy (ese ya cuenta como actividad) y, por poke_service, 1,5 s despues del
+ * levantar y solo si entretanto no se ha mandado nada a HiBy. */
 static void player_poke(void)
 {
     static double last; static int v; double t = now_ms();
     if (t - last < 2000 || t - hiby_touch_ms < 2000) return;
     last = t;
+    /* v10: the library can call the player's own activity function ('A', hibymod_disp.c al_kick):
+     * no input event at all. It says so in st->caps (an older library leaves it 0). */
+    if (st && (st->caps & HM_CAP_ACTIVITY)) { cmd('A'); return; }
 #ifdef HM_MODEL_R1
-    /* R1: no input event. Its player's Auto-Lock counts none that leaves touches alone (VM: ABS_MISC,
-     * ABS_MT_PRESSURE, a lone SYN_MT_REPORT and the R3 II's EV_MSC/MSC_TIMESTAMP, all delivered to
-     * its readers, panel off 30 s after the last real touch; ABS_X would make the clone a
-     * single-touch screen): the library calls the player's own activity function ('A',
-     * hibymod_disp.c al_kick) */
-    (void)v; cmd('A');
+    /* R1 without it (another player build): no fallback. Its Auto-Lock counts no input event that
+     * leaves touches alone (VM: ABS_MISC, ABS_MT_PRESSURE, a lone SYN_MT_REPORT, EV_MSC/
+     * MSC_TIMESTAMP) and ABS_X would make the clone a single-touch screen */
+    (void)v;
 #else
-    struct input_event e[2]; mkev(&e[0], EV_MSC, MSC_TIMESTAMP, (v += 1000) & 0x3fffffff); mkev(&e[1], EV_SYN, SYN_REPORT, 0); inj(e, 2);
+    struct input_event e[2]; mkev(&e[0], EV_ABS, ABS_X, v ^= 1); mkev(&e[1], EV_SYN, SYN_REPORT, 0); inj(e, 2);
 #endif
 }
 static void inj_contact(int x, int y, int down)
@@ -759,7 +762,7 @@ static int nav_wait(int ms)
 struct pkt { struct input_event ev[24]; int n; int x, y, down; };
 static int cur_x, cur_y, cur_down;
 /* Aviso de actividad diferido (player_poke): read_pkt lo apunta al levantar el dedo y se manda
- * 200 ms despues, sin dedo y solo con ByOS delante. Mandarlo en el momento (30746ca) lo metia
+ * 1,5 s despues, sin dedo, solo con ByOS delante y si entretanto no se paso ningun toque a HiBy. Mandarlo en el momento (30746ca) lo metia
  * ANTES de que quien llama reenviara ese mismo levantar a una pagina de HiBy: desde que el aviso
  * es un ABS_X de verdad (753eee5), HiBy veia un fotograma de mas dentro de cada toque y no
  * aceptaba los toques (asistente de idioma, Tidal, Inalambrico; VM 18-12). Los toques que se
@@ -767,8 +770,10 @@ static int cur_x, cur_y, cur_down;
 static double poke_at;
 static void poke_service(void)
 {
-    if (!poke_at || cur_down || now_ms() - poke_at < 200) return;
+    if (!poke_at || cur_down || now_ms() - poke_at < 1500) return;
+    int sent_to_hiby = hiby_touch_ms >= poke_at;  /* ByOS paso un toque a HiBy tras este levantar */
     poke_at = 0;
+    if (sent_to_hiby) return;
     if (st && st->capture && !st->held) player_poke();
 }
 static unsigned touch_drops;          /* veces que el nucleo descarto eventos (SYN_DROPPED) */
@@ -887,7 +892,7 @@ static int read_pkt(struct pkt *p, int timeout_ms)
              * Podcasts, Musica, Ajustes... el bloqueo automatico del reproductor apagaba la
              * pantalla a los 30 s aunque se estuviera tocando. Se apunta aqui, al levantar el
              * dedo, y poke_service() lo manda despues (nunca dentro de un toque reenviado). */
-            if (!p->down) poke_at = now_ms();
+            if (!p->down && !poke_at) poke_at = now_ms();   /* el primero de una rafaga: tocando seguido tambien sale */
             return 1;
         }
     }
