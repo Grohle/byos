@@ -242,6 +242,7 @@ static void present(void)
 }
 
 /* ------------------------------------------------------------------ entrada al reproductor */
+static double hiby_touch_ms;   /* ultimo toque (reenviado o sintetico) que se mando a HiBy */
 static void inj(const struct input_event *e, int n)
 {
     pthread_mutex_lock(&sock_mu);
@@ -260,16 +261,21 @@ static int mkev(struct input_event *e, int type, int code, int value)
  * 0 eventos en su "goodix-ts" virtual y pantalla apagada a los 30 s tocando). Ahora va un ABS_X que
  * cambia (0/1) + SYN_REPORT: la tactil real no tiene ABS_X (solo ABS_MT_*; la libreria lo declara en
  * el uinput porque copia los ejes), asi que no es un toque ni mueve nada, pero llega y el bloqueo
- * automatico lo cuenta (VM: apagado 32 s despues del aviso, no 30 s despues del ultimo toque real). */
+ * automatico lo cuenta (VM: apagado 32 s despues del aviso, no 30 s despues del ultimo toque real).
+ * 18-12 (2): pero un ABS_X es un dato de posicion: cerca de un toque que ByOS manda a HiBy (Cancelar
+ * de un dialogo de HiBy desde la hoja de ByOS) HiBy dejaba de aceptar ese toque (VM: 0 de 5). Ahora
+ * es un EV_MSC/MSC_TIMESTAMP, que la libreria declara en el uinput y no lleva posicion, y nunca
+ * sale en los 2 s siguientes a un toque mandado a HiBy (ese toque ya cuenta como actividad). */
 static void player_poke(void)
 {
     static double last; static int v; double t = now_ms();
-    if (t - last < 2000) return;
+    if (t - last < 2000 || t - hiby_touch_ms < 2000) return;
     last = t;
-    struct input_event e[2]; mkev(&e[0], EV_ABS, ABS_X, v ^= 1); mkev(&e[1], EV_SYN, SYN_REPORT, 0); inj(e, 2);
+    struct input_event e[2]; mkev(&e[0], EV_MSC, MSC_TIMESTAMP, (v += 1000) & 0x3fffffff); mkev(&e[1], EV_SYN, SYN_REPORT, 0); inj(e, 2);
 }
 static void inj_contact(int x, int y, int down)
 {
+    hiby_touch_ms = now_ms();
     struct input_event e[9]; int n = 0;
     if (down) n += mkev(&e[n], EV_KEY, BTN_TOUCH, 1);
     n += mkev(&e[n], EV_ABS, ABS_MT_TOUCH_MAJOR, 22);
@@ -283,6 +289,7 @@ static void inj_contact(int x, int y, int down)
 }
 static void inj_up(void)
 {
+    hiby_touch_ms = now_ms();
     struct input_event e[3]; int n = 0;
     n += mkev(&e[n], EV_KEY, BTN_TOUCH, 0);
     n += mkev(&e[n], EV_SYN, SYN_MT_REPORT, 0);
@@ -333,12 +340,32 @@ static void load_home_sig(void)
     }
     FILE *f = fopen(ASSETS "/mirror.sig", "r");
     if (f) { if (!fgets(line, sizeof line, f)) { fclose(f); f = 0; } }
+    int mirror = f != 0;
     if (!f) f = fopen(ASSETS "/home.sig", "r");
     if (!f) return;
     while (home_sig_n < 8 && fscanf(f, "%d %d %d %d %d %d", &home_sig[home_sig_n][0], &home_sig[home_sig_n][1],
                &home_sig[home_sig_n][2], &home_sig[home_sig_n][3], &home_sig[home_sig_n][4], &home_sig[home_sig_n][5]) == 6)
         home_sig_n++;
     fclose(f);
+    /* Hasta 232b213 la firma del espejo se tomaba de una imagen ya soltada (paginas a cero): queda
+     * guardada con todos los puntos en negro, sobrevive a la actualizacion (es estado del usuario)
+     * y ByOS ya no reconoce el inicio de HiBy (VM, actualizacion desde 1.2.3). Una firma asi no
+     * vale: se borra y se usa la de serie; la buena se vuelve a tomar en este arranque. */
+    if (mirror && home_sig_n) {
+        int dark = 1;
+        for (int i = 0; i < home_sig_n; i++) if (home_sig[i][2] || home_sig[i][3] || home_sig[i][4]) dark = 0;
+        if (dark) {
+            lg("firma del inicio en negro (de una version anterior): se descarta");
+            unlink(ASSETS "/mirror.sig");
+            home_sig_n = 0;
+            if ((f = fopen(ASSETS "/home.sig", "r"))) {
+                while (home_sig_n < 8 && fscanf(f, "%d %d %d %d %d %d", &home_sig[home_sig_n][0], &home_sig[home_sig_n][1],
+                           &home_sig[home_sig_n][2], &home_sig[home_sig_n][3], &home_sig[home_sig_n][4], &home_sig[home_sig_n][5]) == 6)
+                    home_sig_n++;
+                fclose(f);
+            }
+        }
+    }
 }
 /* is_home sin los puntos de la firma que caen en filas < ymin (la franja de volumen de HiBy) */
 static int is_home_below(const uint16_t *img, int ymin)
@@ -799,7 +826,7 @@ static int read_pkt(struct pkt *p, int timeout_ms)
         }
     }
 }
-static void fwd(const struct pkt *p) { inj(p->ev, p->n); }
+static void fwd(const struct pkt *p) { if (p->n) hiby_touch_ms = now_ms(); inj(p->ev, p->n); }
 /* Bufers de trabajo de pantalla completa (300 KB) que antes se reservaban al primer uso y no se
  * soltaban nunca: con el uso iban sumando varios MB de RAM en un aparato de 57 MB. Ahora se
  * registran y se sueltan todos en reposo (bucle principal, sin gesto ni app en curso); musl los
