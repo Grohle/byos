@@ -419,6 +419,8 @@ static void urlenc(const char *s, char *out, size_t cap) {
 typedef int (*sink_fn)(void *ctx, const unsigned char *d, int n);
 typedef struct { long long total, got; char ctype[96]; int status; } http_info;
 static long long g_range;   /* > 0: pedir "Range: bytes=N-" (reanudar una descarga) */
+static long long g_range_to = -1;   /* >= g_range: "Range: bytes=N-M" (hibynet yt: descarga por trozos) */
+static int g_range_forced;  /* 1: usar Range aunque g_range sea 0 */
 /* req (scrobbling): cuerpo de la peticion y cabeceras extra (Content-Type, Authorization) */
 static const char *g_body; static size_t g_body_len; static const char *g_ctype, *g_auth;
 
@@ -437,7 +439,10 @@ static int http_req(const char *method, const char *url0, int follow, sink_fn si
         if (!c) return -1;
         if (conn_open(c, u.host, u.port, u.tls)) { free(c); return -1; }
         char req[3072], rng[48] = "", extra[700] = "";
-        if (g_range > 0) snprintf(rng, sizeof rng, "Range: bytes=%lld-\r\n", g_range);
+        if (g_range_forced || g_range > 0) {
+            if (g_range_to >= g_range) snprintf(rng, sizeof rng, "Range: bytes=%lld-%lld\r\n", g_range, g_range_to);
+            else snprintf(rng, sizeof rng, "Range: bytes=%lld-\r\n", g_range);
+        }
         if (g_body) snprintf(extra, sizeof extra, "Content-Type: %s\r\nContent-Length: %zu\r\n", g_ctype ? g_ctype : "application/x-www-form-urlencoded", g_body_len);
         if (g_auth) { size_t k = strlen(extra); snprintf(extra + k, sizeof extra - k, "Authorization: %s\r\n", g_auth); }
         int defp = u.tls ? 443 : 80;
@@ -1280,6 +1285,9 @@ static int cmd_req(int argc, char **argv) {
 /* ================================================================= radio */
 #include "hibynet_radio.inc.c"
 
+/* ================================================================= yt (direct YouTube Music) */
+#include "hibynet_yt.inc.c"
+
 /* ================================================================== main */
 static void usage(void) {
     fputs("uso:\n"
@@ -1289,7 +1297,11 @@ static void usage(void) {
           "  hibynet cover-get URL OUT.jpg [SIZE]\n"
           "  hibynet get URL OUT\n"
           "  hibynet req GET|POST URL OUT [BODYFILE] [CONTENT_TYPE]   (HIBYNET_AUTH = cabecera Authorization)\n"
-          "  hibynet radio URL DIR NAME [LEAD_S] [CAP_MB] [STATEDIR]\n", stderr);
+          "  hibynet radio URL DIR NAME [LEAD_S] [CAP_MB] [STATEDIR]\n"
+          "  hibynet yt search songs|albums|artists|playlists LANG QUERY OUT.tsv\n"
+          "  hibynet yt home LANG OUT.tsv\n"
+          "  hibynet yt album|playlist|artist LANG ID OUT.tsv\n"
+          "  hibynet yt play LANG VIDEOID OUT.aac [TITLE ARTIST ALBUM]\n", stderr);
 }
 
 int main(int argc, char **argv) {
@@ -1309,7 +1321,7 @@ int main(int argc, char **argv) {
     if (argc < 2) { usage(); return E_USAGE; }
     const char *c = argv[1];
     int rc;
-    if (strcmp(c, "get") && strcmp(c, "radio")) alarm(90);             /* red de seguridad global (DNS colgado, etc.) */
+    if (strcmp(c, "get") && strcmp(c, "radio") && strcmp(c, "yt")) alarm(90);   /* red de seguridad global (DNS colgado, etc.) */
     if (!strcmp(c, "lyrics")) rc = cmd_lyrics(argc - 2, argv + 2);
     else if (!strcmp(c, "lyrics-get")) rc = cmd_lyrics_get(argc - 2, argv + 2);
     else if (!strcmp(c, "covers")) rc = cmd_covers(argc - 2, argv + 2);
@@ -1317,6 +1329,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(c, "get")) rc = cmd_get(argc - 2, argv + 2);
     else if (!strcmp(c, "req")) rc = cmd_req(argc - 2, argv + 2);
     else if (!strcmp(c, "radio")) rc = cmd_radio(argc - 2, argv + 2);
+    else if (!strcmp(c, "yt")) rc = cmd_yt(argc - 2, argv + 2);
     else rc = E_USAGE;
     if (rc == E_USAGE) usage();
     fflush(stdout);

@@ -1492,6 +1492,7 @@ static void mem_trim(const char *why);
 #include "autoeq.inc.c"                /* sonix gap (15-12): PEQ > Buscar en AutoEq (perfil por modelo de auriculares) */
 #include "dacamp.inc.c"                /* dac app (15-12): el modo DAC USB como un ampli de valvulas */
 #include "podcast.inc.c"               /* Podcasts (15-12): directorio, suscripciones, descargas, escucha */
+#include "ytmusic.inc.c"               /* YouTube Music: cliente del relay hibytube (docs/YT_MUSIC.md) */
 #include "ccbt.inc.c"                  /* modulo de Bluetooth del centro de control */
 #include "ccair.inc.c"                 /* modo avion y control de ruido del centro de control */
 #include "libpop.inc.c"                /* aviso "Actualizando la biblioteca" (lo presenta syspop) */
@@ -1964,7 +1965,7 @@ static void guard_tick(void)
              * ayudantes de Podcasts en primer plano (feed, busqueda, descarga o reproduccion en
              * curso) tienen la misma reserva: matarlos a medias cortaba la descarga y dejaba
              * "no se pudo bajar" justo en los podcasts buscados, que aun no estan en cache. */
-            int radio = ((!strcmp(comm, "hibynet") && (ra_active() || pd_net_foreground())) || (fg_helper_pid && atoi(e->d_name) == (int)fg_helper_pid));
+            int radio = ((!strcmp(comm, "hibynet") && (ra_active() || pd_net_foreground() || ym_net_foreground())) || (fg_helper_pid && atoi(e->d_name) == (int)fg_helper_pid));
             /* hibysync sets its own value (one owner): before, this rule wrote 600 over the 0
              * the daemon left after a transfer with the phone still connected, and hibyguard
              * then cut it */
@@ -2023,7 +2024,7 @@ static int memw_victim(const char *comm, int pid)
     return !strcmp(comm, "hibywall") || !strcmp(comm, "hibymix")
         || (!strcmp(comm, "hibytag") && oom_adj_pid(pid) > -500)   /* -700: base de datos en curso */
         /* hibynet con reserva (-700): radio/podcast/ayudante en primer plano; el resto, cortable */
-        || (!strcmp(comm, "hibynet") && !ra_active() && !pd_net_foreground()
+        || (!strcmp(comm, "hibynet") && !ra_active() && !pd_net_foreground() && !ym_net_foreground()
             && !(fg_helper_pid && pid == (int)fg_helper_pid) && oom_adj_pid(pid) > -500);
 }
 static void *mem_watch(void *arg)
