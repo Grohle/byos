@@ -165,18 +165,25 @@ static void boot_id(char *b, int n)
 }
 static void cell_xy(int idx, int *x, int *y);
 static void dock_xy(int idx, int n, int *x, int *y);
-static void mirror_sig_write(const uint16_t *img)
+/* The signature is taken in two steps: mirror_save() samples the points while the mirror frame is
+ * still in memory, releases the frame, and only writes the file once it knows the PNG changed. */
+static int mirror_sig_sample(const uint16_t *img, int pts[8][2], uint16_t px[8])
 {
-    int pts[8][2], n = 0;
+    int n = 0;
     for (int i = 0; i < L.pn[0] && n < 3; i++) { int x, y; cell_xy(i, &x, &y); pts[n][0] = x + L.icon / 2; pts[n][1] = y + L.icon / 4; n++; }
     for (int i = 0; i < L.dn && n < 5; i++) { int x, y; dock_xy(i, L.dn, &x, &y); pts[n][0] = x + L.icon / 2; pts[n][1] = y + L.icon / 4; n++; }
     pts[n][0] = 6; pts[n][1] = DOCK_Y - 30; n++;              /* fondo (borde izquierdo) */
     pts[n][0] = W - 6; pts[n][1] = DOCK_Y - 60; n++;          /* fondo (borde derecho) */
+    for (int i = 0; i < n; i++) px[i] = img[pts[i][1] * W + pts[i][0]];
+    return n;
+}
+static void mirror_sig_write(int pts[8][2], const uint16_t px[8], int n)
+{
     char bid[64]; boot_id(bid, sizeof bid);
     FILE *f = fopen(ASSETS "/mirror.next.sig", "w"); if (!f) return;
     fprintf(f, "%s\n", bid);
     for (int i = 0; i < n; i++) {
-        uint16_t p = img[pts[i][1] * W + pts[i][0]];
+        uint16_t p = px[i];
         fprintf(f, "%d %d %d %d %d 26\n", pts[i][0], pts[i][1], (p >> 11) * 255 / 31, ((p >> 5) & 63) * 255 / 63, (p & 31) * 255 / 31);
     }
     fclose(f);
@@ -944,6 +951,8 @@ static void mirror_save(void)
         uint16_t p = img_sheet[30 * W + i];
         rgbb[i * 3] = (uint8_t)((p >> 11) * 255 / 31); rgbb[i * 3 + 1] = (uint8_t)(((p >> 5) & 63) * 255 / 63); rgbb[i * 3 + 2] = (uint8_t)((p & 31) * 255 / 31);
     }
+    /* sample the signature BEFORE the frame goes: drop_pages() really zeroes it since 5dae822 */
+    int sig_pts[8][2]; uint16_t sig_px[8]; int sig_n = mirror_sig_sample(img_sheet, sig_pts, sig_px);
     drop_pages(img_sheet, sizeof img_sheet);   /* solo era el fotograma del espejo */
     stbi_write_png_compression_level = 3;
     int len = 0;
@@ -966,9 +975,9 @@ static void mirror_save(void)
         f = open(MIRROR_PNG ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (f >= 0 && write(f, png, len) == len && !fsync(f) && !close(f)) {
             rename(MIRROR_PNG ".tmp", MIRROR_PNG);
-            mirror_sig_write(img_sheet);
+            mirror_sig_write(sig_pts, sig_px, sig_n);
             lg("espejo del inicio actualizado (se vera tras reiniciar)");
         } else if (f >= 0) close(f);
-    } else if (access(ASSETS "/mirror.sig", F_OK) && access(ASSETS "/mirror.next.sig", F_OK)) mirror_sig_write(img_sheet);
+    } else if (access(ASSETS "/mirror.sig", F_OK) && access(ASSETS "/mirror.next.sig", F_OK)) mirror_sig_write(sig_pts, sig_px, sig_n);
     STBIW_FREE(png);
 }
