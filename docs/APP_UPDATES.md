@@ -28,9 +28,12 @@ the steps to publish an app release.
   unknown apps" for ByOS Install: the app opens that setting and continues when the user comes
   back. The new APK is signed with the same key as the installed app, so Android installs it as an
   update and keeps the app's data.
-- **Check once a day** (on by default, switch in About): when the app starts and the last check is
-  more than a day old, it checks quietly. Nothing is shown unless a newer version is found; then
-  the home screen shows "ByOS Install X.Y.Z is available", which leads to About.
+- **Check once a day** (on by default, switch in About): when the app starts or comes back to the
+  front and the last check is more than a day old, it checks quietly. Nothing is shown unless a
+  newer version is found; then a banner above the tab bar on every screen shows "New version of
+  the app: ByOS X.Y.Z" (and the home screen keeps its own "ByOS Install X.Y.Z is available"
+  notice), either one leading to About. With **Beta Versions** on, a newer beta of the app is
+  notified the same way.
 - Separately, the home screen and the build screen have **Check for a Newer ByOS** (the signed
   ByOS files of the latest firmware release, the same check as About › Check for newer ByOS
   files), with **Download and Use ByOS X.Y.Z** right there.
@@ -72,8 +75,9 @@ the steps to publish an app release.
 ### ByOS Desktop (Windows)
 
 - **About ByOS Desktop** (bottom of the sidebar): the version, **Check for Updates**, the release
-  notes, **Download** with its progress, then **Restart to Update**. A badge "Update" appears next
-  to it when a newer version was found.
+  notes, **Download** with its progress, then **Restart to Update**. A banner at the top of the
+  window (on every tab) says which new app version is available or ready, with **View update**
+  opening About; a dot also appears next to About.
 - When the window opens, the app checks quietly at most once a day (switch "Check for updates once
   a day" in the same window).
 - The checked program is kept as `%LOCALAPPDATA%\ByOS Desktop\updates\ByOS-X.Y.Z.exe`. **Restart to

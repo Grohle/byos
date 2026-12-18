@@ -82,4 +82,8 @@
     <string name="byos_pick_use">Download and Use ByOS %1$s</string>
     <string name="byos_pick_use_app">Use ByOS %1$s included with the app</string>
     <string name="byos_pick_downloading">Downloading ByOS %1$s</string>
+    <string name="appupd_banner">A new version of the app is available: ByOS %1$s</string>
+    <string name="appupd_banner_ready">App update ready: ByOS %1$s</string>
+    <string name="appupd_banner_downloading">Downloading the app update ByOS %1$s</string>
+    <string name="appupd_banner_sub">Tap to open About and update.</string>
 </resources>

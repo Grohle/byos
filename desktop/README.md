@@ -39,8 +39,9 @@ anyway** the first time.
 **About ByOS** (bottom of the sidebar) shows the version and **Check for Updates**. When a
 newer ByOS Desktop is published, it shows what is new, **Download** (with progress) and then
 **Restart to Update**: the window closes and the new version opens. The app also checks quietly
-once a day when its window opens (switch in the same window); a badge "Update" appears when there
-is something new.
+once a day when its window opens (switch in the same window); a banner at the top of the window
+(on every tab) tells you when a new version of the app is available or ready, with **View update**
+opening About; a dot also appears next to About.
 
 **Beta Versions** (switch under it; on by default only when the running app is itself a beta, then
 the user's choice, kept in `updates\settings.json`): the check also considers the pre-releases

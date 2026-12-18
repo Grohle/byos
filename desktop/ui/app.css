@@ -245,6 +245,13 @@ button, select, input { font: inherit; color: inherit; }
   animation: rise 260ms var(--ease-out);
 }
 .banner span { flex: 1; }
+.app-banner {
+  position: sticky; top: 0; z-index: 5;
+  margin: 10px 14px 0; padding: 10px 14px;
+  background: var(--accent-soft); color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--accent-soft), var(--shadow);
+}
+.app-banner .btn { background: var(--accent); color: var(--accent-text); border-color: transparent; }
 
 .card {
   background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow);

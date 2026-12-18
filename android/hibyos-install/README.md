@@ -176,8 +176,8 @@ back. **Beta Versions** (also in About) is on by default in a beta build and bri
 betas of the app and of the ByOS files; **All Versions** lists every published app version.
 **ByOS versions** (under Check for a newer ByOS) lists every published ByOS version, betas with
 the switch on, to download and use for building or reinstalling. The app also checks by itself once a
-day when it starts (switch in About); it only says
-something when there is a new version. Details and the release steps:
+day when it starts or comes back to the front (switch in About); when there is a new version of the
+app, a banner above the tab bar on every screen says so and opens About. Details and the release steps:
 [docs/APP_UPDATES.md](../../docs/APP_UPDATES.md).
 
 ## Troubleshooting

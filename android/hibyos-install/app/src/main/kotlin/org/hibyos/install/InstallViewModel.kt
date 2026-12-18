@@ -119,6 +119,10 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
     private val appWorker = Executors.newSingleThreadExecutor { r -> Thread(r, "hibyos-app-update") }
     @Volatile
     private var appStop = false
+    @Volatile
+    private var appChecking = false
+    @Volatile
+    private var lastQuietCheck = 0L
     private val appUpdateDir = File(files, "app-update")
     private var appRelease: AppRelease? = null
     private var appApk: File? = null
@@ -1130,6 +1134,8 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
         val last = prefs.getLong("last", 0)
         val now = System.currentTimeMillis()
         if (now - last in 0 until 24L * 3600 * 1000) return
+        if (now - lastQuietCheck in 0 until 60_000L) return
+        lastQuietCheck = now
         appCheck(quiet = true)
     }
 
@@ -1137,7 +1143,8 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
 
     private fun appCheck(quiet: Boolean) {
         val s = state.appUpdate
-        if (s is AppUpdateState.Checking || s is AppUpdateState.Downloading) return
+        if (appChecking || s is AppUpdateState.Checking || s is AppUpdateState.Downloading) return
+        appChecking = true
         appStop = false
         if (!quiet) state = state.copy(appUpdate = AppUpdateState.Checking)
         if (appAll == null) state = state.copy(appVersions = AppVersionsState.Loading)
@@ -1175,10 +1182,13 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
                         val err = if (e is DownloadException && e.kind == DownloadException.Kind.CANCELLED) null else appError(e)
                         ui { it.copy(appUpdate = if (err == null) AppUpdateState.Idle else AppUpdateState.Failed(err)) }
                     }
+                } finally {
+                    appChecking = false
                 }
             }
         } catch (e: java.util.concurrent.RejectedExecutionException) {
             // the view model is gone
+            appChecking = false
         }
     }
 
@@ -1247,6 +1257,7 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
     /** The activity is back in front (for example from the "install unknown apps" setting). */
     fun resumed() {
         connected.autoConnect()
+        quietAppCheck()
         val s = state.appUpdate
         if (s is AppUpdateState.NeedsPermission && host?.canInstallPackages() == true) handOff(s.version, s.notes)
     }
@@ -1287,8 +1298,13 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
             byosPick = if (byosPick != null && byosPick.beta && !on && !byosBusy) null else byosPick,
             update = if (!on && offerBeta) UpdateState.Idle else offer,
         )
+        if (!replaceable(state.appUpdate)) return
+        if (all == null) {
+            // no release list read yet: ask now so a beta app version is offered (and notified) at once
+            appCheck(quiet = true)
+            return
+        }
         // the app update on offer may change: worked out again from the list already read, without asking GitHub's API again
-        if (all == null || !replaceable(state.appUpdate)) return
         try {
             appWorker.execute {
                 try {

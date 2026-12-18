@@ -78,6 +78,7 @@ fun App(state: UiState, actions: Actions) {
     Column(Modifier.fillMaxSize().background(C.bg)) {
         // the tab bar keeps the system navigation bar's space below it: the pages above do not pad for it again
         Box(Modifier.weight(1f).fillMaxWidth().consumeWindowInsets(WindowInsets.navigationBars)) { Screens(state, actions) }
+        AppUpdateBanner(state, actions)
         TabBar(state.tab) { actions.tab(it) }
     }
 }
@@ -832,6 +833,25 @@ private fun Rows.pickByosRows(p: ByosPick, active: Boolean, a: Actions) {
         val label = if (p.included) stringResource(R.string.byos_pick_use_app, p.version) else stringResource(R.string.byos_pick_use, p.version)
         Item(title = label, subtitle = if (!p.included && p.size > 0) mb(p.size) else null, titleColor = C.blue,
             icon = { IconTile(Glyphs.Download, C.green) }) { a.getByosVersion() }
+    }
+}
+
+/** A banner above the tab bar on every screen (except Home and About, which show their own): a newer app version. */
+@Composable
+private fun AppUpdateBanner(s: UiState, a: Actions) {
+    if (s.screen == Screen.HOME || s.screen == Screen.ABOUT) return
+    val title = when (val u = s.appUpdate) {
+        is AppUpdateState.Available -> stringResource(R.string.appupd_banner, u.version)
+        is AppUpdateState.Downloading -> stringResource(R.string.appupd_banner_downloading, u.version)
+        is AppUpdateState.Ready -> stringResource(R.string.appupd_banner_ready, u.version)
+        is AppUpdateState.NeedsPermission -> stringResource(R.string.appupd_banner_ready, u.version)
+        else -> return
+    }
+    Box(Modifier.fillMaxWidth().background(C.bg).padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 4.dp)) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(C.card)) {
+            Item(title = title, subtitle = stringResource(R.string.appupd_banner_sub), icon = { IconTile(Glyphs.Download, C.green) },
+                chevron = true) { a.go(Screen.ABOUT) }
+        }
     }
 }
 

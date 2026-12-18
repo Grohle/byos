@@ -1099,8 +1099,22 @@ async function auMain() {
   return undefined;
 }
 
+function renderAppBanner() {
+  const banner = $('app-banner');
+  if (!banner) return;
+  const s = au.s;
+  const show = !!s && !au.restarting && (s.state === 'available' || s.state === 'ready');
+  banner.hidden = !show;
+  if (!show) return;
+  $('app-banner-text').textContent = s.state === 'available'
+    ? t('auBannerAvailable', { v: s.latest, cur: s.current ?? '' })
+    : t('auBannerReady', { v: s.latest });
+  $('app-banner-action').textContent = t('auBannerAction');
+}
+
 function renderAbout() {
   const s = au.s;
+  renderAppBanner();
   $('about-dot').hidden = !(s && (s.state === 'available' || s.state === 'ready'));
   if (!$('about').open && !s) return;
   $('au-version').textContent = s?.current ? t('auVersion', { v: s.current }) : '';
@@ -1653,6 +1667,7 @@ function wire() {
     $('about').showModal();
     if (!au.s) auCall('/api/app-update');
   });
+  $('app-banner-action').addEventListener('click', () => $('btn-about').click());
   $('au-close').addEventListener('click', () => $('about').close());
   $('about').addEventListener('click', (e) => { if (e.target === $('about')) $('about').close(); });
   $('au-check').addEventListener('click', () => auCall('/api/app-update/check', {}));
