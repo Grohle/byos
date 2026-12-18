@@ -10,9 +10,23 @@
 #define HM_FIFO       "/tmp/hibymod_disp"
 #define HM_SOCK       "/tmp/hibymod_input.sock"
 #define HM_FRAMES     "/dev/shm/hibymod_frames"  /* [0] imagen del shell, [1] ultimo fotograma del reproductor */
+/* Model (compile time). Default: HiBy R3 II (2025), 320x480 panel; the shell draws at the panel's
+ * size. -DHM_MODEL_R1: HiBy R1, 480x800 panel; the shell keeps its 320-wide layouts on a logical
+ * 320x533 screen and the library scales it by 1.5 into the panel (src/hm_scale.h). HM_W/HM_H are
+ * always the shell's (logical) screen, frames[] and HM_HOME use it; HM_PW/HM_PH are the panel. */
+#ifdef HM_MODEL_R1
+#define HM_W 320
+#define HM_H 533
+#define HM_PW 480
+#define HM_PH 800
+#else
 #define HM_W 320
 #define HM_H 480
+#define HM_PW HM_W
+#define HM_PH HM_H
+#endif
 #define HM_FRAME_BYTES (HM_W * HM_H * 2)
+#define HM_PFRAME_BYTES (HM_PW * HM_PH * 2)
 #define HM_OV_MAX (100 * 100)
 #define HM_VLOG 16
 

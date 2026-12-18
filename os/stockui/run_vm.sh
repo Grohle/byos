@@ -23,6 +23,9 @@ SINK_BPS=${SINK_BPS:-352800}
 # qemu/0102-s1-tcu-wdt-clrz.patch WDT_CLRZ=on honours it (off = the old reset-loop model)
 DEPS=${QEMU_DEPS:-$HOME/hiby/vm/qemu-deps}
 MEM=${MEM:-64M}
+# MODEL=r1: the HiBy R1 machine (480x800 DPU, CST816S touch, NEXT key on PC28; its SD is also
+# MSC1 with card-detect on PB22, apps/harness_vm/x1600/R1_HARDWARE.md)
+MODEL=${MODEL:-r3ii_2025}
 [ -x "$Q" ] || { echo "missing $Q" >&2; exit 1; }
 [ -f "$DIR/nand.bin" ] || { echo "missing $DIR/nand.bin" >&2; exit 1; }
 if [ -d "$DEPS/usr/lib/x86_64-linux-gnu" ]; then
@@ -39,7 +42,7 @@ if [ -f "$DIR/sd.img" ] && [ -z "${NO_SD:-}" ]; then
 fi
 rm -f "$DIR/mon.sock" "$DIR/con.sock"
 "$Q" -M x1600 -m "$MEM" -nographic \
-    -machine "flash-file=$DIR/nand.bin,hiby-model=r3ii_2025" \
+    -machine "flash-file=$DIR/nand.bin,hiby-model=$MODEL" \
     -chardev "socket,id=con,path=$DIR/con.sock,server=on,wait=off,logfile=$DIR/serial.log,logappend=on" \
     -serial chardev:con \
     -monitor "unix:$DIR/mon.sock,server=on,wait=off" \

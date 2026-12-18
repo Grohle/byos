@@ -34,7 +34,21 @@ python3 setkernel.py $S1/vm/byos/nand.bin XIMAGE   # same userdata on another ke
 ```
 
 Environment: `QEMU=` (binary), `SINK_BPS=` (PCM sink rate, default 352800 B/s, 0 = off),
-`MEM=`, `NO_SD=1`.
+`MEM=`, `NO_SD=1`, `MODEL=r1` (HiBy R1 machine: 480x800, CST816S touch; default `r3ii_2025`).
+
+## HiBy R1 port (`r1port/`, phase 1)
+
+ByOS built with `-DHM_MODEL_R1` (logical 320x533 screen scaled x1.5 by the library) preloaded into
+the user's stock R1 firmware, without patcher or installer:
+`ASSETS=<release SD>/ByOS/payload/shell bash r1port/mkr1vm.sh <stock R1 home screenshot>`, then
+`MODEL=r1 bash run_vm.sh ~/hiby/os-work/r1port/vm/byos` (the image also carries `/opt/r1port/hibyplay`
+and `hibysetctl`, the command-line clients of the library's 'L'/'Q' and 'S' commands).
+`r1port/tablecheck.py SHIM_C PLAYER r1|r3` checks every per-model address of the shim against the
+player binary (signatures, jump-table cases, data addresses); `r1port/sigmask.py` lists candidate R1
+addresses for the shim's signatures; `r1port/evlog.c` logs an input device for N seconds (static
+musl; `getevent` blocks the console until it has its count); `r1port/scalebench.c` checks and times
+the x1.5 scaler. The R1 stock UI blanks the panel after 30 s and its touch driver sleeps with it:
+check `qom-get /machine/dpu panel-on` and press POWER before tapping.
 
 ## Measure / experiment
 

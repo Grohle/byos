@@ -159,8 +159,8 @@ static int syspop_touch(const struct pkt *p)
         if (poll(&pf, 1, 30) <= 0) { syspop_tick(); continue; }
         if (read(ts, &e, sizeof e) != sizeof e) break;
         if (e.type == EV_KEY && e.code == BTN_TOUCH) cur_down = e.value;
-        else if (e.type == EV_ABS && e.code == ABS_MT_POSITION_Y) { cur_y = e.value; if (cur_y - sy > 24) moved = 1; }
-        else if (e.type == EV_ABS && e.code == ABS_MT_POSITION_X) cur_x = e.value;
+        else if (e.type == EV_ABS && e.code == ABS_MT_POSITION_Y) { cur_y = TS_IN(e.value); if (cur_y - sy > 24) moved = 1; }
+        else if (e.type == EV_ABS && e.code == ABS_MT_POSITION_X) cur_x = TS_IN(e.value);
     }
     if (sp_kind == 4) { if (hd_popup_hit(cur_x, cur_y, 1) == hit && hd_popup_tap(hit)) sp_close(); }   /* HiBy's dialog: its button, lifted on it */
     else if (sp_kind == 2) {            /* ventana del limite: modal, solo sus dos botones */

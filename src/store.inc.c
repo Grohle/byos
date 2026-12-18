@@ -168,7 +168,7 @@ static void run_ext_app(int a, int ix, int iy)
             if (go && ez == 5) {
                 /* la app en pausa; el shell dibuja directamente en la pagina que se ve */
                 kill(pid, SIGSTOP); msleep(30);
-                memcpy(fr0, fb_shown(), HM_FRAME_BYTES);
+                fb_get(fr0);
                 present_direct = 1;
                 own_top_gesture(sx, sy);
                 present_direct = 0;

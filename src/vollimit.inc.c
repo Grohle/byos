@@ -58,6 +58,9 @@ static void vl_apply(void)
     if (!ps_ok[PS_VOLMAX]) ps_load_ini();                        /* user.ini al instante (no esperar al hilo) */
     if (!ps_ok[PS_VOLMAX]) { ps_refresh(); return; }            /* sin leer aun: en el siguiente paso */
     if (ps_unsup[PS_VOLMAX] || ps_v[PS_LINEOUT]) return;          /* salida de linea: volumen fijo */
+#ifdef HM_MODEL_R1
+    if (ps_api < 0) return;      /* the library cannot set it on this player yet (-ENOEXEC): no retry 4 times a second */
+#endif
     /* el aviso negro de HiBy: el reproductor lo vuelve a armar al arrancar; desarmado aqui */
     if (!ps_unsup[PS_VOLWARN] && ps_ok[PS_VOLWARN] && ps_sh[PS_VOLWARN] == 1 && !ps_busy()) {
         lg("volumen: aviso de HiBy armado: se desarma (lo sustituye el limite de ByOS)");

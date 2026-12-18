@@ -71,6 +71,19 @@
 #include <sys/resource.h>
 #include "hm_shared.h"
 #include "topbar_layout.h"
+/* Panel size (PW x PH) vs the shell's screen (HM_W x HM_H, frames[] and HM_HOME). On the R3 II they
+ * are the same and every PW/PH below compiles to what it was. HiBy R1 (-DHM_MODEL_R1): 480x800
+ * panel, the shell's 320x533 is scaled by 1.5 (hm_scale.h); only the compositor path is supported. */
+#define PW HM_PW
+#define PH HM_PH
+#ifdef HM_MODEL_R1
+#include "hm_scale.h"
+#define LSZ ((size_t)HM_FRAME_BYTES)       /* one frames[] image (fsize is the panel's) */
+#define REAL_TS(n) (!strcmp(n, "hyn_ts"))  /* CST816S (cst8xx_touch.ko), type A multitouch like goodix */
+#else
+#define LSZ fsize
+#define REAL_TS(n) (!strcmp(n, "goodix-ts") || !strcmp(n, "ft6x06_ts"))
+#endif
 
 #define HOLD_MAX_S 120
 #define BOOT_HOLD_S 30         /* retencion maxima durante la animacion de arranque */
@@ -124,7 +137,7 @@ static int map_fb(void)
     struct fb_fix_screeninfo x;
     if (r_ioctl(fb_fd, FBIOGET_FSCREENINFO, &x)) return 0;
     fline = x.line_length; fsize = fline * last_var.yres;
-    if (fsize != HM_FRAME_BYTES) return 0;
+    if (fsize != HM_PFRAME_BYTES) return 0;
     void *m = mmap(0, x.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, fb_fd, 0);
     if (m == MAP_FAILED) return 0;
     fbmem = m;
@@ -138,8 +151,8 @@ static int map_frames(void)
     int f = r_open(HM_FRAMES, O_RDWR);
     if (f < 0) return 0;
     struct stat s;
-    if (fstat(f, &s) || (size_t)s.st_size < 2 * fsize) { close(f); return 0; }
-    void *m = mmap(0, 2 * fsize, PROT_READ | PROT_WRITE, MAP_SHARED, f, 0);
+    if (fstat(f, &s) || (size_t)s.st_size < 2 * LSZ) { close(f); return 0; }
+    void *m = mmap(0, 2 * LSZ, PROT_READ | PROT_WRITE, MAP_SHARED, f, 0);
     close(f);
     if (m == MAP_FAILED) return 0;
     frames = m;
@@ -150,13 +163,18 @@ static unsigned char *buf_at(uint32_t yoffset) { return fbmem + (size_t)yoffset 
 
 /* ---------------------------------------------------------------- sustitucion del inicio */
 static unsigned char *homeimg;
+#ifdef HM_MODEL_R1
+#define HF_LINE ((size_t)HM_W * 2)           /* R1: checked on the logical copy (frames[1]) */
+#else
+#define HF_LINE fline
+#endif
 static int is_home_frame(const unsigned char *b)
 {
     uint32_t n = st->nsig; if (!n || n > 8) return 0;
     for (uint32_t i = 0; i < n; i++) {
         int x = st->sig[i][0], y = st->sig[i][1];
         if (x < 0 || x >= HM_W || y < 0 || y >= HM_H) return 0;
-        uint16_t p = ((const uint16_t *)(b + y * fline))[x];
+        uint16_t p = ((const uint16_t *)(b + y * HF_LINE))[x];
         int r = (p >> 11) * 255 / 31, g = ((p >> 5) & 63) * 255 / 63, bl = (p & 31) * 255 / 31, t = st->sig[i][5];
         if (abs(r - st->sig[i][2]) > t || abs(g - st->sig[i][3]) > t || abs(bl - st->sig[i][4]) > t) return 0;
     }
@@ -366,7 +384,11 @@ static void sb_bolt(unsigned char *b)
  * Mascara negra con borde suavizado en las cuatro esquinas, aplicada a cada imagen justo antes
  * de que llegue al panel (fotogramas del reproductor, imagen del shell, capa). Solo se tocan
  * r*r pixeles por esquina; la tabla de cobertura se rehace si cambia el radio. */
+#ifdef HM_MODEL_R1
+#define CORNER_MAX 60                        /* panel pixels: the shell's radius (logical) x 1.5 */
+#else
 #define CORNER_MAX 40
+#endif
 static unsigned char corner_cov[CORNER_MAX][CORNER_MAX];    /* 0 fuera .. 255 dentro (esquina sup. izq.) */
 static int corner_tab_r;
 static void corner_table(int r)
@@ -562,7 +584,10 @@ static void scan_start(void)
 enum { CS_PLAYER, CS_SHELL };
 #define CF_OUT 1                              /* composicion para el panel: capa, esquinas y su registro */
 static int comp_req, comp, comp_n, comp_shown = -1, comp_src = CS_PLAYER, comp_cr = -1;
-static uint32_t comp_st[2][2] = { { 0, HM_H }, { 0, HM_H } };   /* filas [y0,y1) por rehacer en cada bufer de barrido */
+static uint32_t comp_st[2][2] = { { 0, PH }, { 0, PH } };   /* filas [y0,y1) por rehacer en cada bufer de barrido */
+#ifdef HM_MODEL_R1
+static unsigned char *pl_nat;                 /* R1: the player's last frame at panel size (frames[1] is logical) */
+#endif
 static struct fb_var_screeninfo comp_var;
 static pthread_cond_t cv_vs = PTHREAD_COND_INITIALIZER;
 static uint32_t comp_vs;                      /* presentaciones hechas: el reproductor oculto va a su ritmo */
@@ -592,9 +617,13 @@ static void comp_decide(int fd)
     if (!comp_req) return;
     struct fb_var_screeninfo v; struct fb_fix_screeninfo x;
     if (r_ioctl(fd, FBIOGET_VSCREENINFO, &v) || r_ioctl(fd, FBIOGET_FSCREENINFO, &x)) { comp_log("compositor: sin info del fb"); return; }
-    if (v.xres != HM_W || v.yres != HM_H || v.bits_per_pixel != 16 || x.line_length != HM_W * 2) { comp_log("compositor: fb inesperado %ux%u %u bpp", v.xres, v.yres, v.bits_per_pixel); return; }
-    uint32_t n = x.smem_len / (x.line_length * HM_H);
-    if (n < 2 || v.yres_virtual < n * HM_H) { comp_log("compositor: %u bufer(es), no se activa", n); return; }
+    if (v.xres != PW || v.yres != PH || v.bits_per_pixel != 16 || x.line_length != PW * 2) { comp_log("compositor: fb inesperado %ux%u %u bpp", v.xres, v.yres, v.bits_per_pixel); return; }
+    uint32_t n = x.smem_len / (x.line_length * PH);
+    if (n < 2 || v.yres_virtual < n * PH) { comp_log("compositor: %u bufer(es), no se activa", n); return; }
+#ifdef HM_MODEL_R1
+    if (!(pl_nat = malloc((size_t)x.line_length * PH))) { comp_log("compositor: sin memoria"); return; }
+    memset(pl_nat, 0, (size_t)x.line_length * PH);
+#endif
     comp_n = n >= 3 ? 2 : 1;
     comp_var = v; comp_var.xoffset = 0;
     comp = 1;
@@ -602,17 +631,17 @@ static void comp_decide(int fd)
     comp_log("compositor: %u bufers en el fb, el reproductor usa 1, barrido en %d", n, comp_n);
 }
 
-static unsigned char *plf(void) { return frames ? frames + fsize : pl_priv; }
+static unsigned char *plf(void) { return frames ? frames + LSZ : pl_priv; }
 /* frames lo crea el shell: si aparece despues, se le pasa lo que ya habia del reproductor */
 static void comp_frames(void)
 {
-    if (frames || !map_frames()) { if (!frames && !pl_priv) pl_priv = malloc(fsize); return; }
-    if (pl_priv && pl_priv_used) { fr1_begin(); memcpy(frames + fsize, pl_priv, fsize); fr1_end(); }
+    if (frames || !map_frames()) { if (!frames && !pl_priv) pl_priv = malloc(LSZ); return; }
+    if (pl_priv && pl_priv_used) { fr1_begin(); memcpy(frames + LSZ, pl_priv, LSZ); fr1_end(); }
 }
 
 static void comp_mark(uint32_t y0, uint32_t y1)
 {
-    if (y1 > HM_H) y1 = HM_H;
+    if (y1 > PH) y1 = PH;
     if (y0 >= y1) return;
     for (int k = 0; k < 2; k++) {
         if (comp_st[k][0] > y0) comp_st[k][0] = y0;
@@ -622,13 +651,81 @@ static void comp_mark(uint32_t y0, uint32_t y1)
 
 static void corner_row(uint16_t *row, uint32_t y, uint32_t r)
 {
-    uint32_t yy = y < r ? y : HM_H - 1 - y;
+    uint32_t yy = y < r ? y : PH - 1 - y;
     for (uint32_t x = 0; x < r; x++) {
         unsigned a = corner_cov[yy][x];
         if (a >= 255) break;
-        row[x] = corner_px(row[x], a); row[HM_W - 1 - x] = corner_px(row[HM_W - 1 - x], a);
+        row[x] = corner_px(row[x], a); row[PW - 1 - x] = corner_px(row[PW - 1 - x], a);
     }
 }
+
+#ifdef HM_MODEL_R1
+/* R1: overlay row r (logical rectangle x, w) over a PANEL row: each logical overlay pixel covers
+ * panel columns [1.5 x, 1.5 (x + 1)) */
+static void ov_row_pan(uint16_t *line, uint32_t r, uint32_t x, uint32_t w)
+{
+    const uint16_t *src = st->ov_rgb + r * w;
+    const uint8_t *al = st->ov_a + r * w;
+    uint32_t X0 = x * 3 / 2, X1 = ((x + w) * 3 + 1) / 2;
+    if (X1 > PW) X1 = PW;
+    for (uint32_t X = X0; X < X1; X++) {
+        uint32_t i = X * 2 / 3; i = i < x ? 0 : i - x; if (i >= w) i = w - 1;
+        unsigned a = al[i];
+        if (!a) continue;
+        if (a >= 250) { line[X] = src[i]; continue; }
+        unsigned d = line[X], s = src[i], na = 255 - a;
+        unsigned rr = (((s >> 11) * a + (d >> 11) * na) / 255);
+        unsigned gg = ((((s >> 5) & 63) * a + ((d >> 5) & 63) * na) / 255);
+        unsigned bb = (((s & 31) * a + (d & 31) * na) / 255);
+        line[X] = (uint16_t)(rr << 11 | gg << 5 | bb);
+    }
+}
+
+/* R1: panel rows [Y0,Y1) of the composition into d. The shell's image (logical) is scaled by 1.5;
+ * the player's frame is copied at its own size (pl_nat); the launcher image that replaces HiBy's home
+ * (homeimg, logical) is scaled too. The status bar rows of a substituted home stay the player's. */
+#define R1_SB_ROWS 45
+static int compose(unsigned char *d, int src, uint32_t Y0, uint32_t Y1, int fl)
+{
+    if (Y1 > PH) Y1 = PH;
+    if (Y0 >= Y1 || (src == CS_SHELL && !frames) || (src == CS_PLAYER && !pl_nat)) return 0;
+    const unsigned char *lp = plf();
+    int home = src == CS_PLAYER && lp && st->home_sub_on && home_map() && is_home_frame(lp);
+    uint32_t ox = 0, oy = 0, ow = 0, oh = 0, cr = 0;
+    if ((fl & CF_OUT) && src == CS_PLAYER && st->ov_on) {
+        wait_even(&st->ov_seq);
+        ox = st->ov_x; oy = st->ov_y; ow = st->ov_w; oh = st->ov_h;
+        if (!ow || !oh || ow * oh > HM_OV_MAX || ox + ow > HM_W || oy + oh > HM_H) ow = oh = 0;
+    }
+    if (fl & CF_OUT) {
+        cr = st->corner_r * 3 / 2; if (cr > CORNER_MAX) cr = CORNER_MAX;
+        if (cr && (int)cr != corner_tab_r) corner_table((int)cr);
+    }
+    for (uint32_t Y = Y0; Y < Y1; Y++) {
+        uint16_t *row = (uint16_t *)(d + Y * fline);
+        if (src == CS_SHELL) hm_up_line(row, (const uint16_t *)frames, (int)Y);
+        else if (home && Y >= R1_SB_ROWS) hm_up_line(row, (const uint16_t *)homeimg, (int)Y);
+        else memcpy(row, pl_nat + Y * fline, PW * 2);
+        uint32_t y = Y * 2 / 3;
+        if (oh && y >= oy && y < oy + oh) ov_row_pan(row, y - oy, ox, ow);
+        if (cr && (Y < cr || Y >= PH - cr)) corner_row(row, Y, cr);
+    }
+    if (fl & CF_OUT) {
+        if (oh) { st->ov_ux = ox; st->ov_uy = oy; st->ov_uw = ow; st->ov_uh = oh; st->ov_saved = 1; }
+        else st->ov_saved = 0;
+    }
+    return home;
+}
+/* R1 'C': what the panel shows now, at the shell's size, into frames[0] (no overlay, no corners) */
+static void compose_logical_player(void)
+{
+    const unsigned char *lp = plf();
+    if (!lp || !frames) return;
+    int home = st->home_sub_on && home_map() && is_home_frame(lp);
+    memcpy(frames, home ? homeimg : lp, LSZ);
+    if (home) memcpy(frames, lp, (size_t)30 * HM_W * 2);
+}
+#else
 
 /* Filas [y0,y1) de la imagen de 'src' en d, de arriba abajo y cada fila terminada antes de pasar a
  * la siguiente (en el modo de un bufer d es el que se ve: el barrido nunca encuentra una fila a
@@ -662,21 +759,22 @@ static int compose(unsigned char *d, int src, uint32_t y0, uint32_t y1, int fl)
     }
     return home;
 }
+#endif
 
 /* fin del fotograma en curso (pan del mismo bufer) */
-static void comp_edge(void) { comp_var.yoffset = (uint32_t)comp_shown * HM_H; r_ioctl(fb_fd, FBIOPAN_DISPLAY, &comp_var); }
+static void comp_edge(void) { comp_var.yoffset = (uint32_t)comp_shown * PH; r_ioctl(fb_fd, FBIOPAN_DISPLAY, &comp_var); }
 
 /* Lleva al panel la composicion actual (con mu). Devuelve 1 si mostro el inicio sustituido. */
 static int comp_present(void)
 {
     if (!comp || !map_fb()) return 0;
     struct fb_var_screeninfo v;
-    int real = r_ioctl(fb_fd, FBIOGET_VSCREENINFO, &v) ? -1 : (int)(v.yoffset / HM_H);
+    int real = r_ioctl(fb_fd, FBIOGET_VSCREENINFO, &v) ? -1 : (int)(v.yoffset / PH);
     if (real != comp_shown) {                 /* otro presento (una app, hibyctl, el arranque) */
         if (comp_shown >= 0) st->comp_foreign++;
-        comp_shown = -1; comp_mark(0, HM_H);
+        comp_shown = -1; comp_mark(0, PH);
     }
-    if ((int)st->corner_r != comp_cr) { comp_cr = (int)st->corner_r; comp_mark(0, HM_H); }
+    if ((int)st->corner_r != comp_cr) { comp_cr = (int)st->corner_r; comp_mark(0, PH); }
     int t = comp_n == 2 && comp_shown == 1 ? 2 : 1, k = t - 1;
     uint32_t y0 = comp_st[k][0], y1 = comp_st[k][1];
     int inplace = real == t;                  /* escribir en el que se ve: tras el fin de fotograma */
@@ -685,16 +783,16 @@ static int comp_present(void)
     uint32_t t0 = comp_now_us();
     if (inplace) comp_edge();                 /* fotograma acabado: copiar por delante del barrido */
     t0 = inplace ? comp_now_us() : t0;
-    int home = compose(buf_at((uint32_t)t * HM_H), comp_src, y0, y1, CF_OUT);
-    comp_st[k][0] = HM_H; comp_st[k][1] = 0;
+    int home = compose(buf_at((uint32_t)t * PH), comp_src, y0, y1, CF_OUT);
+    comp_st[k][0] = PH; comp_st[k][1] = 0;
     uint32_t us = comp_now_us() - t0;
     st->comp_us = us; if (us > st->comp_us_max) st->comp_us_max = us;
     if (!inplace) {
-        comp_var.yoffset = (uint32_t)t * HM_H;
+        comp_var.yoffset = (uint32_t)t * PH;
         r_ioctl(fb_fd, FBIOPAN_DISPLAY, &comp_var);     /* hasta el fin de fotograma, como antes */
     }
     comp_shown = t;
-    st->yoffset = (uint32_t)t * HM_H; scan_shown_y = st->yoffset;
+    st->yoffset = (uint32_t)t * PH; scan_shown_y = st->yoffset;
     st->comp_presents++;
     comp_vs++; pthread_cond_broadcast(&cv_vs);
     return home;
@@ -710,10 +808,19 @@ static void comp_take_player(const unsigned char *b)
 #ifdef __NR_cacheflush
     syscall(__NR_cacheflush, (void *)b, (int)fsize, 3);
 #endif
+#ifdef HM_MODEL_R1
+    /* panel-size copy for the panel, logical copy (1.5 down) for the shell; no status bar fixes
+     * (they are drawn for the R3 II's bar) */
+    memcpy(pl_nat, b, fsize);
+    if (d != pl_priv) fr1_begin();
+    hm_down_frame((uint16_t *)d, pl_nat, fline);
+    if (d != pl_priv) fr1_end();
+#else
     if (d != pl_priv) fr1_begin();
     memcpy(d, b, fsize);
     sb_fix(d); sb_bolt(d);
     if (d != pl_priv) fr1_end();
+#endif
     if (d == pl_priv) pl_priv_used = 1;
 }
 
@@ -733,7 +840,7 @@ static int comp_player_pan(const struct fb_var_screeninfo *pv)
         last_var = *pv;
     }
     scan_mark(st->capture ? 1 : 2);
-    if (!map_fb() || pv->yoffset + HM_H > (uint32_t)comp_var.yres_virtual) {
+    if (!map_fb() || pv->yoffset + PH > (uint32_t)comp_var.yres_virtual) {
         int r = r_ioctl(fb_fd, FBIOPAN_DISPLAY, (void *)pv);   /* sin memoria del fb: como de fabrica */
         pthread_mutex_unlock(&mu);
         return r;
@@ -761,7 +868,7 @@ static int comp_player_pan(const struct fb_var_screeninfo *pv)
             if (pthread_cond_timedwait(&cv_vs, &mu, &until) == ETIMEDOUT) break;
     } else {
         comp_src = CS_PLAYER;
-        comp_mark(0, HM_H);
+        comp_mark(0, PH);
         if (comp_present()) st->home_hits++;
     }
     vol_publish();
@@ -776,7 +883,11 @@ static void comp_cmd(char c)
         scan_mark(5);
         if (!st->held && !st->capture && map_fb() && map_frames()) {
             comp_frames();
+#ifdef HM_MODEL_R1
+            compose_logical_player();
+#else
             compose(frames, CS_PLAYER, 0, HM_H, 0);      /* lo que se ve, sin capa ni esquinas */
+#endif
             st->cap_frames = 0;
             st->capture = 1;
         }
@@ -787,6 +898,9 @@ static void comp_cmd(char c)
             uint32_t y0 = st->dirty_y0, y1 = st->dirty_y1;
             if (comp_src != CS_SHELL || !(y1 > y0 && y1 <= HM_H)) { y0 = 0; y1 = HM_H; }
             comp_src = CS_SHELL;
+#ifdef HM_MODEL_R1
+            hm_rows_up(y0, y1, &y0, &y1);               /* the shell's rows -> panel rows */
+#endif
             comp_mark(y0, y1);
             comp_present();
         }
@@ -796,15 +910,21 @@ static void comp_cmd(char c)
     } else if (c == 'R') {
         scan_mark(4);
         st->capture = 0; st->held = 0;
-        comp_src = CS_PLAYER; comp_mark(0, HM_H);
+        comp_src = CS_PLAYER; comp_mark(0, PH);
         if (st->waiting) pthread_cond_broadcast(&cv);    /* presenta el reproductor su fotograma nuevo */
         else if (comp_present()) st->home_hits++;
         st->presents++;
     } else if (c == 'O') {
         scan_mark(6);
         if (!st->capture && !st->held) {
+#ifdef HM_MODEL_R1
+            uint32_t a, b;
+            if (st->ov_saved) { hm_rows_up(st->ov_uy, st->ov_uy + st->ov_uh, &a, &b); comp_mark(a, b); }
+            if (st->ov_on) { hm_rows_up(st->ov_y, st->ov_y + st->ov_h, &a, &b); comp_mark(a, b); }
+#else
             if (st->ov_saved) comp_mark(st->ov_uy, st->ov_uy + st->ov_uh);
             if (st->ov_on) comp_mark(st->ov_y, st->ov_y + st->ov_h);
+#endif
             comp_present();
         }
         st->presents++;
@@ -832,6 +952,12 @@ static void *control(void *arg)
             }
             pthread_mutex_lock(&mu);
             if (comp) { comp_cmd(c); pthread_mutex_unlock(&mu); continue; }
+#ifdef HM_MODEL_R1
+            /* R1: no compositor (comp_off, unexpected fb): the shell never gets the panel; the
+             * player keeps it (the code below is for a panel the size of frames[]) */
+            if (c == 'H' || c == 'R') { st->capture = 0; st->held = 0; if (st->waiting) pthread_cond_broadcast(&cv); }
+            pthread_mutex_unlock(&mu); continue;
+#endif
             if (c == 'C') {
                 scan_mark(5);
                 if (!st->held && !st->capture && map_frames()) {
@@ -899,7 +1025,7 @@ static int find_real_touch(void)
         if (f < 0) continue;
         r_ioctl(f, EVIOCGNAME(sizeof name), name);
         close(f);
-        if (!strcmp(name, "goodix-ts") || !strcmp(name, "ft6x06_ts")) { strcpy(real_ts, p); return 1; }
+        if (REAL_TS(name)) { strcpy(real_ts, p); return 1; }
     }
     return 0;
 }
@@ -917,9 +1043,22 @@ static int create_uinput(void)
     d.id.bustype = BUS_VIRTUAL; d.id.vendor = 0x4859; d.id.product = 0x4d44;
     r_ioctl(uin, UI_SET_EVBIT, EV_SYN); r_ioctl(uin, UI_SET_EVBIT, EV_KEY); r_ioctl(uin, UI_SET_EVBIT, EV_ABS);
     r_ioctl(uin, UI_SET_KEYBIT, BTN_TOUCH);
+#ifdef HM_MODEL_R1
+    /* Exactly the real device's axes (EVIOCGABS answers for any axis): the R1 player does not know
+     * "hyn_ts" by name, and a clone with ABS_X/ABS_Y is a single-touch screen to it (every tap at
+     * 0,0, measured in the VM). hyn_ts also reports ABS_MT_PRESSURE and is a direct device. */
+    int axes[] = { ABS_MT_TOUCH_MAJOR, ABS_MT_WIDTH_MAJOR, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TRACKING_ID, ABS_MT_PRESSURE };
+    unsigned long absbits[ABS_CNT / (8 * sizeof(long)) + 1]; memset(absbits, 0, sizeof absbits);
+    r_ioctl(rf, EVIOCGBIT(EV_ABS, sizeof absbits), absbits);
+    r_ioctl(uin, UI_SET_PROPBIT, INPUT_PROP_DIRECT);
+#else
     int axes[] = { ABS_X, ABS_Y, ABS_MT_TOUCH_MAJOR, ABS_MT_WIDTH_MAJOR, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TRACKING_ID };
+#endif
     for (unsigned i = 0; i < sizeof axes / sizeof axes[0]; i++) {
         struct input_absinfo ai;
+#ifdef HM_MODEL_R1
+        if (!((absbits[axes[i] / (8 * sizeof(long))] >> (axes[i] % (8 * sizeof(long)))) & 1)) continue;
+#endif
         if (r_ioctl(rf, EVIOCGABS(axes[i]), &ai) == 0) {
             r_ioctl(uin, UI_SET_ABSBIT, axes[i]);
             d.absmin[axes[i]] = ai.minimum; d.absmax[axes[i]] = ai.maximum;
@@ -964,12 +1103,18 @@ static void shell_release(void)
     pthread_mutex_lock(&mu);
     if (comp) {
         st->capture = 0; st->held = 0; st->ov_on = 0;
-        comp_src = CS_PLAYER; comp_mark(0, HM_H);
+        comp_src = CS_PLAYER; comp_mark(0, PH);
         if (st->waiting) pthread_cond_broadcast(&cv);
         else comp_present();
         pthread_mutex_unlock(&mu);
         return;
     }
+#ifdef HM_MODEL_R1
+    st->capture = 0; st->held = 0; st->ov_on = 0;     /* R1 without compositor: the panel was never ours */
+    if (st->waiting) pthread_cond_broadcast(&cv);
+    pthread_mutex_unlock(&mu);
+    return;
+#endif
     if (st->capture || st->held) {
         st->capture = 0; st->held = 0;
         if (st->waiting) pthread_cond_broadcast(&cv);
@@ -1728,12 +1873,15 @@ int ioctl(int fd, unsigned long req, ...)
         comp_decide(fd);
         int r = r_ioctl(fd, req, arg);
         if (!r && comp) {                    /* para el reproductor el fb tiene un solo bufer: el 0 */
-            if (req == FBIOGET_FSCREENINFO) { struct fb_fix_screeninfo *x = arg; x->smem_len = x->line_length * HM_H; }
+            if (req == FBIOGET_FSCREENINFO) { struct fb_fix_screeninfo *x = arg; x->smem_len = x->line_length * PH; }
             else { struct fb_var_screeninfo *v = arg; v->yres_virtual = v->yres; v->yoffset = 0; }
         }
         return r;
     }
     if (active && comp && fd == fb_fd && req == FBIOPAN_DISPLAY && arg) return comp_player_pan(arg);
+#ifdef HM_MODEL_R1
+    if (active && fd == fb_fd && req == FBIOPAN_DISPLAY && arg) { st->frames++; return r_ioctl(fd, req, arg); }   /* no compositor: as stock */
+#endif
     if (active && fd == fb_fd && req == FBIOPAN_DISPLAY && arg) {
         pthread_mutex_lock(&mu);
         last_var = *(struct fb_var_screeninfo *)arg; have_var = 1;
@@ -2043,9 +2191,38 @@ int snd_pcm_drop(void *pcm)
 #define PL_TB0 7701                       /* list_tb_7701 / list_tb_7702 */
 
 typedef uint16_t hw16;                    /* las cadenas anchas del reproductor son UTF-16LE */
-/* hiby_player d1dea413a91ca3c6759c9029744bc52c (EXEC no PIE, base 0x400000) */
+/* Addresses of ONE exact player build per model. R3 II (2025) v1.3: hiby_player
+ * d1dea413a91ca3c6759c9029744bc52c. HiBy R1 v1.6 (-DHM_MODEL_R1): hiby_player
+ * ad69fa8377fb85b01ed5d65fe976b19a, the same engine (HiBy Engine 5e4c22e) linked at other addresses:
+ * every R1 function below was matched to its R3 II twin by its whole body (masked for relocation:
+ * same instructions, same struct offsets, callees that match in turn), the data addresses read from
+ * the matched code, and the jump-table cases compared one by one (os/stockui/r1port/). Every guard
+ * stays: on any other build the checks fail and the command answers -ENOEXEC. */
+#ifdef HM_MODEL_R1
+#define HP_P            0x8b1658u         /* estado del reproductor; +0x48/+0x4c cerrojo */
+#define HP_DBCTX        0x8be774u         /* puntero al contexto de la base: +0 sqlite3*, +0x564/+0x568 cerrojo */
+#define HP_DBLOCK       0x6caf80u         /* = pl_sig[4] (guardado en el contexto, +0x564) */
+#define HP_DBUNLOCK     0x6cafa0u         /* = pl_sig[5] (+0x568) */
+static const struct { uint32_t addr, w[4]; } pl_sig[] = {
+    { 0x421460, { 0x27bdffd0, 0xafb0001c, 0x3c10008b, 0x26101658 } },   /* 0 set_param           R3 0x4366a0 */
+    { 0x4216a0, { 0x27bdf540, 0xafb10aac, 0x3c11008b, 0x26311658 } },   /* 1 get_param           R3 0x4368e0 */
+    { 0x429240, { 0x27bdf348, 0xafb20cb0, 0xafb10cac, 0xafb00ca8 } },   /* 2 play_index          R3 0x43e8a0 */
+    { 0x416ac0, { 0x27bdfdd0, 0xafb10224, 0x3c11008b, 0xafb20228 } },   /* 3 setting_set         R3 0x42baa0 */
+    { 0x6caf80, { 0x3c02008c, 0x8c42e774, 0x2405ffff, 0x081196d0 } },   /* 4 db_lock             R3 0x70eee0 */
+    { 0x6cafa0, { 0x3c02008c, 0x8c42e774, 0x081196d8, 0x8c44055c } },   /* 5 db_unlock           R3 0x70ef00 */
+    { 0x614480, { 0x27bdffd0, 0x8fa20040, 0xafa70014, 0xafa00010 } },   /* 6 sqlite3_prepare_v2  R3 0x62e740 */
+    { 0x5fe1c0, { 0x27bdfec0, 0xafbf013c, 0xafbe0138, 0xafb70134 } },   /* 7 sqlite3_step        R3 0x618480 */
+    { 0x5e1820, { 0x10800028, 0x00000000, 0x27bdffd0, 0xafbf002c } },   /* 8 sqlite3_finalize    R3 0x5fbae0 */
+    { 0x5c12e0, { 0x3c08007a, 0x8108bc44, 0x27bdffd8, 0x24030002 } },   /* 9 sqlite3_bind_text16 R3 0x5db5a0 */
+    { 0x5c1440, { 0x081704e8, 0x00063fc3, 0x00000000, 0x00000000 } },   /* 10 sqlite3_bind_int   R3 0x5db700 */
+    { 0x5af580, { 0x27bdffd8, 0xafbf0024, 0xafb00020, 0x0c1692b8 } },   /* 11 sqlite3_column_int R3 0x5c9840 */
+    { 0x415360, { 0x3c02008b, 0x8c421120, 0x27bdffe0, 0x1040013b } },   /* 12 setting_get        R3 0x42a500 */
+};
+#else
 #define HP_P            0x969ac8u         /* estado del reproductor; +0x48/+0x4c cerrojo */
 #define HP_DBCTX        0x991364u         /* puntero al contexto de la base: +0 sqlite3*, +0x564/+0x568 cerrojo */
+#define HP_DBLOCK       0x70eee0          /* = pl_sig[4] (guardado en el contexto, +0x564) */
+#define HP_DBUNLOCK     0x70ef00          /* = pl_sig[5] (+0x568) */
 static const struct { uint32_t addr, w[4]; } pl_sig[] = {
     { 0x4366a0, { 0x27bdffd0, 0xafb0001c, 0x3c100097, 0x26109ac8 } },   /* 0 set_param(id, ptr, val) */
     { 0x4368e0, { 0x27bdf540, 0xafb10aac, 0x3c110097, 0x26319ac8 } },   /* 1 get_param(id, out, out2) */
@@ -2061,6 +2238,7 @@ static const struct { uint32_t addr, w[4]; } pl_sig[] = {
     { 0x5c9840, { 0x27bdffd8, 0xafbf0024, 0xafb00020, 0x0c16fb68 } },   /* 11 sqlite3_column_int */
     { 0x42a500, { 0x3c020097, 0x8c429590, 0x27bdffe0, 0x1040013b } },   /* 12 setting_get(id) */
 };
+#endif
 typedef int (*pl_setp_t)(int, const void *, int);
 typedef int (*pl_getp_t)(int, void *, void *);
 typedef int (*pl_play_t)(int, int, int);
@@ -2099,7 +2277,7 @@ static int pl_check(void)
     const uint32_t *p = (const uint32_t *)(uintptr_t)HP_P;
     if (!p[0x48 / 4] || !p[0x4c / 4]) return -EAGAIN;              /* reproductor sin iniciar */
     const uint32_t *ctx = *(uint32_t *const *)(uintptr_t)HP_DBCTX;
-    if (!ctx || !pl_mapped((uint32_t)(uintptr_t)ctx, 0x570, 0) || !ctx[0] || ctx[0x564 / 4] != 0x70eee0 || ctx[0x568 / 4] != 0x70ef00) return -EAGAIN;
+    if (!ctx || !pl_mapped((uint32_t)(uintptr_t)ctx, 0x570, 0) || !ctx[0] || ctx[0x564 / 4] != HP_DBLOCK || ctx[0x568 / 4] != HP_DBUNLOCK) return -EAGAIN;
     return 0;
 }
 
@@ -2395,10 +2573,31 @@ static void pl_kick(void)
  * opcion. Una linea por peticion en disp.log ("st: ..."). */
 #define ST_REQ "/tmp/hibymod_setreq"
 #define ST_RES "/tmp/hibymod_setres"
+#ifdef HM_MODEL_R1
+#define HP_SETTINGS  0x8b1120u            /* void* -> estructura de ajustes (0xad0 bytes, mismos campos) */
+#define HP_SGET_TBL  0x758cf0u            /* tabla de saltos de setting_get (0x8f entradas) */
+#define HP_SSET_TBL  0x758f2cu            /* tabla de saltos de setting_set (0x8f entradas) */
+#define HP_NSET      0x8f
+static const struct { uint32_t addr, w[4]; } st_sig[] = {
+    { 0x415360, { 0x3c02008b, 0x8c421120, 0x27bdffe0, 0x1040013b } },   /* 0 setting_get   R3 0x42a500 */
+    { 0x416ac0, { 0x27bdfdd0, 0xafb10224, 0x3c11008b, 0xafb20228 } },   /* 1 setting_set   R3 0x42baa0 */
+    { 0x4677a0, { 0x3c02008b, 0x8c4247bc, 0x27bdff60, 0xafb00098 } },   /* 2 volume_apply  R3 0x47d0c0 */
+    { 0x474a80, { 0x3c02008b, 0x8c425ba0, 0x10400003, 0x00000000 } },   /* 3 ui_post       R3 0x48a900 */
+    { 0x4dff20, { 0x27bdff60, 0xafb00098, 0xafbf009c, 0x0c119d90 } },   /* 4 item_locked   R3 0x4f62e0 (by its 13 callers) */
+    { 0x424840, { 0x27bdffd8, 0xafbf0024, 0x0c108808, 0x00000000 } },   /* 5 mqa_playing   R3 0x439ea0 */
+};
+/* casos de las tablas de saltos: STC(R3 II get, set, R1 get, set) */
+#define STC(g3, s3, g1, s1) g1, s1
+/* digital filter of the CS43131: setting_set(0x21) stores 0..2 as given (fast roll-off, slow roll-off,
+ * minimum phase; R1 default 2). The R3 II case turns 2 into 0 (ES9219): 0..1 there */
+#define ST_FILTER_HI 2
+#else
 #define HP_SETTINGS  0x969590u            /* void* -> estructura de ajustes (0xad0 bytes) */
 #define HP_SGET_TBL  0x7f09c0u            /* tabla de saltos de setting_get (0x8f entradas) */
 #define HP_SSET_TBL  0x7f0bfcu            /* tabla de saltos de setting_set (0x8f entradas) */
 #define HP_NSET      0x8f
+#define STC(g3, s3, g1, s1) g3, s3
+#define ST_FILTER_HI 1
 static const struct { uint32_t addr, w[4]; } st_sig[] = {
     { 0x42a500, { 0x3c020097, 0x8c429590, 0x27bdffe0, 0x1040013b } },   /* 0 setting_get(id) */
     { 0x42baa0, { 0x27bdfdd0, 0xafb10224, 0x3c110097, 0xafb20228 } },   /* 1 setting_set(id, v) */
@@ -2407,6 +2606,7 @@ static const struct { uint32_t addr, w[4]; } st_sig[] = {
     { 0x4f62e0, { 0x27bdff60, 0xafb00098, 0xafbf009c, 0x0c11f3d8 } },   /* 4 item_locked(id) */
     { 0x439ea0, { 0x27bdffd8, 0xafbf0024, 0x0c10dc98, 0x00000000 } },   /* 5 mqa_playing() */
 };
+#endif
 typedef intptr_t (*st_get_t)(int);
 typedef void (*st_set_t)(int, intptr_t);
 typedef int (*st_i1_t)(int);
@@ -2431,60 +2631,60 @@ static const struct st_opt {
     const char *name; int id, lo, hi, flags, msg_on, msg_off;
     uint32_t get_case, set_case;          /* destinos esperados en las tablas de saltos */
 } st_opt[] = {
-    { "bt",        0x23,   0,   1, 0,           0,     0,     0x42a8d4, 0x42c24c },
-    { "wifi",      0x33,   0,   1, 0,           0,     0,     0x42a854, 0x42c49c },
-    { "dlna",      0x35,   0,   1, SF_POST,     0x12e, 0x12f, 0x42a844, 0x42c4c0 },
-    { "airplay",   0x34,   0,   1, SF_POST,     0x130, 0x131, 0x42a84c, 0x42c488 },
-    { "hibylink",  0x2f,   0,   1, 0,           0,     0,     0x42a874, 0x42c418 },
-    { "gain",      0x15,   0,   1, SF_LOCK,     0,     0,     0x42a934, 0x42c058 },
-    { "mseb",      0x3f,   0,   1, SF_MSEB,     0,     0,     0x42a7f4, 0x42bdfc },
-    { "lineout",   0x2d,   0,   1, SF_LOCK | SF_CONF1, 0, 0,  0x42a884, 0x42c3a4 },
-    { "usbmode",   0x08,   0,   1, SF_CONFX,    0,     0,     0x42a99c, 0x42c520 },
-    { "balance",   0x14, -10,  10, SF_LOCK,     0,     0,     0x42a93c, 0x42c078 },
-    { "gapless",   0x1b,   0,   1, 0,           0,     0,     0x42a90c, 0x42c2b0 },
-    { "fade",      0x32,   0,   1, 0,           0,     0,     0x42a85c, 0x42c354 },
-    { "filter",    0x21,   0,   1, SF_LOCK,     0,     0,     0x42a8e4, 0x42c330 },
-    { "sleep",     0x09,   0,   1, 0,           0,     0,     0x42a994, 0x42c708 },
-    { "sleepmin",  0x0a,   5, 120, 0,           0,     0,     0x42a98c, 0x42c6e8 },
-    { "playmode",  0x1a,   0,   3, 0,           0,     0,     0x42a914, 0x42c2f8 },
-    { "volume",    0x11,   0, 255, SF_VOLUME,   0,     0,     0x42a954, 0x42c0c0 },
-    { "volmax",    0x10,   1, 100, SF_OPT,      0,     0,     0x42a95c, 0x42c14c },   /* v9: escribible (limite de la UE del shell) */
-    { "speed",     0x65,   0, 255, SF_RO,       0,     0,     0x42a698, 0 },   /* % (MSEB necesita 100) */
+    { "bt",        0x23,   0,   1, 0,           0,     0,     STC(0x42a8d4, 0x42c24c, 0x415734, 0x417260) },
+    { "wifi",      0x33,   0,   1, 0,           0,     0,     STC(0x42a854, 0x42c49c, 0x4156b4, 0x417404) },
+    { "dlna",      0x35,   0,   1, SF_POST,     0x12e, 0x12f, STC(0x42a844, 0x42c4c0, 0x4156a4, 0x417390) },
+    { "airplay",   0x34,   0,   1, SF_POST,     0x130, 0x131, STC(0x42a84c, 0x42c488, 0x4156ac, 0x4173f0) },
+    { "hibylink",  0x2f,   0,   1, 0,           0,     0,     STC(0x42a874, 0x42c418, 0x4156d4, 0x4174b0) },
+    { "gain",      0x15,   0,   1, SF_LOCK,     0,     0,     STC(0x42a934, 0x42c058, 0x415794, 0x41706c) },
+    { "mseb",      0x3f,   0,   1, SF_MSEB,     0,     0,     STC(0x42a7f4, 0x42bdfc, 0x415654, 0x416e1c) },
+    { "lineout",   0x2d,   0,   1, SF_LOCK | SF_CONF1, 0, 0,  STC(0x42a884, 0x42c3a4, 0x4156e4, 0x417450) },
+    { "usbmode",   0x08,   0,   1, SF_CONFX,    0,     0,     STC(0x42a99c, 0x42c520, 0x4157fc, 0x417510) },
+    { "balance",   0x14, -10,  10, SF_LOCK,     0,     0,     STC(0x42a93c, 0x42c078, 0x41579c, 0x41708c) },
+    { "gapless",   0x1b,   0,   1, 0,           0,     0,     STC(0x42a90c, 0x42c2b0, 0x41576c, 0x4172c4) },
+    { "fade",      0x32,   0,   1, 0,           0,     0,     STC(0x42a85c, 0x42c354, 0x4156bc, 0x417358) },
+    { "filter",    0x21,   0,   ST_FILTER_HI, SF_LOCK, 0, 0, STC(0x42a8e4, 0x42c330, 0x415744, 0x417344) },
+    { "sleep",     0x09,   0,   1, 0,           0,     0,     STC(0x42a994, 0x42c708, 0x4157f4, 0x4176cc) },
+    { "sleepmin",  0x0a,   5, 120, 0,           0,     0,     STC(0x42a98c, 0x42c6e8, 0x4157ec, 0x4176ac) },
+    { "playmode",  0x1a,   0,   3, 0,           0,     0,     STC(0x42a914, 0x42c2f8, 0x415774, 0x41730c) },
+    { "volume",    0x11,   0, 255, SF_VOLUME,   0,     0,     STC(0x42a954, 0x42c0c0, 0x4157b4, 0x4170d4) },
+    { "volmax",    0x10,   1, 100, SF_OPT,      0,     0,     STC(0x42a95c, 0x42c14c, 0x4157bc, 0x417160) },   /* v9: escribible (limite de la UE del shell) */
+    { "speed",     0x65,   0, 255, SF_RO,       0,     0,     STC(0x42a698, 0, 0x4154f8, 0) },   /* % (MSEB necesita 100) */
     /* v8 (docs/research_settings_api.md §9): pantalla y apagado por inactividad. Mismo camino
      * con cerrojo (system_lister) que sleep/sleepmin. bkltime sin control de rango dentro del
      * reproductor: lo pone lo/hi aqui. */
-    { "bklon",     0x0e,   0,   1, SF_OPT,      0,     0,     0x42a96c, 0x42c728 },
-    { "bkltime",   0x0f,  10, 120, SF_OPT,      0,     0,     0x42a964, 0x42c184 },
-    { "idle",      0x0b,   0,   1, SF_OPT,      0,     0,     0x42a984, 0x42c6c8 },
-    { "idlemin",   0x0c,   1,  10, SF_OPT,      0,     0,     0x42a97c, 0x42c6a8 },
-    { "update",    0x07,   0,   1, SF_OPT,      0,     0,     0x42a9a4, 0x42c540 },
+    { "bklon",     0x0e,   0,   1, SF_OPT,      0,     0,     STC(0x42a96c, 0x42c728, 0x4157cc, 0x4176ec) },
+    { "bkltime",   0x0f,  10, 120, SF_OPT,      0,     0,     STC(0x42a964, 0x42c184, 0x4157c4, 0x417198) },
+    { "idle",      0x0b,   0,   1, SF_OPT,      0,     0,     STC(0x42a984, 0x42c6c8, 0x4157e4, 0x41768c) },
+    { "idlemin",   0x0c,   1,  10, SF_OPT,      0,     0,     STC(0x42a97c, 0x42c6a8, 0x4157dc, 0x41766c) },
+    { "update",    0x07,   0,   1, SF_OPT,      0,     0,     STC(0x42a9a4, 0x42c540, 0x415804, 0x417530) },
     /* v9 (docs/STOCK_SETTINGS_INVENTORY.md §6): opciones de fabrica que faltaban en la interfaz.
      * Todas SF_OPT (si su caso de la tabla no casa, solo esa falta). lo/hi se comprueban aqui:
      * replaygain/albumskip no tienen control de rango dentro del reproductor. */
-    { "eq",        0x39,   0,   1, SF_OPT,      0,     0,     0x42a824, 0x42c474 },
-    { "eqpreset",  0x18,   0,   9, SF_OPT | SF_EQAPPLY, 0, 0, 0x42a91c, 0x42c034 },
-    { "resume",    0x1e,   0,   2, SF_OPT,      0,     0,     0x42a8fc, 0x42c294 },
-    { "replaygain",0x30,   0,   2, SF_OPT,      0,     0,     0x42a86c, 0x42c400 },
-    { "folderskip",0x22,   0,   1, SF_OPT,      0,     0,     0x42a8dc, 0x42c280 },
-    { "albumskip", 0x3b,   0,   1, SF_OPT,      0,     0,     0x42a814, 0x42be34 },
-    { "bootvolmode",0x13,  0,   1, SF_OPT,      0,     0,     0x42a944, 0x42c08c },
-    { "bootvol",   0x12,   0, 100, SF_OPT,      0,     0,     0x42a94c, 0x42c0a0 },
-    { "lockkeys",  0x06,   0,   1, SF_OPT,      0,     0,     0x42a9ac, 0x42c554 },
-    { "lockvol",   0x5b,   0,   1, SF_OPT | SF_INV, 0, 0,     0x42a768, 0x42bc88 },   /* valor guardado: 1 = la rueda funciona con la pantalla apagada */
-    { "inline",    0x27,   0,   1, SF_OPT,      0,     0,     0x42a8b4, 0x42c1bc },
-    { "led",       0x44,   0,   1, SF_OPT,      0,     0,     0x42a758, 0x42bda4 },
-    { "mqadetect", 0x6e,   0,   1, SF_OPT,      0,     0,     0x42a650, 0x42bfd4 },
-    { "clock24",   0x7c,   0,   1, SF_OPT,      0,     0,     0x42a5d0, 0x42bbfc },   /* reloj de la barra de estado (lo dibuja HiBy) */
+    { "eq",        0x39,   0,   1, SF_OPT,      0,     0,     STC(0x42a824, 0x42c474, 0x415684, 0x4174f4) },
+    { "eqpreset",  0x18,   0,   9, SF_OPT | SF_EQAPPLY, 0, 0, STC(0x42a91c, 0x42c034, 0x41577c, 0x417048) },
+    { "resume",    0x1e,   0,   2, SF_OPT,      0,     0,     STC(0x42a8fc, 0x42c294, 0x41575c, 0x4172a8) },
+    { "replaygain",0x30,   0,   2, SF_OPT,      0,     0,     STC(0x42a86c, 0x42c400, 0x4156cc, 0x417498) },
+    { "folderskip",0x22,   0,   1, SF_OPT,      0,     0,     STC(0x42a8dc, 0x42c280, 0x41573c, 0x417294) },
+    { "albumskip", 0x3b,   0,   1, SF_OPT,      0,     0,     STC(0x42a814, 0x42be34, 0x415674, 0x416e54) },
+    { "bootvolmode",0x13,  0,   1, SF_OPT,      0,     0,     STC(0x42a944, 0x42c08c, 0x4157a4, 0x4170a0) },
+    { "bootvol",   0x12,   0, 100, SF_OPT,      0,     0,     STC(0x42a94c, 0x42c0a0, 0x4157ac, 0x4170b4) },
+    { "lockkeys",  0x06,   0,   1, SF_OPT,      0,     0,     STC(0x42a9ac, 0x42c554, 0x41580c, 0x417544) },
+    { "lockvol",   0x5b,   0,   1, SF_OPT | SF_INV, 0, 0,     STC(0x42a768, 0x42bc88, 0x4155c8, 0x416ca8) },   /* valor guardado: 1 = la rueda funciona con la pantalla apagada */
+    { "inline",    0x27,   0,   1, SF_OPT,      0,     0,     STC(0x42a8b4, 0x42c1bc, 0x415714, 0x4171d0) },
+    { "led",       0x44,   0,   1, SF_OPT,      0,     0,     STC(0x42a758, 0x42bda4, 0x4155b8, 0x416dc4) },
+    { "mqadetect", 0x6e,   0,   1, SF_OPT,      0,     0,     STC(0x42a650, 0x42bfd4, 0x4154b0, 0x416fe8) },
+    { "clock24",   0x7c,   0,   1, SF_OPT,      0,     0,     STC(0x42a5d0, 0x42bbfc, 0x415430, 0x416c1c) },   /* reloj de la barra de estado (lo dibuja HiBy) */
     /* v10 (editores de sonido propios, docs/research_settings_api.md §10): margen de MSEB (solo
      * 40/80/200; otro valor lo guarda como 200) e interruptor del PEQ (setting_set(0x8d) solo
      * guarda: SF_PEQ hace lo que su editor, activar el modulo y cargarle las bandas) */
-    { "msebrange", 0x40,  40, 200, SF_OPT,      0,     0,     0x42a7ec, 0x42bdd4 },
-    { "peqon",     0x8d,   0,   1, SF_OPT | SF_PEQ, 0,  0,     0x42a548, 0x42c62c },
+    { "msebrange", 0x40,  40, 200, SF_OPT,      0,     0,     STC(0x42a7ec, 0x42bdd4, 0x41564c, 0x416df4) },
+    { "peqon",     0x8d,   0,   1, SF_OPT | SF_PEQ, 0,  0,     STC(0x42a548, 0x42c62c, 0, 0) },   /* R1 v1.6: sin PEQ (HiBy lo anade en la v2.0): no existe */
     /* v11: aviso de volumen alto de la UE armado (0x77, user.ini 0x758). El reproductor lo arma al
      * arrancar y, armado, su rueda (0x44a460 -> 0x535de0) rechaza cualquier volumen por encima del
      * umbral de la salida y abre volume_long_time_high.dlg, que queda debajo de las pantallas de
      * ByOS: la rueda "no hacia nada". ByOS tiene su propio limite (vollimit.inc.c): lo desarma */
-    { "volwarn",   0x77,   0,   1, SF_OPT,      0,     0,     0x42a608, 0x42bfdc },
+    { "volwarn",   0x77,   0,   1, SF_OPT,      0,     0,     STC(0x42a608, 0x42bfdc, 0x415468, 0x416ff0) },
 };
 #define ST_NOPT ((int)(sizeof st_opt / sizeof st_opt[0]))
 #define ST_ID_LINEOUT 0x2d
@@ -2542,6 +2742,31 @@ static int st_get(int id) { return (int)STF(0, st_get_t)(id); }
  *     del PEQ (0x2d4 bytes: preamp, 10 x {fc, q, ganancia, tipo, activa}, nombre UTF-16) al
  *     modulo "PEQ Combined"; /data/peq/none.peq es lo que su editor deja activo (se carga al
  *     arrancar si el PEQ esta activo, 0x4fb120). */
+#ifdef HM_MODEL_R1
+static const struct { uint32_t addr, w[4]; } st_sig10[] = {
+    { 0x4ea0a0, { 0x27bdff30, 0x2c82000a, 0xafb000c4, 0xafbf00cc } },   /* 0 eq_apply        R3 0x503620 */
+    { 0x4ea130, { 0x3c030089, 0x00108140, 0x24638da4, 0x00908021 } },   /* 1 ... tabla 0x888da4 (R3 0x5036b0) */
+    { 0x4ea500, { 0x3c050076, 0x3c040078, 0x27bdffd8, 0x24a58934 } },   /* 2 eq_save         R3 0x503a80 */
+    { 0x46b5e0, { 0x27bdffb8, 0xafb00040, 0x00808025, 0x24040040 } },   /* 3 mseb_apply      R3 0x4811a0 */
+    { 0x415100, { 0x27bdffd8, 0x3c050076, 0xafb10020, 0x3c110076 } },   /* 4 settings_save   R3 0x42a2a0 */
+    { 0, { 0 } },                                                       /* 5-7 PEQ: not in R1 v1.6 (added in v2.0) */
+    { 0, { 0 } },
+    { 0, { 0 } },
+};
+#define HP_EQTAB 0x888da4u
+#define HP_C_G18 0x41577c                  /* casos de setting_get/set comprobados por st_vec */
+#define HP_C_G41 0x415644
+#define HP_C_G40 0x41564c
+#define HP_C_G42 0x41563c
+#define HP_C_S42 0x416dec
+#define HP_C_G8D 0x4153a8
+#else
+#define HP_C_G18 0x42a91c
+#define HP_C_G41 0x42a7e4
+#define HP_C_G40 0x42a7ec
+#define HP_C_G42 0x42a7dc
+#define HP_C_S42 0x42bdcc
+#define HP_C_G8D 0x42a548
 static const struct { uint32_t addr, w[4]; } st_sig10[] = {
     { 0x503620, { 0x27bdff30, 0x2c82000a, 0xafb000c4, 0xafbf00cc } },   /* 0 eq_apply(estilo) */
     { 0x5036b0, { 0x3c030094, 0x00108140, 0x2463bb6c, 0x00908021 } },   /* 1 ... su tabla de curvas en 0x93bb6c */
@@ -2553,6 +2778,7 @@ static const struct { uint32_t addr, w[4]; } st_sig10[] = {
     { 0x4fae80, { 0x10800033, 0x00000000, 0x10a00031, 0x24060104 } },   /* 7 peq_read(nombre, s) */
 };
 #define HP_EQTAB 0x93bb6cu
+#endif
 #define HP_PEQ_SZ 0x2d4
 #define STF10(i, t) ((t)(uintptr_t)st_sig10[i].addr)
 typedef void (*st_v0_t)(void);
@@ -2593,7 +2819,7 @@ static int st_vec(int set, const char *key, const char *vals, char *extra, size_
     if (n < 0) { *msg = "vals mal formado"; return -EINVAL; }
     *cnt = n;
     if (!strcmp(key, "eqbands")) {                     /* decimas de dB; set: las 10 del personalizado */
-        if (!st_ok10(0) || !st_ok10(1) || !st_ok10(2) || !pl_mapped(HP_EQTAB, 400, 0) || !st_case_ok(0x18, 0x42a91c, 0)) { *msg = "ecualizador: firmas"; return -ENOEXEC; }
+        if (!st_ok10(0) || !st_ok10(1) || !st_ok10(2) || !pl_mapped(HP_EQTAB, 400, 0) || !st_case_ok(0x18, HP_C_G18, 0)) { *msg = "ecualizador: firmas"; return -ENOEXEC; }
         float *tab = (float *)(uintptr_t)HP_EQTAB;
         if (!set) {
             size_t k = (size_t)snprintf(extra, en, "vals=");
@@ -2609,7 +2835,7 @@ static int st_vec(int set, const char *key, const char *vals, char *extra, size_
         *msg = "ok"; return 0;
     }
     if (!strcmp(key, "msebv")) {                       /* 0..margen (centro = margen/2) */
-        if (!st_ok10(3) || !st_ok10(4) || !st_case_ok(0x41, 0x42a7e4, 0) || !st_case_ok(0x40, 0x42a7ec, 0) || !st_case_ok(0x42, 0x42a7dc, 0x42bdcc)) { *msg = "mseb: firmas"; return -ENOEXEC; }
+        if (!st_ok10(3) || !st_ok10(4) || !st_case_ok(0x41, HP_C_G41, 0) || !st_case_ok(0x40, HP_C_G40, 0) || !st_case_ok(0x42, HP_C_G42, HP_C_S42)) { *msg = "mseb: firmas"; return -ENOEXEC; }
         int *mv = (int *)(uintptr_t)STF(0, st_get_t)(0x41);
         if (!mv || !pl_mapped((uint32_t)(uintptr_t)mv, 40, 0)) { *msg = "mseb: sin ajustes"; return -EAGAIN; }
         int range = st_get(0x40);
@@ -2628,7 +2854,7 @@ static int st_vec(int set, const char *key, const char *vals, char *extra, size_
         *msg = "ok"; return 0;
     }
     if (!strcmp(key, "peq")) {                         /* preamp(0,1 dB), 10 x {fc(0,1 Hz), q(0,01), ganancia(0,1 dB), tipo, activa} */
-        if (!st_ok10(5) || !st_case_ok(0x8d, 0x42a548, 0)) { *msg = "peq: firmas"; return -ENOEXEC; }
+        if (!st_ok10(5) || !st_case_ok(0x8d, HP_C_G8D, 0)) { *msg = "peq: firmas"; return -ENOEXEC; }
         if (!set) { *msg = "peq: leer /data/peq/none.peq"; return -EINVAL; }
         if (n != 51) { *msg = "peq: 51 valores"; return -EINVAL; }
         if (v[0] < -90 || v[0] > 20) { *msg = "peq: preamp"; return -ERANGE; }
@@ -2802,6 +3028,28 @@ static void st_kick(void)
  *   state: 0 en pausa, 1 sonando, 2 parado (0x437260). Una linea "qc: ..." en disp.log. */
 #define QC_REQ "/tmp/hibymod_qreq"
 #define QC_RES "/tmp/hibymod_qres"
+#ifdef HM_MODEL_R1
+#define HP_GET_TBL 0x759f78u              /* tabla de saltos de get_param (0x20 entradas) */
+#define HP_SET_TBL 0x759efcu              /* tabla de saltos de set_param (0x1f entradas) */
+static const struct { uint32_t addr, off2, w[4], w2[4]; } qc_sig[] = {
+    { 0x4223c0, 0x20, { 0x27bdffd8, 0xafb00020, 0x3c10008b, 0x26101658 }, { 0x0c1088c8, 0x8fa40018, 0x8e19004c, 0x0320f809 } }, /* 0 seek_locked  R3 0x437780 */
+    /* 1 seek(ms) R3 0x4376a0: the callee of seek_locked; R1's body is the R3 II one without its two
+     * debug prints and one mode check (same calls: notify, motor seek, ui msg 0xa) */
+    { 0x422320, 0x40, { 0x27bdffd8, 0xafb0001c, 0x3c10008b, 0x26101658 }, { 0x0c104410, 0xae0000f8, 0x1040000c, 0x24020001 } },
+    { 0x4221e0, 0x2c, { 0x27bdffd8, 0xafb0001c, 0x3c10008b, 0x26101658 }, { 0x0c108858, 0x00000000, 0x00408825, 0x8e19004c } }, /* 2 track_active R3 0x437420 */
+    { 0x422020, 0x2c, { 0x27bdffd8, 0xafb0001c, 0x3c10008b, 0x26101658 }, { 0x0c10a1f8, 0x00000000, 0x24030001, 0x1043000e } }, /* 3 play_state   R3 0x437260 */
+    { 0x420aa0, 0x40, { 0x27bdffd0, 0xafb0001c, 0x3c10008b, 0x26101658 }, { 0xae0000ec, 0x0c119628, 0x001320c0, 0x10400077 } }, /* 4 shuffle_build R3 0x435ce0 */
+    { 0x428740, 0x00, { 0x00802825, 0x00003025, 0x08195da0, 0x24040205 }, { 0x00802825, 0x00003025, 0x08195da0, 0x24040205 } }, /* 5 motor seek   R3 0x43dda0 */
+    { 0x41efc0, 0x40, { 0x27bdfc40, 0xafbf03bc, 0xafb403b8, 0xafb303b4 }, { 0x00002825, 0x26049b18, 0x0c104458, 0x3c12008b } }, /* 6 read_item    R3 0x4341c0 */
+};
+static const struct { uint32_t tbl; int id; uint32_t dst; } qc_jt[] = {   /* casos de get/set_param usados */
+    { HP_GET_TBL, 0x06, 0x4219e8 }, { HP_GET_TBL, 0x08, 0x421998 }, { HP_GET_TBL, 0x0a, 0x421984 },
+    { HP_GET_TBL, 0x0b, 0x421970 }, { HP_GET_TBL, 0x0d, 0x421948 }, { HP_GET_TBL, 0x0e, 0x421934 },
+    { HP_GET_TBL, 0x15, 0x4218d8 }, { HP_GET_TBL, 0x18, 0x42183c },
+    { HP_SET_TBL, 0x08, 0x421608 }, { HP_SET_TBL, 0x10, 0x4215ac }, { HP_SET_TBL, 0x15, 0x421564 },
+    { HP_SET_TBL, 0x17, 0x421558 },
+};
+#else
 #define HP_GET_TBL 0x7f1cb0u              /* tabla de saltos de get_param (0x20 entradas) */
 #define HP_SET_TBL 0x7f1c34u              /* tabla de saltos de set_param (0x1f entradas) */
 /* 16 bytes en la entrada + 16 en una segunda ventana (varias de estas funciones empiezan igual) */
@@ -2821,6 +3069,7 @@ static const struct { uint32_t tbl; int id; uint32_t dst; } qc_jt[] = {   /* cas
     { HP_SET_TBL, 0x08, 0x436848 }, { HP_SET_TBL, 0x10, 0x4367ec }, { HP_SET_TBL, 0x15, 0x4367a4 },
     { HP_SET_TBL, 0x17, 0x436798 },
 };
+#endif
 typedef void (*qc_seek_t)(int);
 typedef int (*qc_i0_t)(void);
 typedef void *(*qc_shuf_t)(int, int);
@@ -2845,7 +3094,7 @@ static int qc_check(void)
         uint32_t c = *(const uint32_t *)(uintptr_t)HP_DBCTX;
         if (c && c == qc_ok_ctx) {
             const uint32_t *ctx = (const uint32_t *)(uintptr_t)c;
-            if (ctx[0] && ctx[0x564 / 4] == 0x70eee0 && ctx[0x568 / 4] == 0x70ef00) return 0;
+            if (ctx[0] && ctx[0x564 / 4] == HP_DBLOCK && ctx[0x568 / 4] == HP_DBUNLOCK) return 0;
         }
         int r = pl_check();                  /* el contexto cambio: comprobarlo entero otra vez */
         if (!r) qc_ok_ctx = *(const uint32_t *)(uintptr_t)HP_DBCTX;
@@ -3233,6 +3482,9 @@ static void vol_publish_ex(int now)
     if (!vol_base) {
         static int tries; if (!now && tries > 400) return;
         if (!now && ++tries % 25) return;                             /* unos 2 intentos por segundo */
+#ifdef HM_MODEL_R1
+        if (st_check()) return;          /* R1: only once the settings code is the expected one */
+#endif
         if (!pl_mapped(HP_SETTINGS, 4, 0)) return;
         uint32_t s = *(const uint32_t *)(uintptr_t)HP_SETTINGS;
         if (!s || !pl_mapped(s, 0xad0, 0)) return;
@@ -3252,7 +3504,19 @@ static void vol_publish_ex(int now)
  * escaneando). OJO: el escaneo para la musica y vacia la cola (lo hace HiBy).
  * Resultado en LU_RES: "posted" / "busy" / "nosd" / "nosig" y, al acabar, "done" (o "timeout"). */
 #define LU_RES "/tmp/hibymod_libscan"
+#ifdef HM_MODEL_R1
+#define LU_IDLE 0x889110u
+#define LU_IDLE_FN 0x4ee0a0                /* scan_idle(), R3 0x507620 */
+#define LU_IDLE_SIG { 0x3c020089, 0x03e00008, 0x8c429110, 0x00000000 }
+#define LU_MSGTAB 0x760b80                 /* entrada {0x125, manejador} de la tabla de mensajes de la interfaz */
+#define LU_HANDLER 0x44f540                /* R3 0x464c40 */
+#else
 #define LU_IDLE 0x93bed8u
+#define LU_IDLE_FN 0x507620
+#define LU_IDLE_SIG { 0x3c020094, 0x03e00008, 0x8c42bed8, 0x00000000 }
+#define LU_MSGTAB 0x7f88c0
+#define LU_HANDLER 0x464c40
+#endif
 static void lu_write(const char *m)
 {
     int f = r_open(LU_RES ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -3273,9 +3537,9 @@ static void *lu_watch(void *a)
 }
 static void lu_kick(void)
 {
-    static const uint32_t sig_idle[4] = { 0x3c020094, 0x03e00008, 0x8c42bed8, 0x00000000 };   /* scan_idle() 0x507620 */
-    if (st_check() != 0 || !pl_mapped(0x507620, 16, 1) || memcmp((const void *)(uintptr_t)0x507620, sig_idle, 16) ||
-        !pl_mapped(0x7f88c0, 8, 0) || ((const uint32_t *)(uintptr_t)0x7f88c0)[0] != 0x125 || ((const uint32_t *)(uintptr_t)0x7f88c0)[1] != 0x464c40 ||
+    static const uint32_t sig_idle[4] = LU_IDLE_SIG;   /* scan_idle() */
+    if (st_check() != 0 || !pl_mapped(LU_IDLE_FN, 16, 1) || memcmp((const void *)(uintptr_t)LU_IDLE_FN, sig_idle, 16) ||
+        !pl_mapped(LU_MSGTAB, 8, 0) || ((const uint32_t *)(uintptr_t)LU_MSGTAB)[0] != 0x125 || ((const uint32_t *)(uintptr_t)LU_MSGTAB)[1] != LU_HANDLER ||
         !pl_mapped(LU_IDLE, 4, 0)) { lu_write("nosig"); return; }
     if (*(volatile const int32_t *)(uintptr_t)LU_IDLE != 1) { lu_write("busy"); return; }
     { /* sin tarjeta montada el escaneo encuentra 0 pistas y vacia la biblioteca */
@@ -3296,9 +3560,9 @@ static void lu_kick(void)
 static void *lu_monitor(void *a)
 {
     (void)a;
-    static const uint32_t sig_idle[4] = { 0x3c020094, 0x03e00008, 0x8c42bed8, 0x00000000 };
+    static const uint32_t sig_idle[4] = LU_IDLE_SIG;
     for (int i = 0; i < 120; i++) {                 /* el reproductor tarda en estar listo */
-        if (pl_mapped(0x507620, 16, 1) && !memcmp((const void *)(uintptr_t)0x507620, sig_idle, 16) && pl_mapped(LU_IDLE, 4, 0)) break;
+        if (pl_mapped(LU_IDLE_FN, 16, 1) && !memcmp((const void *)(uintptr_t)LU_IDLE_FN, sig_idle, 16) && pl_mapped(LU_IDLE, 4, 0)) break;
         sleep(1);
         if (i == 119) return 0;
     }

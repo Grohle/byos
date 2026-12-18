@@ -42,6 +42,19 @@
 
 #define W HM_W
 #define H HM_H
+/* Touch: the shell works in its own (logical) pixels. HiBy R1 (-DHM_MODEL_R1): the CST816S reports
+ * panel pixels (480x800) and the shell's screen is 320x533: TS_IN to the shell, TS_OUT back for
+ * the events the shell makes up for the player. R3 II: the touch is the screen, both are no-ops. */
+#ifdef HM_MODEL_R1
+#include "hm_scale.h"
+#define TS_NAME "hyn_ts"
+#define TS_IN(v) ((v) * 2 / 3)
+#define TS_OUT(v) (((v) * 3 + 1) / 2)
+#else
+#define TS_NAME "goodix-ts"
+#define TS_IN(v) (v)
+#define TS_OUT(v) (v)
+#endif
 #define ASSETS "/usr/data/hibymod/shell"
 #ifndef HIBYOS_VERSION
 #define HIBYOS_VERSION "0.1.0"       /* version del shell (Ajustes > Informacion si falta "hibymod status"); -DHIBYOS_VERSION=... */
@@ -74,7 +87,13 @@ static void cmd(char c)
     if (c == 'C' || c == 'R' || c == 'H') hd_held = 0;   /* the shell decides the panel again */
     if (write(fifo, &c, 1) != 1) lg("fifo: %s", strerror(errno));
 }
+#ifdef HM_MODEL_R1
+/* R1: the panel is 480x800, not the shell's size: what is on screen is the shell's own image while
+ * it holds the panel, else HiBy's last frame (both at the shell's size) */
+static uint16_t *visible(void) { return st->capture ? fr0_shm : fr1; }
+#else
 static uint16_t *visible(void) { return fb + (size_t)st->yoffset * W; }
+#endif
 /* Rows [y0,y1) of HiBy's last frame (fr1) into the same rows of d, never half written: the library
  * writes frames[1] between odd/even fr1_seq (hm_shared.h). Copying the volume strip or the status
  * bar while it wrote left a torn strip on screen for a frame (fbrec 11-12). An older library keeps
@@ -100,9 +119,17 @@ static size_t fb_len;                /* smem_len: 2 bufers de fabrica, 3 o mas c
 static uint16_t *fb_shown(void)
 {
     struct fb_var_screeninfo v;
-    if (fb_fd < 0 || ioctl(fb_fd, FBIOGET_VSCREENINFO, &v) || ((size_t)v.yoffset + H) * W * 2 > fb_len) return fb;
-    return fb + (size_t)v.yoffset * W;
+    if (fb_fd < 0 || ioctl(fb_fd, FBIOGET_VSCREENINFO, &v) || ((size_t)v.yoffset + HM_PH) * HM_PW * 2 > fb_len) return fb;
+    return fb + (size_t)v.yoffset * HM_PW;
 }
+/* the panel page on screen <-> an image of the shell's size (R3 II: a copy) */
+#ifdef HM_MODEL_R1
+#define fb_put(img) hm_up_frame((unsigned char *)fb_shown(), HM_PW * 2, (img))
+#define fb_get(img) hm_down_frame((img), (const unsigned char *)fb_shown(), HM_PW * 2)
+#else
+#define fb_put(img) memcpy(fb_shown(), (img), HM_FRAME_BYTES)
+#define fb_get(img) memcpy((img), fb_shown(), HM_FRAME_BYTES)
+#endif
 
 static int dirty_y0, dirty_y1;
 static void lib_popup_force(void);   /* libpop.inc.c */
@@ -205,7 +232,7 @@ static void statusbar_tint(uint16_t *d)
 static void present(void)
 {
     if (present_direct) {
-        memcpy(fb_shown(), fr0, HM_FRAME_BYTES);
+        fb_put(fr0);
         dirty_y0 = dirty_y1 = 0; st->shell_beat++;
         msleep(12);                                  /* ritmo de unos 60 Hz */
         return;
@@ -270,12 +297,17 @@ static void player_poke(void)
 }
 static void inj_contact(int x, int y, int down)
 {
+#ifdef HM_MODEL_R1
+    struct input_event e[10]; int n = 0;
+    n += mkev(&e[n], EV_ABS, ABS_MT_PRESSURE, 64);     /* hyn_ts reports a pressure with every point */
+#else
     struct input_event e[9]; int n = 0;
+#endif
     if (down) n += mkev(&e[n], EV_KEY, BTN_TOUCH, 1);
     n += mkev(&e[n], EV_ABS, ABS_MT_TOUCH_MAJOR, 22);
     n += mkev(&e[n], EV_ABS, ABS_MT_WIDTH_MAJOR, 22);
-    n += mkev(&e[n], EV_ABS, ABS_MT_POSITION_X, x);
-    n += mkev(&e[n], EV_ABS, ABS_MT_POSITION_Y, y);
+    n += mkev(&e[n], EV_ABS, ABS_MT_POSITION_X, TS_OUT(x));
+    n += mkev(&e[n], EV_ABS, ABS_MT_POSITION_Y, TS_OUT(y));
     n += mkev(&e[n], EV_ABS, ABS_MT_TRACKING_ID, 0);
     n += mkev(&e[n], EV_SYN, SYN_MT_REPORT, 0);
     n += mkev(&e[n], EV_SYN, SYN_REPORT, 0);
@@ -684,8 +716,8 @@ static void touch_resync(void)
     if (ioctl(ts, EVIOCGKEY(sizeof keys), keys) >= 0)
         cur_down = (keys[BTN_TOUCH / (8 * sizeof(long))] >> (BTN_TOUCH % (8 * sizeof(long)))) & 1;
     struct input_absinfo ai;
-    if (!ioctl(ts, EVIOCGABS(ABS_MT_POSITION_X), &ai)) cur_x = ai.value;
-    if (!ioctl(ts, EVIOCGABS(ABS_MT_POSITION_Y), &ai)) cur_y = ai.value;
+    if (!ioctl(ts, EVIOCGABS(ABS_MT_POSITION_X), &ai)) cur_x = TS_IN(ai.value);
+    if (!ioctl(ts, EVIOCGABS(ABS_MT_POSITION_Y), &ai)) cur_y = TS_IN(ai.value);
 }
 /* Gesto de inicio sintetico: el Centro de control, abierto dentro de una app de ByOS, pide abrir
  * otra (USB, Archivos, Ajustes...). Solo hay una app a la vez: la de ahora se cierra con su
@@ -703,8 +735,8 @@ static int fake_pkt(struct pkt *p)
     if (k < NFK) {
         cur_down = 1; cur_x = 160; cur_y = ys[k];
         if (k == 0) n += mkev(&p->ev[n], EV_KEY, BTN_TOUCH, 1);
-        n += mkev(&p->ev[n], EV_ABS, ABS_MT_POSITION_X, cur_x);
-        n += mkev(&p->ev[n], EV_ABS, ABS_MT_POSITION_Y, cur_y);
+        n += mkev(&p->ev[n], EV_ABS, ABS_MT_POSITION_X, TS_OUT(cur_x));
+        n += mkev(&p->ev[n], EV_ABS, ABS_MT_POSITION_Y, TS_OUT(cur_y));
         n += mkev(&p->ev[n], EV_SYN, SYN_MT_REPORT, 0);
         n += mkev(&p->ev[n], EV_SYN, SYN_REPORT, 0);
         msleep(16);
@@ -722,6 +754,9 @@ static int read_pkt(struct pkt *p, int timeout_ms)
 {
     p->n = 0;
     if (fake_home_req) return fake_pkt(p);
+#ifdef HM_MODEL_R1
+    int pos = 0;                          /* hyn_ts: a position arrived in this packet */
+#endif
     for (;;) {
         struct pollfd pf = { ts, POLLIN, 0 };
         int left = p->n ? 50 : timeout_ms, r;
@@ -757,8 +792,8 @@ static int read_pkt(struct pkt *p, int timeout_ms)
             if (cur_down) {
                 n += mkev(&p->ev[n], EV_ABS, ABS_MT_TOUCH_MAJOR, 22);
                 n += mkev(&p->ev[n], EV_ABS, ABS_MT_WIDTH_MAJOR, 22);
-                n += mkev(&p->ev[n], EV_ABS, ABS_MT_POSITION_X, cur_x);
-                n += mkev(&p->ev[n], EV_ABS, ABS_MT_POSITION_Y, cur_y);
+                n += mkev(&p->ev[n], EV_ABS, ABS_MT_POSITION_X, TS_OUT(cur_x));
+                n += mkev(&p->ev[n], EV_ABS, ABS_MT_POSITION_Y, TS_OUT(cur_y));
                 n += mkev(&p->ev[n], EV_ABS, ABS_MT_TRACKING_ID, 0);
             }
             n += mkev(&p->ev[n], EV_SYN, SYN_MT_REPORT, 0);
@@ -768,10 +803,18 @@ static int read_pkt(struct pkt *p, int timeout_ms)
         }
         if (p->n < 24) p->ev[p->n++] = e;
         if (p->n == 1) lcd_boost();                /* refresco completo antes del primer fotograma */
+#ifdef HM_MODEL_R1
+        if (e.type == EV_ABS && (e.code == ABS_MT_POSITION_X || e.code == ABS_MT_POSITION_Y)) pos = 1;
+#endif
         if (e.type == EV_KEY && e.code == BTN_TOUCH) { cur_down = e.value; last_touch_ms = now_ms(); }
-        else if (e.type == EV_ABS && e.code == ABS_MT_POSITION_X) cur_x = e.value;
-        else if (e.type == EV_ABS && e.code == ABS_MT_POSITION_Y) cur_y = e.value;
+        else if (e.type == EV_ABS && e.code == ABS_MT_POSITION_X) cur_x = TS_IN(e.value);
+        else if (e.type == EV_ABS && e.code == ABS_MT_POSITION_Y) cur_y = TS_IN(e.value);
         else if (e.type == EV_SYN && e.code == SYN_REPORT) {
+#ifdef HM_MODEL_R1
+            /* hyn_ts sends the press alone (BTN_TOUCH 1 + SYN_REPORT) and its first point ~10 ms
+             * later: one packet with both, else the press would start at the previous touch's place */
+            if (cur_down && !pos && p->n < 24) continue;
+#endif
             p->x = cur_x; p->y = cur_y; p->down = cur_down;
             if (sp_on && syspop_touch(p)) { p->n = 0; return 0; }      /* el toque era del aviso */
             /* Las apps propias y las hojas leen el tactil con sus propios bucles y nunca pasan
@@ -1671,7 +1714,7 @@ static int open_touch(void)
         if (f < 0) continue;
         ioctl(f, EVIOCGNAME(sizeof name), name);
         struct input_id id; ioctl(f, EVIOCGID, &id);
-        if (!strcmp(name, "goodix-ts") && id.bustype != BUS_VIRTUAL) return f;
+        if (!strcmp(name, TS_NAME) && id.bustype != BUS_VIRTUAL) return f;
         close(f);
     }
     return -1;
