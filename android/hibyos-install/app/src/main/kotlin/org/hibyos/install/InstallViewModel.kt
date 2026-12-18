@@ -17,6 +17,7 @@ import org.hibyos.install.core.BundleStore
 import org.hibyos.install.core.ByosBuild
 import org.hibyos.install.core.FirmwareCache
 import org.hibyos.install.core.BundleException
+import org.hibyos.install.core.BundleRelease
 import org.hibyos.install.core.BundleUpdater
 import org.hibyos.install.core.Discovery
 import org.hibyos.install.core.DownloadException
@@ -108,6 +109,11 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
     private var bundle: Bundle? = null
     private var builtIn: Bundle? = null
     private var remote: RemoteBundle? = null
+
+    /** All published ByOS releases (betas included), read when About ? ByOS versions opens. */
+    private var byosAll: List<BundleRelease>? = null
+    /** The signed index of the ByOS version picked in the list, read before downloading it. */
+    private var byosRemote: RemoteBundle? = null
 
     // ---- this app's own updates: their own worker, so a check never waits for a build
     private val appWorker = Executors.newSingleThreadExecutor { r -> Thread(r, "hibyos-app-update") }
@@ -845,19 +851,18 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
     override fun checkUpdate() {
         val base = builtIn ?: return
         val current = bundle ?: return
-        val index = base.updateIndex ?: return
-        val prefix = base.updatePrefix ?: return
+        if (base.updateIndex == null || base.updatePrefix == null) return
+        val betas = state.appBetas
         if (!begin()) return
         state = state.copy(update = UpdateState.Checking)
         worker.execute {
             try {
                 // the keys always come from the files built into the app, never from a download
-                val r = BundleUpdater.check(index, base.updateKeys, prefix, cancelled)
-                if (BundleUpdater.isNewer(r.version, current.hibyosVersion)) {
+                val r = store.check(base, current, cancelled, betas = betas, api = base.updateApi)
+                if (r == null) ui { it.copy(update = UpdateState.UpToDate(current.hibyosVersion)) }
+                else {
                     remote = r
                     ui { it.copy(update = UpdateState.Available(r.version, r.size)) }
-                } else {
-                    ui { it.copy(update = UpdateState.UpToDate(current.hibyosVersion)) }
                 }
             } catch (e: DownloadException) {
                 if (e.kind == DownloadException.Kind.CANCELLED) ui { it.copy(update = UpdateState.Idle) }
@@ -891,6 +896,8 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
                 ui {
                     it.copy(bundle = bi, firmware = if (it.firmware is FirmwareState.Ready) fw else it.firmware, patch = patch,
                         delivered = false, manual = ManualState.Idle, update = UpdateState.Installed(b.hibyosVersion),
+                        byosVersions = byosAll?.let { all -> ByosVersionsState.Loaded(byosItems(all, it.appBetas)) } ?: it.byosVersions,
+                        byosPick = it.byosPick?.takeIf { p -> p.version != b.hibyosVersion } ?: it.byosPick?.copy(phase = ByosPickPhase.Done),
                         wifi = it.wifi.copy(phase = if (it.wifi.player != null) WifiPhase.Connected(it.wifi.player) else WifiPhase.Idle))
                 }
             } catch (e: DownloadException) {
@@ -898,6 +905,143 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
                 else ui { it.copy(update = UpdateState.Failed(error(e, true))) }
             } catch (e: Exception) {
                 ui { it.copy(update = UpdateState.Failed(error(e, true))) }
+            }
+        }
+    }
+
+    // ---- About ? ByOS versions: published ByOS releases (betas with Beta Versions on) ----------
+
+    private fun byosItems(all: List<BundleRelease>, betas: Boolean): List<ByosVersionItem> =
+        BundleUpdater.visible(all, betas).map { ByosVersionItem(it.version, it.beta, it.published) }
+
+    private fun loadByosVersions() {
+        val base = builtIn ?: return
+        state = state.copy(byosVersions = ByosVersionsState.Loading)
+        stop = false
+        worker.execute {
+            try {
+                val all = store.releases(base, api = base.updateApi, cancelled = cancelled)
+                byosAll = all
+                ui { it.copy(byosVersions = ByosVersionsState.Loaded(byosItems(all, it.appBetas))) }
+            } catch (e: Exception) {
+                if (e is DownloadException && e.kind == DownloadException.Kind.CANCELLED) ui { it.copy(byosVersions = ByosVersionsState.Idle) }
+                else ui { it.copy(byosVersions = ByosVersionsState.Failed) }
+            }
+        }
+    }
+
+    override fun toggleByosVersions() {
+        val open = !state.byosVersionsOpen
+        val pick = state.byosPick
+        val keep = pick?.phase is ByosPickPhase.Reading || pick?.phase is ByosPickPhase.Downloading
+        state = state.copy(byosVersionsOpen = open, byosPick = if (open || keep) pick else null)
+        if (!open) return
+        val all = byosAll
+        if (all != null) {
+            state = state.copy(byosVersions = ByosVersionsState.Loaded(byosItems(all, state.appBetas)))
+        } else if (state.byosVersions !is ByosVersionsState.Loading) {
+            loadByosVersions()
+        }
+    }
+
+    override fun pickByosVersion(version: String) {
+        val cur = state.byosPick
+        if (cur?.phase is ByosPickPhase.Reading || cur?.phase is ByosPickPhase.Downloading) return
+        if (cur?.version == version) {
+            state = state.copy(byosPick = null)
+            return
+        }
+        val c = byosAll?.firstOrNull { it.version == version } ?: return
+        val base = builtIn ?: return
+        byosRemote = null
+        state = state.copy(byosPick = ByosPick(version, c.beta, included = version == base.hibyosVersion))
+        stop = false
+        worker.execute {
+            try {
+                if (version == base.hibyosVersion) {
+                    ui { s ->
+                        val p = s.byosPick
+                        if (p == null || p.version != version) s
+                        else s.copy(byosPick = p.copy(phase = ByosPickPhase.Shown, size = base.file.length()))
+                    }
+                } else {
+                    val r = store.describe(base, version, api = base.updateApi, cancelled = cancelled)
+                    byosRemote = r
+                    ui { s ->
+                        val p = s.byosPick
+                        if (p == null || p.version != version) s
+                        else s.copy(byosPick = p.copy(phase = ByosPickPhase.Shown, size = r.size))
+                    }
+                }
+            } catch (e: Exception) {
+                val wasCancelled = e is DownloadException && e.kind == DownloadException.Kind.CANCELLED
+                ui { s ->
+                    val p = s.byosPick
+                    if (p == null || p.version != version) s
+                    else s.copy(byosPick = p.copy(phase = if (wasCancelled) ByosPickPhase.Shown else ByosPickPhase.Failed(error(e, true))))
+                }
+            }
+        }
+    }
+
+    override fun getByosVersion() {
+        val p = state.byosPick ?: return
+        val ph = p.phase
+        if (ph !is ByosPickPhase.Shown && ph !is ByosPickPhase.Failed) return
+        val base = builtIn ?: return
+        if (!begin()) return
+        val version = p.version
+        state = state.copy(byosPick = p.copy(phase = ByosPickPhase.Downloading(0, p.size)))
+        worker.execute {
+            try {
+                val pace = Pace()
+                val b = if (version == base.hibyosVersion) {
+                    val old = bundle
+                    if (old != null && old !== builtIn) old.close()
+                    store.pick(base, version, api = base.updateApi, cancelled = cancelled)
+                } else {
+                    val r = byosRemote?.takeIf { it.version == version }
+                        ?: store.describe(base, version, api = base.updateApi, cancelled = cancelled)
+                    store.install(r, cancelled, { done, total ->
+                        if (pace.due(done == total)) ui { s ->
+                            val q = s.byosPick
+                            if (q == null || q.version != version) s
+                            else s.copy(byosPick = q.copy(phase = ByosPickPhase.Downloading(done, if (total > 0) total else r.size)))
+                        }
+                    }, chosen = true) {
+                        val old = bundle
+                        if (old != null && old !== builtIn) old.close()
+                    }
+                }
+                bundle = b
+                remote = null
+                byosRemote = null
+                val useBuiltIn = b.hibyosVersion == base.hibyosVersion
+                val bi = info(b, useBuiltIn)
+                val fw = restoreFirmware(b)
+                sweepBuild(b)
+                val patch = restorePatch(b)
+                ui { s ->
+                    val q = s.byosPick
+                    s.copy(
+                        bundle = bi,
+                        firmware = if (s.firmware is FirmwareState.Ready) fw else s.firmware,
+                        patch = patch,
+                        delivered = false,
+                        manual = ManualState.Idle,
+                        update = UpdateState.Installed(b.hibyosVersion),
+                        byosVersions = byosAll?.let { all -> ByosVersionsState.Loaded(byosItems(all, s.appBetas)) } ?: s.byosVersions,
+                        byosPick = if (q != null && q.version == version) q.copy(phase = ByosPickPhase.Done) else q,
+                        wifi = s.wifi.copy(phase = if (s.wifi.player != null) WifiPhase.Connected(s.wifi.player!!) else WifiPhase.Idle),
+                    )
+                }
+            } catch (e: Exception) {
+                val wasCancelled = e is DownloadException && e.kind == DownloadException.Kind.CANCELLED
+                ui { s ->
+                    val q = s.byosPick
+                    if (q == null || q.version != version) s
+                    else s.copy(byosPick = q.copy(phase = if (wasCancelled) ByosPickPhase.Shown else ByosPickPhase.Failed(error(e, true))))
+                }
             }
         }
     }
@@ -1129,10 +1273,21 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
         val all = appAll
         val pick = state.appPick
         val busy = pick?.phase is AppPickPhase.Downloading || pick?.phase is AppPickPhase.Saving
-        state = state.copy(appBetas = on,
+        val allByos = byosAll
+        val byosPick = state.byosPick
+        val byosBusy = byosPick?.phase is ByosPickPhase.Reading || byosPick?.phase is ByosPickPhase.Downloading
+        val offer = state.update
+        val offerBeta = offer is UpdateState.Available && BundleUpdater.isBeta(offer.version)
+        if (!on && offerBeta) remote = null
+        state = state.copy(
+            appBetas = on,
             appVersions = if (all != null) AppVersionsState.Loaded(versionItems(all, on)) else state.appVersions,
-            appPick = if (pick != null && pick.beta && !on && !busy) null else pick)
-        // the update on offer may change: worked out again from the list already read, without asking GitHub's API again
+            appPick = if (pick != null && pick.beta && !on && !busy) null else pick,
+            byosVersions = if (allByos != null) ByosVersionsState.Loaded(byosItems(allByos, on)) else state.byosVersions,
+            byosPick = if (byosPick != null && byosPick.beta && !on && !byosBusy) null else byosPick,
+            update = if (!on && offerBeta) UpdateState.Idle else offer,
+        )
+        // the app update on offer may change: worked out again from the list already read, without asking GitHub's API again
         if (all == null || !replaceable(state.appUpdate)) return
         try {
             appWorker.execute {

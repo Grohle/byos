@@ -26,7 +26,7 @@
     <string name="err_appupd_open">No se pudo abrir el instalador</string>
     <string name="hint_appupd_open">Vuelve a intentarlo. Si sigue fallando, descarga la app desde la página del proyecto.</string>
     <string name="appupd_betas">Versiones beta</string>
-    <string name="appupd_betas_sub">Las beta son versiones de prueba de la app. Desactívalo para quedarte en las versiones estables; la próxima versión estable te llegará como siempre.</string>
+    <string name="appupd_betas_sub">Las beta son versiones de prueba de la app y de los archivos de ByOS. Desact?valo para quedarte en las versiones estables; la pr?xima versi?n estable te llegar? como siempre.</string>
     <string name="appupd_versions">Todas las versiones</string>
     <string name="appupd_versions_loading">Cargando las versiones</string>
     <string name="appupd_versions_failed">No se pudo cargar la lista de versiones.</string>
@@ -63,4 +63,17 @@
     <string name="startover_sub">Borra esta compilación y lo que quedara de una anterior. El firmware oficial v%1$s se conserva, así que no hay que volver a descargarlo.</string>
     <string name="startover_done">Se borró la compilación. El firmware oficial se conserva.</string>
     <string name="build_discarded">Una compilación anterior se hizo con otros archivos de ByOS, con otra versión de la app o se quedó a medias. Se ha borrado; vuelve a crearla.</string>
+    <!-- ByOS files betas and versions -->
+    <string name="byos_betas">Versiones beta de ByOS</string>
+    <string name="byos_betas_sub">Las beta son versiones de prueba de los archivos de ByOS que crea esta app. Desact?valo para quedarte en las versiones estables; la pr?xima versi?n estable te llegar? como siempre.</string>
+    <string name="byos_versions">Versiones de ByOS</string>
+    <string name="byos_versions_loading">Cargando las versiones de ByOS</string>
+    <string name="byos_versions_failed">No se pudo cargar la lista de versiones de ByOS.</string>
+    <string name="byos_versions_none">Todav?a no hay versiones de ByOS publicadas.</string>
+    <string name="byos_badge_active">En uso</string>
+    <string name="byos_pick_reading">Comprobando ByOS %1$s</string>
+    <string name="byos_pick_active">Es la versi?n de ByOS en uso.</string>
+    <string name="byos_pick_use">Descargar y usar ByOS %1$s</string>
+    <string name="byos_pick_use_app">Usar ByOS %1$s incluido en la app</string>
+    <string name="byos_pick_downloading">Descargando ByOS %1$s</string>
 </resources>

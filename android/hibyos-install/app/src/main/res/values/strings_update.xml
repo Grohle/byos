@@ -30,7 +30,7 @@
     <string name="hint_appupd_open">Try again. If it keeps failing, download the app from the project page.</string>
     <!-- Beta Versions and All Versions (About) -->
     <string name="appupd_betas">Beta Versions</string>
-    <string name="appupd_betas_sub">Betas are test versions of the app. Turn this off to stay on stable versions; the next stable version reaches you as usual.</string>
+    <string name="appupd_betas_sub">Betas are test versions of the app and of the ByOS files. Turn this off to stay on stable versions; the next stable version reaches you as usual.</string>
     <string name="appupd_versions">All Versions</string>
     <string name="appupd_versions_loading">Loading the versions</string>
     <string name="appupd_versions_failed">The list of versions could not be loaded.</string>
@@ -69,4 +69,17 @@
     <string name="startover_sub">Removes this build and anything left from an earlier one. The official firmware v%1$s stays, so it is not downloaded again.</string>
     <string name="startover_done">The build was removed. The official firmware is kept.</string>
     <string name="build_discarded">An earlier build was made from other ByOS files, by another version of the app, or stopped half way. It was removed; build again.</string>
+    <!-- ByOS files betas and versions -->
+    <string name="byos_betas">Beta ByOS versions</string>
+    <string name="byos_betas_sub">Betas are test versions of the ByOS files this app builds. Turn this off to stay on stable versions; the next stable version reaches you as usual.</string>
+    <string name="byos_versions">ByOS versions</string>
+    <string name="byos_versions_loading">Loading the ByOS versions</string>
+    <string name="byos_versions_failed">The list of ByOS versions could not be loaded.</string>
+    <string name="byos_versions_none">No ByOS versions are published yet.</string>
+    <string name="byos_badge_active">In use</string>
+    <string name="byos_pick_reading">Checking ByOS %1$s</string>
+    <string name="byos_pick_active">This is the ByOS version in use.</string>
+    <string name="byos_pick_use">Download and Use ByOS %1$s</string>
+    <string name="byos_pick_use_app">Use ByOS %1$s included with the app</string>
+    <string name="byos_pick_downloading">Downloading ByOS %1$s</string>
 </resources>

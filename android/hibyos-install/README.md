@@ -173,7 +173,9 @@ Open **About › Check for App Updates**. When a newer ByOS exists you see its v
 what is new; **Download and Install** downloads it, checks it, and opens Android's installer. The
 first time Android asks you to allow "install unknown apps" for ByOS: turn it on and come
 back. **Beta Versions** (also in About) is on by default in a beta build and brings the next
-betas; **All Versions** lists every published version. The app also checks by itself once a
+betas of the app and of the ByOS files; **All Versions** lists every published app version.
+**ByOS versions** (under Check for a newer ByOS) lists every published ByOS version, betas with
+the switch on, to download and use for building or reinstalling. The app also checks by itself once a
 day when it starts (switch in About); it only says
 something when there is a new version. Details and the release steps:
 [docs/APP_UPDATES.md](../../docs/APP_UPDATES.md).

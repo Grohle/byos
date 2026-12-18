@@ -234,6 +234,25 @@
             <button class="btn" id="btn-bc-check" data-i18n="bcCheck"></button>
             <button class="btn primary" id="btn-bc-get" hidden></button>
           </div>
+          <div class="card bc-versions" id="bc-versions-card">
+            <div class="au-settings">
+              <label class="au-row"><span><strong data-i18n="bcBetas"></strong></span>
+                <span class="switch"><input type="checkbox" role="switch" id="bc-betas" aria-describedby="bc-betas-help"><span class="switch-track"></span></span></label>
+            </div>
+            <p class="au-help" id="bc-betas-help" data-i18n="bcBetasHelp"></p>
+            <details class="au-versions" id="bc-versions">
+              <summary data-i18n="bcVersions"></summary>
+              <p class="au-vstatus" id="bv-status" role="status"></p>
+              <div class="au-vlist" id="bv-list" role="listbox" aria-labelledby="bc-versions"></div>
+              <div class="au-vdetail" id="bv-detail" hidden>
+                <h3 id="bv-title"></h3>
+                <p class="au-vnotes" id="bv-notes"></p>
+                <div class="step-bar" id="bv-bar" hidden><span id="bv-fill"></span></div>
+                <p class="au-vhint" id="bv-hint"></p>
+                <div class="au-vbuttons"><button class="btn" id="bv-cancel" hidden data-i18n="cancel"></button><button class="btn primary" id="bv-use"></button></div>
+              </div>
+            </details>
+          </div>
           <div class="card upd-card">
             <div class="upd-head">
               <div>

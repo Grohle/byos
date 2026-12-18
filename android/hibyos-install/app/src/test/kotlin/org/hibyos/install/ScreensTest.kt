@@ -261,6 +261,38 @@ class ScreensTest {
             phase = AppPickPhase.Failed(ErrorInfo(R.string.err_appupd_untrusted, "The update description is not signed by ByOS", R.string.hint_appupd_untrusted)))))
     }
 
+    /** About ? ByOS versions: the beta switch, published betas and a chosen version. */
+    @Test
+    fun aboutByosVersions() {
+        val items = listOf(
+            ByosVersionItem("1.2.3-beta", true, "2026-12-17"),
+            ByosVersionItem("1.2.2-beta", true, "2026-12-17"),
+            ByosVersionItem("1.2.1", false, "2026-12-10"),
+            ByosVersionItem("1.0.0", false, "2026-11-12"),
+        )
+        val list = base.copy(appBetas = true, byosVersionsOpen = true, byosVersions = ByosVersionsState.Loaded(items))
+        for (lang in listOf("en", "es", "fr")) {
+            val l = if (lang == "en") null else lang
+            shot("about_byos_${lang}_1_list", Screen.ABOUT, list, full = true, lang = l)
+            shot("about_byos_${lang}_2_picked", Screen.ABOUT, list.copy(
+                byosPick = ByosPick("1.2.3-beta", true, false, 5_510_000, ByosPickPhase.Shown)), full = true, lang = l)
+        }
+        shot("about_byos_en_3_downloading", Screen.ABOUT, list.copy(
+            byosPick = ByosPick("1.2.3-beta", true, false, 5_510_000, ByosPickPhase.Downloading(2_100_000, 5_510_000))), full = true)
+        shot("about_byos_en_4_included", Screen.ABOUT, list.copy(
+            byosPick = ByosPick("1.2.1", false, true, 0, ByosPickPhase.Shown)), full = true)
+        shot("about_byos_en_5_active", Screen.ABOUT, list.copy(
+            bundle = bundle.copy(hibyosVersion = "1.2.3-beta"),
+            byosPick = ByosPick("1.2.3-beta", true, false, 5_510_000, ByosPickPhase.Done)), full = true)
+        shot("about_byos_en_6_failed", Screen.ABOUT, list.copy(
+            byosPick = ByosPick("1.2.3-beta", true, false, 0, ByosPickPhase.Failed(
+                ErrorInfo(R.string.err_untrusted, "the list of ByOS files is not signed by ByOS", R.string.hint_untrusted)))), full = true)
+        shot("about_byos_en_7_loading", Screen.ABOUT, base.copy(appBetas = true, byosVersionsOpen = true,
+            byosVersions = ByosVersionsState.Loading), full = true)
+        shot("about_byos_en_8_list_failed", Screen.ABOUT, base.copy(appBetas = true, byosVersionsOpen = true,
+            byosVersions = ByosVersionsState.Failed), full = true)
+    }
+
     @Test
     fun licences() {
         shot("licences_1_list", Screen.LICENSES, base, full = true)

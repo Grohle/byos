@@ -3,6 +3,7 @@ package org.hibyos.cli
 import org.hibyos.install.core.Bundle
 import org.hibyos.install.core.BundleException
 import org.hibyos.install.core.BundleStore
+import org.hibyos.install.core.BundleUpdater
 import org.hibyos.install.core.ByosBuild
 import org.hibyos.install.core.FirmwareCache
 import org.hibyos.install.core.DownloadException
@@ -145,7 +146,7 @@ class Cli(
             "db-build" to (emptySet<String>() to setOf("--base", "--music", "--out", "--sd-root", "--covers", "--lyrics", "--sort", "--report")),
             "db-push" to (setOf("--force") to setOf("--base-sha256")),
             "build-info" to (emptySet<String>() to setOf("--bundle", "--dir")),
-            "bundle-update" to (setOf("--check") to emptySet()),
+            "bundle-update" to (setOf("--check", "--betas", "--list") to setOf("--pick")),
             "firmware-fetch" to (emptySet<String>() to setOf("--bundle", "--out", "--from")),
             "build" to (setOf("--force") to setOf("--bundle", "--firmware", "--out")),
             "build-clean" to (emptySet<String>() to setOf("--dir")),
@@ -1346,18 +1347,63 @@ class Cli(
     private fun cmdBundleUpdate(): Map<String, Any?> {
         val store = bundleStore()
         val base = builtinBundle(store) ?: throw CliError("usage", "this byos-cli has no built-in ByOS files to update")
-        val cur = store.current(base).bundle
-        val remote = try { store.check(base, cur, { cancelled.get() }) } catch (e: DownloadException) {
-            throw downloadError(e, null)
-        } catch (e: BundleException) { throw CliError("usage", e.message ?: "no update index") }
-        if (remote == null) return linkedMapOf("current" to cur.hibyosVersion, "latest" to cur.hibyosVersion, "available" to false, "updated" to false)
-        if (a.has("--check")) return linkedMapOf("current" to cur.hibyosVersion, "latest" to remote.version, "available" to true,
-            "updated" to false, "size" to remote.size)
-        val t0 = System.currentTimeMillis()
-        val b = try {
-            store.install(remote, { cancelled.get() }, { d, t -> out.progress("download", "hibyos-bundle", d, t, rate(d, t0)) })
-        } catch (e: DownloadException) { throw downloadError(e, null) }
-        return linkedMapOf("current" to b.hibyosVersion, "latest" to remote.version, "available" to true, "updated" to true, "size" to remote.size)
+        val curState = store.current(base)
+        val cur = curState.bundle
+        var closed = false
+        fun closeCur() {
+            if (!closed && !curState.builtIn && cur !== base) {
+                closed = true
+                try { cur.close() } catch (e: Exception) { }
+            }
+        }
+        try {
+            val betas = a.has("--betas")
+            if (a.has("--list")) {
+                val all = try { store.releases(base, cancelled = { cancelled.get() }) } catch (e: DownloadException) { throw downloadError(e, null) }
+                val visible = BundleUpdater.visible(all, betas)
+                return linkedMapOf("current" to cur.hibyosVersion, "betas" to betas,
+                    "versions" to visible.map {
+                        linkedMapOf("version" to it.version, "beta" to it.beta, "published" to it.published,
+                            "active" to (it.version == cur.hibyosVersion), "included" to (it.version == base.hibyosVersion))
+                    })
+            }
+            val pick = a.opt("--pick")
+            if (pick != null) {
+                val t0 = System.currentTimeMillis()
+                val b = try {
+                    store.pick(base, pick, cancelled = { cancelled.get() },
+                        progress = { d, t -> out.progress("download", "hibyos-bundle", d, t, rate(d, t0)) },
+                        beforeReplace = { closeCur() })
+                } catch (e: DownloadException) {
+                    throw downloadError(e, null)
+                } catch (e: BundleException) {
+                    throw CliError("usage", e.message ?: "bad ByOS version")
+                }
+                return linkedMapOf("current" to b.hibyosVersion, "latest" to pick, "available" to true, "updated" to true,
+                    "picked" to true, "size" to b.file.length())
+            }
+            val remote = try {
+                store.check(base, cur, { cancelled.get() }, betas = betas)
+            } catch (e: DownloadException) {
+                throw downloadError(e, null)
+            } catch (e: BundleException) {
+                throw CliError("usage", e.message ?: "no update index")
+            }
+            if (remote == null) return linkedMapOf("current" to cur.hibyosVersion, "latest" to cur.hibyosVersion, "available" to false, "updated" to false)
+            if (a.has("--check")) return linkedMapOf("current" to cur.hibyosVersion, "latest" to remote.version, "available" to true,
+                "updated" to false, "size" to remote.size, "beta" to BundleUpdater.isBeta(remote.version))
+            val t0 = System.currentTimeMillis()
+            val b = try {
+                store.install(remote, { cancelled.get() }, { d, t -> out.progress("download", "hibyos-bundle", d, t, rate(d, t0)) },
+                    beforeReplace = { closeCur() })
+            } catch (e: DownloadException) {
+                throw downloadError(e, null)
+            }
+            return linkedMapOf("current" to b.hibyosVersion, "latest" to remote.version, "available" to true, "updated" to true,
+                "size" to remote.size, "beta" to BundleUpdater.isBeta(remote.version))
+        } finally {
+            closeCur()
+        }
     }
 
     private fun cmdFirmwareFetch(): Map<String, Any?> {

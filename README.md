@@ -540,10 +540,12 @@ themselves from this project's releases (signed and checked):
   Google Drive).
 - **Remembered HiBy**: stays selected when it is unplugged and is found again by cable or
   Wi-Fi, also at a new address.
-- **About**: **Beta Versions** (on by default in a beta) brings the next betas; **All
-  Versions** lists every published version, older ones included, to install on the computer
-  or to download and save on the phone (Android needs the app uninstalled first to install an
-  older one).
+- **About**: **Beta Versions** (on by default in a beta) brings the next betas of the app and
+  of the ByOS files; **All Versions** lists every published app version, older ones included,
+  to install on the computer or to download and save on the phone (Android needs the app
+  uninstalled first to install an older one). **ByOS versions** (under Check for a newer ByOS)
+  lists every published ByOS version, betas with the switch on, to download and use for
+  building or reinstalling; the version shipped with the app goes back to the built-in files.
 
 <p align="center">
   <img src="docs/media/apps/byos/01_windows_organize.png" width="270" alt="ByOS for Windows: Organize Library, missing lyrics">

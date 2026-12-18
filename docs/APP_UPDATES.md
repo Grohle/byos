@@ -36,11 +36,13 @@ the steps to publish an app release.
   files), with **Download and Use ByOS X.Y.Z** right there.
 - **About › Beta Versions** (switch under "Check once a day", since 1.3.0-beta). Off by default in
   a stable version of the app and on in a beta (`-beta` in its versionName); once the user flips
-  it, that choice is kept (preferences `app_update`, key `betas`). With it on, pre-releases tagged
-  `install-vX.Y.Z-beta` or `install-vX.Y.Z-beta.N` count for the update check and the list; with
-  it off only normal releases do. Turning it off keeps the app on stable versions: the next stable
-  release (higher than the beta) reaches the user as usual. A pre-release whose tag is not a beta
-  is never used, and drafts never are.
+  it, that choice is kept (preferences `app_update`, key `betas`). It applies both to the app and
+  to the ByOS files: with it on, pre-releases tagged `install-vX.Y.Z-beta` or
+  `install-vX.Y.Z-beta.N` (and ByOS releases tagged `vX.Y.Z-beta` / `vX.Y.Z-beta.N`) count for
+  the update checks and lists; with it off only normal releases do. Turning it off keeps the app
+  on stable versions: the next stable release (higher than the beta) reaches the user as usual.
+  A pre-release whose tag is not a beta is never used, and drafts never are. The toggle is also
+  shown next to the ByOS check on the home and build screens.
 - Android's `versionCode` remains the authority: an update is offered only when it is newer **and**
   has a higher versionCode, so the daily or manual check never offers an older version.
 - **About › All Versions** (closed by default) lists every published version that passes the
@@ -56,6 +58,17 @@ the steps to publish an app release.
     app keeps on the phone (pairings, settings, downloads), while the HiBy's music, settings and
     backups stay on the HiBy.
 
+- **ByOS versions** (under "Check for newer ByOS files", closed by default): every published ByOS
+  release that carries `hibyos-install-bundle.json`, newest first, with its date, a "Beta" badge
+  and "In use" on the version this app builds. Betas appear only with **Beta Versions** on.
+  Tapping a version reads and checks its signed index for that exact release tag (version and
+  bundle link must belong to the same release); **Download and Use ByOS X.Y.Z** downloads and
+  verifies the bundle, makes it the ByOS files to build with, and clears any earlier build so the
+  next Build / Reinstall ByOS uses it. Choosing the version shipped with the app goes back to the
+  built-in files without downloading. The same `hibyos-install-bundle.json` signature and
+  SHA-256 checks apply as for the newer-ByOS check, and an older ByOS version can be chosen this
+  way for a reinstall. A newer-by-Beta check offers the newest beta when the switch is on.
+
 ### ByOS Desktop (Windows)
 
 - **About ByOS Desktop** (bottom of the sidebar): the version, **Check for Updates**, the release
@@ -69,11 +82,21 @@ the steps to publish an app release.
   folder or a shortcut) hands over to the newest one, so an update is never undone by accident.
 - The **Updates** tab of a HiBy has **Check for a Newer ByOS** (byos-cli `bundle-update`) and
   **Download and Use ByOS X.Y.Z**, plus **Start Over** (see below).
+- The same **Updates** tab has **Beta Versions** (the same switch as About, so it applies to the
+  app and to the ByOS files) and **ByOS versions** (collapsed): every published ByOS release
+  that passes the switch, newest first, with its date, a Beta badge and "In use" on the current
+  one. Selecting one and **Use ByOS X.Y.Z** runs `bundle-update --pick X.Y.Z`: the signed index of
+  that release tag is read and checked, the bundle is downloaded and verified into the byos-cli
+  cache as the files to build with, and the build starts again so Build and Reinstall ByOS uses
+  it. Choosing the version shipped with the app goes back to the built-in files without a
+  download; older ByOS versions can be chosen for a reinstall. **Check for a Newer ByOS** passes
+  `--betas` when the switch is on.
 - **Beta Versions** (switch in About, under the daily check, since 0.10.0-beta): off by default,
   on by default when the running app is itself a beta (`X.Y.Z-beta` or `X.Y.Z-beta.N`); once the
-  user flips it, their choice is kept (`updates\settings.json`, `"betas"`). On, the check also
-  considers releases marked **pre-release** whose tag is `desktop-vX.Y.Z-beta` or
-  `desktop-vX.Y.Z-beta.N`; off, only normal releases.
+  user flips it, their choice is kept (`updates\settings.json`, `"betas"`). On, the app check
+  also considers releases marked **pre-release** whose tag is `desktop-vX.Y.Z-beta` or
+  `desktop-vX.Y.Z-beta.N`, and the ByOS check/list consider ByOS pre-releases tagged
+  `vX.Y.Z-beta` / `vX.Y.Z-beta.N`; off, only normal releases.
 - **All Versions** (About, collapsed): every published desktop version that passes the switch,
   newest first, with its date, a Beta badge and "Installed". Selecting one shows its notes (from
   its signed `byos-app-update.json`) and **Install ByOS X.Y.Z**, then **Restart to Use X.Y.Z**. An

@@ -44,8 +44,11 @@ is something new.
 
 **Beta Versions** (switch under it; on by default only when the running app is itself a beta, then
 the user's choice, kept in `updates\settings.json`): the check also considers the pre-releases
-tagged `desktop-vX.Y.Z-beta` or `desktop-vX.Y.Z-beta.N`. Order: `X.Y.Z-beta < X.Y.Z-beta.2 < X.Y.Z <
-X.Y.(Z+1)-beta`. **All Versions** (collapsed) lists every published version that passes the switch,
+tagged `desktop-vX.Y.Z-beta` or `desktop-vX.Y.Z-beta.N`, and the ByOS files check/list consider
+ByOS releases tagged `vX.Y.Z-beta` / `vX.Y.Z-beta.N`. Order: `X.Y.Z-beta < X.Y.Z-beta.2 < X.Y.Z <
+X.Y.(Z+1)-beta`. **ByOS versions** in the Updates tab lists every published ByOS version (betas
+with the switch on) with **Use ByOS X.Y.Z** to download and build/reinstall with it; the version
+shipped with the app goes back to the built-in files. **All Versions** (collapsed) lists every published version that passes the switch,
 newest first, with its date, a Beta badge and "Installed"; selecting one shows its signed notes and
 **Install ByOS X.Y.Z**, then **Restart to Use X.Y.Z**. An older version can be installed this way
 (its signed description is checked the same way, and it must be the version picked); the

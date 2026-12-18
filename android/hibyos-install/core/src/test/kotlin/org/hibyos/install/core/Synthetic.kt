@@ -46,6 +46,8 @@ internal object Synthetic {
 
     class BundleSpec(
         var format: Int = 1,
+        var version: String = "9.9.9",
+        var updates: String = "",
         var firmwareMd5: String = "",
         var firmwareSha256: String? = null,
         var firmwareSize: Long? = null,
@@ -69,9 +71,10 @@ internal object Synthetic {
         }
         val sd = s.sd.joinToString(",") { (p, d) -> """{"path":${Json.quote(p)},"size":${d.size},"sha256":"${sha256Hex(d)}"}""" }
         val no = s.notices.joinToString(",") { (p, t, _) -> """{"path":${Json.quote(p)},"title":${Json.quote(t)}}""" }
-        return """{"format":${s.format},"hibyos_version":"9.9.9","generated_from":"test","firmware":$fw,""" +
+        return """{"format":${s.format},"hibyos_version":${Json.quote(s.version)},"generated_from":"test","firmware":$fw,""" +
             """"chunk":$CHUNK,"align":4096,"rootfs_limit":${s.rootfsLimit},"out_name":"test.upt",""" +
-            """"steps":${s.steps},"overlay":[$ov],"sd":[$sd],"notices":[$no]}"""
+            """"steps":${s.steps},"overlay":[$ov],"sd":[$sd],"notices":[$no]""" +
+            (if (s.updates.isNotEmpty()) ""","updates":${s.updates}}""" else "}")
     }
 
     fun bundle(file: File, s: BundleSpec, json: String = bundleJson(s)): File {

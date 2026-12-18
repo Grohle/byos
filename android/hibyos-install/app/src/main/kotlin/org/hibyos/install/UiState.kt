@@ -110,6 +110,40 @@ sealed interface UpdateState {
     data class Failed(val error: ErrorInfo) : UpdateState
 }
 
+/** A published ByOS version in About ? ByOS versions. */
+data class ByosVersionItem(
+    val version: String,
+    val beta: Boolean,
+    val published: String?,
+)
+
+/** The list of published ByOS files versions (GitHub's release list, read once). */
+sealed interface ByosVersionsState {
+    data object Idle : ByosVersionsState
+    data object Loading : ByosVersionsState
+    data class Loaded(val items: List<ByosVersionItem>) : ByosVersionsState
+    data object Failed : ByosVersionsState
+}
+
+sealed interface ByosPickPhase {
+    /** Its signed index is being downloaded and checked. */
+    data object Reading : ByosPickPhase
+    data object Shown : ByosPickPhase
+    data class Downloading(val done: Long, val total: Long) : ByosPickPhase
+    data object Done : ByosPickPhase
+    data class Failed(val error: ErrorInfo) : ByosPickPhase
+}
+
+/** One ByOS version picked in the list: its signed index, size and what can be done with it. */
+data class ByosPick(
+    val version: String,
+    val beta: Boolean = false,
+    /** The version shipped with the app: selecting it needs no download. */
+    val included: Boolean = false,
+    val size: Long = 0,
+    val phase: ByosPickPhase = ByosPickPhase.Reading,
+)
+
 /** Updates of this app from the project's releases (core AppUpdater). */
 sealed interface AppUpdateState {
     data object Idle : AppUpdateState
@@ -191,12 +225,16 @@ data class UiState(
     val appUpdate: AppUpdateState = AppUpdateState.Idle,
     /** The quiet check for app updates, at most once a day when the app starts. */
     val appUpdateAuto: Boolean = true,
-    /** Beta Versions: betas count for the update check and are listed. */
+    /** Beta Versions: betas count for the update checks of the app and of the ByOS files, and are listed. */
     val appBetas: Boolean = false,
     /** About › All Versions: open or closed, the list, and the version picked in it. */
     val appVersionsOpen: Boolean = false,
     val appVersions: AppVersionsState = AppVersionsState.Idle,
     val appPick: AppPick? = null,
+    /** ByOS files version list (published ByOS releases, betas with Beta Versions on) and the one picked. */
+    val byosVersionsOpen: Boolean = false,
+    val byosVersions: ByosVersionsState = ByosVersionsState.Idle,
+    val byosPick: ByosPick? = null,
     /** An earlier build that no longer fits (other ByOS files, another app version, stopped half way) was removed. */
     val buildDiscarded: Boolean = false,
     /** "Start Over" removed the build in this session. */
@@ -219,7 +257,8 @@ data class UiState(
             patch is PatchState.Running ||
             wifi.phase is WifiPhase.Searching || wifi.phase is WifiPhase.Connecting || wifi.phase is WifiPhase.Sending ||
             manual is ManualState.Saving || manual is ManualState.Preparing ||
-            update is UpdateState.Checking || update is UpdateState.Downloading
+            update is UpdateState.Checking || update is UpdateState.Downloading ||
+            byosPick?.phase is ByosPickPhase.Downloading
 
     /** The step the user should do next: 1..4, or 5 when everything was done here. */
     val nextStep: Int
@@ -278,6 +317,15 @@ interface Actions {
 
     /** The button of the picked version: a newer one is downloaded and installed, an older one downloaded and checked. */
     fun getAppVersion() {}
+
+    /** Opens or closes About ? ByOS versions (the published ByOS releases, read the first time). */
+    fun toggleByosVersions() {}
+
+    /** Picks a published ByOS version (again: closes it): its signed index is read and checked. */
+    fun pickByosVersion(version: String) {}
+
+    /** Downloads and checks the picked ByOS version (or returns to the built-in one) for building/reinstalling. */
+    fun getByosVersion() {}
 
     /** Saves the checked APK of an older version to Downloads. */
     fun saveAppVersion() {}

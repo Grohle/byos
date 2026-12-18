@@ -54,6 +54,10 @@ import org.hibyos.install.AppVersionItem
 import org.hibyos.install.AppVersionsState
 import org.hibyos.install.ErrorInfo
 import org.hibyos.install.BundleInfo
+import org.hibyos.install.ByosPick
+import org.hibyos.install.ByosPickPhase
+import org.hibyos.install.ByosVersionItem
+import org.hibyos.install.ByosVersionsState
 import org.hibyos.install.FirmwareState
 import org.hibyos.install.ManualState
 import org.hibyos.install.PatchState
@@ -749,8 +753,86 @@ private fun ByosCheckSection(s: UiState, a: Actions) {
                 if (u is UpdateState.Installed) row(iconInset) { TextRow(stringResource(R.string.bcheck_done, u.version), T.sub.copy(color = C.green)) }
             }
         }
+        row {
+            Item(title = stringResource(R.string.byos_betas), subtitle = stringResource(R.string.byos_betas_sub), trailing = {
+                Toggle(s.appBetas, label = stringResource(R.string.byos_betas)) { a.setAppBetas(it) }
+            })
+        }
+        byosBetaRows(s, a)
     }
     if (u is UpdateState.Failed) ErrorSection(u.error)
+}
+
+/** The published ByOS versions list, shared by the ByOS check sections. */
+private fun Rows.byosBetaRows(s: UiState, a: Actions) {
+    row {
+        Item(title = stringResource(R.string.byos_versions), trailing = {
+            Glyph(Glyphs.Chevron, C.tertiary, 14.dp, Modifier.rotate(if (s.byosVersionsOpen) 90f else 0f))
+        }) { a.toggleByosVersions() }
+    }
+    if (s.byosVersionsOpen) byosVersionRows(s, a)
+}
+
+private fun Rows.byosVersionRows(s: UiState, a: Actions) {
+    when (val vs = s.byosVersions) {
+        is ByosVersionsState.Loaded -> {
+            if (vs.items.isEmpty()) row { TextRow(stringResource(R.string.byos_versions_none), T.sub) }
+            for (v in vs.items) {
+                val active = s.bundle?.hibyosVersion == v.version
+                val picked = s.byosPick?.takeIf { it.version == v.version }
+                row { ByosVersionRow(v, active, picked != null) { a.pickByosVersion(v.version) } }
+                if (picked != null) pickByosRows(picked, active, a)
+            }
+        }
+        ByosVersionsState.Failed -> row { TextRow(stringResource(R.string.byos_versions_failed), T.sub) }
+        else -> row { Item(title = stringResource(R.string.byos_versions_loading), titleColor = C.secondary, trailing = { Spinner() }) }
+    }
+}
+
+/** One published ByOS version: its number, a "Beta" badge, the day, "In use" on the current one. */
+@Composable
+private fun ByosVersionRow(v: ByosVersionItem, active: Boolean, selected: Boolean, onClick: () -> Unit) {
+    val (click, pressed) = pressable(onClick)
+    Row(Modifier.fillMaxWidth().background(if (pressed) C.pressed else Color.Transparent).then(click).heightIn(min = 44.dp)
+        .padding(horizontal = 16.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Txt(v.version, T.body)
+                if (v.beta) Pill(stringResource(R.string.appupd_badge_beta), C.orange, Modifier.padding(start = 8.dp))
+            }
+            val day = day(v.published)
+            if (day != null) Txt(day, T.sub, Modifier.padding(top = 1.dp))
+        }
+        if (active) Txt(stringResource(R.string.byos_badge_active), T.value, Modifier.padding(start = 12.dp))
+        Glyph(Glyphs.Chevron, C.tertiary, 14.dp, Modifier.padding(start = 8.dp).rotate(if (selected) 90f else 0f))
+    }
+}
+
+/** The ByOS version picked in the list: its signed size and the action to use/reinstall it. */
+private fun Rows.pickByosRows(p: ByosPick, active: Boolean, a: Actions) {
+    val ph = p.phase
+    if (ph is ByosPickPhase.Reading) {
+        row { Item(title = stringResource(R.string.byos_pick_reading, p.version), titleColor = C.secondary, trailing = { Spinner() }) }
+        return
+    }
+    if (ph is ByosPickPhase.Failed) row { InlineError(ph.error) }
+    if (ph is ByosPickPhase.Done) {
+        row { TextRow(stringResource(R.string.bcheck_done, p.version), T.sub.copy(color = C.green)) }
+        return
+    }
+    if (ph is ByosPickPhase.Downloading) {
+        row { ProgressRow(stringResource(R.string.byos_pick_downloading, p.version), ph.done, ph.total) }
+        return
+    }
+    if (active) {
+        row { TextRow(stringResource(R.string.byos_pick_active), T.sub) }
+        return
+    }
+    row {
+        val label = if (p.included) stringResource(R.string.byos_pick_use_app, p.version) else stringResource(R.string.byos_pick_use, p.version)
+        Item(title = label, subtitle = if (!p.included && p.size > 0) mb(p.size) else null, titleColor = C.blue,
+            icon = { IconTile(Glyphs.Download, C.green) }) { a.getByosVersion() }
+    }
 }
 
 /** A newer version of this app was found (by the daily check or by hand): a row that leads to About. */
@@ -1009,6 +1091,7 @@ private fun About(s: UiState, a: Actions) {
                         if (u is UpdateState.Installed) row(iconInset) { TextRow(stringResource(R.string.update_installed, u.version), T.sub.copy(color = C.green)) }
                     }
                 }
+                byosBetaRows(s, a)
             }
             if (u is UpdateState.Failed) ErrorSection(u.error)
         }

@@ -55,6 +55,8 @@ const state = {
   upd: { info: null, flow: emptyFlow(), running: false, job: null, demo: null },
   // Updates page: the check for a newer ByOS (bundle-update)
   bc: { phase: 'idle' },
+  // Updates page: the published ByOS versions (bundle-update --list / --pick) and the beta switch
+  bv: { open: false, loading: false, list: null, error: null, sel: null, busy: false, betas: false, done: 0, total: 0, fail: null },
 };
 
 // ---- formatting -------------------------------------------------------------------------
@@ -267,7 +269,7 @@ function selectDevice(id) {
     loadFolder(state.pendingPath ?? '');
     state.pendingPath = null;
   }
-  if (state.tab === 'updates') loadBuildInfo();
+  if (state.tab === 'updates') { loadBuildInfo(); loadByosBetas().then(() => renderByosCheck()); }
   mediaDeviceChanged();
   syncDeviceChanged();
   if (state.view === 'device') {
@@ -329,7 +331,7 @@ function setTab(tab) {
   saveLocation();
   renderMain();
   if (tab === 'files' && !state.entries.length) loadFolder(state.cwd);
-  if (tab === 'updates') loadBuildInfo();
+  if (tab === 'updates') { loadBuildInfo(); loadByosBetas().then(() => renderByosCheck()); }
   if (tab === 'sync') syncTabOpened();
   if (tab === 'companion' || tab === 'spotify') companionTabOpened(tab);
   mediaTabOpened(tab);
@@ -808,18 +810,46 @@ function demoUpdates(name) {
   state.tab = 'updates';
 }
 
-// ---- the Updates tab: a newer ByOS (bundle-update) and Start Over (build-clean) -------------------
+// ---- the Updates tab: a newer ByOS (bundle-update), ByOS versions and Start Over (build-clean) -------
 
-// state.bc: phase idle | checking | available | uptodate | downloading | done | failed
+// Beta Versions: the one switch in About (app updates and ByOS files); the Updates tab shows the same one.
+async function loadByosBetas() {
+  if (!au.s) {
+    try { au.s = await api('/api/app-update'); } catch { /* the switch stays off */ }
+  }
+  state.bv.betas = !!au.s?.betas;
+  renderByosBetaSwitch();
+  return state.bv.betas;
+}
+
+function renderByosBetaSwitch() {
+  const cb = $('bc-betas');
+  if (!cb) return;
+  cb.checked = !!state.bv.betas;
+  cb.disabled = !!state.upd.running || state.bv.busy || state.bv.loading || (!!au.s && !au.s.supported);
+}
+
+async function setByosBetas(on) {
+  state.bv.betas = !!on;
+  try {
+    au.s = await api('/api/app-update/betas', { method: 'POST', body: { on: !!on } });
+    state.bv.betas = !!au.s?.betas;
+  } catch { /* keep the old choice */ }
+  if (!state.bv.betas && state.bc.phase === 'available' && /-beta/.test(state.bc.latest ?? '')) state.bc = { phase: 'idle', betas: false };
+  renderByosCheck();
+  if (state.bv.open) await loadByosVersions();
+}
+
 async function checkByos() {
   const u = state.upd;
   if (u.running || u.demo || ['checking', 'downloading'].includes(state.bc.phase)) return;
-  state.bc = { phase: 'checking' };
+  const betas = await loadByosBetas();
+  state.bc = { phase: 'checking', betas };
   renderByosCheck();
-  const final = await runCli('bundle-update', { check: true }, { quiet: true });
-  if (!final.ok) state.bc = { phase: 'failed', error: final };
-  else if (final.available) state.bc = { phase: 'available', current: final.current, latest: final.latest, size: final.size };
-  else state.bc = { phase: 'uptodate', current: final.current };
+  const final = await runCli('bundle-update', { check: true, betas }, { quiet: true });
+  if (!final.ok) state.bc = { phase: 'failed', error: final, betas };
+  else if (final.available) state.bc = { phase: 'available', current: final.current, latest: final.latest, size: final.size, betas };
+  else state.bc = { phase: 'uptodate', current: final.current, betas };
   renderByosCheck();
 }
 
@@ -833,7 +863,7 @@ async function getByos() {
   renderByosCheck();
   renderUpdates();
   try {
-    const final = await runCli('bundle-update', {}, {
+    const final = await runCli('bundle-update', { pick: bc.latest }, {
       title: t('bcGet', { latest: bc.latest }),
       onStarted: (job) => { u.job = job; },
       onEvent: (ev) => {
@@ -845,16 +875,84 @@ async function getByos() {
       },
     });
     if (final.ok) {
-      state.bc = { phase: 'done', current: final.current };
+      state.bc = { phase: 'done', current: final.current, betas: bc.betas };
       // the build of the older files no longer counts: the steps start again from build-info
       state.upd.flow = emptyFlow();
-    } else state.bc = final.code === 'cancelled' ? { ...bc, phase: 'available' } : { phase: 'failed', error: final };
+    } else state.bc = final.code === 'cancelled' ? { ...bc, phase: 'available' } : { phase: 'failed', error: final, betas: bc.betas };
   } finally {
     u.running = false;
     u.job = null;
     renderByosCheck();
     await loadBuildInfo();
+    if (state.bv.open) await loadByosVersions();
   }
+}
+
+async function loadByosVersions() {
+  const b = state.bv;
+  if (b.loading || b.busy) return;
+  b.open = true;
+  b.loading = true; b.error = null;
+  renderByosCheck();
+  let final;
+  try {
+    const betas = await loadByosBetas();
+    final = await runCli('bundle-update', { list: true, betas }, { quiet: true });
+  } catch (e) {
+    final = { ok: false, code: e.code ?? 'internal', message: e.message };
+  }
+  b.loading = false;
+  if (!final.ok) { b.error = final; b.list = null; }
+  else {
+    b.list = Array.isArray(final.versions) ? final.versions : [];
+    b.error = null;
+    if (b.sel && !b.list.some((x) => x.version === b.sel)) b.sel = null;
+  }
+  renderByosCheck();
+}
+
+async function pickByosVersion(version) {
+  const u = state.upd;
+  const b = state.bv;
+  if (u.running || u.demo || b.busy || b.loading) return;
+  const fw = u.info?.firmware?.version ?? '';
+  const ok = await sheet({ title: t('bcPickTitle', { v: version }), body: t('bcPickBody', { v: version, fw }), okText: t('bcUse', { v: version }) });
+  if (!ok.ok) return;
+  u.running = true; b.busy = true; b.sel = version; b.done = 0; b.total = 0; b.fail = null;
+  renderByosCheck();
+  renderUpdates();
+  let picked = false;
+  try {
+    const final = await runCli('bundle-update', { pick: version }, {
+      title: t('bcPickJob', { v: version }),
+      onStarted: (job) => { u.job = job; },
+      onEvent: (ev) => {
+        if (ev.event === 'progress' && ev.total > 0) {
+          b.done = ev.done; b.total = ev.total;
+          renderByosCheck();
+        }
+      },
+    });
+    if (final.ok) {
+      state.bc = { phase: 'done', current: final.current, betas: b.betas };
+      state.upd.flow = emptyFlow();
+      b.sel = null; b.fail = null;
+      picked = true;
+    } else if (final.code !== 'cancelled') {
+      b.fail = final;
+    }
+  } finally {
+    u.running = false; u.job = null; b.busy = false;
+    renderByosCheck();
+    renderUpdates();
+  }
+  if (picked) await loadBuildInfo();
+  if (picked && state.bv.open) await loadByosVersions();
+}
+
+function cancelByosPick() {
+  const job = state.upd.job;
+  if (job?.id) api(`/api/jobs/${job.id}/cancel`, { method: 'POST', body: {} }).catch(() => {});
 }
 
 // "Start Over": the build steps go (byos-cli build-clean); the checked official firmware stays.
@@ -900,6 +998,65 @@ function renderByosCheck() {
   get.hidden = bc.phase !== 'available';
   get.disabled = state.upd.running;
   if (bc.phase === 'available') get.textContent = t('bcGet', { latest: bc.latest });
+  renderByosBetaSwitch();
+  renderByosVersions();
+}
+
+function renderByosVersions() {
+  const b = state.bv;
+  const details = $('bc-versions');
+  if (!details) return;
+  if (details.open !== !!b.open) details.open = !!b.open;
+  const st = $('bv-status');
+  const list = $('bv-list');
+  const current = state.upd.info?.hibyos_version ?? state.bc.current ?? '';
+  st.className = 'au-vstatus';
+  if (b.loading && !b.list) st.textContent = t('bcVersionsLoading');
+  else if (!b.list && b.error) { st.textContent = t('bcListFailed', { msg: errorMessage(b.error) }); st.className = 'au-vstatus fail'; }
+  else if (b.list && !b.list.length) st.textContent = t('bcVersionsNone');
+  else st.textContent = '';
+  const rows = (b.list ?? []).map((x) => {
+    const row = el('button', { class: 'au-vrow', type: 'button', role: 'option', 'aria-selected': String(x.version === b.sel) },
+      el('span', { class: 'v', text: x.version }));
+    if (x.beta) row.append(el('span', { class: 'badge', text: t('auBeta') }));
+    if (x.version === current) row.append(el('span', { class: 'inst', text: t('bcBadgeActive') }));
+    const day = fmtDay(x.published);
+    if (day) row.append(el('span', { class: 'd', text: day }));
+    row.disabled = b.loading || b.busy;
+    row.addEventListener('click', () => {
+      b.sel = b.sel === x.version ? null : x.version;
+      b.fail = null;
+      renderByosVersions();
+    });
+    return row;
+  });
+  list.replaceChildren(...rows);
+  const sel = b.list?.find((x) => x.version === b.sel) ?? null;
+  const det = $('bv-detail');
+  det.hidden = !sel;
+  if (!sel) {
+    $('bv-use').disabled = true;
+    $('bv-cancel').hidden = true;
+    return;
+  }
+  const active = sel.version === current;
+  const picking = b.busy && b.sel === sel.version;
+  $('bv-title').textContent = t('auVersionTitle', { v: sel.version });
+  $('bv-notes').textContent = t('bcPickHint');
+  const pct = b.total > 0 ? Math.floor((b.done * 100) / b.total) : 0;
+  $('bv-bar').hidden = !picking;
+  if (picking) $('bv-fill').style.width = `${pct}%`;
+  const hint = $('bv-hint');
+  hint.className = 'au-vhint';
+  if (b.fail && !b.busy) { hint.textContent = errorMessage(b.fail); hint.className = 'au-vhint fail'; }
+  else if (picking) hint.textContent = t('bcPicking', { v: sel.version, pct });
+  else if (active) hint.textContent = t('bcPickActive');
+  else hint.textContent = '';
+  const use = $('bv-use');
+  use.hidden = picking || active;
+  use.disabled = b.loading || b.busy || state.upd.running;
+  use.textContent = t('bcUse', { v: sel.version });
+  $('bv-cancel').hidden = !picking;
 }
 
 // ---- About ByOS Desktop: its own update (server.mjs /api/app-update) ------------------------------
@@ -912,7 +1069,9 @@ async function auCall(p, body) {
   } catch (e) {
     au.s = { ...(au.s ?? {}), state: 'failed', error: { code: e.code ?? 'http', message: e.message } };
   }
+  if (au.s && typeof au.s.betas === 'boolean') state.bv.betas = !!au.s.betas;
   renderAbout();
+  renderByosCheck();
   clearTimeout(au.poll);
   if (au.s?.state === 'downloading' || au.s?.state === 'checking') au.poll = setTimeout(() => auCall('/api/app-update'), 300);
   return au.s;
@@ -1012,7 +1171,10 @@ const auErr = (e) => t(Object.hasOwn(STRINGS_KEYS, `auErr_${e?.code}`) ? `auErr_
 // Beta Versions: turned on, the check runs again so a newer beta shows at once.
 async function auBetas(on) {
   const s = await auCall('/api/app-update/betas', { on });
+  if (!on && state.bc.phase === 'available' && /-beta/.test(state.bc.latest ?? '')) state.bc = { phase: 'idle', betas: false };
   if (on && s?.supported && ['idle', 'uptodate', 'failed'].includes(s.state)) await auCall('/api/app-update/check', {});
+  renderByosCheck();
+  if (state.bv.open) await loadByosVersions();
 }
 
 // All Versions: GitHub's list (read once with the check), a version's notes from its signed index.
@@ -1475,6 +1637,14 @@ function wire() {
   $('btn-upd-go').addEventListener('click', () => buildAndInstall());
   $('btn-bc-check').addEventListener('click', () => checkByos());
   $('btn-bc-get').addEventListener('click', () => getByos());
+  $('bc-betas').addEventListener('change', (e) => setByosBetas(e.target.checked));
+  $('bc-versions').addEventListener('toggle', (e) => {
+    state.bv.open = e.target.open;
+    if (state.bv.open && !state.bv.list && !state.bv.loading && !state.bv.busy) loadByosVersions();
+    else renderByosVersions();
+  });
+  $('bv-use').addEventListener('click', () => { if (state.bv.sel) pickByosVersion(state.bv.sel); });
+  $('bv-cancel').addEventListener('click', () => cancelByosPick());
   $('btn-upd-clean').addEventListener('click', () => startOver());
 
   // About ByOS Desktop

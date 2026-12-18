@@ -97,6 +97,9 @@ class Bundle private constructor(private val zip: ZipFile, val file: File, json:
     /** Where newer bundles are announced (a signed index), or null when this bundle names none. */
     val updateIndex: String?
 
+    /** GitHub's release list (all published versions, betas included), or null when this bundle names none. */
+    val updateApi: String?
+
     /** Where newer bundles may be downloaded from (links of the index must start with this). */
     val updatePrefix: String?
 
@@ -134,6 +137,7 @@ class Bundle private constructor(private val zip: ZipFile, val file: File, json:
         if (edited.toSet().size != edited.size) throw BundleException("repeated edit in the ByOS bundle")
         val up = json["updates"]?.let { Json.obj(it) }
         updateIndex = up?.let { Json.optStr(it, "index") }?.let { httpsUrl(it) }
+        updateApi = up?.let { Json.optStr(it, "api") }?.let { httpsUrl(it) }
         updatePrefix = up?.let { Json.optStr(it, "prefix") }?.let { httpsUrl(it) }
         updateKeys = Json.arr(up?.get("keys") ?: emptyList<Any?>()).map {
             val k = (it as? String)?.lowercase() ?: ""

@@ -381,6 +381,14 @@ export function buildArgs(command, params = {}, globals = {}) {
     case 'bundle-update':
       a.push('bundle-update');
       if (params.check) a.push('--check');
+      if (params.betas) a.push('--betas');
+      if (params.list) a.push('--list');
+      if (params.pick !== undefined) {
+        if (typeof params.pick !== 'string' || !/^\d{1,6}(\.\d{1,6}){1,3}(-beta(\.\d{1,4})?)?$/.test(params.pick)) {
+          throw new UsageError('pick: a ByOS version');
+        }
+        a.push('--pick', params.pick);
+      }
       break;
     case 'firmware-fetch':
       a.push('firmware-fetch');

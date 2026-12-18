@@ -389,7 +389,7 @@ was checked), `firmware_path`, and `build`: `null`, or the finished build in `DI
 ### bundle-update
 
 ```
-byos-cli bundle-update [--check]
+byos-cli bundle-update [--check] [--betas] [--list] [--pick VERSION]
 ```
 
 Asks the project's releases for newer ByOS files (the signed index named in the built-in
@@ -397,7 +397,18 @@ bundle, checked with the release keys of the built-in bundle, never with keys fr
 and, without `--check`, downloads them (`progress op "download"`) to `cache/bundle/updated.zip`.
 This is the Android app's "Check for updates" of the ByOS files.
 
-Result: `current`, `latest`, `available` (bool), `updated` (bool), `size`.
+- `--betas`: include beta ByOS releases (`vX.Y.Z-beta`, `vX.Y.Z-beta.N`, marked pre-release)
+  in the check and in the list. Without it only stable releases count.
+- `--list`: list every published ByOS release that carries `hibyos-install-bundle.json` (newest
+  first, filtered by `--betas`) without downloading: result `current`, `betas`, and `versions`
+  (`version`, `beta`, `published`, `active`, `included`).
+- `--pick VERSION`: make exactly that published ByOS version the one to build with (beta, older
+  or newer; the version shipped with the app goes back to the built-in files). Its release tag
+  is located in GitHub's release list, its signed index is checked for that tag, and the bundle
+  is downloaded and verified to `cache/bundle/updated.zip`; `cache/bundle/selected.txt` keeps the
+  chosen version in use even when it is older than the built-in one. Result adds `picked: true`.
+
+Result: `current`, `latest`, `available` (bool), `updated` (bool), `size`, `beta` (bool).
 
 ### firmware-fetch
 
