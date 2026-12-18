@@ -69,6 +69,11 @@ class PatchOptions(
     /** Local time minus UTC at that date, in seconds. */
     val utcOffsetSeconds: Int = java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000,
     val cancelled: () -> Boolean = { false },
+    /**
+     * The optional, experimental ByOS kernel image that replaces the stock one (null: HiBy's own
+     * kernel, the default). Checked with [KernelImage.check] before anything is built.
+     */
+    val kernel: ByteArray? = null,
 )
 
 class PatchResult(
@@ -77,6 +82,8 @@ class PatchResult(
     val rootfsSize: Long, val rootfsLimit: Long, val rootfsMd5: String, val stats: SquashStats,
     /** Official files rebuilt with the ByOS changes (the "edit" steps of the bundle). */
     val editedFiles: Int = 0,
+    /** The ByOS kernel the firmware carries, or null for HiBy's own. */
+    val kernel: KernelInfo? = null,
 )
 
 class FirmwareId(val size: Long, val md5: String, val sha256: String) {
@@ -210,10 +217,26 @@ object Patcher {
             val toRead = (kern.size + rfs.size).coerceAtLeast(1)
             var read = 0L
             val onRead: (Int) -> Unit = { read += it; tick(Stage.READ, read.toDouble() / toRead) }
-            val kdata = Upt.openImage(src, files, kern.name, kern.md5, onRead)
+            val stockKernel = Upt.openImage(src, files, kern.name, kern.md5, onRead)
             val rdata = Upt.openImage(src, files, rfs.name, rfs.md5, onRead)
-            if (kdata.size != kern.size) damaged("kernel image check failed")
+            if (stockKernel.size != kern.size) damaged("kernel image check failed")
             if (rdata.size != rfs.size) damaged("rootfs image check failed")
+            var kinfo: KernelInfo? = null
+            val kdata: ByteSource = opt.kernel?.let { k ->
+                if (stockKernel.size > 16L shl 20) damaged("the kernel image of the firmware is too big")
+                val stock = ByteArray(stockKernel.size.toInt()).also { stockKernel.read(0, it, 0, it.size) }
+                // the published kernel carries no device tree: HiBy's own comes from this firmware
+                val grafted = try {
+                    val info = KernelImage.check(k, stock, bundle.model.kernelPartition)
+                    val dtb = KernelImage.stockDtb(stock)
+                    KernelImage.checkDtb(dtb, bundle.model.kernelDtb)
+                    kinfo = info.withDtb(md5Hex(dtb))
+                    KernelImage.graft(k, dtb)
+                } catch (e: KernelException) {
+                    fail(PatchException.Reason.BUNDLE, "ByOS kernel: ${e.message}")
+                }
+                ArraySource(grafted)
+            } ?: stockKernel
             val img = SquashImage(rdata)
             val root = img.readTree()
             tick(Stage.READ, 1.0)
@@ -244,7 +267,9 @@ object Patcher {
                         } else if (node.kind != Kind.FILE) {
                             damaged("/${step.path} is not a regular file")
                         }
-                        node.setData((bid + "\n").toByteArray(Charsets.US_ASCII))
+                        // with the ByOS kernel a second line says which one (tools/hibyos_patcher.py)
+                        val record = bid + "\n" + (kinfo?.let { it.record + "\n" } ?: "")
+                        node.setData(record.toByteArray(Charsets.US_ASCII))
                     }
                     is Step.Text -> {
                         val node = existingFile(root, step.path, "patch")
@@ -330,7 +355,17 @@ object Patcher {
                 out.addAll(kc.files)
                 out.addAll(rc.files)
                 val cut = upd.indexOf("img_type=rootfs")
-                val newUpd = if (cut < 0) upd else upd.substring(0, cut) + "img_type=rootfs" +
+                var head = if (cut < 0) upd else upd.substring(0, cut)
+                if (kinfo != null) {                     // the kernel block comes before the rootfs block
+                    val kc0 = head.indexOf("img_type=kernel")
+                    val body = if (kc0 < 0) "" else head.substring(kc0)
+                    if (cut < 0 || kc0 < 0 || count(body.toByteArray(), "img_md5=${kern.md5}".toByteArray()) != 1) {
+                        damaged("the image list of the firmware has an unexpected layout")
+                    }
+                    head = head.substring(0, kc0) + body.replace("img_md5=${kern.md5}", "img_md5=${kc.wholeMd5}")
+                        .replace("img_size=${kern.fields["img_size"]}", "img_size=${kdata.size}")
+                }
+                val newUpd = if (cut < 0) upd else head + "img_type=rootfs" +
                     upd.substring(cut + "img_type=rootfs".length)
                         .replace("img_md5=${rfs.md5}", "img_md5=${rc.wholeMd5}")
                         .replace("img_size=${rfs.fields["img_size"]}", "img_size=$rootfsSize")
@@ -352,13 +387,13 @@ object Patcher {
                 tick(Stage.WRITE, 1.0)
 
                 // ------------------------------------------------------------ verify container
-                verifyUpt(part, kern.name, kern.md5, rfs.name, newSrc, size)
+                verifyUpt(part, kern.name, kc.wholeMd5, rfs.name, newSrc, size)
                 if (output.exists() && !output.delete()) {
                     fail(PatchException.Reason.STORAGE, "cannot replace ${output.name}")
                 }
                 if (!part.renameTo(output)) fail(PatchException.Reason.STORAGE, "cannot create ${output.name}")
                 return PatchResult(output, size, Hex.of(m.digest()), Hex.of(s.digest()), bid, bundle.hibyosVersion,
-                    entries, nfiles, overlayCount, rootfsSize, bundle.rootfsLimit, rc.wholeMd5, stats, editCount)
+                    entries, nfiles, overlayCount, rootfsSize, bundle.rootfsLimit, rc.wholeMd5, stats, editCount, kinfo)
             }
         }
 

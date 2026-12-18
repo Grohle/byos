@@ -30,7 +30,7 @@ internal object Synthetic {
             "img_type=rootfs\nimg_name=rootfs.squashfs\nimg_size=${rootfs.size}\nimg_md5=${md5Hex(rootfs)}\n"
 
     /** Writes the made-up firmware; [damage] may change the files before they are stored. */
-    fun firmware(file: File, rootfs: ByteArray = this.rootfs, updateIn: String? = null,
+    fun firmware(file: File, rootfs: ByteArray = this.rootfs, updateIn: String? = null, kernel: ByteArray = this.kernel,
                  damage: ((MutableList<IsoInput>) -> Unit)? = null): File {
         val files = ArrayList<IsoInput>()
         files += IsoInput("ota_config.in", ArraySource("current_version=0\n".toByteArray()))
@@ -59,6 +59,9 @@ internal object Synthetic {
         var extraFirmware: String = "",
         /** Lets a test store something else than what bundle.json promises. */
         var stored: (String, ByteArray) -> ByteArray? = { _, b -> b },
+        /** More top-level fields of bundle.json (",\"model\":..."), and more files of the zip. */
+        var extra: String = "",
+        val entries: MutableList<Pair<String, ByteArray>> = ArrayList(),
     )
 
     fun bundleJson(s: BundleSpec): String {
@@ -73,7 +76,7 @@ internal object Synthetic {
         val no = s.notices.joinToString(",") { (p, t, _) -> """{"path":${Json.quote(p)},"title":${Json.quote(t)}}""" }
         return """{"format":${s.format},"hibyos_version":${Json.quote(s.version)},"generated_from":"test","firmware":$fw,""" +
             """"chunk":$CHUNK,"align":4096,"rootfs_limit":${s.rootfsLimit},"out_name":"test.upt",""" +
-            """"steps":${s.steps},"overlay":[$ov],"sd":[$sd],"notices":[$no]""" +
+            """"steps":${s.steps},"overlay":[$ov],"sd":[$sd],"notices":[$no]""" + s.extra +
             (if (s.updates.isNotEmpty()) ""","updates":${s.updates}}""" else "}")
     }
 
@@ -90,6 +93,7 @@ internal object Synthetic {
             for ((p, d, _) in s.overlay) put("overlay/$p", d)
             for ((p, d) in s.sd) put("sd/$p", d)
             for ((p, _, d) in s.notices) put("notices/$p", d)
+            for ((p, d) in s.entries) put(p, d)
         }
         return file
     }

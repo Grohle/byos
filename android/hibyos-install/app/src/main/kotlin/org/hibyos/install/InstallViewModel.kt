@@ -16,6 +16,8 @@ import org.hibyos.install.core.Bundle
 import org.hibyos.install.core.BundleStore
 import org.hibyos.install.core.ByosBuild
 import org.hibyos.install.core.FirmwareCache
+import org.hibyos.install.core.FirmwareCheck
+import org.hibyos.install.core.FirmwareProblem
 import org.hibyos.install.core.BundleException
 import org.hibyos.install.core.BundleRelease
 import org.hibyos.install.core.BundleUpdater
@@ -128,6 +130,9 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
     private var appApk: File? = null
     private val prefs = app.getSharedPreferences("app_update", android.content.Context.MODE_PRIVATE)
 
+    /** The player the user chose by hand ("model"), kept across starts. */
+    private val choices = app.getSharedPreferences("install", android.content.Context.MODE_PRIVATE)
+
     /** About › All Versions: every release read with the last check (betas included), the picked one's signed index. */
     @Volatile
     private var appAll: List<AppUpdater.Candidate>? = null
@@ -138,7 +143,8 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
     private var appSaveFile: File? = null
 
     /** What a build in [outDir] was made from: the ByOS files and this version of the app. */
-    private fun stamp(b: Bundle) = ByosBuild.stamp(b, "android ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+    private fun stamp(b: Bundle, kernelSha: String? = null) =
+        ByosBuild.stamp(b, "android ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", kernelSha)
 
     /** ByOS connected: its own worker, so that a transfer never waits for a patch and the other way round. */
     private val syncWorker = Executors.newSingleThreadExecutor { r -> Thread(r, "hibyos-sync") }
@@ -365,7 +371,66 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
         port = b.transferPort,
         notices = b.notices.map { NoticeItem(it.title, it.entry) },
         canUpdate = this.builtIn?.let { it.updateIndex != null && it.updatePrefix != null && it.updateKeys.isNotEmpty() } ?: false,
+        firmwareMd5 = b.firmware.md5,
+        models = b.models.models.map { ModelInfo(it.id, it.name, it.supported, it.recovery) },
+        model = b.model.id,
+        kernel = b.kernelFor(b.model.id)?.let { KernelOffer(it.version, it.file.size, it.source) },
     )
+
+    // ---- the player: chosen by hand or detected, never guessed ---------------------------------
+
+    /** The user's own choice, remembered; detections never overwrite it. */
+    override fun chooseModel(id: String) {
+        val b = bundle ?: return
+        if (state.busy) return
+        val m = b.models.byId(id) ?: return
+        if (!m.supported) return                       // "coming soon": shown, never chosen
+        choices.edit().putString("model", id).apply()
+        val c = state.model
+        state = state.copy(model = c.copy(selected = id, manual = true, conflict = c.detected != null && c.detected != id))
+        if (state.screen == Screen.MODEL) back()
+    }
+
+    /** A detection ([model] null: it saw a player that does not tell which one). */
+    private fun detected(s: UiState, model: String?, from: org.hibyos.install.core.ModelDetect.Source): UiState {
+        if (model == null) return s
+        val c = s.model
+        val d = org.hibyos.install.core.ModelDetect.decide(
+            listOf(org.hibyos.install.core.ModelDetect.Signal(from, model, "")) +
+                listOfNotNull(c.detected?.takeIf { c.detectedFrom != from }?.let { org.hibyos.install.core.ModelDetect.Signal(c.detectedFrom!!, it, "") }),
+            if (c.manual) c.selected else null)
+        return s.copy(model = ModelChoice(selected = d.model, manual = c.manual, detected = model, detectedFrom = from, conflict = d.conflict))
+    }
+
+    // ---- the optional ByOS kernel: off unless the warning was read and acknowledged -------------
+
+    override fun setKernel(on: Boolean) {
+        if (state.busy) return
+        if (on) {
+            if (bundle?.kernelFor(state.model.selected ?: return) == null) return
+            state = state.copy(kernel = KernelChoice(on = false, acknowledged = false))
+            go(Screen.KERNEL)
+        } else {
+            state = kernelChanged(state, KernelChoice())
+        }
+    }
+
+    override fun acknowledgeKernel(checked: Boolean) {
+        state = state.copy(kernel = state.kernel.copy(acknowledged = checked))
+    }
+
+    override fun confirmKernel() {
+        if (!state.kernel.acknowledged || state.busy) return
+        state = kernelChanged(state, KernelChoice(on = true, acknowledged = true))
+        if (state.screen == Screen.KERNEL) back()
+    }
+
+    /** A build made with the other kernel no longer counts: the next one is made again. */
+    private fun kernelChanged(s: UiState, k: KernelChoice): UiState {
+        val p = s.patch
+        val stale = p is PatchState.Done && p.byosKernel != k.on
+        return s.copy(kernel = k, patch = if (stale) PatchState.Idle else p, delivered = if (stale) false else s.delivered)
+    }
 
     /** The space "Free space" gives back: the builds and partial files (the checked firmware is kept). */
     private fun used(): Long {
@@ -400,10 +465,19 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
             val fw = restoreFirmware(use)
             // a build made from other ByOS files or by another version of the app, or one that
             // stopped half way, is removed now instead of getting in the way of the next one
-            val discarded = sweepBuild(use)
-            val patch = restorePatch(use)
+            val kernelSha = use.kernelFor(use.model.id)?.file?.sha256
+            val (discarded, withKernel) = sweepBuild(use, kernelSha)
+            val patch = restorePatch(use, if (withKernel) kernelSha else null)
             val usedNow = used()
-            ui { it.copy(bundle = bi, firmware = fw, patch = patch, storageUsed = usedNow, startError = null, buildDiscarded = discarded) }
+            // the player chosen by hand earlier; a kept official firmware names its player too
+            val saved = choices.getString("model", null)?.takeIf { use.models.byId(it)?.supported == true }
+            ui {
+                var s = it.copy(bundle = bi, firmware = fw, patch = patch, storageUsed = usedNow, startError = null, buildDiscarded = discarded,
+                    model = if (saved != null) ModelChoice(saved, manual = true) else it.model,
+                    kernel = if (withKernel) KernelChoice(on = true, acknowledged = true) else it.kernel)
+                if (fw is FirmwareState.Ready) s = detected(s, use.model.id, org.hibyos.install.core.ModelDetect.Source.FILE)
+                s
+            }
         } catch (e: Exception) {
             val err = error(e)
             ui { it.copy(startError = err) }
@@ -417,19 +491,23 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
 
     /**
      * Clears what an earlier build left that does not fit [b] and this app (core ByosBuild.sweep).
-     * True when something that looked like a build was removed. The firmware is never touched.
+     * First: true when something that looked like a build was removed. Second: the build that
+     * was kept carries the ByOS kernel ([kernelSha]). The firmware is never touched.
      */
-    private fun sweepBuild(b: Bundle): Boolean {
+    private fun sweepBuild(b: Bundle, kernelSha: String? = null): Pair<Boolean, Boolean> {
         val had = outDir.listFiles()?.any { it.name == ByosBuild.RECORD || it.name == ByosBuild.STAMP || it.name.endsWith(".part") } == true
         workDir.deleteRecursively()
-        val kept = ByosBuild.sweep(b, outDir, workDir, stamp(b))
+        val withKernel = kernelSha?.let { stamp(b, it) }
+        val existing = File(outDir, ByosBuild.STAMP).takeIf { it.isFile }?.readText()
+        val st = if (withKernel != null && existing == withKernel) withKernel else stamp(b)
+        val kept = ByosBuild.sweep(b, outDir, workDir, st)
         if (!kept) shareDir.deleteRecursively()
-        return had && !kept
+        return (had && !kept) to (kept && st == withKernel)
     }
 
-    private fun restorePatch(b: Bundle): PatchState {
-        val r = ByosBuild.restore(b, outDir, stamp(b)) ?: return PatchState.Idle
-        return PatchState.Done(r.size, r.sha256, r.buildId, r.files, r.hibyosVersion)
+    private fun restorePatch(b: Bundle, kernelSha: String? = null): PatchState {
+        val r = ByosBuild.restore(b, outDir, stamp(b, kernelSha)) ?: return PatchState.Idle
+        return PatchState.Done(r.size, r.sha256, r.buildId, r.files, r.hibyosVersion, byosKernel = kernelSha != null)
     }
 
     // ---- navigation -------------------------------------------------------------------------
@@ -481,6 +559,11 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
 
     override fun downloadFirmware() {
         val b = bundle ?: return
+        // the download is the official firmware of one player: that player must be chosen first
+        if (state.model.selected != b.model.id) {
+            if (!state.busy) go(Screen.MODEL)
+            return
+        }
         if (!begin()) return
         // the checked firmware is kept for good: never downloaded twice
         FirmwareCache.ready(firmwareDir, b.firmware)?.let {
@@ -551,6 +634,9 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
                 val sha = MessageDigest.getInstance("SHA-256")
                 val expected = b.firmware.size ?: 0
                 val limit = if (expected > 0) expected else 512L shl 20
+                // a file that is not the official one is still kept until it is identified (which
+                // player, which version, a ByOS build...), up to this size
+                val keep = maxOf(limit, 128L shl 20)
                 var n = 0L
                 val buf = ByteArray(1 shl 16)
                 val pace = Pace()
@@ -565,8 +651,10 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
                             md5.update(buf, 0, r)
                             sha.update(buf, 0, r)
                             n += r
-                            // a bigger file cannot be the firmware: it is still measured, but no longer kept
-                            if (n > limit) tooBig = true else o.write(buf, 0, r)
+                            // a bigger file cannot be the firmware: it is still measured (and kept
+                            // only for telling what it is)
+                            if (n > limit) tooBig = true
+                            if (n <= keep) o.write(buf, 0, r)
                             if (pace.due()) {
                                 val f = (n.toDouble() / maxOf(total, expected, 1L)).coerceIn(0.0, 1.0).toFloat()
                                 ui { it.copy(firmware = FirmwareState.Checking(f)) }
@@ -576,17 +664,28 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
                     }
                 }
                 val id = FirmwareId(n, hex(md5.digest()), hex(sha.digest()))
-                if (tooBig || !id.matches(b.firmware)) {
+                // the player the user chose (a manual choice), checked against what the file is
+                val want = state.model.let { m -> if (m.manual) m.selected else null }
+                if (tooBig || !id.matches(b.firmware) || (want != null && want != b.model.id)) {
+                    // what is it? another player, another version, a ByOS build, a changed file
+                    val v = if (n <= keep) FirmwareCheck.check(FirmwareCheck.identify(tmp, b.models, cancelled, id), b.models, want) else null
                     tmp.delete()
                     val shown = name
-                    ui { it.copy(firmware = FirmwareState.Wrong(shown, n, id.md5)) }
+                    ui {
+                        val s = detected(it, v?.identity?.model, org.hibyos.install.core.ModelDetect.Source.FILE)
+                        s.copy(firmware = FirmwareState.Wrong(shown, n, id.md5, v?.problem ?: FirmwareProblem.NOT_FIRMWARE,
+                            v?.fileModel?.name, v?.identity?.version))
+                    }
                 } else {
                     val dest = File(firmwareDir, b.firmware.fileName)
                     dest.delete()
                     if (!tmp.renameTo(dest)) throw IOException("the file could not be kept")
                     markFirmware(id)
                     val usedNow = used()
-                    ui { it.copy(firmware = FirmwareState.Ready(id.size, id.sha256), storageUsed = usedNow) }
+                    ui {
+                        detected(it, b.model.id, org.hibyos.install.core.ModelDetect.Source.FILE)
+                            .copy(firmware = FirmwareState.Ready(id.size, id.sha256), storageUsed = usedNow)
+                    }
                 }
             } catch (e: StoppedException) {
                 tmp.delete()
@@ -625,6 +724,13 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
             state = state.copy(patch = PatchState.Failed(ErrorInfo(R.string.err_space, null, R.string.hint_space, mb(need))))
             return
         }
+        // the ByOS kernel only when it was switched on after the warning was acknowledged
+        val kernel = if (state.kernel.on && state.kernel.acknowledged) b.kernelFor(b.model.id) else null
+        if (state.kernel.on && kernel == null) {
+            state = state.copy(kernel = KernelChoice(), patch = PatchState.Failed(
+                ErrorInfo(R.string.err_patch_bundle, "these ByOS files carry no ByOS kernel", R.string.hint_patch_bundle)))
+            return
+        }
         state = state.copy(patch = PatchState.Running(org.hibyos.install.core.Stage.CHECK, 0f), delivered = false,
             buildDiscarded = false, startedOver = false,
             wifi = state.wifi.copy(phase = if (state.wifi.player != null) WifiPhase.Connected(state.wifi.player!!) else WifiPhase.Idle),
@@ -637,12 +743,16 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
                 // the core's build step (also byos-cli's "build"): patch, then record the result
                 // with the stamp: what an earlier run left is cleared first, and a later start can
                 // tell what this build was made from
-                val (r, _) = ByosBuild.patch(input, b, outDir, workDir, PatchOptions(cancelled = cancelled),
+                val kdata = kernel?.let { b.read(it.file) }      // checked against its SHA-256 in the bundle
+                val (r, _) = ByosBuild.patch(input, b, outDir, workDir, PatchOptions(cancelled = cancelled, kernel = kdata),
                     PatchListener { stage, f ->
                         if (pace.due(f >= 1.0)) ui { it.copy(patch = PatchState.Running(stage, stage.overall(f).toFloat())) }
-                    }, stamp(b))
+                    }, stamp(b, kernel?.file?.sha256))
                 val usedNow = used()
-                ui { it.copy(patch = PatchState.Done(r.size, r.sha256, r.buildId, r.files, r.hibyosVersion), storageUsed = usedNow) }
+                ui {
+                    it.copy(patch = PatchState.Done(r.size, r.sha256, r.buildId, r.files, r.hibyosVersion, byosKernel = r.kernel != null),
+                        storageUsed = usedNow)
+                }
             } catch (e: PatchException) {
                 when (e.reason) {
                     PatchException.Reason.CANCELLED -> ui { it.copy(patch = PatchState.Idle) }
@@ -739,7 +849,12 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
                     ui { it.copy(wifi = it.wifi.copy(phase = WifiPhase.Failed(
                         ErrorInfo(R.string.err_no_sd, nice(p.sdText), R.string.hint_no_sd), false))) }
                 } else {
-                    ui { it.copy(wifi = it.wifi.copy(player = fp, phase = WifiPhase.Connected(fp))) }
+                    // the player's own name (usr/share/web/hostname) tells which model it is
+                    val seen = b.models.match(org.hibyos.install.core.ModelTable.WEB_HOSTNAME, p.name)?.id
+                    ui {
+                        detected(it, seen, org.hibyos.install.core.ModelDetect.Source.WIFI)
+                            .copy(wifi = it.wifi.copy(player = fp, phase = WifiPhase.Connected(fp)))
+                    }
                 }
             } catch (e: Exception) {
                 ui { it.copy(wifi = it.wifi.copy(phase = WifiPhase.Failed(error(e), false))) }
@@ -750,13 +865,18 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
     override fun changePlayer() {
         val s = state
         if (s.busy) return
-        state = s.copy(wifi = s.wifi.copy(player = null, phase = WifiPhase.Idle))
+        // what the previous player said about itself no longer counts
+        val m = if (s.model.detectedFrom == org.hibyos.install.core.ModelDetect.Source.WIFI)
+            s.model.copy(detected = null, detectedFrom = null, conflict = false) else s.model
+        state = s.copy(model = m, wifi = s.wifi.copy(player = null, phase = WifiPhase.Idle))
     }
 
     override fun send() {
         val b = bundle ?: return
         val player = state.wifi.player ?: return
         if (state.patch !is PatchState.Done) return
+        // a player that says it is another model than the build is never sent to: the screen asks
+        if (state.model.conflict || (state.model.detected != null && state.model.detected != b.model.id)) return
         if (!begin()) return
         val list = items(b, true)
         val total = list.sumOf { it.size } * 2

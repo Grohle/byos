@@ -10,8 +10,9 @@ and adds:
 | `baseline` | nothing: the reproduction of the stock kernel (proof of the recipe) |
 | `k4` | `CONFIG_SWAP`, `CONFIG_ZSMALLOC`, `CONFIG_ZRAM` (+ built-in LZ4/LZO backends); kit patch 0013 (highatomic-reserve guard); `patches/0002` (OOM killer: recheck the watermark before killing a second victim) |
 | `k4-cpufreq` | `k4` + cpufreq core/governors (default `performance`) + `patches/0001` (our X1600 CPCCR-divider driver) |
+| `k4-cpufreq-nodtb` | `k4-cpufreq` with **no device tree inside**: the publishable image (below) |
 
-Recommended: `k4-cpufreq`. Findings, ABI analysis and all VM evidence:
+Recommended: `k4-cpufreq`; publish only `k4-cpufreq-nodtb`. Findings, ABI analysis and all VM evidence:
 `docs/research_kernel44_zram.md`. **Nothing here has been run on a real
 device. Do not flash an R3 II before reading §10 of that document.**
 
@@ -61,6 +62,36 @@ self-decompressing zImage (gzip'd `vmlinux.bin`, kernel linked at
 baseline 3 731 520 B, k4-cpufreq 3 776 576 B; the `kernel` partition is
 5 242 880 B.
 
+## Publishable image (`k4-cpufreq-nodtb`)
+
+HiBy's device tree is not ours to distribute, so the image we publish carries none; the
+Patcher (`tools/byos_kernel.py`, and `Kernel.kt` in the apps) puts the user's own in at patch
+time. How:
+
+- The stock kernel builds its DTB in (`CONFIG_BUILTIN_DTB`, forced by `MACH_INGENIC` and
+  `SOC_X1600`; `prom_init` falls back to `__dtb_start`). `patches/0004` drops those two
+  `select`s and `config/appended-dtb.fragment` turns `BUILTIN_DTB` off: no DTB object is
+  linked (neither `arch/mips/boot/dts` nor `module_drivers/dts`).
+- `CONFIG_MIPS_RAW_APPENDED_DTB` (already in the defconfig) reserves 1 MiB at `__appended_dtb`,
+  which is exactly where `vmlinux.bin` ends. Upstream `head.S` would hand a DTB found there to
+  `prom_init` as UHI arguments (a0 = -2, a1 = DTB), which throws away the argc/argv the HiBy
+  SPL passes (the command line: console, root, mem; `MIPS_CMDLINE_FROM_BOOTLOADER`): the first
+  VM boot stopped silently that way. `patches/0005` keeps a0/a1 on XBurst and lets `prom_init`
+  look at `__appended_dtb` first.
+- Ingenic's `zcompressed` loader has no appended-DTB support and clears its BSS right after
+  its image, so nothing can be appended to the xImage itself. Instead `patches/0003` lets
+  `tools/dtb_slot.py` make the gzip'd `vmlinux.bin`: deflate with a full flush, then one final
+  *stored* block of 32,768 zero bytes. Decompressed, that block lands exactly at
+  `__appended_dtb` (`dtb_slot.py` checks `len(vmlinux.bin) == __appended_dtb - _text`).
+- The Patcher overwrites those stored bytes with the user's DTB, recomputes the gzip CRC32
+  and the uImage CRCs. Same size, same `IMAGESIZE` in the loader, no boot code changed.
+
+`build.sh` checks the published image (`dtb_slot.py check`: slot present and empty, no FDT
+magic in the image or in the decompressed kernel), then grafts the stock DTB into a copy with
+the Patcher's code and checks with `stock_extract.py` that the stock DTB comes back byte for
+byte. ABI against `k4-cpufreq` (`tools/abiprobe`, `abi_diff.py`): 1,493 structs and 5,337
+enumerators each, 0 differences; the only `.config` difference is `CONFIG_BUILTIN_DTB`.
+
 ## Files
 
 | file | |
@@ -72,6 +103,11 @@ baseline 3 731 520 B, k4-cpufreq 3 776 576 B; the `kernel` partition is
 | `config/cpufreq.fragment` | CPU_FREQ, stats, governors (default performance), X1600_CPUFREQ |
 | `patches/0001-x1600-cpufreq-cpccr-divider.patch` | our cpufreq driver: CPCCR CPU/L2C dividers only; APLL/MPLL/EPLL, muxes and regulators never written; never above the boot CPU or L2C clock; a step is kept only if CPU and L2C stay >= AHB0/AHB2 (read at probe). On these boards: 1104 / 552 / 368 MHz (276 MHz dropped) |
 | `patches/0002-oom-recheck-watermark-before-kill.patch` | 4.4 OOM killer: before killing the chosen victim, check whether memory came back (previous victim just exited); fixes the spurious second kill of `hiby_player` seen on the stock kernel too |
+| `config/appended-dtb.fragment` | `BUILTIN_DTB` off, `MIPS_RAW_APPENDED_DTB` on (profile `k4-cpufreq-nodtb`) |
+| `patches/0003-zcompressed-dtb-slot.patch` | the zcompressed Makefile calls `tools/dtb_slot.py` for `vmlinux.bin.gz` when `BYOS_DTB_SLOT` is given |
+| `patches/0004-x1600-builtin-dtb-optional.patch` | `MACH_INGENIC` and `SOC_X1600` no longer force `BUILTIN_DTB` |
+| `patches/0005-xburst-appended-dtb-keeps-cmdline.patch` | on XBurst `prom_init` takes the appended DTB itself, so the SPL's argc/argv stay the command line |
+| `tools/dtb_slot.py` | makes the gzip with the empty DTB slot; `check` proves an image carries no DTB |
 | `tools/stock_extract.py` | uImage header/CRC, gzip payload and built-in DTB of an xImage or `.upt` |
 | `tools/check_modules.py` | static vermagic + import check of the stock `.ko` against `System.map` |
 | `tools/abiprobe/`, `tools/abi_diff.py` | DWARF layout of every struct/union/enum of the vendor-relevant headers, diffed between two configured trees |
@@ -148,9 +184,10 @@ The scripts assume the private work directory `~/hiby/os-work/kernel44`.
 Kernel, kit patches and our patches are GPL-2.0. A built `xImage` is a
 GPL-2.0 binary: whoever distributes it must offer the complete corresponding
 source (SDK kernel tree + kit patches at the pinned commit + `patches/` +
-the exact `.config` + this script). The DTB inside it is compiled from the
-user's own stock image and is not ours to publish; the vendor `.ko` blobs
-stay untouched in the user's rootfs. See `docs/research_kernel44_zram.md`,
+the exact `.config` + this script). The DTB of the other profiles is compiled
+from the user's own stock image and is not ours to publish: publish only
+`k4-cpufreq-nodtb`, which carries none (the Patcher adds the user's own). The
+vendor `.ko` blobs stay untouched in the user's rootfs. See `docs/research_kernel44_zram.md`,
 section Distribution.
 
 Credits: Starnished66/compas-kernel (kit, fragments, patches; itself from

@@ -45,7 +45,8 @@ tasks.test {
     useJUnit()
     maxHeapSize = "256m"   // the patcher must work in a phone-sized heap
     // optional inputs for the tests that need the real (not redistributable) firmware
-    listOf("HIBYOS_FIRMWARE", "HIBYOS_REPO", "HIBYOS_PYTHON", "HIBYOS_EXPORT_PYTHON", "HIBYOS_SD", "HIBYOS_WORK", "HIBYOS_KEY_WORK").forEach { k ->
+    listOf("HIBYOS_FIRMWARE", "HIBYOS_REPO", "HIBYOS_PYTHON", "HIBYOS_EXPORT_PYTHON", "HIBYOS_SD", "HIBYOS_WORK", "HIBYOS_KEY_WORK",
+        "HIBYOS_KERNEL").forEach { k ->
         System.getenv(k)?.let { environment(k, it) }
     }
     testLogging {

@@ -817,6 +817,103 @@ class CliTest {
         assertEquals(false, run("build-info", device = null).last["firmware_ready"])
     }
 
+    // ------------------------------------------------------------------ players and the optional ByOS kernel
+
+    @Test
+    fun buildInfoNamesThePlayersAndTheExactOfficialFirmware() {
+        val r = run("build-info", device = null)
+        assertEquals(r.raw, 0, r.code)
+        assertEquals("r3ii_2025", r.last["model"])
+        val models = (r.last["models"] as List<*>).map { it as Map<*, *> }
+        val r3 = models.first { it["id"] == "r3ii_2025" }
+        assertEquals(true, r3["supported"])
+        assertEquals(true, r3["buildable"])
+        val stock = r3["stock"] as Map<*, *>
+        assertEquals("HiBy R3 II (2025), official firmware v1.3 of 2 March 2026", stock["label"])
+        assertEquals("0d16d09c1458dd2f2cdaf38d0047917a", stock["md5"])
+        assertEquals(46759936L, stock["size"])
+        assertTrue((stock["page"] as String).startsWith("https://store.hiby.com/"))
+        val r1 = models.first { it["id"] == "r1" }
+        assertEquals(false, r1["supported"])
+        assertNull("nothing is offered for a player coming soon", r1["stock"])
+        assertEquals("vol_up", r1["recovery"])
+    }
+
+    @Test
+    fun aWrongFileSaysWhatItIs() {
+        val junk = File(dir, "notes.upt"); junk.writeBytes(data(70_000))
+        val r = run("firmware-fetch", "--from", junk.path, device = null)
+        assertEquals(r.raw, 6, r.code)
+        assertEquals("not_firmware", r.last["reason"])
+        assertEquals("HiBy R3 II (2025), official firmware v1.3 of 2 March 2026", r.last["expected"])
+        assertTrue(r.raw, r.last["message"].toString().contains("not a HiBy firmware file"))
+    }
+
+    @Test
+    fun theR1IsComingSoonAndNothingIsBuiltForIt() {
+        for (cmd in listOf("firmware-fetch", "build")) {
+            val r = run(cmd, "--model", "r1", device = null)
+            assertEquals(r.raw, 6, r.code)
+            assertEquals("model_not_supported", r.last["reason"])
+            assertTrue(r.raw, r.last["message"].toString().contains("coming soon"))
+        }
+        val unknown = run("build", "--model", "r9", device = null)
+        assertEquals("usage", unknown.last["code"])
+        assertEquals("unknown_model", unknown.last["reason"])
+    }
+
+    @Test
+    fun theByosKernelNeedsAnExplicitYes() {
+        val r = run("build", "--kernel", "byos", device = null)
+        assertEquals(r.raw, "usage", r.last["code"])
+        assertEquals("kernel_not_accepted", r.last["reason"])
+        assertTrue(r.last["message"].toString().contains("not recommended"))
+        val bad = run("build", "--kernel", "other", device = null)
+        assertEquals("usage", bad.last["code"])
+        val stray = run("build", "--kernel-image", File(dir, "x").path, device = null)
+        assertEquals("usage", stray.last["code"])
+        // these ByOS files carry no ByOS kernel: said so before anything is built
+        val none = run("build", "--kernel", "byos", "--accept-kernel-risk", device = null)
+        assertEquals(none.raw, "no_kernel", none.last["reason"])
+    }
+
+    private fun probe(web: String, res: String, device: String) =
+        "@@BYOS@@ /usr/share/web/hostname\n$web\n\n@@BYOS@@ /usr/resource/hostname\n$res\n@@BYOS@@ /usr/resource/config.json\n" +
+            "{\"company\":\"HiBy\",\"device\":\"$device\",\"version\":\"1.3\"}\n@@BYOS@@ /etc/hibymod_build\n\n@@BYOS@@ end\n"
+
+    private fun detect(answer: String): Run = run("model-detect", "--adb", "adb", device = null, runner = ProcessRunner { cmd, _ ->
+        when {
+            "devices" in cmd -> 0 to "List of devices attached\nHiBy R3II_2025\tdevice usb:1-1 product:x model:R3II_2025\n"
+            "shell" in cmd -> 0 to answer
+            else -> 1 to "unexpected"
+        }
+    })
+
+    @Test
+    fun modelDetectReadsThePlayersOwnFiles() {
+        val r3 = detect(probe("R3II_2025", "HiBy R3II", "R3II_2025"))
+        assertEquals(r3.raw, 0, r3.code)
+        assertEquals("r3ii_2025", r3.last["model"])
+        assertEquals(false, r3.last["ask"])
+        assertEquals(true, r3.last["supported"])
+        assertEquals("HiBy R3II_2025", r3.last["serial"])
+        assertEquals(3, (r3.last["signals"] as List<*>).size)
+
+        val r1 = detect(probe("R1", "HiBy R1", "R1"))
+        assertEquals("r1", r1.last["model"])
+        assertEquals(false, r1.last["supported"])
+
+        // files that disagree, or nothing readable: never guessed
+        val mixed = detect(probe("R1", "HiBy R3II", "R3II_2025"))
+        assertNull(mixed.last["model"])
+        assertEquals(true, mixed.last["conflict"])
+        assertEquals(true, mixed.last["ask"])
+        val none = detect("sh: cat: not found\n")
+        assertNull(none.last["model"])
+        assertEquals(true, none.last["ask"])
+        assertEquals(false, none.last["conflict"])
+    }
+
     @Test
     fun buildNeedsTheFirmwareFirst() {
         val r = run("build", device = null)

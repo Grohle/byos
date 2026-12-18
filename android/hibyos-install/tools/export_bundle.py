@@ -11,11 +11,19 @@ lockstep.
 Output (default app/src/main/assets/hibyos-bundle.zip), a ZIP with:
   bundle.json     supported firmware (hashes only), limits and the ordered list of steps;
                   the changes to HiBy's own files are stored as edits (what to keep of the
-                  official file, by offset, and the text written for ByOS), never as files
+                  official file, by offset, and the text written for ByOS), never as files;
+                  "model" (the player these files build for) and "models" (tools/models.json:
+                  every player ByOS knows, the official firmware each one starts from)
   overlay/...     the ByOS files for the root filesystem, already normalised by
                   build.overlay_file() (line endings) with the mode they get when new
   sd/ByOS/...   the files for the SD card (tools/make_payload.py, or --sd FOLDER)
   notices/...     licence texts (LICENSE, THIRD_PARTY_NOTICES.md, LICENSES/*) when present
+  kernel/<model>/xImage   only with --kernel PATH: the optional, experimental ByOS kernel
+                  (os/kernel44/build.sh), listed in bundle.json "kernels" with its size and
+                  SHA-256. It must be the publishable image (profile k4-cpufreq-nodtb: no device
+                  tree inside; the apps put the user's own in at patch time). It is a GPL-2.0
+                  binary: publish a bundle with it only together with the source offer
+                  (THIRD_PARTY_NOTICES.md, section 9)
 
 It contains no HiBy firmware. The ZIP is reproducible: same inputs, same bytes.
 It also writes build/hibyos-install-bundle.json, the small index file to publish with a
@@ -37,26 +45,9 @@ APP = os.path.normpath(os.path.join(HERE, ".."))
 REPO = os.path.normpath(os.path.join(APP, "..", ".."))
 FORMAT = 1
 
-# What we know about each supported official firmware, by MD5 (the MD5 itself comes from
-# tools/hibyos_patcher.py). "sources" are HiBy's own download links, tried in order by the
-# app; "page" is where HiBy publishes the firmware, opened when the direct download fails.
-KNOWN_FIRMWARE = {
-    "0d16d09c1458dd2f2cdaf38d0047917a": {
-        "label": "HiBy R3 II (2025), official firmware v1.3 of 2 March 2026",
-        "version": "1.3",
-        # what the stock "About" screen shows on its "BuildTime:" line (usr/bin/hiby_player of
-        # that firmware: the format "BuildTime: %s %s" and the date "Mar  2 2026")
-        "build": "Mar 2 2026",
-        "size": 46759936,
-        "sha256": "764f0c6724675d4c0009c065576fd8a5d21564396f531a1440f261d46dd8b81a",
-        "sources": [
-            "https://drive.usercontent.google.com/download?id=1cBNQby-X9kFE5uTcbjNEDHSQZAgFIvyF&export=download",
-        ],
-        "page": "https://store.hiby.com/apps/help-center"
-                "#hc-r3-ii-2025-firmware-v13-update-not-available-in-r3-ii-2025-version",
-        "folder": "https://drive.google.com/drive/folders/1vkl5niBBi8cPC2rIGgQKYu_vaxgLEECy",
-    },
-}
+# What we know about each official firmware (label, version, size, SHA-256, HiBy's download
+# links and page, the "BuildTime" the stock About screen shows) is in tools/models.json, the
+# one table the Patcher and the apps share; the MD5 the patcher accepts must be the one there.
 
 # Patch definitions of tools/build.py this script knows how to export. Anything else that
 # looks like a definition stops the export, so that a new kind of change cannot be silently
@@ -65,7 +56,7 @@ KNOWN_DEFS = {"TEXT_PATCHES", "BIN_PATCHES", "OVERLAY_MAY_REPLACE"}
 DEF_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]*(PATCHES|EDITS|REMOVE|REMOVALS|DELETE|CHMOD|MODES|REPLACE)$")
 # Files whose content decides what the bundle does (hashed into "definitions_sha256").
 DEFINITION_FILES = ("build.py", "hibyos_patcher.py", "vendor_edits.py", "vendor_edits.json",
-                    "squashfs.py", "lzo1x.py")
+                    "squashfs.py", "lzo1x.py", "models.json", "byos_models.py", "byos_kernel.py")
 
 
 def die(msg):
@@ -231,17 +222,45 @@ def main():
                     help="where to write the index file for releases")
     ap.add_argument("--url", help="download URL to write in the index file "
                                   "(default: the GitHub release asset for this version)")
+    ap.add_argument("--kernel", metavar="XIMAGE",
+                    help="also carry the optional ByOS kernel (os/kernel44/build.sh output) for the bundle's player")
     a = ap.parse_args()
     repo = os.path.abspath(a.repo)
     overlay = os.path.abspath(a.overlay or os.path.join(repo, "overlay"))
 
     build, patcher, vendor_edits = load_definitions(repo)
+    import byos_models
     version = patcher.hibyos_version(overlay)
     md5 = patcher.SUPPORTED_MD5
-    known = KNOWN_FIRMWARE.get(md5)
-    if known is None:
-        die(f"tools/hibyos_patcher.py now supports firmware {md5}, which this script does not know. "
-            "Add its label, size, SHA-256 and HiBy's download link to KNOWN_FIRMWARE.")
+    try:
+        models = byos_models.load(os.path.join(repo, "tools", byos_models.TABLE_NAME))
+        spec = byos_models.by_id(models, patcher.MODEL)
+    except (OSError, ValueError, byos_models.ModelError) as e:
+        die(f"tools/models.json: {e}")
+    known = spec["stock"]
+    if not spec["supported"] or known["md5"] != md5 or spec["out_name"] != patcher.OUT_NAME:
+        die(f"tools/hibyos_patcher.py builds for {patcher.MODEL} from firmware {md5}, which tools/models.json "
+            "does not list as that player's supported firmware. Fix the table.")
+    kernels, kernel_entries = [], []
+    if a.kernel:
+        import byos_kernel
+        with open(a.kernel, "rb") as f:
+            kdata = f.read()
+        # a published kernel carries no device tree (an empty slot the patcher fills from the
+        # user's own firmware); the check against the stock kernel runs in the patcher and the apps
+        part = (spec.get("kernel") or {}).get("partition_size")
+        try:
+            line = byos_kernel.published(kdata)
+        except byos_kernel.KernelError as e:
+            die(f"{a.kernel}: {e}")
+        if part is None or len(kdata) > part:
+            die(f"{a.kernel} does not fit the kernel partition of the {spec['name']} ({len(kdata)} of {part} bytes)")
+        kpath = f"kernel/{spec['id']}/xImage"
+        kernels.append({"model": spec["id"], "path": kpath, "size": len(kdata), "sha256": sha256(kdata),
+                        "version": line,
+                        # where the complete corresponding source is (GPL-2.0, see THIRD_PARTY_NOTICES.md)
+                        "source": "https://github.com/Grohle/hibyos/tree/v" + version + "/os/kernel44"})
+        kernel_entries.append((kpath, kdata))
 
     ov = overlay_files(build, overlay)
     steps = steps_from(build, vendor_edits)
@@ -269,6 +288,9 @@ def main():
                      "md5": md5, "sha256": known["sha256"], "size": known["size"],
                      "sources": known["sources"], "page": known["page"], "folder": known["folder"],
                      "build": known.get("build")},
+        # the player these files build for, and every player ByOS knows (tools/models.json)
+        "model": spec["id"],
+        "models": [{k: v for k, v in m.items() if k != "todo"} for m in models],
         "chunk": build.CHUNK,
         "align": build.ALIGN,
         "rootfs_limit": build.ROOTFS_LIMIT,
@@ -285,11 +307,14 @@ def main():
                     "api": "https://api.github.com/repos/Grohle/hibyos/releases?per_page=100",
                     "keys": release_keys(repo)},
     }
+    if kernels:
+        meta["kernels"] = kernels
 
     entries = [("bundle.json", (json.dumps(meta, indent=1, ensure_ascii=False) + "\n").encode())]
     entries += [("overlay/" + p, d) for p, d, _m in ov]
     entries += [("sd/" + p, d) for p, d in sd]
     entries += [("notices/" + p, d) for p, _t, d in notices]
+    entries += kernel_entries
     names = [n for n, _ in entries]
     if len(set(names)) != len(names):
         die("duplicate names in the bundle")
@@ -322,6 +347,9 @@ def main():
     print(f"ByOS {version} bundle: {a.out}")
     print(f"   from {meta['generated_from']}, definitions {meta['definitions_sha256'][:16]}")
     print(f"   firmware: {known['label']} (md5 {md5})")
+    print(f"   players: " + ", ".join(m["id"] + ("" if m["supported"] else " (coming soon)") for m in models))
+    for k in kernels:
+        print(f"   ByOS kernel (experimental) for {k['model']}: {k['size']} bytes, sha256 {k['sha256']}")
     print(f"   steps: {len(meta['steps'])} ({len(edited)} edits of official files)   overlay: {len(ov)} files {sum(len(d) for _p, d, _m in ov)} bytes"
           f"   sd: {len(sd)} files {sum(len(d) for _p, d in sd)} bytes   notices: {len(notices)}")
     print(f"   size {len(blob)} bytes, sha256 {index['sha256']}")

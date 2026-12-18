@@ -30,6 +30,9 @@ class FirmwareSpec(
 
 class BundleFile(val path: String, val entry: String, val size: Long, val sha256: String, val mode: Int)
 
+/** The optional ByOS kernel a bundle may carry for one player (bundle.json "kernels"). */
+class BundleKernel(val model: String, val file: BundleFile, val version: String, val source: String?)
+
 class Notice(val title: String, val entry: String)
 
 class TextEdit(val old: ByteArray, val new: ByteArray, val count: Int)
@@ -94,6 +97,15 @@ class Bundle private constructor(private val zip: ZipFile, val file: File, json:
     val sd: List<BundleFile>
     val notices: List<Notice>
 
+    /** Every player ByOS knows (tools/models.json); a bundle without the list knows the R3 II (2025) only. */
+    val models: ModelTable
+
+    /** The player these files build for (its official firmware is [firmware]). */
+    val model: PlayerModel
+
+    /** The optional, experimental ByOS kernel images these files carry (none in most bundles). */
+    val kernels: List<BundleKernel>
+
     /** Where newer bundles are announced (a signed index), or null when this bundle names none. */
     val updateIndex: String?
 
@@ -135,6 +147,20 @@ class Bundle private constructor(private val zip: ZipFile, val file: File, json:
         steps = Json.arr(json["steps"]).map { step(Json.obj(it)) }
         val edited = steps.filterIsInstance<Step.Edit>().map { it.path }
         if (edited.toSet().size != edited.size) throw BundleException("repeated edit in the ByOS bundle")
+        models = json["models"]?.let { ModelTable.parse(Json.arr(it)) } ?: ModelTable.legacy(firmware)
+        model = models.byId(Json.optStr(json, "model") ?: "r3ii_2025")
+            ?: throw BundleException("the ByOS bundle builds for a player it does not describe")
+        if (!model.supported || model.stock.md5 != firmware.md5) {
+            throw BundleException("the ByOS bundle's firmware is not the official firmware of the ${model.name}")
+        }
+        kernels = Json.arr(json["kernels"] ?: emptyList<Any?>()).map {
+            val m = Json.obj(it)
+            val km = Json.str(m, "model")
+            if (models.byId(km) == null) throw BundleException("the ByOS bundle has a kernel for an unknown player")
+            val f = files(listOf(m), "").single()
+            if (!f.path.startsWith("kernel/")) throw BundleException("bad kernel path in the ByOS bundle")
+            BundleKernel(km, f, Json.str(m, "version"), Json.optStr(m, "source")?.let { s -> httpsUrl(s) })
+        }
         val up = json["updates"]?.let { Json.obj(it) }
         updateIndex = up?.let { Json.optStr(it, "index") }?.let { httpsUrl(it) }
         updateApi = up?.let { Json.optStr(it, "api") }?.let { httpsUrl(it) }
@@ -255,10 +281,13 @@ class Bundle private constructor(private val zip: ZipFile, val file: File, json:
     /** Total size of the files that go to the SD card. */
     val sdSize: Long get() = sd.sumOf { it.size }
 
+    /** The ByOS kernel these files carry for [modelId], or null. */
+    fun kernelFor(modelId: String): BundleKernel? = kernels.firstOrNull { it.model == modelId }
+
     /** Checks every file of the bundle against the sizes and SHA-256 of bundle.json. */
     fun verifyAll() {
         val buf = ByteArray(1 shl 16)
-        for (f in overlay + sd) {
+        for (f in overlay + sd + kernels.map { it.file }) {
             val md = sha256()
             var total = 0L
             open(f.entry).use {

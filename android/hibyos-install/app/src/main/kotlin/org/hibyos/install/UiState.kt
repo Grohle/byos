@@ -6,6 +6,9 @@ import org.hibyos.install.core.Stage
 enum class Screen {
     HOME, CHECK, FIRMWARE, PATCH, SEND, WIFI, MANUAL, INSTALL, ABOUT, LICENSES, LICENSE_TEXT,
 
+    // the player to install for (step 1), and the warning of the optional ByOS kernel (step 2)
+    MODEL, KERNEL,
+
     // ByOS connected: a player that already runs ByOS, over BTP/1
     SYNC, SYNC_SEND, SYNC_FILES, SYNC_LIBRARY, SYNC_UPDATE, SYNC_INSTALL,
 
@@ -55,21 +58,65 @@ data class BundleInfo(
     val port: Int,
     val notices: List<NoticeItem>,
     val canUpdate: Boolean,
+    /** The official firmware's MD5 (shown with its size so the exact file is named up front). */
+    val firmwareMd5: String = "",
+    /** Every player ByOS knows (tools/models.json) and the one these ByOS files build for. */
+    val models: List<ModelInfo> = emptyList(),
+    val model: String = "r3ii_2025",
+    /** The optional ByOS kernel these files carry for [model], or null. */
+    val kernel: KernelOffer? = null,
 )
+
+/** One player of the table, as the screens show it. */
+data class ModelInfo(
+    val id: String,
+    val name: String,
+    /** False: "coming soon", never offered for an install. */
+    val supported: Boolean,
+    /** "none" (no button combination starts HiBy's recovery) or "vol_up". */
+    val recovery: String?,
+)
+
+/** The ByOS kernel of the bundle: what the warning screen shows. */
+data class KernelOffer(val version: String, val size: Long, val source: String?)
+
+/**
+ * Which player ByOS is installed for. Never guessed: [selected] is null until the user picks
+ * one or a detection names it; a detection that disagrees with the choice is kept in [detected]
+ * and shown. The user can always change it by hand.
+ */
+data class ModelChoice(
+    val selected: String? = null,
+    val manual: Boolean = false,
+    /** What a detection named (the firmware file, the player on Wi-Fi), even when it differs. */
+    val detected: String? = null,
+    val detectedFrom: org.hibyos.install.core.ModelDetect.Source? = null,
+    /** Two detections disagree, or one disagrees with the user's choice: the screens ask. */
+    val conflict: Boolean = false,
+)
+
+/** The optional ByOS kernel: off by default; on only after the warning was acknowledged. */
+data class KernelChoice(val on: Boolean = false, val acknowledged: Boolean = false)
 
 sealed interface FirmwareState {
     data object Idle : FirmwareState
     data class Downloading(val done: Long, val total: Long) : FirmwareState
     data class Checking(val fraction: Float) : FirmwareState
     data class Ready(val size: Long, val sha256: String) : FirmwareState
-    data class Wrong(val name: String?, val size: Long, val md5: String) : FirmwareState
+
+    /** Not the official firmware: [problem] says what it is (another player, version, a ByOS build...). */
+    data class Wrong(val name: String?, val size: Long, val md5: String,
+                     val problem: org.hibyos.install.core.FirmwareProblem? = null,
+                     val fileModel: String? = null, val fileVersion: String? = null) : FirmwareState
     data class Failed(val error: ErrorInfo, val wasDownload: Boolean) : FirmwareState
 }
 
 sealed interface PatchState {
     data object Idle : PatchState
     data class Running(val stage: Stage, val overall: Float) : PatchState
-    data class Done(val size: Long, val sha256: String, val buildId: String, val files: Int, val version: String) : PatchState
+    data class Done(val size: Long, val sha256: String, val buildId: String, val files: Int, val version: String,
+                    /** The build carries the ByOS kernel (experimental). */
+                    val byosKernel: Boolean = false) : PatchState
     data class Failed(val error: ErrorInfo) : PatchState
 }
 
@@ -218,6 +265,8 @@ data class UiState(
     val startError: ErrorInfo? = null,
     val appVersion: String = "",
     val firmware: FirmwareState = FirmwareState.Idle,
+    val model: ModelChoice = ModelChoice(),
+    val kernel: KernelChoice = KernelChoice(),
     val patch: PatchState = PatchState.Idle,
     val wifi: WifiState = WifiState(),
     val manual: ManualState = ManualState.Idle,
@@ -283,6 +332,18 @@ interface Actions {
     fun downloadFirmware()
     fun pickFirmware()
     fun forgetFirmware()
+
+    /** The user picks their player by hand (always possible; a player "coming soon" cannot be picked). */
+    fun chooseModel(id: String) {}
+
+    /** The ByOS kernel switch: on opens the warning (nothing changes until it is confirmed), off turns it off. */
+    fun setKernel(on: Boolean) {}
+
+    /** The acknowledgement box of the warning. */
+    fun acknowledgeKernel(checked: Boolean) {}
+
+    /** "Use the ByOS Kernel" on the warning, once acknowledged. */
+    fun confirmKernel() {}
 
     fun patch()
 

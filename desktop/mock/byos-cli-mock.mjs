@@ -235,6 +235,15 @@ const BUILD = {
   sha256: '764f0c6724675d4c0009c065576fd8a5d21564396f531a1440f261d46dd8b81a',
   page: 'https://store.hiby.com/apps/help-center',
 };
+const MODELS = [
+  { id: 'r3ii_2025', name: 'HiBy R3 II (2025)', supported: true, buildable: true, recovery: 'none',
+    stock: { label: 'HiBy R3 II (2025), official firmware v1.3 of 2 March 2026', version: '1.3', date: '2026-03-02', file: 'r3ii_2025.upt',
+      size: 46759936, md5: '0d16d09c1458dd2f2cdaf38d0047917a', sha256: '764f0c6724675d4c0009c065576fd8a5d21564396f531a1440f261d46dd8b81a',
+      page: 'https://store.hiby.com/apps/help-center' },
+    identify: { web_hostname: 'R3II_2025', resource_hostname: 'HiBy R3II', config_device: 'R3II_2025', usb_audio_product: 'R3II_2025' } },
+  { id: 'r1', name: 'HiBy R1', supported: false, buildable: false, recovery: 'vol_up', stock: null,
+    identify: { web_hostname: 'R1', resource_hostname: 'HiBy R1', config_device: 'R1', usb_audio_product: 'R1' } },
+];
 const STEP_MS = Number(process.env.BYOS_MOCK_STEP_MS || (SCENARIO === 'slow' ? 400 : 60));
 const STAGES = [['check', 4], ['read', 10], ['apply', 4], ['build', 26], ['verify_rootfs', 26], ['write', 14], ['verify_upt', 16]];
 const CACHE = 'C:\\ByOS\\cli\\cache';
@@ -470,7 +479,24 @@ const commands = {
         md5: BUILD.md5, sha256: BUILD.sha256, build: 'Mar 2 2026', page: BUILD.page, can_download: true,
       },
       firmware_ready: b.fwReady, firmware_path: b.fwReady ? `${CACHE}\\firmware\\r3ii_2025.upt` : null,
-      build: b.built ? { dir: `${CACHE}\\build`, ...buildFields() } : null,
+      build: b.built ? { dir: `${CACHE}\\build`, ...buildFields(), kernel: b.kernel ? 'byos' : 'stock' } : null,
+      // the players (tools/models.json through the ByOS files): the R1 is coming soon
+      model: 'r3ii_2025', models: MODELS,
+      // scenario "kernel": these ByOS files carry the optional ByOS kernel
+      kernel: SCENARIO === 'kernel' ? { model: 'r3ii_2025', version: 'Linux version 4.4.94+ (byos@k4) (gcc version 7.2.0 (Ingenic) ) #1 PREEMPT Thu Jan 1 00:00:00 UTC 2026',
+        size: 3776576, sha256: 'd3d550d9c188a04b06d3ef18ca458fb9465b0b6edc1ba4e434ee0b204170dfb7', source: 'https://github.com/Grohle/hibyos/tree/v0.9.0/os/kernel44' } : null,
+    };
+  },
+
+  // which player is on the cable: its own files over adb (scenario "r1": an R1)
+  async 'model-detect'() {
+    const r1 = SCENARIO === 'r1';
+    const web = r1 ? 'R1' : 'R3II_2025';
+    const id = r1 ? 'r1' : 'r3ii_2025';
+    return {
+      serial: 'HiBy R3II_2025', model: id, name: r1 ? 'HiBy R1' : 'HiBy R3 II (2025)', ask: false, conflict: false, supported: !r1,
+      firmware_version: r1 ? '1.6' : '1.3', byos: true, byos_kernel: false,
+      signals: [{ source: 'adb', model: id, detail: `usr/share/web/hostname=${web}` }],
     };
   },
 
@@ -545,7 +571,7 @@ const commands = {
       // The demo takes any file of at least 1 MB as "the official firmware".
       if (st.size < 1024 * 1024) {
         throw new Fail('verify', `this file is not ${BUILD.label} (MD5 00112233445566778899aabbccddeeff)`, undefined,
-          { path: opts.from, page: BUILD.page, size: st.size, md5: '00112233445566778899aabbccddeeff' });
+          { path: opts.from, page: BUILD.page, size: st.size, md5: '00112233445566778899aabbccddeeff', reason: 'not_firmware', expected: BUILD.label });
       }
       b.fwReady = true;
       save(state);
@@ -572,6 +598,15 @@ const commands = {
   async build() {
     const state = load();
     const b = byos(state);
+    if (opts.model && opts.model !== 'r3ii_2025') {
+      throw new Fail('verify', opts.model === 'r1' ? 'ByOS for the HiBy R1 is coming soon: it cannot be installed yet' : `unknown player "${opts.model}"`,
+        undefined, { reason: opts.model === 'r1' ? 'model_not_supported' : 'unknown_model' });
+    }
+    if (opts.kernel === 'byos' && !opts['accept-kernel-risk']) throw new Fail('usage', 'the ByOS kernel needs --accept-kernel-risk', undefined, { reason: 'kernel_not_accepted' });
+    if (opts.kernel === 'byos' && SCENARIO !== 'kernel') throw new Fail('verify', 'these ByOS files carry no ByOS kernel', undefined, { reason: 'no_kernel' });
+    const kernel = opts.kernel === 'byos';
+    if (b.built && !!b.kernel !== kernel) b.built = false;     // a build with the other kernel does not count
+    b.kernel = kernel;
     if (!b.fwReady) throw new Fail('usage', 'there is no official firmware yet: run firmware-fetch first, or give --firmware FILE.upt');
     if (b.built && !opts.force) return { ...buildFields(), cached: true };
     let before = 0;
@@ -1022,7 +1057,7 @@ Object.assign(commands, {
 
 // ---- argument parsing ---------------------------------------------------------------------
 
-const VALUE_OPTS = new Set(['--device', '--adb', '--local-port', '--config', '--name', '--timeout', '--wait', '--code', '--max-depth',
+const VALUE_OPTS = new Set(['--model', '--kernel', '--kernel-image', '--device', '--adb', '--local-port', '--config', '--name', '--timeout', '--wait', '--code', '--max-depth',
   '--from', '--dir', '--out', '--bundle', '--firmware', '--wait-max', '--size', '--max', '--db', '--catalog', '--select', '--dest',
   '--layout', '--covers', '--then', '--root', '--kind', '--card-root', '--player-only', '--label', '--local', '--decisions',
   '--device-id', '--select', '--exclude',

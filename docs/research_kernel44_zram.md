@@ -496,6 +496,10 @@ R1 has Vol+ + Power). Before any R3 II flash:
   GPL obligations. The clean path is what the recipe does: build on the
   user's machine from the user's own image. Publishing binaries needs that
   point cleared first.
+* Resolved by profile `k4-cpufreq-nodtb` (os/kernel44/README.md,
+  "Publishable image"): the published image carries no device tree; the
+  Patcher takes HiBy's from the user's own stock kernel and puts it in at
+  patch time.
 
 ## 12. Every VM run
 
