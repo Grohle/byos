@@ -31,8 +31,10 @@ import base64
 import hashlib
 import os
 import re
+import select
 import socket
 import sys
+import threading
 import time
 import uuid
 
@@ -60,39 +62,67 @@ class VmShell:
         self.close()
 
     # ---------------------------------------------------------------- transport
+    # A background thread ALWAYS reads the console socket. If a client stays connected without
+    # reading (e.g. a test sleeping between commands), the socket buffer fills, QEMU's paced UART
+    # stops transmitting, the guest's console writes block and printk busy-waits on the UART:
+    # the guest starves and the hardware watchdog resets it (seen in the S1 tests).
     def connect(self):
         self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.s.connect(self.path)
-        self.s.setblocking(False)
+        self._rx = bytearray()
+        self._lk = threading.Lock()
+        self._alive = True
+        self._eof = False
+        threading.Thread(target=self._reader, daemon=True).start()
         self._drain(0.3)
         # quiet the interactive console shell: no echo of our input, no prompt
         self._send(b"\nstty -echo 2>/dev/null; PS1=''; PS2=''\n")
         self._drain(0.5)
 
+    def _reader(self):
+        s = self.s
+        while self._alive:
+            try:
+                r, _, _ = select.select([s], [], [], 0.2)
+                if not r:
+                    continue
+                d = s.recv(65536)
+            except (OSError, ValueError):
+                break
+            if not d:
+                break
+            with self._lk:
+                self._rx += d
+                if len(self._rx) > (8 << 20):          # nobody consumes: keep the newest 4 MiB
+                    del self._rx[:len(self._rx) - (4 << 20)]
+        self._eof = True
+
+    def _take(self):
+        with self._lk:
+            d = bytes(self._rx)
+            self._rx.clear()
+        return d
+
     def close(self):
         if self.s:
+            self._alive = False
+            try:
+                self.s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
             self.s.close()
             self.s = None
 
     def _drain(self, secs):
-        end = time.time() + secs
-        while time.time() < end:
-            try:
-                if not self.s.recv(65536):
-                    break
-            except BlockingIOError:
-                time.sleep(0.02)
+        time.sleep(secs)
+        self._take()
         self.buf = b""
 
     def _send(self, data):
-        self.s.setblocking(True)
-        try:
-            self.s.sendall(data)
-        finally:
-            self.s.setblocking(False)
+        self.s.sendall(data)
 
     def _lines(self, timeout):
-        """Yield complete lines (\\r stripped) as they arrive, until timeout."""
+        """Yield complete lines (CR stripped) as they arrive, until timeout."""
         end = time.time() + timeout
         while True:
             while b"\n" in self.buf:
@@ -100,12 +130,12 @@ class VmShell:
                 yield ln.replace(b"\r", b"")
             if time.time() > end:
                 raise VmShellError(f"timeout after {timeout:.0f}s waiting for the guest")
-            try:
-                d = self.s.recv(65536)
-                if not d:
-                    raise VmShellError("socket closed")
+            d = self._take()
+            if d:
                 self.buf += d
-            except BlockingIOError:
+            elif self._eof:
+                raise VmShellError("socket closed")
+            else:
                 time.sleep(0.01)
 
     def _write_file(self, raw, guest_path):

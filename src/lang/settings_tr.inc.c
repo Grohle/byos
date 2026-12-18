@@ -544,6 +544,23 @@ static const char *const TRS[][1 + LANG_N] = {
     { "Incluye las apps de ByOS", "Incluye las apps de ByOS", "Includes the ByOS apps", "Inclut les apps de ByOS", "Enthält die ByOS-Apps", "Include le app di ByOS", "ByOSのアプリを含む", "ByOS 앱 포함", "Zawiera aplikacje ByOS", "Включает приложения ByOS", "包含 ByOS 应用", "รวมแอปของ ByOS", "包含 ByOS App", "Містить програми ByOS" },
     { "Se actualiza con ByOS", "Se actualiza con ByOS", "Updates with ByOS", "Mise à jour avec ByOS", "Wird mit ByOS aktualisiert", "Si aggiorna con ByOS", "ByOSと一緒にアップデート", "ByOS와 함께 업데이트", "Aktualizuje się z ByOS", "Обновляется с ByOS", "随 ByOS 更新", "อัปเดตพร้อมกับ ByOS", "隨 ByOS 更新", "Оновлюється з ByOS" },
     { "Instalar en la tarjeta SD", "Instalar en la tarjeta SD", "Install on SD Card", "Installer sur la carte SD", "Auf SD-Karte installieren", "Installa sulla scheda SD", "SDカードにインストール", "SD 카드에 설치", "Zainstaluj na karcie SD", "Установить на карту SD", "安装到 SD 卡", "ติดตั้งลงการ์ด SD", "安裝到 SD 卡", "Встановити на карту SD" },
+    /* 1.2.4: Ajustes > Desarrollador > EXPERIMENTAL (pausar los hilos de sondeo de HiBy, hm_shared.h v9) */
+    { "EXPERIMENTAL", "EXPERIMENTAL", "EXPERIMENTAL", "EXPÉRIMENTAL", "EXPERIMENTELL", "SPERIMENTALE", "実験的機能", "실험적 기능", "EKSPERYMENTALNE", "ЭКСПЕРИМЕНТАЛЬНО", "实验性功能", "ทดลอง", "實驗性功能", "ЕКСПЕРИМЕНТАЛЬНО" },
+    { "Pausar servicios sin uso", "Pausar servicios sin uso", "Pause Idle Services", "Pause des services inactifs", "Inaktive Dienste pausieren", "Pausa servizi inattivi", "未使用サービスを停止", "미사용 서비스 일시 정지", "Wstrzymaj nieużywane usługi", "Пауза неактивных служб", "暂停闲置服务", "พักบริการที่ไม่ได้ใช้", "暫停閒置服務", "Пауза неактивних служб" },
+    { "PARK_HELP", "Experimental: mientras ByOS está delante, pausa tareas internas de HiBy que no se usan; se reanudan solas cuando hacen falta.",
+      "Experimental: while ByOS is in front, pauses HiBy background tasks that are not in use; they resume by themselves when needed.",
+      "Expérimental : tant que ByOS est au premier plan, met en pause les tâches internes de HiBy inutilisées ; elles reprennent d'elles-mêmes si besoin.",
+      "Experimentell: Solange ByOS im Vordergrund ist, werden ungenutzte HiBy-Hintergrundaufgaben pausiert; sie laufen bei Bedarf von selbst weiter.",
+      "Sperimentale: mentre ByOS è in primo piano, mette in pausa le attività interne di HiBy non usate; riprendono da sole quando servono.",
+      "実験的機能：ByOSの表示中、使われていないHiByの内部タスクを一時停止します。必要になると自動で再開します。",
+      "실험적 기능: ByOS가 앞에 있는 동안 사용하지 않는 HiBy 내부 작업을 일시 정지합니다. 필요하면 자동으로 다시 시작됩니다.",
+      "Eksperymentalne: gdy ByOS jest na wierzchu, wstrzymuje nieużywane zadania HiBy w tle; wznawiają się same, gdy są potrzebne.",
+      "Экспериментально: пока на экране ByOS, приостанавливает неиспользуемые фоновые задачи HiBy; они сами возобновляются, когда нужны.",
+      "实验性功能：ByOS 在前台时，暂停 HiBy 未使用的后台任务；需要时会自动恢复。",
+      "ทดลอง: ขณะที่ ByOS อยู่ด้านหน้า จะพักงานเบื้องหลังของ HiBy ที่ไม่ได้ใช้ และจะทำงานต่อเองเมื่อจำเป็น",
+      "實驗性功能：ByOS 在前景時，暫停 HiBy 未使用的背景工作；需要時會自動恢復。",
+      "Експериментально: поки на екрані ByOS, призупиняє невикористовувані фонові завдання HiBy; вони самі відновлюються, коли потрібні." },
+    { "Cortes de audio", "Cortes de audio", "Audio Dropouts", "Coupures audio", "Audio-Aussetzer", "Interruzioni audio", "音切れ", "오디오 끊김", "Przerwy w dźwięku", "Прерывания звука", "音频中断", "เสียงขาดหาย", "音訊中斷", "Переривання звуку" },
     { "Mover igualmente", "Mover igualmente", "Move Anyway", "Déplacer quand même", "Trotzdem verschieben", "Sposta comunque", "このまま移動", "그래도 이동", "Przenieś mimo to", "Всё равно переместить", "仍然移动", "ย้ายต่อไป", "仍然移動", "Усе одно перемістити" },
 };
 /* traduccion de s al idioma l o 0 si la clave no es de esta tabla */

@@ -77,6 +77,8 @@ before/after ratios are meaningful. Where a number is TCG-dependent it says "TCG
 | W7 | First-run wizard, 30 s screen-off | fresh userdata | V1a's QEMU input patch (0003): POWER, then taps English (160,272) → United States (160,157) → New York (160,80) | `hmp.py tap/key` |
 | W8 | ~40 s Wi-Fi loop at boot | BCM4343 not modelled | `cywdhd.sh` commented in the private rootfs copy (same as `nand_image.py --skip-cywdhd`) | `mkvm.py` |
 | W9 | Slow, self-polluting measurement | a busybox loop over `/proc` forked ~3 processes per thread (12 s per snapshot under TCG, its own CPU dominated `/proc/stat`) | `tools/s1stat.c` reads `/proc` in one process (~0.1 s) | `s1stat`, `s1snap.sh` |
+| W10 | Random guest resets during long test scripts | a client that stays connected to the console socket without reading lets the socket buffer fill. QEMU's paced UART then stops transmitting, the guest's console writes block and printk busy-waits on the UART, so the guest starves and the watchdog resets it (QEMU guest log: `ingenic-tcu: watchdog reset`) | `vmsh.py` reads the socket from a background thread at all times | `vmsh.py` |
+| W11 | Pushing big binaries over the console is slow (4 MB in more than 10 min) | the UART is the only channel | stage files on the SD image while the VM is off (`mcopy`). `guest/s1_autorun.sh` installs `s1/install/{hibymod_disp.so,hibyshell}` over ByOS and restarts through `hibyguard reboot` | `guest/s1_autorun.sh` |
 
 Not needed: the shim's firmware signature checks passed unchanged (the VM runs the real
 v1.3 binaries); no device model was missing for the shell or the launcher.
@@ -410,6 +412,119 @@ player's own idle auto power-off still fires (~5.5 min uptime: "Requesting syste
 poweroff" / "reboot: Power down"). This is a stock UI timer that keeps acting behind
 ByOS (§3, M2a). It is intended stock behaviour and is set through the stock settings.
 
+## 5.2 1.2.4 beta: the safe subset, implemented (shim + shell, no kernel)
+
+Scope chosen by the owner: lower priority for the stock UI's polling threads (always on), an audio
+underrun counter (always on), and thread parking as an experimental switch that is off by default.
+
+### What changed
+
+| File | Change |
+|---|---|
+| `src/hm_shared.h` | v9 fields added **at the end** of `struct hm_state`: `svc_niced`, `pcm_xruns`, `pcm_xrun_ms`, `park_ver`, `park_lease_ms`, `park_n`, `park_off`, `park_events`, `park_trips`, `pcm_xruns_tc`. `HM_MAGIC` is unchanged and no existing field moved. An old shell never reads them. An old library leaves them 0, so `park_ver` = 0: the new shell never asks to park, dims the switch and shows "—" for the counter |
+| `src/hibymod_disp.c` | (1) `svc_thread`: rescans `/proc/self/task` every 3 s for 90 s, then every 60 s. It applies nice +10 to the 20 polling/service threads of the S1 F1 set (by name, `setpriority` per TID) and logs one line. (2) Underrun counter in the PCM write paths: `ioctl WRITEI/WRITEN` returning `EPIPE`, and libasound writes returning `-EPIPE`. (3) Experimental parking: `usleep()`/`sleep()` interposition, lease, vetoes and liveness (below) |
+| `src/hibyshell.c` | `park_tick` (idle loop, every 2 s): keeps `park_lease_ms` 6 s ahead while the setting is on and the shell owns the screen, then FUTEX_WAKEs it. It also logs the underrun counters when they change. `player_poke`: fixed (see Auto-Lock below) |
+| `src/launcher.inc.c` | `park` key in `launcher.conf` (default 0) |
+| `src/settings_app.inc.c`, `src/lang/settings_tr.inc.c` | Settings > Developer > EXPERIMENTAL: the toggle, its footer and an "Audio Dropouts" info row. All 4 strings in the 13 languages |
+
+The per-write real-time toggle of the audio thread was **not** changed. Its comment
+(`hibymod_disp.c`, `rt_boost`) says it is a safety measure. The same thread also opens and decodes,
+and kept at FIFO all the time it froze the UI for ~1 s at every track start. Measured cost:
+43 `sched_setscheduler` calls per second.
+
+### Parking mechanism and failure modes
+
+- **What is held:** `lg_http_msg`, `lg_cover_thread` and `lg_playing_plan`.
+  - `lg_message_thread` was in the first build but was removed: with it held, "next" restarted the
+    current track instead of advancing [V-vm].
+  - `system_lister` is never held.
+- **Where:** each thread is held inside the player's own `usleep()`/`sleep()` call (interposed by
+  the shim; the player imports both). That is the point where it would sleep anyway.
+  - Each held thread waits on a private futex with a 1 s timeout and re-checks.
+  - No signals and no ptrace: nothing is left stopped if anything dies, and no syscall gets an
+    unexpected `EINTR`.
+- **When:** only while all of these hold:
+  - the shell's lease is valid (it renews it every 2 s from its idle loop, so inside apps, when busy,
+    stuck or dead it runs out within 6 s);
+  - the shell owns the screen (`capture` and not `held`);
+  - the shell sent no command and no input to the player in the last 10 s (any FIFO command other
+    than P/O, or any forwarded touch, releases at once);
+  - Wi-Fi is down (`wlan0` not up);
+  - USB is not connected;
+  - nothing was written through libasound (Bluetooth or USB DAC output) in the last 10 s;
+  - any sound playing comes from a local file under `/mnt/`.
+- **Liveness:** every second while parked, the voluntary context switches of the GUI main thread,
+  `HiBy_Event_Thread`, `lg_music_player` and `lg_ial` are read (and `HiBy_Main_Thread` while PCM
+  flows). If one does not move for 5 s, everything is released and `park_off` = 1 until the player
+  restarts.
+  - First build: `HiBy_Main_Thread` waits on a condition until the first song and tripped this at
+    boot. It is now watched only while sound flows.
+- **Remaining failure modes [I]:**
+  1. A held thread holding a lock that a non-watched thread needs. The watched set covers the
+     input, event, music, GUI and audio paths; other threads would wait until the next release.
+  2. A stock feature served by a held thread that none of the vetoes detects, so it waits up to the
+     next release or 10 s of shell activity. Possible examples: an HTTP flow without Wi-Fi up, or a
+     cover request.
+  3. The 1 s re-check means a held thread costs 1 wakeup/s instead of 0.
+
+### Tests (VM, stock kernel, shim + shell built from the worktree)
+
+Truth for playback is the player's own position (`hibyplay pos`).
+Harnesses: `s1func_test.py`, `s1park_fail.py`, `s1measure.py`, `s1autolock_test.py`, `s1idle_probe.py`.
+
+| Test | Part A (nice + counter) | Part B (parking on) |
+|---|---|---|
+| playback, next, previous, pause, resume, volume | PASS | PASS (after removing `lg_message_thread`; with it held, next restarted the track: FAIL) |
+| track end → next track on its own | PASS (62 s) | PASS |
+| screen off (audio continues) / on | PASS / PASS | PASS / PASS |
+| open Tidal from the launcher (the shell drives HiBy's pages) | "nav 4" FAIL on fresh boots | FAIL on a fresh boot with parking **off** and with it on: not caused by parking (VM: no Wi-Fi; it worked once at 255 s uptime with parking off) |
+| HiBy dialog shown as a ByOS sheet, closed, playback continues | PASS | PASS |
+| nice values applied | 20 threads `nice=10` (before: all 0); GUI main, `HiBy_*`, `lg_ial`, `lg_music_player`, shim threads still 0 | same |
+| underrun counter | 0 with steady playback. Track starts and skips add to `pcm_xruns_tc` (the player lets the ring run dry). Forced (audio writer stopped 2 s with `s1thr freeze`): `pcm_xruns` 0 → 1. The shell log shows `audio: 1 cortes (underrun) a mitad de pista, 1 al empezar pista o saltar`, and the Developer page row reads the same field (it showed 0 before) | same |
+| `hiby_player` wakeups/s, playing, launcher (s1measure 20 s) | 712 (nice does not change counts) | **552** with 3 threads held (467 with 4, rejected). System ctxt/s 1507 → 1250 |
+| stuck shell (SIGSTOP) | — | released by lease expiry after **5.9 s** ("resume (lease)") |
+| shell killed | — | released after 4.1 s (the restarted shell's 'R', before the lease ran out) |
+| release to a stock page ('R') | — | released after **0.13 s** |
+| switch turned off in Settings | — | lease 0 at once, `park 0` saved, no re-park on the launcher |
+| liveness (`lg_music_player` frozen 8 s while parked) | — | everything released after 4.1 s, `park_off` = 1, music continued |
+
+Host tests (final code): `i18n_test` 0 failures (776 keys × 13; no width warnings on the new keys),
+`cc_render`, `widgets_render`, `sound_render`, `backup_render`, `ota_render`, `kb_render` OK.
+`dialogs_render` fails to compile on `ra_end_kind` (dlgpop.inc.c uses a radio.inc.c variable the test
+does not include). This is pre-existing; none of the files involved changed.
+
+Not testable in the VM: Bluetooth (A2DP, AVRCP), USB DAC, headphone jack, Wi-Fi streaming
+(Tidal/Qobuz, DLNA, AirPlay, HiByLink), the real SoC's timing and power.
+
+### Auto-Lock and the activity poke (commit 30746ca)
+
+[V-vm + V-static]
+
+- **Before:** with 30746ca (poke on every finger lift, including inside apps), tapping every 9 s in
+  Settings still turned the panel off at ~30 s.
+- **Why:** the poke was an empty `EV_SYN/SYN_REPORT`. The Linux 4.4 input core drops a SYN_REPORT
+  that has no event before it (`drivers/input/input.c`, `input_handle_event`: values are passed
+  only if `num_vals >= 2`). A reader of the player's uinput device (`/dev/input/event5`) received
+  **0** events, so it never reached the player.
+  - The 11-11 version (beb0cdc) had the same defect.
+  - The App Store and the other apps do read touches through `read_pkt` (e.g. `store.inc.c:156`),
+    so the call site was right.
+- **What the Auto-Lock counts:** events written straight into event5 during a 20 s idle period:
+  - lone SYN: 0 events delivered, not counted;
+  - `ABS_MT_TOUCH_MAJOR` change + SYN: delivered, but the panel switched **off** at once
+    (unsafe);
+  - **`ABS_X` change + SYN: delivered and counted** (the panel stayed on until 32 s after it).
+- **Why `ABS_X` is safe:** the real touch controller has no `ABS_X`/`ABS_Y` (its abs bitmask is
+  only the `ABS_MT_*` axes). The shim declares them on the uinput clone only because it copies the
+  axes. So the player's touch logic never depended on them.
+- **Fix** (`player_poke`): send `ABS_X` alternating 0/1 + SYN_REPORT, at most every 2 s.
+- **After** (shell with the fix, tapping every 9 s in Settings): panel **on for 90 s**. Without taps
+  it went off ~30 s after the last tap, so Auto-Lock still works.
+- The control run with the pre-30746ca shell was not repeated: 30746ca already failed the same way.
+- **"Black after wake" in the App Store:** not reproduced in Settings (the screendump after waking
+  showed the page). Not root-caused [I: the DPU model shows black until the next present after a
+  restart; an app loop that does not present on wake stays black until touched].
+
 ## 6. Files
 
 | Path | What |
@@ -423,3 +538,6 @@ ByOS (§3, M2a). It is intended stock behaviour and is set through the stock set
 | `os/stockui/guest/s1zram.sh` | zram pressure test |
 | `os/stockui/qemu/0101-s1-pdma-i2s-sink.patch`, `qemu/apply_pdma_sink.py` | private QEMU change for PCM progress (for review; not in 0003) |
 | `os/stockui/qemu/0102-s1-tcu-wdt-clrz.patch`, `qemu/apply_tcu_wdt_clrz.py` | private QEMU fix: X1600 watchdog ping (TCSR bit 10) clears the counter (W5; for the bench maintainer's review) |
+| `os/stockui/guest/s1_autorun.sh`, `guest/w5_autorun.sh` | SD autorun: install test builds from `s1/install/`, copy guard/shell logs to the SD every second |
+| `os/stockui/s1func_test.py`, `s1park_fail.py`, `s1autolock_test.py`, `s1idle_probe.py`, `s1tidal_test.py` | 1.2.4 tests: playback/screen/stock page, parking failure cases, Auto-Lock, which events reset Auto-Lock, stock navigation |
+| `os/stockui/tools/s1hm.c`, `tools/s1evinj.c` | print the v9 shared-state fields; write input events into an evdev node |

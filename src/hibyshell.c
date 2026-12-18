@@ -254,14 +254,19 @@ static int mkev(struct input_event *e, int type, int code, int value)
 }
 /* Toques que ByOS se queda (inicio, gestos, apps propias) no llegan al reproductor, y su
  * bloqueo automatico los contaba como inactividad: apagaba la pantalla a los 30 s aunque se
- * estuviera usando. Un SYN_REPORT suelto (sin datos de toque, no es un toque) le cuenta como
- * actividad; como mucho uno cada 2 s. */
+ * estuviera usando. Como mucho un aviso cada 2 s.
+ * 18-12: el SYN_REPORT suelto de antes no llegaba nunca: el nucleo (4.4 input.c, input_handle_event)
+ * descarta un SYN_REPORT sin eventos delante, asi que el reproductor no leia nada (medido en la VM:
+ * 0 eventos en su "goodix-ts" virtual y pantalla apagada a los 30 s tocando). Ahora va un ABS_X que
+ * cambia (0/1) + SYN_REPORT: la tactil real no tiene ABS_X (solo ABS_MT_*; la libreria lo declara en
+ * el uinput porque copia los ejes), asi que no es un toque ni mueve nada, pero llega y el bloqueo
+ * automatico lo cuenta (VM: apagado 32 s despues del aviso, no 30 s despues del ultimo toque real). */
 static void player_poke(void)
 {
-    static double last; double t = now_ms();
+    static double last; static int v; double t = now_ms();
     if (t - last < 2000) return;
     last = t;
-    struct input_event e; mkev(&e, EV_SYN, SYN_REPORT, 0); inj(&e, 1);
+    struct input_event e[2]; mkev(&e[0], EV_ABS, ABS_X, v ^= 1); mkev(&e[1], EV_SYN, SYN_REPORT, 0); inj(e, 2);
 }
 static void inj_contact(int x, int y, int down)
 {
@@ -1458,6 +1463,9 @@ static int app_back_gesture(int sx, int sy);
 /* ByOS Sync (sync.inc.c): option saved in launcher.conf, row of the Settings root */
 static int sync_wifi_on;
 static void nav_sync(void);
+/* 1.2.4: pause the stock UI's unused pollers while ByOS is in front (experimental, Settings >
+ * Developer, saved as "park" in launcher.conf; the shim does the work, see hm_shared.h v9) */
+static int park_on;
 static const char *v_sync_root(void);
 #include "i18n.inc.c"
 #include "text.inc.c"
@@ -1951,6 +1959,30 @@ static void svc_demand_tick(void)
         lg("streaming: AirPlay apagado -> shairport fuera (~0,5 MB)");
     if (dl_off >= 2 && proc_kill_name("dmrd"))
         lg("streaming: DLNA apagado -> dmrd fuera (~0,9 MB)");
+}
+/* 1.2.4 (hm_shared.h v9): keep the parking lease while the shell owns the screen and the
+ * option is on; called from the idle loop, so a busy, stuck or dead shell lets it run out and the
+ * shim resumes the threads by itself. 0 = stop now (FUTEX_WAKE: the shim notices at once). */
+static void park_lease(int on)
+{
+    if (!st || !st->park_ver) return;
+    uint32_t v = on ? (np_ms() + 6000) | 1 : 0;
+    if (!on && !st->park_lease_ms) return;
+    st->park_lease_ms = v;
+    syscall(SYS_futex, &st->park_lease_ms, 1 /* FUTEX_WAKE */, 1, 0, 0, 0);
+}
+static void park_tick(void)
+{
+    static double next; double t = now_ms();
+    if (t < next) return;
+    next = t + 2000;
+    park_lease(park_on && st && st->capture && !st->held);
+    static uint32_t xr;                           /* audio underruns counted by the shim */
+    static uint32_t xt;
+    if (st && (st->pcm_xruns != xr || st->pcm_xruns_tc != xt)) {
+        lg("audio: %u cortes (underrun) a mitad de pista, %u al empezar pista o saltar", st->pcm_xruns, st->pcm_xruns_tc);
+        xr = st->pcm_xruns; xt = st->pcm_xruns_tc;
+    }
 }
 static void guard_tick(void)
 {
@@ -2450,7 +2482,7 @@ int main(int argc, char **argv)
             if (k == 1) cc_open_app(pend_id); else cc_open_settings(pend_start);
             continue;
         }
-        if (pr <= 0 || !(pf[0].revents & POLLIN)) { if (!cur_down) { if (!hud_active) lazy_release(); if (!hud_active) { mem_guard(); wifi_tcpack_off(); first_setup_tick(); guard_tick(); vl_service(); sync_tick(); podcast_bg_tick(); cfg_tick(); bak_tick(); } } continue; }
+        if (pr <= 0 || !(pf[0].revents & POLLIN)) { if (!cur_down) { if (!hud_active) lazy_release(); if (!hud_active) { mem_guard(); wifi_tcpack_off(); first_setup_tick(); guard_tick(); park_tick(); vl_service(); sync_tick(); podcast_bg_tick(); cfg_tick(); bak_tick(); } } continue; }
         struct pkt p;
         if (!read_pkt(&p, 300)) continue;
         player_poke();

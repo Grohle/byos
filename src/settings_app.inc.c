@@ -678,12 +678,26 @@ static void page_kbs(struct spage *p)
     p->nsec = 2;
 }
 static const char *adb_footer(void) { return set_adb_mode == 2 ? "ADB_HELP_USB" : set_adb_mode == 1 ? "ADB_HELP_WIFI" : "ADB_HELP_OFF"; }
+/* 1.2.4: pause HiBy's unused pollers while ByOS is in front (hm_shared.h v9). Off = the lease goes
+ * to 0 at once and the shim lets every held thread go. Without a shim that supports it (park_ver
+ * 0) the row is dimmed. */
+static void park_lease(int on);
+static void apply_park(void) { lconf_save(); park_lease(park_on && st && st->capture && !st->held); }
+static const char *v_xruns(void)
+{
+    static char b[16];
+    snprintf(b, sizeof b, "%u", st && st->park_ver ? st->pcm_xruns : 0);
+    return st && st->park_ver ? b : "—";
+}
 static void page_dev(struct spage *p)
 {
     *p = (struct spage){ "Desarrollador" };
     p->secs[0] = (struct ssec){ "ADB", adb_footer(), { ROW("ADB", R_CHOICE, &set_adb_mode, O_ADB, 3, apply_adb, 0, 0),
                                                          ROW("Dirección", R_INFO, 0, 0, 0, 0, v_adb_addr, 0) }, set_adb_mode == 1 ? 2 : 1 };
-    p->nsec = 1;
+    struct srow pk = ROW("Pausar servicios sin uso", R_TOGGLE, &park_on, 0, 0, apply_park, 0, 0);
+    pk.dis = !st || !st->park_ver;
+    p->secs[1] = (struct ssec){ "EXPERIMENTAL", "PARK_HELP", { pk, ROW("Cortes de audio", R_INFO, 0, 0, 0, 0, v_xruns, 0) }, 2 };
+    p->nsec = 2;
 }
 /* ------------------------------------------------------------------ Audio y funciones ocultas
  * - Filtro digital del ES9219: 8 formas con el modulo parcheado (0.5.4+); sin parche solo 0/6.

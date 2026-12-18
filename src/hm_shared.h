@@ -117,6 +117,25 @@ struct hm_state {
      * no cuesta nada. vu_l / vu_r: pico de la ultima escritura, 0..32767; vu_ms: cuando;
      * vu_dsd: 1 = DSD nativo (formato DSD_*), 2 = DoP (marcadores 0x05/0xFA en S24/S32). */
     volatile uint32_t pcm_fmt, vu_req_ms, vu_ms, vu_l, vu_r, vu_dsd;
+    /* v9 (1.2.4): the stock UI's threads behind ByOS (docs/research_stock_ui_shutdown.md). Added AT
+     * THE END: an older shell does not see them; an older library leaves them 0 (park_ver = 0: the
+     * shell never asks to park and shows no counter).
+     *  svc_niced: polling/service threads of the stock UI the library gave nice +10 (always on).
+     *  pcm_xruns / pcm_xrun_ms: audio underruns since the player started (a PCM write answered
+     *    EPIPE) in the middle of a track, and when the last one was (CLOCK_MONOTONIC ms).
+     *    pcm_xruns_tc: the same at a track start or right after a skip (an audio file opened or a
+     *    drop < 3 s before): the player lets the ring run dry between tracks, which tinyalsa
+     *    recovers by itself; counted apart so the first number means real dropouts.
+     *  Parking (experimental, Settings > Developer, off by default): while the shell owns the
+     *    screen it keeps park_lease_ms = "park until" (its CLOCK_MONOTONIC ms) a few seconds ahead
+     *    and FUTEX_WAKEs it after a change; 0 = stop now. The library then holds the parkable
+     *    threads at their next sleep and lets them all go when the lease runs out, on 'R'/'H', when
+     *    a stock service may need them, or for good (park_off = 1 until the player restarts) when a
+     *    thread that must run stops answering. park_n = threads held now; park_events = times
+     *    parking started; park_trips = liveness trips. */
+    volatile uint32_t svc_niced, pcm_xruns, pcm_xrun_ms;
+    volatile uint32_t park_ver, park_lease_ms, park_n, park_off, park_events, park_trips;
+    volatile uint32_t pcm_xruns_tc;
 };
 #define HM_NP_MAGIC 0x3650504eu   /* "NPP6" */
 #define HM_NP_SLOTS 8

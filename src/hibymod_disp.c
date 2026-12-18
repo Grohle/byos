@@ -67,6 +67,8 @@
 #include <linux/fb.h>
 #include <linux/input.h>
 #include <linux/uinput.h>
+#include <linux/futex.h>
+#include <sys/resource.h>
 #include "hm_shared.h"
 #include "topbar_layout.h"
 
@@ -809,6 +811,9 @@ static void comp_cmd(char c)
     }
 }
 
+static volatile uint32_t park_want;          /* v9 (below): stock UI pollers held */
+static volatile uint32_t park_act_ms;        /* v9: last time the shell drove the player (command or input) */
+static void park_release(const char *why);
 static void *control(void *arg)
 {
     (void)arg;
@@ -821,6 +826,10 @@ static void *control(void *arg)
             if (c == 'S') { st_kick(); continue; }   /* v7: ajustes del reproductor, idem */
             if (c == 'Q') { qc_kick(); continue; }   /* v8: posicion/salto, cola, volumen, idem */
             if (c == 'U') { lu_kick(); continue; }   /* actualizar la biblioteca de HiBy */
+            if (c != 'P' && c != 'O') {          /* v9: the shell drives the player: let the held threads go at once */
+                park_act_ms = np_now() | 1;
+                if (park_want) park_release(c == 'R' ? "R: stock page" : c == 'H' ? "H" : "shell command");
+            }
             pthread_mutex_lock(&mu);
             if (comp) { comp_cmd(c); pthread_mutex_unlock(&mu); continue; }
             if (c == 'C') {
@@ -1017,7 +1026,7 @@ static void *input_thread(void *arg)
                 continue;
             }
             r -= r % sizeof ev[0];
-            if (r > 0) write(uin, ev, r);
+            if (r > 0) { park_act_ms = np_now() | 1; if (park_want) park_release("input to the player"); write(uin, ev, r); }   /* v9 */
         }
     }
     return 0;
@@ -1066,6 +1075,194 @@ static void *watchdog(void *arg)
         }
     }
     return 0;
+}
+
+/* ---------------------------------------------------------------- v9: stock UI threads behind ByOS
+ * docs/research_stock_ui_shutdown.md (S1). With ByOS in front the stock UI hardly draws, but its
+ * polling threads wake ~650 times a second (four 100 Hz loops), screen on or off.
+ *  - Always on: the polling/service threads (by name, the set that the S1 freeze tests showed
+ *    independent from playback) get nice +10, so they yield to the audio and the shell under load
+ *    and never starve (no SCHED_IDLE: on one core it stalls them whenever the shell animates).
+ *    Rescanned every 3 s for the first 90 s (threads appear over time), then every minute.
+ *  - Experimental, only while the shell holds a lease (park_lease_ms, Settings > Developer):
+ *    the three busiest pure pollers are held at their NEXT usleep()/sleep() (our interposed ones, the
+ *    player imports both), i.e. where they would sleep anyway and normally hold no lock: no
+ *    signals, no ptrace, nothing to undo if something dies. Each held thread waits on a futex with
+ *    a 1 s timeout and re-checks, so a lost wake-up costs at most 1 s. Everything is let go when
+ *    the lease runs out (shell dead, busy or restarted), at once on any command or input the shell
+ *    sends to the player ('R' for a stock page, 'H', L/S/Q, forwarded touches; held again only after
+ *    10 s without any), when a stock
+ *    service may need them (Wi-Fi up, USB connected, Bluetooth/USB DAC output, sound that is not
+ *    a local file), and for good if a thread that must run (GUI main, events, music, input; audio while it plays)
+ *    stops switching for 5 s while they are held (a held thread with a lock: park_off). */
+#define SVC_NICE 10
+static const char *const SVC_NICE_SET[] = { "lg_message_thre", "lg_http_msg", "lg_cover_thread", "lg_playing_plan",
+    "system_lister", "lg_dlna", "airplay meta", "airplay data", "link_broadcast_", "link_send_threa",
+    "link_receive_th", "transport_recei", "lg_explore", "lg_most_played_", "lg_list_thread", "lg_broadcast",
+    "album_cover_par", "hibylink_cover_", 0 };
+/* parked: the 100/50 Hz pollers only (system_lister never: its part in jack/USB/battery is unknown) */
+/* lg_message_thread is NOT parked: with it held, "next" restarted the track instead of advancing and
+ * opening Tidal (the shell drives HiBy's pages) failed (VM, 18-12) */
+static const char *const SVC_PARK_SET[] = { "lg_http_msg", "lg_cover_thread", "lg_playing_plan", 0 };
+/* must keep running while others are held (each wakes >= 25 times a second, also paused) */
+static const char *const SVC_WATCH_SET[] = { "HiBy_Event_Thre", "lg_music_player", "lg_ial", 0 };
+/* the audio writer waits on a condition until the first song, so it is only watched while sound flows */
+#define SVC_WATCH_AUDIO "HiBy_Main_Threa"
+#define SVC_MAX 96
+static struct { int tid, niced, watch, still; long vcsw; } svt[SVC_MAX];
+static int nsvt;
+static volatile uint32_t park_want, park_gen;
+static volatile uint32_t alsa_ms;                 /* last libasound write (Bluetooth, USB DAC) */
+static __thread int pk_cls;                      /* 0 = not classified, 1 = parkable, 2 = never */
+
+static int svc_in(const char *c, const char *const *set) { for (; *set; set++) if (!strcmp(c, *set)) return 1; return 0; }
+static int svc_read(const char *p, char *b, int n)
+{
+    int f = r_open(p, O_RDONLY); if (f < 0) return -1;
+    int k = (int)read(f, b, n - 1); r_close(f); if (k < 0) return -1;
+    b[k] = 0; if (k && b[k - 1] == '\n') b[k - 1] = 0;
+    return k;
+}
+static long svc_vcsw(int tid)
+{
+    char p[64], b[1024]; snprintf(p, sizeof p, "/proc/self/task/%d/status", tid);
+    if (svc_read(p, b, sizeof b) <= 0) return -1;
+    char *m = strstr(b, "\nvoluntary_ctxt_switches:"); return m ? atol(m + 25) : -1;
+}
+/* names niced so far, logged in ONE line at the end of the startup window (later additions: one line each) */
+static char svc_names[640];
+static void svc_log_names(void)
+{
+    int f = r_open("/usr/data/hibymod/disp.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (f < 0) return;
+    char b[760]; int n = snprintf(b, sizeof b, "svc: nice +%d -> %s (%u threads)\n", SVC_NICE, svc_names, st->svc_niced);
+    if (n > (int)sizeof b - 1) n = sizeof b - 1;
+    if (write(f, b, n) < 0) {}
+    r_close(f);
+    svc_names[0] = 0;
+}
+static void svc_scan(void)
+{
+    DIR *d = opendir("/proc/self/task"); if (!d) return;
+    int pid = getpid();
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        int tid = atoi(e->d_name), i;
+        if (tid <= 0) continue;
+        for (i = 0; i < nsvt && svt[i].tid != tid; i++) {}
+        if (i < nsvt || nsvt == SVC_MAX) continue;
+        char p[64], c[24]; snprintf(p, sizeof p, "/proc/self/task/%d/comm", tid);
+        if (svc_read(p, c, sizeof c) <= 0) continue;
+        svt[nsvt].tid = tid; svt[nsvt].niced = 0; svt[nsvt].still = 0; svt[nsvt].vcsw = -1;
+        svt[nsvt].watch = tid == pid || svc_in(c, SVC_WATCH_SET) ? 1 : !strcmp(c, SVC_WATCH_AUDIO) ? 2 : 0;
+        if (svc_in(c, SVC_NICE_SET) && !setpriority(PRIO_PROCESS, (id_t)tid, SVC_NICE)) {
+            svt[nsvt].niced = 1; st->svc_niced++;
+            size_t u = strlen(svc_names); snprintf(svc_names + u, sizeof svc_names - u, "%s%s", u ? "," : "", c);
+        }
+        nsvt++;
+    }
+    closedir(d);
+}
+static void park_release(const char *why)
+{
+    if (!park_want) return;
+    park_want = 0; park_gen++;
+    syscall(SYS_futex, &park_gen, FUTEX_WAKE_PRIVATE, 0x7fffffff, 0, 0, 0);
+    if (st->park_events <= 20 || st->park_events % 50 == 0 || st->park_off) comp_log("park: resume (%s)", why);
+}
+static int svc_is(const char *p, const char *v) { char b[16]; return svc_read(p, b, sizeof b) > 0 && !strcmp(b, v); }
+static int np_local_open(void)
+{
+    for (int i = 0; i < HM_NP_SLOTS; i++)
+        if (st->np_open[i].gen && st->np_open[i].fd >= 0 && strstr((const char *)st->np_open[i].path, "/mnt/")) return 1;
+    return 0;
+}
+/* why parking must not happen now (0 = it may) */
+static const char *park_veto(uint32_t now)
+{
+    uint32_t lease = st->park_lease_ms;
+    if (!lease || (int32_t)(lease - now) <= 0) return "lease";
+    if (st->park_off) return "off";
+    if (park_act_ms && now - park_act_ms < 10000) return "shell activity";   /* 10 s quiet first */
+    if (!st->capture || st->held) return "stock page";
+    if (alsa_ms && now - alsa_ms < 10000) return "bluetooth/usb output";
+    if (svc_is("/sys/class/net/wlan0/operstate", "up")) return "wi-fi";
+    if (svc_is("/sys/class/power_supply/usb/online", "1")) return "usb";
+    if (st->pcm_last_ms && now - st->pcm_last_ms < 2000 && !np_local_open()) return "stream";
+    return 0;
+}
+/* a thread that must run did not switch for 5 s while others were held: let all go, for good */
+static void park_liveness(void)
+{
+    uint32_t now = np_now();
+    int sounding = st->pcm_last_ms && now - st->pcm_last_ms < 1000;
+    for (int i = 0; i < nsvt; i++) {
+        if (!svt[i].watch) continue;
+        if (svt[i].watch == 2 && !sounding) { svt[i].vcsw = -1; svt[i].still = 0; continue; }
+        long v = svc_vcsw(svt[i].tid);
+        if (v < 0) { svt[i].watch = 0; continue; }          /* the thread ended */
+        if (v != svt[i].vcsw || svt[i].vcsw < 0) { svt[i].vcsw = v; svt[i].still = 0; continue; }
+        if (++svt[i].still >= 5) {
+            st->park_off = 1; st->park_trips++;
+            char why[64]; snprintf(why, sizeof why, "thread %d stopped answering: parking off until restart", svt[i].tid);
+            park_release(why);
+            return;
+        }
+    }
+}
+static void *svc_thread(void *arg)
+{
+    (void)arg;
+    uint32_t t0 = np_now(), next = 0; const char *last = "";
+    st->park_ver = 1;
+    for (;;) {
+        uint32_t lv = st->park_lease_ms;
+        struct timespec ts = { 1, 0 };
+        syscall(SYS_futex, &st->park_lease_ms, FUTEX_WAIT, lv, &ts, 0, 0);   /* 1 s, or the shell changed the lease */
+        uint32_t now = np_now(), up = now - t0;
+        if (up >= next) { svc_scan(); next = up + (up < 90000 ? 3000 : 60000); if (up >= 90000 && svc_names[0]) svc_log_names(); }
+        const char *veto = park_veto(now);
+        if (!veto && !park_want) {
+            for (int i = 0; i < nsvt; i++) { svt[i].vcsw = -1; svt[i].still = 0; }
+            park_want = 1; st->park_events++;
+            if (st->park_events <= 20 || st->park_events % 50 == 0) comp_log("park: holding the stock UI pollers at their next sleep (%u)", st->park_events);
+        } else if (veto && park_want) park_release(veto);
+        else if (veto && strcmp(veto, last) && strcmp(veto, "lease") && strcmp(veto, "shell activity")) comp_log("park: not now (%s)", veto);
+        if (veto) last = veto;
+        if (park_want) park_liveness();
+    }
+    return 0;
+}
+/* the player's sleeps (usleep/sleep are imported, so these are the ones it calls) */
+static void park_point(void)
+{
+    if (!pk_cls) {
+        char c[24];
+        pk_cls = svc_read("/proc/thread-self/comm", c, sizeof c) > 0 && svc_in(c, SVC_PARK_SET) ? 1 : 2;
+    }
+    if (pk_cls != 1 || !st) return;
+    __sync_fetch_and_add(&st->park_n, 1);
+    while (park_want) {
+        uint32_t g = park_gen;
+        struct timespec ts = { 1, 0 };
+        if (!park_want) break;
+        syscall(SYS_futex, &park_gen, FUTEX_WAIT_PRIVATE, g, &ts, 0, 0);
+    }
+    __sync_fetch_and_sub(&st->park_n, 1);
+}
+int usleep(useconds_t us)
+{
+    static int (*r)(useconds_t);
+    if (!r) r = dlsym(RTLD_NEXT, "usleep");
+    if (park_want) park_point();
+    return r ? r(us) : 0;
+}
+unsigned int sleep(unsigned int s)
+{
+    static unsigned int (*r)(unsigned int);
+    if (!r) r = dlsym(RTLD_NEXT, "sleep");
+    if (park_want) park_point();
+    return r ? r(s) : 0;
 }
 
 /* ---------------------------------------------------------------- inicio */
@@ -1123,6 +1320,7 @@ __attribute__((constructor)) static void init(void)
     if (pthread_create(&t, 0, control, 0)) return;
     pthread_detach(t);
     if (pthread_create(&t, 0, lu_monitor, 0) == 0) pthread_detach(t);   /* escaneos de la biblioteca */
+    if (pthread_create(&t, 0, svc_thread, 0) == 0) pthread_detach(t);  /* v9: nice + parking of the stock UI pollers */
     scan_start();                                                       /* diagnostico (scanlog_on) */
     if (access("/usr/data/hibymod/no_input_bridge", F_OK) && find_real_touch() && create_uinput()) {
         if (pthread_create(&t, 0, input_thread, 0) == 0) {
@@ -1328,6 +1526,17 @@ static void rt_enter(void)
 static void rt_leave(void)
 {
     if (rt_on) { struct sched_param sp = { .sched_priority = 0 }; pthread_setschedparam(pthread_self(), SCHED_OTHER, &sp); }
+}
+/* v9: an underrun (EPIPE on a PCM write). At a track start or right after a skip (an audio file
+ * opened or a drop < 3 s ago) the player lets the ring run dry and tinyalsa recovers by itself:
+ * counted apart (pcm_xruns_tc), so pcm_xruns means dropouts in the middle of a track. */
+static void pcm_xrun(void)
+{
+    uint32_t now = np_now(), tc = st->pcm_drop_ms && now - st->pcm_drop_ms < 3000;
+    for (int i = 0; i < HM_NP_SLOTS && !tc; i++)
+        if (st->np_open[i].gen && st->np_open[i].open_ms && now - st->np_open[i].open_ms < 3000) tc = 1;
+    if (tc) st->pcm_xruns_tc++;
+    else { st->pcm_xruns++; st->pcm_xrun_ms = now; }
 }
 static void pcm_wrote(long n)
 {
@@ -1592,9 +1801,11 @@ int ioctl(int fd, unsigned long req, ...)
     if (active && fd >= 0 && fd == pcm_fd) {
         int w = !in_alsa && (req == SNDRV_PCM_IOCTL_WRITEI_FRAMES || req == SNDRV_PCM_IOCTL_WRITEN_FRAMES);
         if (w) rt_enter();
-        int r = r_ioctl(fd, req, arg);
+        int r = r_ioctl(fd, req, arg), e = errno;
         if (w) rt_leave();
+        if (w && r < 0 && e == EPIPE) pcm_xrun();                   /* v9: underrun */
         pcm_ioctl(req, arg, r);
+        errno = e;
         return r;
     }
     return r_ioctl(fd, req, arg);
@@ -1714,6 +1925,13 @@ off64_t ftello64(FILE *f)
     return r;
 }
 
+/* v9: libasound writes = Bluetooth or USB DAC output (no parking then); -EPIPE = underrun */
+static void pcm_alsa_note(long k)
+{
+    if (k > 0) alsa_ms = np_now();
+    else if (k == -EPIPE) pcm_xrun();
+}
+
 /* libasound (Bluetooth por bluealsa, DAC USB). El reproductor la enlaza, asi que estas
  * definiciones tapan las suyas; se llama a la real con dlsym(RTLD_NEXT). */
 long snd_pcm_writei(void *pcm, const void *buf, unsigned long n)
@@ -1726,7 +1944,7 @@ long snd_pcm_writei(void *pcm, const void *buf, unsigned long n)
     long k = r(pcm, buf, n);
     if (active && !sv) rt_leave();
     in_alsa = sv;
-    if (active && !sv) { pcm_note_path(2, "snd_pcm_writei"); pcm_wrote(k); pcm_peak(buf, k); }
+    if (active && !sv) { pcm_note_path(2, "snd_pcm_writei"); pcm_wrote(k); pcm_peak(buf, k); pcm_alsa_note(k); }
     return k;
 }
 
@@ -1740,7 +1958,7 @@ long snd_pcm_mmap_writei(void *pcm, const void *buf, unsigned long n)
     int sv = in_alsa; in_alsa = 1;
     long k = r(pcm, buf, n);
     in_alsa = sv;
-    if (active && !sv) { pcm_note_path(3, "snd_pcm_mmap_writei"); pcm_wrote(k); pcm_peak(buf, k); }
+    if (active && !sv) { pcm_note_path(3, "snd_pcm_mmap_writei"); pcm_wrote(k); pcm_peak(buf, k); pcm_alsa_note(k); }
     return k;
 }
 long snd_pcm_writen(void *pcm, void **bufs, unsigned long n)
@@ -1751,7 +1969,7 @@ long snd_pcm_writen(void *pcm, void **bufs, unsigned long n)
     int sv = in_alsa; in_alsa = 1;
     long k = r(pcm, bufs, n);
     in_alsa = sv;
-    if (active && !sv) { pcm_note_path(4, "snd_pcm_writen"); pcm_wrote(k); pcm_peak_n(bufs, k); }
+    if (active && !sv) { pcm_note_path(4, "snd_pcm_writen"); pcm_wrote(k); pcm_peak_n(bufs, k); pcm_alsa_note(k); }
     return k;
 }
 long snd_pcm_mmap_commit(void *pcm, unsigned long off, unsigned long n)

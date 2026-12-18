@@ -50,3 +50,19 @@ Environment: `QEMU=` (binary), `SINK_BPS=` (PCM sink rate, default 352800 B/s, 0
 Notes: the guest shell is the stock console `/bin/sh` (inittab) — UART0 is the Bluetooth
 UART and must not get a `-serial`. QEMU TCG timing is not the real SoC: use counts and
 ratios, not absolute CPU % or ms.
+
+## 1.2.4 tests (nice / underrun counter / experimental parking, Auto-Lock poke)
+
+Fast install of test builds: with the VM off, `mcopy` the new `hibymod_disp.so` / `hibyshell` to the
+SD image as `s1/install/…` (the SD's `s1/autorun.sh` = `guest/s1_autorun.sh` installs them and
+restarts the guest through `hibyguard reboot`). QEMU: `run_vm.sh` passes
+`-global ingenic-tcu.wdt-clrz=on` (patch 0102) so `hibyguard`'s watchdog works.
+
+| Script | What |
+|---|---|
+| `s1func_test.py LABEL` | playback, next, previous, pause, resume, volume, track end, screen off/on, a stock-backed app and back |
+| `s1park_fail.py LABEL kill\|stop\|release\|liveness` | parking failure cases, time until every held thread runs again |
+| `s1autolock_test.py LABEL taps\|idle [SECS] [X Y]` | panel-on over time inside an app, tapping every 9 s or idle |
+| `s1idle_probe.py LABEL "NAME:TYPE CODE VALUE …"` | which events written into the player's touch device reset the stock Auto-Lock |
+| `s1tidal_test.py [WAIT]` | open Tidal from the launcher and report the shell's navigation result |
+| `tools/s1hm.c`, `tools/s1evinj.c` | v9 shared-state fields; inject input events |
