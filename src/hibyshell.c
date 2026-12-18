@@ -676,6 +676,19 @@ static int nav_wait(int ms)
 /* ------------------------------------------------------------------ tactil real */
 struct pkt { struct input_event ev[24]; int n; int x, y, down; };
 static int cur_x, cur_y, cur_down;
+/* Aviso de actividad diferido (player_poke): read_pkt lo apunta al levantar el dedo y se manda
+ * 200 ms despues, sin dedo y solo con ByOS delante. Mandarlo en el momento (30746ca) lo metia
+ * ANTES de que quien llama reenviara ese mismo levantar a una pagina de HiBy: desde que el aviso
+ * es un ABS_X de verdad (753eee5), HiBy veia un fotograma de mas dentro de cada toque y no
+ * aceptaba los toques (asistente de idioma, Tidal, Inalambrico; VM 18-12). Los toques que se
+ * reenvian a HiBy ya cuentan como actividad por si mismos. */
+static double poke_at;
+static void poke_service(void)
+{
+    if (!poke_at || cur_down || now_ms() - poke_at < 200) return;
+    poke_at = 0;
+    if (st && st->capture && !st->held) player_poke();
+}
 static unsigned touch_drops;          /* veces que el nucleo descarto eventos (SYN_DROPPED) */
 /* tras SYN_DROPPED: el estado real de la tactil (dedo y posicion) leido del nucleo */
 static void touch_resync(void)
@@ -727,6 +740,8 @@ static int read_pkt(struct pkt *p, int timeout_ms)
         int left = p->n ? 50 : timeout_ms, r;
         do {   /* en tramos cortos para mantener el latido (y mover los avisos del sistema) */
             int lim = sp_on || hud_active || homebar_moving() ? 16 : 250, slice = left > lim ? lim : left;
+            if (poke_at && slice > 50) slice = 50;    /* el aviso diferido sale a tiempo */
+            poke_service();
             st->shell_beat++;
             struct pollfd pk[2] = { { ts, POLLIN, 0 }, { keys, POLLIN, 0 } };
             r = poll(pk, keys >= 0 ? 2 : 1, slice);
@@ -777,9 +792,9 @@ static int read_pkt(struct pkt *p, int timeout_ms)
             /* Las apps propias y las hojas leen el tactil con sus propios bucles y nunca pasan
              * por el bucle principal, donde estaba el unico aviso de actividad: dentro de
              * Podcasts, Musica, Ajustes... el bloqueo automatico del reproductor apagaba la
-             * pantalla a los 30 s aunque se estuviera tocando. Se avisa aqui, al levantar el
-             * dedo (nunca a mitad de un toque que se este reenviando a una pagina de HiBy). */
-            if (!p->down) player_poke();
+             * pantalla a los 30 s aunque se estuviera tocando. Se apunta aqui, al levantar el
+             * dedo, y poke_service() lo manda despues (nunca dentro de un toque reenviado). */
+            if (!p->down) poke_at = now_ms();
             return 1;
         }
     }
@@ -2423,7 +2438,7 @@ int main(int argc, char **argv)
              * de inicio, ni gestos de borde; cada toque va entero al reproductor */
             if (pr > 0 && (pf[0].revents & POLLIN)) {
                 struct pkt mp;
-                if (read_pkt(&mp, 300)) { fwd(&mp); while (cur_down && read_pkt(&mp, 5000)) fwd(&mp); player_poke(); }
+                if (read_pkt(&mp, 300)) { fwd(&mp); while (cur_down && read_pkt(&mp, 5000)) fwd(&mp); }
             }
             continue;
         }
@@ -2482,10 +2497,10 @@ int main(int argc, char **argv)
             if (k == 1) cc_open_app(pend_id); else cc_open_settings(pend_start);
             continue;
         }
+        poke_service();
         if (pr <= 0 || !(pf[0].revents & POLLIN)) { if (!cur_down) { if (!hud_active) lazy_release(); if (!hud_active) { mem_guard(); wifi_tcpack_off(); first_setup_tick(); guard_tick(); park_tick(); vl_service(); sync_tick(); podcast_bg_tick(); cfg_tick(); bak_tick(); } } continue; }
         struct pkt p;
         if (!read_pkt(&p, 300)) continue;
-        player_poke();
         if (launcher_on && p.down && p.n) { launcher_touch(&p); last_cap = st->cap_frames; continue; }
         if (!p.down || p.n == 0) { fwd(&p); continue; }
         /* inicio de un toque */
