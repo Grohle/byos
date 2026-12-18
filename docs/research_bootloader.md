@@ -99,6 +99,35 @@ OS is.
    only, never flash/erase the bootloader (`mtd0`) or recovery, and keep any dumps
    outside git.
 
+## 2b. Recovery entry of the stock SPL, measured in the VM (2026-12-18)
+
+Measured with the owner's R3 II `mtd0` dump running unmodified in the X1600 VM (QEMU machine
+property `adc-ch0-mv` set before the CPU starts; SPL console line `adc key:N`). Nothing was
+written to any device. Not yet repeated on real hardware.
+
+| Condition at power-on | What the SPL does |
+|---|---|
+| SADC ch0 (key ladder) at 0, 300, 1000, 1400, 1500, 1550, 1600, 1900, 2150 or 3300 mV | boots `kernel` (root `mtdblock_bbt_ro2`) |
+| SADC ch0 at 1650, 1700, 1750 or 1800 mV | boots `kernel2` with root `unknown-block(50,4)` = `rootfs2` (the recovery slot), whatever `mtd5` says |
+| the same level with the primary `kernel` partition erased | still boots `kernel2` (the choice is made before anything is loaded) |
+| no key, primary `kernel` with a corrupted payload | `Uncompressing Linux... length error -- System halted` (no CRC check, no fallback) |
+| no key, primary `kernel` erased (`0xff`) | the SPL stops silently after `adc key:` (no fallback) |
+
+Consequences:
+
+- The trigger window is roughly 1.62..1.88 V on the key ladder. On the **R1** that is the
+  Volume Up key (driver table: 1650 mV), so "hold Volume Up while switching on" reaches stock
+  recovery even with a dead primary kernel. This assumes the R1 SPL is the same build as the
+  R3 II one: we have no R1 `mtd0` dump yet, so confirm it on the device (harmless: it only
+  boots stock recovery).
+- On the **R3 II** no key produces that level (ladder keys: PLAY 0 mV, NEXT 2150 mV; POWER and
+  PREV are GPIOs; the volume is the wheel). The trigger exists in its SPL but cannot be reached
+  from the outside without a hardware change. A primary kernel that does not start is therefore
+  not recoverable on the R3 II by keys; a key combination implemented in our own kernel or
+  early userland only helps once that kernel runs.
+- The SPL does not verify the kernel image and does not fall back by itself, so an incomplete
+  or corrupt kernel write is as dangerous as a kernel that hangs.
+
 ## 3. Open questions for the next session
 
 - Is the SPL header at `0x0` (magic `55 aa 55`?) or is there a NAND BBT/ECC wrapper?
