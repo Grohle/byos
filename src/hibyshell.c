@@ -769,6 +769,12 @@ static int read_pkt(struct pkt *p, int timeout_ms)
         else if (e.type == EV_SYN && e.code == SYN_REPORT) {
             p->x = cur_x; p->y = cur_y; p->down = cur_down;
             if (sp_on && syspop_touch(p)) { p->n = 0; return 0; }      /* el toque era del aviso */
+            /* Las apps propias y las hojas leen el tactil con sus propios bucles y nunca pasan
+             * por el bucle principal, donde estaba el unico aviso de actividad: dentro de
+             * Podcasts, Musica, Ajustes... el bloqueo automatico del reproductor apagaba la
+             * pantalla a los 30 s aunque se estuviera tocando. Se avisa aqui, al levantar el
+             * dedo (nunca a mitad de un toque que se este reenviando a una pagina de HiBy). */
+            if (!p->down) player_poke();
             return 1;
         }
     }
