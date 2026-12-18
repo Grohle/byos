@@ -12,6 +12,11 @@ directly on the HiBy**, without ads, without a relay and without an external dev
   Raspberry Pi or NAS on the same Wi-Fi network, using ytmusicapi + yt-dlp + ffmpeg. Useful if
   you want your account's personal playlists/recommendations (`--auth`) or prefer the relay.
 
+Status: **Beta**. Catalog, direct download/remux and playback are implemented and tested on
+the PC and in the renovated QEMU bench with real YouTube; final verification on the HiBy's
+DAC/device is pending. The direct mode uses YouTube's private InnerTube API, so its client
+versions or fallbacks may need updating if YouTube changes.
+
 <p align="center">
   <img src="../../docs/media/apps/ytmusic/01_home.png" width="160" alt="YouTube Music: direct home shelves">
   <img src="../../docs/media/apps/ytmusic/02_search.png" width="160" alt="Search results">

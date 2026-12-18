@@ -1,7 +1,9 @@
 # YouTube Music app (YT Music)
 
 A native app in `hibyshell` (id `ytmusic`) for **YouTube Music without ads** on the HiBy R3 II
-running ByOS, adapted to the system's iOS-style UI. It works **directly on the device by
+running ByOS, adapted to the system's iOS-style UI. **Status: Beta** — implemented and tested
+on PC and in the renovated QEMU bench with real YouTube; final verification on the HiBy
+DAC/device is pending (see the device test plan below). It works **directly on the device by
 default**: no relay, no computer, no account and no external device are needed for search,
 home shelves, albums, playlists, artists and playback. A relay tab is kept as an optional
 alternative.

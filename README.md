@@ -33,7 +33,8 @@ them:
   ListenBrainz scrobbling;
 - its own sound editors (equalizer, MSEB, parametric EQ with AutoEq profiles) and a
   tube-amp DAC app;
-- Books (e-books and audiobooks), Podcasts, Vinyl (free music), Gutenberg, Radio and Files;
+- Books (e-books and audiobooks), Podcasts, Vinyl (free music), Gutenberg, Radio, Files and
+  **YT Music (beta)**;
 - an app store: the included apps come preinstalled and can be updated or uninstalled;
 - backups of your settings, home screen, sound presets and sources, on the SD card, the
   computer, the phone or Google Drive;
@@ -403,7 +404,7 @@ The player applies the command once and renames the file to `<name>.done`.
   an OPML file or a list. Download episodes to the card, start MP3/AAC episodes while they
   download, resume where you left off, new-episode badges, OPML export. See
   [docs/PODCASTS.md](docs/PODCASTS.md).
-- **YT Music**. A native YouTube Music app in the house style with two tabs:
+- **YT Music (beta)**. A native YouTube Music app in the house style with two tabs:
   - **YouTube** (default, on the device): search (songs, albums, artists, playlists), home
     shelves, album, playlist and artist pages, a queue with a mini player and Now Playing
     integration, without ads, directly on the HiBy. It talks to YouTube Music's InnerTube API
@@ -414,7 +415,8 @@ The player applies the command once and renames the file to `<name>.done`.
     (`relay/ytmusic/hibytube.py`, ytmusicapi + yt-dlp + ffmpeg) on a computer, Raspberry Pi or
     NAS on the same Wi-Fi, useful for personal `--auth` cookies or as a fallback.
   - Audio is cached on the SD card (300 MB LRU, clearable in Settings). 13 languages, its own
-    launcher icon, removable from Apps, settings included in backups. See
+    launcher icon, removable from Apps, settings included in backups. Status **Beta**: tested on
+    PC and in the QEMU bench with real YouTube; final DAC/device verification is pending. See
     [docs/YT_MUSIC.md](docs/YT_MUSIC.md) and the
     [relay guide](relay/ytmusic/README.md).
 - **Backups** (new in 1.2, Settings › General › Back up). Saves your ByOS and player
