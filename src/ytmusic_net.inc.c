@@ -155,7 +155,7 @@ enum { YJ_HOME = 1, YJ_SEARCH, YJ_DETAIL, YJ_PING, YJ_THUMB };
 struct ym_job {
     struct ym_job *next;
     int kind, uid, gen, lang, type, big, local, nav_idx;
-    int rc;
+    int rc, mode;                  /* mode: ym_conf.mode when submitted (a tab switch must not change it) */
     char url[760];
     char id[YM_ITEM_ID];
     char q[80], lang_code[16];
@@ -169,6 +169,11 @@ static pthread_mutex_t ym_jmu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t ym_jcv = PTHREAD_COND_INITIALIZER;
 static struct ym_job *ym_hi, *ym_lo, *ym_done;
 static int ym_jobs_on, ym_job_uid;
+/* one sequence for every UI request (home, search, detail, ping): it never restarts, so an answer
+ * that arrives after the page was closed, the tab was switched or the page slot was reused can
+ * never be taken for the current one (per-object counters restarted at 1 on every visit) */
+static int ym_req_seq;
+static volatile int ym_home_want, ym_search_want, ym_ping_want;
 static volatile int ym_thumb_pending_gen;
 
 /* pending thumbnails (hash+big already queued): avoids one hibynet per frame while a cover loads */
@@ -189,7 +194,7 @@ static void ym_job_free(struct ym_job *j)
 static struct ym_job *ym_job_new(int kind)
 {
     struct ym_job *j = calloc(1, sizeof *j);
-    if (j) { j->kind = kind; j->uid = ++ym_job_uid; }
+    if (j) { j->kind = kind; j->uid = ++ym_job_uid; j->mode = ym_conf.mode == 1 ? 1 : 0; }
     return j;
 }
 
@@ -278,13 +283,23 @@ static void ym_job_fail(struct ym_job *j, int rc)
     }
 }
 
+/* a newer request of the same kind replaced this one: no point in a network round trip */
+static int ym_job_stale(const struct ym_job *j)
+{
+    if (j->kind == YJ_SEARCH) return j->gen != ym_search_want;
+    if (j->kind == YJ_HOME) return j->gen != ym_home_want;
+    if (j->kind == YJ_PING) return j->gen != ym_ping_want;
+    return 0;
+}
+
 static void ym_run_api(struct ym_job *j)
 {
     if (j->kind == YJ_THUMB) return;
+    if (ym_job_stale(j)) { j->rc = YM_ERR_BAD; return; }
     char out[220]; ym_req_file(j->uid, out, sizeof out);
     ym_dirs();
     if (access(NETBIN, X_OK)) { ym_job_fail(j, YM_ERR_NET); return; }
-    int direct = (ym_conf.mode == 0) && j->kind != YJ_PING;
+    int direct = j->mode != 1 && j->kind != YJ_PING;
     if (direct) {
         int rc = ym_direct_api(j, out, sizeof out);
         if (rc) { ym_job_fail(j, rc); return; }
@@ -301,11 +316,12 @@ static void ym_run_api(struct ym_job *j)
         if (!h) { j->rc = YM_ERR_BACKEND; free(body); return; }
         h->gen = j->gen;
         int err = ym_parse_home_tsv(body, h);
+        if (err == YM_ERR_NORES) err = 0;            /* empty home: "nothing to show", not an error */
         h->rc = err; h->state = err ? 3 : 2;
         j->rc = err; j->home = h;
     } else if (j->kind == YJ_SEARCH) {
         int err = ym_parse_items_tsv(body, &j->items);
-        j->rc = err;
+        j->rc = err == YM_ERR_NORES ? 0 : err;       /* "#err no_results" is an empty list */
     } else if (j->kind == YJ_DETAIL) {
         struct ym_detail *d = calloc(1, sizeof *d);
         if (!d) { j->rc = YM_ERR_BACKEND; free(body); return; }
@@ -371,6 +387,7 @@ static void ym_thumb_want(const char *url, int big)
     char raw[300], none[300];
     ym_thumb_path(url, big, raw, sizeof raw); ym_thumb_none_path(url, big, none, sizeof none);
     if (ym_pend_has(h, big)) return;
+    if (ym_npend >= (int)(sizeof ym_pend / sizeof *ym_pend)) return;   /* full: asked again later */
     if (!access(none, F_OK)) return;
     if (access(raw, F_OK) && ym_tfail_hit(h, big)) return;
     struct ym_job *j = ym_job_new(YJ_THUMB);
@@ -386,9 +403,10 @@ static void ym_thumb_want(const char *url, int big)
 static void ym_install_thumb(const char *url, int big)
 {
     char raw[300]; ym_thumb_path(url, big, raw, sizeof raw);
-    long want = (big ? 128 : 96);
-    char *b = fm_slurp(raw, want * want * 2, 0);
+    long want = (big ? 128 : 96), len = 0;
+    char *b = fm_slurp(raw, want * want * 2, &len);
     if (!b) return;
+    if (len != want * want * 2) { free(b); unlink(raw); return; }   /* truncated (card pulled, full): fetch again */
     ym_thumb_put(url, big, (uint16_t *)b);
     ym_thumb_gen++;
 }
@@ -491,10 +509,11 @@ static void ym_req_home(void)
 {
     int direct = ym_conf.mode != 1;
     if (!direct && !ym_conf.url[0]) return;
-    int gen = 1;
-    if (ym_home) { gen = ym_home->gen + 1; ym_home->state = 1; ym_home->rc = 0; }
+    int gen = ++ym_req_seq;
+    ym_home_want = gen;
+    if (ym_home) { ym_home->gen = gen; ym_home->state = 1; ym_home->rc = 0; }
     struct ym_job *j = ym_job_new(YJ_HOME);
-    if (!j) return;
+    if (!j) { if (ym_home) ym_home->state = 3; return; }
     j->gen = gen;
     ym_cpy(j->lang_code, sizeof j->lang_code, ym_lang_code());
     if (!direct) ym_url_home(j->url, sizeof j->url);
@@ -509,7 +528,8 @@ static void ym_req_search(const char *q, int type)
         ym_search.state = 3; ym_search.rc = YM_ERR_BACKEND;
         return;
     }
-    int gen = ++ym_search.gen;
+    int gen = ++ym_req_seq;
+    ym_search.gen = gen; ym_search_want = gen;
     ym_search.state = 1; ym_search.rc = 0; ym_search.type = type;
     ym_cpy(ym_search.qsent, sizeof ym_search.qsent, q);
     static const char *const TY[4] = { "songs", "albums", "artists", "playlists" };
@@ -531,7 +551,8 @@ static void ym_req_detail(int nav_idx, int kind, const char *id)
     if (nav_idx < 0 || nav_idx >= YM_PAGE_MAX) return;
     if (ym_conf.mode == 1 && !ym_conf.url[0]) return;
     struct ym_nav *nav = &ym_navs[nav_idx];
-    int gen = ++nav->det.gen;
+    int gen = ++ym_req_seq;
+    nav->det.gen = gen;
     nav->det.state = 1; nav->det.rc = 0; nav->det.kind = kind;
     ym_cpy(nav->det.hdr.id, sizeof nav->det.hdr.id, id);
     const char *kn = kind == YMK_ALBUM ? "album" : kind == YMK_ARTIST ? "artist" : "playlist";
@@ -551,6 +572,7 @@ static void ym_req_ping(void)
     ym_ping_state = 1;
     struct ym_job *j = ym_job_new(YJ_PING);
     if (!j) { ym_ping_state = 3; return; }
+    j->gen = ym_ping_want = ++ym_req_seq;
     snprintf(j->url, sizeof j->url, "%s/ping", ym_conf.url);
     ym_submit(j, 0);
 }
@@ -660,7 +682,6 @@ static void ym_q_sync(const struct np_info *ni, int update_now)
             if (found != ym_qs.cur) {
                 ym_qs.cur = found;
                 ym_qs.t0 = now_ms() - (ni->position_ms > 0 ? ni->position_ms : 0);
-                for (int i = 0; i < ym_qs.cur; i++) if (ym_qs.q[i].state == YQ_DONE) { /* ok */ }
             }
         } else if (now_ms() - ym_qs.t0 > 12000) {
             /* the player went back to local music: end the session quietly */
@@ -792,7 +813,7 @@ static int ym_dl_item(int idx, unsigned gen, const struct ym_item *it, const cha
     int efd = -1;
     pid_t pid = ym_spawn(argv, &efd, env, prot);
     if (pid <= 0) return YM_ERR_NET;
-    char line[128]; int ln = 0, killed = 0;
+    char line[128]; int ln = 0, killed = 0, exit_ok = 0;
     while (1) {
         int st; pid_t w = waitpid(pid, &st, WNOHANG);
         if (efd >= 0) {
@@ -812,12 +833,12 @@ static int ym_dl_item(int idx, unsigned gen, const struct ym_item *it, const cha
                     }
                 }
         }
-        if (w == pid) { int ok = WIFEXITED(st) && WEXITSTATUS(st) == 0; if (!ok) return YM_ERR_NET; break; }
+        if (w == pid) { exit_ok = WIFEXITED(st) && WEXITSTATUS(st) == 0; break; }
+        if (w < 0 && errno != EINTR) break;           /* child already reaped: treat as failed */
         pthread_mutex_lock(&ym_qmu);
         int cancel = (ym_qs.gen != gen) || !ym_qs.on;
         pthread_mutex_unlock(&ym_qmu);
         if (cancel && !killed) { kill(pid, SIGTERM); killed = 1; }
-        if (killed) { /* wait for it to exit */ }
         usleep(80000);
     }
     if (efd >= 0) close(efd);
@@ -829,6 +850,7 @@ static int ym_dl_item(int idx, unsigned gen, const struct ym_item *it, const cha
         } else unlink(part);
         return YM_ERR_BAD;
     }
+    if (!exit_ok) return YM_ERR_NET;                  /* relay: the .part stays for HIBYNET_RESUME */
     if (!access(path, R_OK) && ym_file_size(path) > 1024) goto have_audio;
     if (!access(part, R_OK) && ym_file_size(part) > 1024) {
         if (!rename(part, path)) goto have_audio;
@@ -987,9 +1009,13 @@ static int ym_poll(void)
         struct ym_job *j = list; list = j->next;
         switch (j->kind) {
         case YJ_HOME:
-            if (j->home) {
-                if (ym_home && ym_home->gen > j->home->gen) { /* stale */ }
-                else { if (ym_home) ym_home_free(ym_home); ym_home = j->home; j->home = 0; changed = 1; }
+            if (j->home && j->gen == ym_home_want) {
+                if (ym_home && ym_home->nsec > 0 && j->home->state == 3) {
+                    /* a refresh failed: keep the shelves on screen, just say so */
+                    ym_home->state = 2;
+                    toast(tr("No se pudo cargar"));
+                } else { if (ym_home) ym_home_free(ym_home); ym_home = j->home; j->home = 0; }
+                changed = 1;
             }
             break;
         case YJ_SEARCH:
@@ -1003,15 +1029,21 @@ static int ym_poll(void)
         case YJ_DETAIL:
             if (j->det && j->nav_idx >= 0 && j->nav_idx < YM_PAGE_MAX && j->nav_idx <= ym_sp) {
                 struct ym_nav *nav = &ym_navs[j->nav_idx];
-                if (nav->page == YP_DETAIL && nav->det.gen == j->gen && nav->det.kind == j->dkind) {
+                if (nav->page == YP_DETAIL && nav->det.gen == j->gen && nav->det.kind == j->dkind && !strcmp(nav->det.hdr.id, j->id)) {
                     ym_list_free(&nav->det.items);
-                    nav->det = *j->det; j->det->items = (struct ym_list){ 0, 0, 0 };
+                    if (j->det->state == 3) {
+                        /* failed: keep the header we already show (title, cover) under the retry */
+                        nav->det.state = 3; nav->det.rc = j->det->rc;
+                    } else {
+                        nav->det = *j->det;
+                    }
+                    j->det->items = (struct ym_list){ 0, 0, 0 };
                     changed = 1;
                 }
             }
             break;
         case YJ_PING:
-            ym_ping_state = j->rc ? 3 : 2; changed = 1;
+            if (j->gen == ym_ping_want) { ym_ping_state = j->rc ? 3 : 2; changed = 1; }
             break;
         case YJ_THUMB: {
             uint32_t h = ym_hash(j->url);
@@ -1033,6 +1065,7 @@ static void ym_jobs_clear(void)
     hi = ym_hi; ym_hi = 0;
     lo = ym_lo; ym_lo = 0;
     ym_npend = 0;
+    ym_home_want = ym_search_want = ym_ping_want = 0;   /* answers still in flight are dropped */
     pthread_mutex_unlock(&ym_jmu);
     while (list) { struct ym_job *n = list->next; ym_job_free(list); list = n; }
     while (hi) { struct ym_job *n = hi->next; ym_job_free(hi); hi = n; }

@@ -90,12 +90,15 @@ static uint16_t ym_tile_col(const char *name)
     return rgb(c[0], c[1], c[2]);
 }
 
-static void ym_cover(uint16_t *d, const struct ym_item *it, int x, int y, int sz, int big)
+/* artists are round (as in YouTube Music and Apple Music), everything else a rounded square */
+static float ym_cover_rad(int kind, int sz) { return kind == YMK_ARTIST ? sz / 2.f : sz * 0.17f; }
+
+/* initial-letter tile while the picture is not there (or the item has none) */
+static void ym_tile(uint16_t *d, const struct ym_item *it, int x, int y, int sz)
 {
-    uint16_t *px = ym_thumb_get(it->thumb, big);
-    if (px) { ym_pic(d, px, big ? 128 : 96, x, y, sz, sz * 0.17f, 255); return; }
     uint16_t col = ym_tile_col(it->title[0] ? it->title : it->id);
-    fill_rrect(d, x, y, sz, sz, sz * 0.17f, col, 255);
+    if (it->kind == YMK_ARTIST) fill_circle(d, x + sz / 2.f, y + sz / 2.f, sz / 2.f, col, 255);
+    else fill_rrect(d, x, y, sz, sz, ym_cover_rad(it->kind, sz), col, 255);
     char g[8] = ""; const char *s = it->title[0] ? it->title : it->id;
     if (s && *s) {
         unsigned char c0 = (unsigned char)s[0];
@@ -109,6 +112,83 @@ static void ym_cover(uint16_t *d, const struct ym_item *it, int x, int y, int sz
         ym_center(d, x + sz / 2, y + sz / 2 + fs / 3, g, fs, mix565(col, 0xFFFF, 210), sz - 4);
     } else {
         fill_circle(d, x + sz / 2.f, y + sz / 2.f, sz / 5.f, mix565(col, 0xFFFF, 120), 255);
+    }
+}
+
+static void ym_cover(uint16_t *d, const struct ym_item *it, int x, int y, int sz, int big)
+{
+    uint16_t *px = ym_thumb_get(it->thumb, big);
+    if (px) { ym_pic(d, px, big ? 128 : 96, x, y, sz, ym_cover_rad(it->kind, sz), 255); return; }
+    if (big && (px = ym_thumb_peek(it->thumb, 0))) { ym_pic(d, px, 96, x, y, sz, ym_cover_rad(it->kind, sz), 255); return; }
+    ym_tile(d, it, x, y, sz);
+}
+
+/* small round "play" badge on the corner of a song card: tapping a song plays, the others open */
+static void ym_play_badge(uint16_t *d, int cx, int cy)
+{
+    if (cy - 12 < 30 || cy + 12 > H) return;
+    fill_circle(d, (float)cx, (float)cy, 12, rgb(16, 16, 18), 200);
+    fm_glyph_play(d, cx + 1, cy, 5, 0xFFFF);
+}
+
+/* ------------------------------------------------------------------ glyphs and buttons */
+static void ym_glyph_shuffle(uint16_t *d, int cx, int cy, uint16_t c)
+{
+    /* two crossing lanes with arrow heads on the right */
+    fm_line(d, cx - 8, cy - 5, cx - 4, cy - 5, 1.8f, c); fm_line(d, cx - 4, cy - 5, cx + 3, cy + 5, 1.8f, c); fm_line(d, cx + 3, cy + 5, cx + 8, cy + 5, 1.8f, c);
+    fm_line(d, cx - 8, cy + 5, cx - 4, cy + 5, 1.8f, c); fm_line(d, cx - 4, cy + 5, cx + 3, cy - 5, 1.8f, c); fm_line(d, cx + 3, cy - 5, cx + 8, cy - 5, 1.8f, c);
+    fm_line(d, cx + 5, cy - 8, cx + 8.5f, cy - 5, 1.8f, c); fm_line(d, cx + 5, cy - 2, cx + 8.5f, cy - 5, 1.8f, c);
+    fm_line(d, cx + 5, cy + 2, cx + 8.5f, cy + 5, 1.8f, c); fm_line(d, cx + 5, cy + 8, cx + 8.5f, cy + 5, 1.8f, c);
+}
+
+/* circular "try again" arrow: three quarters of a ring and a head pointing into the gap */
+static void ym_glyph_retry(uint16_t *d, int cx, int cy, float r, uint16_t c, uint16_t bg)
+{
+    fm_ringd(d, cx, cy, r, 2, .75f, c, bg, -1);
+    fm_line(d, cx - r - 3.5f, cy + .5f, cx - r, cy - 4, 2, c);
+    fm_line(d, cx - r + 3.5f, cy + .5f, cx - r, cy - 4, 2, c);
+}
+
+enum { YB_PLAY, YB_SHUFFLE };
+/* pill button with a glyph and a label, both centred together (iOS "Play" / "Shuffle") */
+static void ym_button(uint16_t *d, int x, int y, int w, int h, const char *label, int glyph, int primary, int pressed)
+{
+    uint16_t bg = primary ? (pressed ? rgb(6, 90, 180) : YMC_BLUE) : (pressed ? rgb(64, 64, 70) : YMC_FIELD);
+    uint16_t fg = primary ? 0xFFFF : YMC_BLUE;
+    fill_rrect(d, x, y, w, h, 11, bg, 255);
+    int gw = 18, gap = 8, fs = ym_fit_size(label, 15, 12, w - gw - gap - 20);
+    int lw = tw_n(label, fs, -1); if (lw > w - gw - gap - 20) lw = w - gw - gap - 20;
+    int x0 = x + (w - (gw + gap + lw)) / 2, cy = y + h / 2;
+    if (glyph == YB_PLAY) fm_glyph_play(d, x0 + 8, cy, 6, fg);
+    else ym_glyph_shuffle(d, x0 + 9, cy, fg);
+    draw_text(d, x0 + gw + gap, cy + fs / 3 + 1, label, fs, fg, lw, 0, H);
+}
+
+/* "could not load" + a Retry pill, centred on cy; registers FH_RETRY */
+static void ym_error_block(uint16_t *d, int cy)
+{
+    ym_center(d, W / 2, cy, tr("No se pudo cargar"), 16, YMC_GREY, W - 40);
+    const char *t = tr("Reintentar");
+    int fs = ym_fit_size(t, 15, 12, W - 120), w = tw_n(t, fs, -1) + 56, bx = (W - w) / 2, by = cy + 16;
+    fill_rrect(d, bx, by, w, 36, 18, fm_pressed(FH_RETRY, 0) ? rgb(64, 64, 70) : YMC_FIELD, 255);
+    ym_glyph_retry(d, bx + 22, by + 18, 5.5f, YMC_BLUE, fm_pressed(FH_RETRY, 0) ? rgb(64, 64, 70) : YMC_FIELD);
+    draw_text(d, bx + 36, by + 18 + fs / 3 + 1, t, fs, YMC_BLUE, w - 44, 0, H);
+    ym_hit(bx - 8, by - 6, bx + w + 8, by + 42, FH_RETRY, 0);
+}
+
+/* placeholder shelf while the home loads: a title bar and two rows of cards, gently pulsing */
+static void ym_skeleton_shelf(uint16_t *d, int y, int top, int bottom)
+{
+    float k = .5f + .5f * sinf((float)(now_ms() / 420.0));
+    uint16_t c = mix565(rgb(44, 44, 48), rgb(30, 30, 33), (unsigned)(255 * k));
+    if (y + 10 > top && y < bottom) fill_rrect(d, 16, y + 6, 132, 16, 6, c, 255);
+    y += 30;
+    for (int r = 0; r < 2; r++) for (int col = 0; col < 3; col++) {
+        int cx = 8 + col * 104, cy = y + r * 142;
+        if (cy < top || cy + 134 > bottom) continue;
+        fill_rrect(d, cx, cy, 96, 96, 96 * 0.17f, c, 255);
+        fill_rrect(d, cx, cy + 104, 80, 11, 4, c, 255);
+        fill_rrect(d, cx, cy + 121, 54, 9, 4, c, 255);
     }
 }
 
@@ -136,7 +216,8 @@ static void ym_row(uint16_t *d, int y, const struct ym_item *it, int idx, int ki
     ym_cover(d, it, 14, y + (h - 48) / 2, 48, 0);
     char sub[200]; ym_item_sub(it, sub, sizeof sub);
     int right = it->kind == YMK_SONG && it->dur > 0 ? 54 : 14;
-    draw_text(d, 74, y + h / 2 - 4, it->title, 15, 0xFFFF, W - 74 - right, 0, H);
+    int playing = it->kind == YMK_SONG && ym_now.have && !strcmp(ym_now.cur.id, it->id);
+    draw_text(d, 74, y + h / 2 - 4, it->title, 15, playing ? YMC_BLUE : 0xFFFF, W - 74 - right, 0, H);
     if (sub[0]) draw_text(d, 74, y + h / 2 + 14, sub, 12, YMC_GREY, W - 74 - right, 0, H);
     if (it->kind == YMK_SONG && it->dur > 0) {
         char ds[16]; ym_fmt_dur(ds, sizeof ds, it->dur);
@@ -148,11 +229,11 @@ static void ym_row(uint16_t *d, int y, const struct ym_item *it, int idx, int ki
 }
 
 /* a track row on an album / playlist / artist page: number, title, artist, duration */
-static void ym_track_row(uint16_t *d, int y, const struct ym_item *it, int idx, int h, int playing)
+static void ym_track_row(uint16_t *d, int y, const struct ym_item *it, int idx, int num, int h, int playing)
 {
     if (y + h <= 30 || y >= H) return;
     if (fm_pressed(YH_ROW, idx)) for (int yy = y < 30 ? 30 : y; yy < y + h && yy < H; yy++) ym_hline(d, 0, W, yy, YMC_ROW);
-    char no[16]; snprintf(no, sizeof no, "%d", idx + 1);
+    char no[16]; snprintf(no, sizeof no, "%d", num + 1);
     int nw = tw_n(no, 13, -1);
     if (playing) fm_glyph_bars(d, 28, y + h / 2, now_ms(), YMC_BLUE);
     else draw_text(d, 28 - nw / 2, y + h / 2 + 2, no, 13, YMC_GREY, 0, 0, H);
@@ -168,33 +249,49 @@ static void ym_track_row(uint16_t *d, int y, const struct ym_item *it, int idx, 
 }
 
 /* ------------------------------------------------------------------ mini player */
+static const char *ym_now_err_text(void)
+{
+    if (!strcmp(ym_now.err, "nosd")) return tr("No hay tarjeta SD");
+    if (!strcmp(ym_now.err, "space")) return tr("Sin espacio");
+    return tr("No se pudo reproducir");
+}
+
 static void ym_mini(uint16_t *d)
 {
     if (!ym_now.have) return;
     int y = YM_MINI_Y;
     for (int yy = YM_MINI_TOP - 14; yy < YM_MINI_TOP; yy++) { if (yy < 30) continue; int k = 32 * (YM_MINI_TOP - yy) / 15; uint16_t *r = d + yy * W; for (int x = 0; x < W; x++) r[x] = dim565(r[x], k); }
     for (int yy = YM_MINI_TOP; yy < H; yy++) memset(d + yy * W, 0, (size_t)W * 2);
-    fill_rrect(d, 8, y, W - 16, 56, 14, rgb(36, 36, 40), 255);
+    uint16_t card = fm_pressed(YH_MINI, 0) ? rgb(48, 48, 54) : rgb(36, 36, 40);
+    fill_rrect(d, 8, y, W - 16, 56, 14, card, 255);
     ym_cover(d, &ym_now.cur, 18, y + 10, 36, 0);
     int tw = W - 62 - 64;
     draw_text(d, 62, y + 24, ym_now.cur.title[0] ? ym_now.cur.title : tr("YouTube Music"), 14, 0xFFFF, tw, 30, H);
     char st[160]; uint16_t col = YMC_GREY;
     switch (ym_now.state) {
     case YM_NOW_PREP: snprintf(st, sizeof st, tr("Preparando… %d%%"), ym_now.pct); col = YMC_BLUE; break;
-    case YM_NOW_ERR: snprintf(st, sizeof st, "%s", tr("No se pudo reproducir")); col = YMC_RED; break;
+    case YM_NOW_ERR: snprintf(st, sizeof st, "%s", ym_now_err_text()); col = YMC_RED; break;
     case YM_NOW_PAUSE: snprintf(st, sizeof st, "%s", ym_now.cur.artist[0] ? ym_now.cur.artist : tr("En pausa")); break;
     default: snprintf(st, sizeof st, "%s", ym_now.cur.artist[0] ? ym_now.cur.artist : tr("Reproduciendo")); break;
     }
     draw_text(d, 62, y + 42, st, 12, col, tw, 30, H);
-    fill_circle(d, W - 38, y + 28, 17, fm_pressed(YH_MPLAY, 0) ? rgb(84, 84, 90) : rgb(58, 58, 62), 255);
+    int bx = W - 38, by = y + 28;
+    uint16_t bbg = fm_pressed(YH_MPLAY, 0) ? rgb(84, 84, 90) : rgb(58, 58, 62);
+    fill_circle(d, bx, by, 17, bbg, 255);
     if (ym_now.state == YM_NOW_PLAY) {
-        fill_rrect(d, W - 44, y + 22, 4, 12, 1.5f, 0xFFFF, 255);
-        fill_rrect(d, W - 36, y + 22, 4, 12, 1.5f, 0xFFFF, 255);
-    } else if (ym_now.state == YM_NOW_PREP) fm_spinner_at(d, W - 38, y + 28);
-    else fm_glyph_play(d, W - 37, y + 28, 7, 0xFFFF);
+        fill_rrect(d, bx - 6, by - 6, 4, 12, 1.5f, 0xFFFF, 255);
+        fill_rrect(d, bx + 2, by - 6, 4, 12, 1.5f, 0xFFFF, 255);
+    } else if (ym_now.state == YM_NOW_PREP) {
+        /* download ring (or a spinning arc while the stream is being resolved) + stop square:
+         * the button cancels, as the App Store's download button does */
+        if (ym_now.pct > 0) fm_ringd(d, bx, by, 13, 2.5f, ym_now.pct / 100.f, YMC_BLUE, rgb(84, 84, 90), -1);
+        else fm_ringd(d, bx, by, 13, 2.5f, 0, YMC_BLUE, rgb(84, 84, 90), now_ms());
+        fill_rrect(d, bx - 4, by - 4, 8, 8, 1.5f, 0xFFFF, 255);
+    } else if (ym_now.state == YM_NOW_ERR) {
+        ym_glyph_retry(d, bx + 1, by + 1, 7, 0xFFFF, bbg);
+    } else fm_glyph_play(d, bx + 1, by, 7, 0xFFFF);
     fm_hit(8, y - 4, W - 64, y + 60, YH_MINI, 0);
     fm_hit(W - 64, y - 4, W, y + 60, YH_MPLAY, 0);
-    draw_toast(d);
 }
 
 /* ------------------------------------------------------------------ root (home shelves / relay setup) */
@@ -231,16 +328,11 @@ static void ym_render_root(uint16_t *d)
         ym_hit(bx, y, bx + w, y + 42, YH_OPEN_SET, 0);
         nav->ch = y + 42 + 40 - base_y; if (nav->ch < 0) nav->ch = 0;
     } else if (!ym_home || (ym_home->state == 1 && ym_home->nsec == 0)) {
-        fm_spinner_at(d, W / 2, hb + 86);
-        ym_center(d, W / 2, hb + 122, tr("Cargando…"), 14, YMC_GREY, W - 40);
+        /* the shape of the shelves instead of a lone spinner (no layout jump when they arrive) */
+        ym_skeleton_shelf(d, base_y, hb, bottom);
         nav->ch = 0;
     } else if (ym_home->state == 3) {
-        int y = hb + 78;
-        ym_center(d, W / 2, y, tr("No se pudo cargar"), 16, YMC_GREY, W - 40);
-        y += 26;
-        const char *t = tr("Reintentar"); int w = tw_n(t, 15, -1);
-        draw_text(d, (W - w) / 2, y, t, 15, fm_pressed(FH_RETRY, 0) ? rgb(5, 66, 128) : YMC_BLUE, 0, 0, H);
-        ym_hit(W / 2 - w / 2 - 24, y - 22, W / 2 + w / 2 + 24, y + 14, FH_RETRY, 0);
+        ym_error_block(d, hb + 90);
         nav->ch = 0;
     } else {
         int y = base_y, drew_any = 0;
@@ -259,7 +351,9 @@ static void ym_render_root(uint16_t *d)
                 int id = (s << 8) | i;
                 if (fm_pressed(YH_CARD, id)) fill_rrect(d, cx - 2, cy - 2, 100, 132, 12, YMC_ROW, 255);
                 ym_cover(d, it, cx, cy, 96, 0);
-                draw_text(d, cx, cy + 114, it->title, 13, 0xFFFF, 96, 0, H);
+                if (it->kind == YMK_SONG) ym_play_badge(d, cx + 80, cy + 80);
+                int playing = it->kind == YMK_SONG && ym_now.have && !strcmp(ym_now.cur.id, it->id);
+                draw_text(d, cx, cy + 114, it->title, 13, playing ? YMC_BLUE : 0xFFFF, 96, 0, H);
                 char sub[160]; ym_item_sub(it, sub, sizeof sub);
                 if (sub[0]) draw_text(d, cx, cy + 130, sub, 11, YMC_GREY, 96, 0, H);
                 ym_hit(cx, cy, cx + 96, cy + 134, YH_CARD, id);
@@ -311,11 +405,8 @@ static void ym_render_search(uint16_t *d)
 
     if (ym_search.state == 1) { fm_spinner_at(d, W / 2, top + 40); ym_center(d, W / 2, top + 76, tr("Buscando…"), 14, YMC_GREY, W - 40); y = top + 120; }
     else if (ym_search.state == 3) {
-        ym_center(d, W / 2, top + 40, tr("No se pudo cargar"), 15, YMC_GREY, W - 40);
-        const char *t = tr("Reintentar"); int w = tw_n(t, 15, -1);
-        draw_text(d, (W - w) / 2, top + 72, t, 15, fm_pressed(FH_RETRY, 0) ? rgb(5, 66, 128) : YMC_BLUE, 0, 0, H);
-        ym_hit(W / 2 - w / 2 - 24, top + 50, W / 2 + w / 2 + 24, top + 86, FH_RETRY, 0);
-        y = top + 110;
+        ym_error_block(d, top + 50);
+        y = top + 120;
     } else if (ym_search.state == 2 && ym_search.items.n == 0) {
         ym_center(d, W / 2, top + 40, tr("Sin resultados"), 15, YMC_GREY, W - 40); y = top + 100;
     } else if (ym_search.state == 0) {
@@ -360,7 +451,8 @@ static void ym_render_search(uint16_t *d)
         static const char *const TK[4] = { "Canciones", "Álbumes", "Artistas", "Listas" };
         for (int k = 0; k < 4; k++) {
             const char *t = tr(TK[k]);
-            ym_center(d, sx + 2 + k * pw + pw / 2, YM_TAB_Y + 20, t, 11, k == ym_search_tab ? 0xFFFF : YMC_GREY, pw - 4);
+            int fs = ym_fit_size(t, 13, 10, pw - 8);
+            ym_center(d, sx + 2 + k * pw + pw / 2, YM_TAB_Y + 15 + fs / 3, t, fs, k == ym_search_tab ? 0xFFFF : YMC_GREY, pw - 6);
             fm_hit(sx + 2 + k * pw, YM_TAB_Y - 2, sx + 2 + (k + 1) * pw, YM_TAB_Y + 32, YH_SEG, k);
         }
     }
@@ -369,6 +461,21 @@ static void ym_render_search(uint16_t *d)
 }
 
 /* ------------------------------------------------------------------ detail (album, playlist, artist) */
+/* header cover: the big picture, else the small one of the same URL, else the picture of the card
+ * that opened the page (shown at once, no flash of an empty tile while the page loads) */
+static void ym_detail_cover(uint16_t *d, const struct ym_detail *det, int x, int y, int sz)
+{
+    const struct ym_item *h = &det->hdr;
+    float rad = ym_cover_rad(h->kind == YMK_ARTIST || det->kind == YMK_ARTIST ? YMK_ARTIST : h->kind, sz);
+    uint16_t *px = ym_thumb_get(h->thumb, 1);
+    int ss = 128;
+    if (!px) { px = ym_thumb_peek(h->thumb, 0); ss = 96; }
+    if (!px && det->thumb0[0]) { px = ym_thumb_get(det->thumb0, 0); ss = 96; }
+    if (px) { ym_pic(d, px, ss, x, y, sz, rad, 255); return; }
+    struct ym_item t = *h; if (det->kind == YMK_ARTIST) t.kind = YMK_ARTIST;
+    ym_tile(d, &t, x, y, sz);
+}
+
 static void ym_render_detail(uint16_t *d)
 {
     struct ym_nav *nav = &ym_navs[ym_sp];
@@ -379,25 +486,27 @@ static void ym_render_detail(uint16_t *d)
     for (int i = 30 * W; i < W * H; i++) d[i] = 0;
     ym_clip0 = 78; ym_clip1 = bottom;
 
+    const struct ym_item *h = &det->hdr;
+    int nsong = 0, nalbum = 0;
+    if (det->state == 2)
+        for (int i = 0; i < det->items.n; i++) { if (det->items.it[i].kind == YMK_SONG) nsong++; else if (det->items.it[i].kind == YMK_ALBUM) nalbum++; }
+
+    /* header: shown while loading too (title/cover of the card that was tapped) */
+    if (det->state >= 1 && det->state <= 3) {
+        ym_detail_cover(d, det, (W - 128) / 2, y + 10, 128);
+        int mw = W - 32;
+        if (h->title[0]) { int ts = ym_fit_size(h->title, 20, 14, mw); ym_center(d, W / 2, y + 164, h->title, ts, 0xFFFF, mw); }
+        if (h->artist[0]) ym_center(d, W / 2, y + 187, h->artist, 14, det->kind == YMK_ARTIST ? YMC_GREY : YMC_BLUE, mw);
+    }
+
     if (det->state == 1) {
-        fm_spinner_at(d, W / 2, 170);
-        ym_center(d, W / 2, 206, tr("Cargando…"), 14, YMC_GREY, W - 40);
+        fm_spinner_at(d, W / 2, y + 250);
         nav->ch = 0;
     } else if (det->state == 3) {
-        ym_center(d, W / 2, 160, tr("No se pudo cargar"), 16, YMC_GREY, W - 40);
-        const char *t = tr("Reintentar"); int w = tw_n(t, 15, -1);
-        draw_text(d, (W - w) / 2, 194, t, 15, fm_pressed(FH_RETRY, 0) ? rgb(5, 66, 128) : YMC_BLUE, 0, 0, H);
-        ym_hit(W / 2 - w / 2 - 24, 170, W / 2 + w / 2 + 24, 208, FH_RETRY, 0);
+        ym_error_block(d, y + 236);
         nav->ch = 0;
     } else if (det->state == 2) {
-        const struct ym_item *h = &det->hdr;
-        int nsong = 0, nalbum = 0;
-        for (int i = 0; i < det->items.n; i++) { if (det->items.it[i].kind == YMK_SONG) nsong++; else if (det->items.it[i].kind == YMK_ALBUM) nalbum++; }
-        ym_cover(d, h, (W - 128) / 2, y + 10, 128, 1);
         int mw = W - 32;
-        int ts = ym_fit_size(h->title, 20, 14, mw);
-        ym_center(d, W / 2, y + 164, h->title, ts, 0xFFFF, mw);
-        if (h->artist[0]) ym_center(d, W / 2, y + 187, h->artist, 14, YMC_BLUE, mw);
         char meta[120] = "";
         if (det->kind == YMK_ALBUM) {
             if (h->extra[0] && nsong > 0) snprintf(meta, sizeof meta, "%s · %d %s", h->extra, nsong, tr("canciones"));
@@ -412,32 +521,21 @@ static void ym_render_detail(uint16_t *d)
         if (meta[0]) ym_center(d, W / 2, y + 207, meta, 12, YMC_GREY, mw);
         if (nsong > 0) {
             int by = y + 222, bw = (W - 32 - 10) / 2;
-            uint16_t pb = fm_pressed(YH_DET_PLAY, 0) ? rgb(6, 90, 180) : YMC_BLUE;
-            fill_rrect(d, 16, by, bw, 40, 11, pb, 255);
-            fm_glyph_play(d, 38, by + 20, 6, 0xFFFF);
-            draw_text(d, 52, by + 25, tr("Reproducir"), 15, 0xFFFF, bw - 60, 0, H);
+            ym_button(d, 16, by, bw, 40, tr("Reproducir"), YB_PLAY, 1, fm_pressed(YH_DET_PLAY, 0));
             ym_hit(16, by - 2, 16 + bw, by + 42, YH_DET_PLAY, 0);
-            uint16_t sb = fm_pressed(YH_DET_SHUFFLE, 0) ? rgb(64, 64, 70) : YMC_FIELD;
-            fill_rrect(d, 26 + bw, by, bw, 40, 11, sb, 255);
-            /* shuffle glyph: two crossing arrows */
-            uint16_t sc = 0xFFFF;
-            fm_line(d, 40 + bw, by + 14, 52 + bw, by + 26, 2, sc);
-            fm_line(d, 52 + bw, by + 26, 40 + bw, by + 30, 2, sc);
-            fm_line(d, 40 + bw, by + 26, 52 + bw, by + 14, 2, sc); fm_line(d, 52 + bw, by + 14, 44 + bw, by + 14, 2, sc);
-            draw_text(d, 62 + bw, by + 25, tr("Aleatorio"), 15, 0xFFFF, bw - 70, 0, H);
+            ym_button(d, 26 + bw, by, bw, 40, tr("Aleatorio"), YB_SHUFFLE, 0, fm_pressed(YH_DET_SHUFFLE, 0));
             ym_hit(26 + bw, by - 2, 26 + 2 * bw, by + 42, YH_DET_SHUFFLE, 0);
-        }
-        y += 278;
-        int song_start = y;
-        int idx = 0;
+            y += 278;
+        } else y += 226;
+        int no = 0;
         for (int i = 0; i < det->items.n; i++) {
             const struct ym_item *it = &det->items.it[i];
             if (it->kind != YMK_SONG) continue;
             int playing = ym_now.have && ym_now.cur.kind == YMK_SONG && !strcmp(ym_now.cur.id, it->id);
-            ym_track_row(d, y, it, i, 54, playing);
-            y += 54; idx++;
+            ym_track_row(d, y, it, i, no++, 54, playing);
+            y += 54;
         }
-        if (idx == 0 && nalbum == 0) { ym_center(d, W / 2, y + 36, tr("Sin resultados"), 15, YMC_GREY, W - 40); y += 84; }
+        if (nsong == 0 && nalbum == 0) { ym_center(d, W / 2, y + 36, tr("Sin resultados"), 15, YMC_GREY, W - 40); y += 84; }
         if (nalbum > 0) {
             y += 14;
             if (y + 24 > 78 && y < bottom + 10) draw_text(d, 16, y + 18, tr("Álbumes"), 18, 0xFFFF, W - 32, 0, H);
@@ -457,13 +555,13 @@ static void ym_render_detail(uint16_t *d)
                 y += 58;
             }
         }
-        (void)idx; (void)song_start;
-        nav->ch = y - y0 - 20; if (nav->ch < 40) nav->ch = 40;
+        /* whole last row visible above the mini player / home indicator */
+        nav->ch = y - y0 + 16; if (nav->ch < 40) nav->ch = 40;
     } else {
         nav->ch = 0;
     }
     ym_mini(d);
-    fm_navbar(d, tr("Atrás"), det->hdr.title, pos > 44 ? 1 : pos > 24 ? (pos - 24) / 20 : 0);
+    fm_navbar(d, tr("Atrás"), h->title, pos > 44 ? 1 : pos > 24 ? (pos - 24) / 20 : 0);
     fm_chrome_status(d);
 }
 
@@ -487,7 +585,7 @@ static void ym_render_set(uint16_t *d)
     float pos = nav->pos < 0 ? 0 : nav->pos;
     int y0 = 78 - (int)pos, y = y0;
     for (int i = 30 * W; i < W * H; i++) d[i] = 0;
-    ym_clip0 = 78; ym_clip1 = H;
+    ym_clip0 = 78; ym_clip1 = ym_bottom();     /* rows never take taps meant for the mini player */
 
     char buf[80];
     if (ym_conf.url[0]) ym_cpy(buf, sizeof buf, ym_conf.url); else ym_cpy(buf, sizeof buf, tr("Sin configurar"));
@@ -498,7 +596,8 @@ static void ym_render_set(uint16_t *d)
     else if (ym_ping_state == 3) { pv = tr("Sin conexión"); pc = YMC_RED; }
     else if (ym_conf.url[0]) pv = tr("Tocar para probar");
     ym_render_setting_row(d, y, tr("Probar conexión"), pv, pc, YH_PING, ym_conf.url[0] != 0, 0); y += 52;
-    char sz[32]; ym_fmt_bytes(ym_cache_used, sz, sizeof sz);
+    char used[24], sz[48]; ym_fmt_bytes(ym_cache_used, used, sizeof used);
+    snprintf(sz, sizeof sz, "%s / %d MB", used, ym_conf.cache_mb > 0 ? ym_conf.cache_mb : 300);
     ym_render_setting_row(d, y, tr("Caché"), sz, YMC_GREY, 0, 0, 0); y += 52;
     if (ym_cache_used > 0) {
         if (fm_pressed(YH_CLEAR_CACHE, 0)) for (int yy = y < 78 ? 78 : y; yy < y + 52 && yy < H; yy++) ym_hline(d, 0, W, yy, YMC_ROW);
@@ -540,4 +639,5 @@ static void ym_render(void)
     int pg = ym_navs[ym_sp].page;
     ym_render_page(fr0, pg, 1);
     if (pg == YP_SEARCH && ym_editing) kb_draw(fr0, -1);
+    draw_toast(fr0);              /* on every page, over the navigation bar and the keyboard */
 }

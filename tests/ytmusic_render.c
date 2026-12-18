@@ -174,6 +174,15 @@ static void fill_artist(struct ym_detail *d)
     static const char *const Y[] = { "2007", "1997", "1995", "1993", "2016" };
     for (int i = 0; i < 5; i++) { char id[24]; snprintf(id, sizeof id, "ral%05d", i); struct ym_item it = IT(YMK_ALBUM, id, A[i], "Radiohead", Y[i]); ym_list_add(&d->items, &it); }
 }
+static void fill_search_artists(void)
+{
+    ym_list_free(&ym_search.items); memset(&ym_search, 0, sizeof ym_search);
+    ym_search.state = 2; ym_search.type = YMK_ARTIST;
+    snprintf(ym_search.q, sizeof ym_search.q, "radio"); snprintf(ym_search.qsent, sizeof ym_search.qsent, "radio");
+    static const char *const T[] = { "Radiohead", "Radio Futura", "Radiorama", "Radio Company" };
+    static const char *const S[] = { "8,4 M suscriptores", "120 K suscriptores", "35 K suscriptores", "210 K suscriptores" };
+    for (int i = 0; i < 4; i++) { char id[24]; snprintf(id, sizeof id, "UCart%05d", i); struct ym_item it = IT(YMK_ARTIST, id, T[i], S[i], ""); if (i == 3) it.thumb[0] = 0; ym_list_add(&ym_search.items, &it); }
+}
 static void frame(int idx, const char *name)
 {
     ym_sp = idx;
@@ -226,6 +235,24 @@ int main(void)
         ym_cache_used = 128LL << 20; ym_ping_state = 2; ym_navs[4].page = YP_SET; ym_navs[4].pos = 0; ym_navs[4].t0 = 0;
         snprintf(n, sizeof n, "%s_09_settings", lc[li]); frame(4, n);
         ym_navs[4].pos = 230; snprintf(n, sizeof n, "%s_09b_settings_notes", lc[li]); frame(4, n);
+        /* page opened from a card: header (title, artist, card cover) while it loads, then error */
+        ym_detail_free(&ym_navs[2].det); memset(&ym_navs[2].det, 0, sizeof ym_navs[2].det);
+        ym_navs[2].page = YP_DETAIL; ym_navs[2].pos = 0;
+        ym_navs[2].det.kind = YMK_ALBUM; ym_navs[2].det.state = 1;
+        ym_navs[2].det.hdr = ym_home->sec[0].items.it[2]; ym_navs[2].det.hdr.extra[0] = 0;
+        snprintf(ym_navs[2].det.thumb0, sizeof ym_navs[2].det.thumb0, "%s", ym_home->sec[0].items.it[2].thumb);
+        seed_home();
+        snprintf(n, sizeof n, "%s_10_album_loading", lc[li]); frame(2, n);
+        ym_navs[2].det.state = 3;
+        snprintf(n, sizeof n, "%s_10b_album_error", lc[li]); frame(2, n);
+        fill_search_artists(); ym_search_tab = 2; seed_list(&ym_search.items);
+        snprintf(n, sizeof n, "%s_05b_search_artists", lc[li]); frame(1, n);
+        ym_now.state = YM_NOW_ERR; snprintf(ym_now.err, sizeof ym_now.err, "space");
+        ym_home->state = 3;
+        { int keep = ym_home->nsec; ym_home->nsec = 0; snprintf(n, sizeof n, "%s_13_home_error_mini_error", lc[li]); frame(0, n); ym_home->nsec = keep; }
+        ym_home->state = 1;
+        { int keep = ym_home->nsec; ym_home->nsec = 0; ym_now.state = YM_NOW_PREP; ym_now.pct = 0; snprintf(n, sizeof n, "%s_14_home_loading", lc[li]); frame(0, n); ym_home->nsec = keep; }
+        ym_home->state = 2; ym_now.state = YM_NOW_PLAY;
         ym_conf.url[0] = 0; memset(&ym_now, 0, sizeof ym_now);
         ym_now.have = 1; ym_now.state = YM_NOW_PLAY; ym_now.cur = SONG("dQw4w9WgXcQ", "Get Lucky", "Daft Punk", 248, "Random Access Memories");
         seed_item(&ym_now.cur, 0);

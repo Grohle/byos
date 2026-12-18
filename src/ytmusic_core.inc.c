@@ -56,6 +56,7 @@ struct ym_search {
 struct ym_detail {
     int kind, state, rc, gen;
     struct ym_item hdr;
+    char thumb0[YM_ITEM_THUMB];    /* cover of the card/row that opened the page: shown at once */
     struct ym_list items;
 };
 
@@ -494,15 +495,22 @@ static void ym_conf_write(const struct ym_conf *c, FILE *f)
 static struct { uint32_t hash; int big; uint16_t *px; unsigned used; } ym_tc[YM_TCACHE_N];
 static unsigned ym_tc_tick;
 
-static uint16_t *ym_thumb_get(const char *url, int big)
+/* cached picture or 0, without asking the worker for it */
+static uint16_t *ym_thumb_peek(const char *url, int big)
 {
     if (!url || !*url) return 0;
     uint32_t h = ym_hash(url);
     for (int i = 0; i < YM_TCACHE_N; i++) if (ym_tc[i].px && ym_tc[i].hash == h && ym_tc[i].big == big) {
         ym_tc[i].used = ++ym_tc_tick; return ym_tc[i].px;
     }
-    if (ym_thumb_want_fn) ym_thumb_want_fn(url, big);
     return 0;
+}
+
+static uint16_t *ym_thumb_get(const char *url, int big)
+{
+    uint16_t *px = ym_thumb_peek(url, big);
+    if (!px && url && *url && ym_thumb_want_fn) ym_thumb_want_fn(url, big);
+    return px;
 }
 
 static void ym_thumb_put(const char *url, int big, uint16_t *px)

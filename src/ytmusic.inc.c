@@ -57,17 +57,19 @@ static void ym_pop_from(int x0)
         present();
         if (t >= 1) break;
     }
-    if (ym_navs[ym_sp].page == YP_SEARCH) {}
     ym_nav_free(&ym_navs[ym_sp]);
     memset(&ym_navs[ym_sp], 0, sizeof ym_navs[ym_sp]);
     ym_sp--;
     ym_navs[ym_sp].vel = 0;
 }
 
-static int ym_open_detail(int kind, const char *id, const char *title)
+/* opens an album / playlist / artist page; the tapped item fills the header until the page loads */
+static int ym_open_detail(const struct ym_item *it)
 {
     if (ym_conf.mode == 1 && !ym_conf.url[0]) { toast(tr("Configura el relay en Ajustes")); return -1; }
-    if (!ym_valid_id(id)) return -1;
+    if (!it || !ym_valid_id(it->id)) return -1;
+    int kind = it->kind;
+    if (kind != YMK_ALBUM && kind != YMK_PLAYLIST && kind != YMK_ARTIST) return -1;
     if (ym_sp >= YM_PAGE_MAX - 1) return -1;
     memcpy(fm_pa, fr0, HM_FRAME_BYTES);
     fm_press_kind = 0; fm_press_idx = -1;
@@ -76,9 +78,10 @@ static int ym_open_detail(int kind, const char *id, const char *title)
     memset(n, 0, sizeof *n);
     n->page = YP_DETAIL; n->t0 = now_ms();
     n->det.kind = kind; n->det.state = 1;
-    ym_cpy(n->det.hdr.id, sizeof n->det.hdr.id, id);
-    if (title) ym_cpy(n->det.hdr.title, sizeof n->det.hdr.title, title);
-    ym_req_detail(ym_sp, kind, id);
+    n->det.hdr = *it;
+    if (kind != YMK_ARTIST) n->det.hdr.extra[0] = 0;     /* year / count come with the page */
+    ym_cpy(n->det.thumb0, sizeof n->det.thumb0, it->thumb);
+    ym_req_detail(ym_sp, kind, it->id);
     ym_render_page(fm_pb, YP_DETAIL, 0);
     double t0 = now_ms();
     for (;;) {
@@ -95,11 +98,12 @@ static void ym_search_redraw(uint16_t *d, int pressed)
 {
     ym_render_page(d, YP_SEARCH, 1);
     kb_draw(d, pressed);
+    draw_toast(d);
 }
 
 static void ym_search_commit(int force)
 {
-    const char *q = ym_search.q; while (*q == ' ') q++;
+    char q[sizeof ym_search.q]; ym_cpy(q, sizeof q, ym_search.q); ym_trim(q);   /* "daft " = "daft" */
     if (strlen(q) < 2) {
         ym_list_free(&ym_search.items);
         ym_search.state = 0; ym_search.rc = 0; ym_search.qsent[0] = 0;
@@ -265,7 +269,7 @@ static void ym_tap(int k, int i)
             if (s >= 0 && s < ym_home->nsec && j >= 0 && j < ym_home->sec[s].items.n) {
                 struct ym_item *it = &ym_home->sec[s].items.it[j];
                 if (it->kind == YMK_SONG) ym_play_items(ym_home->sec[s].items.it, ym_home->sec[s].items.n, j, ym_home->sec[s].title, 0);
-                else ym_open_detail(it->kind, it->id, it->title);
+                else ym_open_detail(it);
             }
         }
         break;
@@ -274,14 +278,14 @@ static void ym_tap(int k, int i)
             if (i >= 0 && i < ym_search.items.n) {
                 struct ym_item *it = &ym_search.items.it[i];
                 if (it->kind == YMK_SONG) ym_play_items(ym_search.items.it, ym_search.items.n, i, ym_search.q, 0);
-                else ym_open_detail(it->kind, it->id, it->title);
+                else ym_open_detail(it);
             }
         } else if (pg == YP_DETAIL) {
             struct ym_detail *d = &nav->det;
             if (i >= 0 && i < d->items.n) {
                 struct ym_item *it = &d->items.it[i];
                 if (it->kind == YMK_SONG) ym_play_items(d->items.it, d->items.n, i, d->hdr.title, 0);
-                else if (it->kind == YMK_ALBUM) ym_open_detail(it->kind, it->id, it->title);
+                else if (it->kind == YMK_ALBUM) ym_open_detail(it);
             }
         }
         break;
