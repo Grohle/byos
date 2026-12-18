@@ -72,7 +72,7 @@ before/after ratios are meaningful. Where a number is TCG-dependent it says "TCG
 | W2 | SD card not detected | R3 II SD is **MSC1** (`soc_msc.sh`: `msc1_cd=PB22` active low, `msc1_pwr=PA13`); QEMU wires no CD line for MSC1 and idle GPIO inputs read high (= no card) | `-drive if=sd,index=1` + start paused (`-S`), `qom-set /machine/gpio pb 0xffbfffff`, `cont` | `run_vm.sh` |
 | W3 | Guest hung after inserting the SD at run time | the CD level change left the GPIO interrupt pending → guest looping in `ingenic_cascade` (PC sampled over HMP) | W2 (card present from reset). V1a's later GPIO fix ("no level latch on unmasked function pins") targets this | — |
 | W4 | No PCM progress: player stops after 371 ms and `HiBy_Main_Thread` spins | the X1600 AIC (0x10079000, TX FIFO +0x34) is not modelled; PDMA channel (DRT 0x3E) never moves (read with `devmem` on the channel registers) → the ALSA ring (4 × 4096 frames = 371 ms at 44.1 kHz) fills and never drains | **Private QEMU patch** `os/stockui/qemu/0101-s1-pdma-i2s-sink.patch`: requests of type `sink-drq` (0x3E) are paced by a byte budget refilled at `sink-bps` (352 800 B/s = 44.1 kHz × 2 × 32-bit) and discarded; `-global ingenic-pdma.sink-bps=352800`. Default off. 48 kHz tracks run ~8 % slow | `qemu/`, `run_vm.sh` |
-| W5 | Reboot loop → ByOS safe mode | `hibyguard` arms `/dev/watchdog` (30 s); the guest was reset with no shutdown message every ~60 s during the first boots after installation; 3 short boots → safe mode. The watchdog model is accurate (busybox `watchdog -T 30` without feeding: reset after 33 s wall) | `touch /usr/data/hibymod/guard_nowd`, `hibymod safe off`. **Why the guard stopped feeding is NOT root-caused** (its log is in `/tmp`, lost on reset) — see §5 open items | guest |
+| W5 | Reboot loop → ByOS safe mode | **Emulator artefact (root-caused, §5.1):** the X1600 kernel feeds the watchdog with TCSR bit 10 (counter clear); the QEMU TCU model honoured that bit only on XBurst2, so every feed was ignored and the guest reset exactly 30 s after `hibyguard` armed it (~43 s uptime), every boot | **Private QEMU patch** `qemu/0102-s1-tcu-wdt-clrz.patch` + `-global ingenic-tcu.wdt-clrz=on` (run_vm.sh default; `WDT_CLRZ=off` gives the old model). No `guard_nowd` needed any more | `qemu/`, `run_vm.sh` |
 | W6 | Guest `reboot` → "Reboot failed -- System halted" | QEMU machine restart path not modelled for the kernel's restart handler (watchdog resets do work) | HMP `system_reset` | `hmp.py` |
 | W7 | First-run wizard, 30 s screen-off | fresh userdata | V1a's QEMU input patch (0003): POWER, then taps English (160,272) → United States (160,157) → New York (160,80) | `hmp.py tap/key` |
 | W8 | ~40 s Wi-Fi loop at boot | BCM4343 not modelled | `cywdhd.sh` commented in the private rootfs copy (same as `nand_image.py --skip-cywdhd`) | `mkvm.py` |
@@ -90,6 +90,9 @@ v1.3 binaries); no device model was missing for the shell or the launcher.
 - SD: `-S -drive if=sd,index=1,file=sd.img,format=raw`, then HMP
   `qom-set /machine/gpio pb 0xffbfffff` and `cont`.
 - PCM: build QEMU with `0101-s1-pdma-i2s-sink.patch` and pass `-global ingenic-pdma.sink-bps=352800`.
+- Watchdog: build QEMU with `0102-s1-tcu-wdt-clrz.patch` and pass `-global ingenic-tcu.wdt-clrz=on`
+  (without it any guest that arms the watchdog, e.g. ByOS's `hibyguard`, is reset 30 s later
+  however often it feeds it: W5).
 - Optional hook `os/stockui/guest/S00s1hook`: runs `s1/autorun.sh` from the SD once it is mounted.
 
 ---
@@ -206,7 +209,7 @@ cgroups (`/proc/cgroups` absent): per-mapping RSS/PSS cannot be measured on it.
 | M1 | **Kernel display split** (player gets an off-screen fb) | static | removes the shim's per-frame copy only while the stock UI redraws (~0 when idle); removes `FBIOPAN` waits of the player | ByOS still reads `frames[1]` for status bar / home detection (STOCK_UI_GAPS #2, #3, #5) | low | **no source**: stock `soc_fb.ko` is HiBy's `jzfb.c`/`lcdc.c` (`x1600_clean` tree); the SDK only has `fb_stage` (another driver). Needs a new small GPL module (RAM fb with DMA-able memory for HGL) + shim redirect | large | **Later**, after the shell stops scraping stock pixels |
 | M5 | Remove kernel/driver polling (`sa_sound_switch` 5 Hz, ADC, PMIC 1 s, `-o sync`) | static (`-o sync` already removed by ByOS) | ~20–40 wakeups/s kernel side | jack/headset/DAC detection must keep working → slower poll, not removal; no source for `sa_sound_switch` | low | module params only (`sass_debounce_time`) | small | **Do the param tweak, measure on device** |
 | M6 | Never needing a stock screen | static (`os/STOCK_UI_GAPS.md`, 234 items) | prerequisite for M1 and for parking the GUI thread permanently | Tidal/Qobuz login, USB/DAC screens, dialogs stay stock | — | — | large | **Incremental** |
-| M7b | Watchdog/lock-up recovery | partial (W5) | hibyguard exists; VM showed a reset loop with an unknown trigger | — | — | — | — | **Root-cause W5 first** |
+| M7b | Watchdog/lock-up recovery | yes (W5, §5.1) | the VM reset loop was a QEMU artefact; the guard feeds correctly. Found and fixed a real first-setup bug: the shell's restart fell back to `reboot` (powers the R3 II off) because the guard holds `/dev/watchdog` | — | — | — | small | **Done** (fix in `hibyshell.c` `sys_restart`) |
 
 ### 3.2 Freeze/priority experiments in detail [V-vm]
 
@@ -283,7 +286,7 @@ so the GUI thread can be parked whenever no stock screen is needed.
 | 9 | Shell: own status bar and own "home" state (STOCK_UI_GAPS top items 2–5), stop scraping `frames[1]` | shell | the stock UI can stay parked and never redraw; shim stops per-frame `memcpy`+`cacheflush` | regressions in launcher re-entry | launcher flows with GUI thread parked | daily use |
 | 10 | Then (optional) **off-screen fb for the player**: a small GPL module registering `/dev/fb1` with DMA-coherent memory (HGL writes it by DMA), `pan_display`/vsync paced by an hrtimer, the shim redirecting the player's `/dev/fb0` open to it; ByOS alone owns `fb0` | new module + shim | removes the double presenter for good and the 120 s hold path | stock screens still needed (Tidal/Qobuz login, USB/DAC) must be composited from fb1 by ByOS (same as today's frames[1]) | in the VM (fb module built against K4's tree) | panel timing, tearing, power on device |
 | 11 | Module parameter: `sa_sound_switch` `sass_debounce_time` 200 → 500 ms, and stop `keyboard_adc` polling when the screen is off if a parameter exists [I] | `module_driver/*.sh` overlay | −3 to −5 kernel wakeups/s | slower jack detection | — | plug/unplug latency with a stopwatch; power draw |
-| 12 | `hibyguard`: count zram headroom (SwapFree) in its pressure levels; log decisions to the SD before any watchdog reset; root-cause W5 | guard | no false restarts under zram | — | W5 repro (below) | `ByOS/logs` after a forced pressure test |
+| 12 | `hibyguard`: count zram headroom (SwapFree) in its pressure levels; log decisions to the SD before any watchdog reset (its SD log needs the card mounted: a restart requested at ~21 s uptime is only in `/tmp`) | guard | no false restarts under zram | — | §5.1 harness (`s1/autorun.sh` copies `/tmp/hibymod/*.log` to the SD every second) | `ByOS/logs` after a forced pressure test |
 
 ### 4.1 Kernel configuration notes for K4 (vendor-module ABI)
 
@@ -342,7 +345,8 @@ Audio safety is proven by the xrun counter (step 5) plus a continuous position c
 
 | Item | Why | How to close |
 |---|---|---|
-| W5: why `hibyguard` stopped feeding the watchdog in the first boots after installation | its log is in `/tmp`; resets are silent | VM: remove `guard_nowd`, fresh install, copy `/tmp/hibymod/guard.log` to the SD every second from `s1/autorun.sh`; device: the guard should write its last decision to the SD before arming a 5 s reset |
+| W5 | **closed**, see §5.1 | — |
+| First-setup restart on the device: does `reboot` really power the R3 II off, and does the guard path restart it? | the VM's `reboot` restarts (or halts); the power-off behaviour is stated in the code comments of `hibyshell.c` and `hibyguard.c` (owner observation), not measured by me | on device after a fresh install: the boot after installation must restart by itself (~25 s after the launcher appears) and `/tmp/hibymod/shell.log` must show `reinicio pedido al guardian` |
 | Absolute CPU cost of the pollers on the real SoC | TCG | §4.2 on device |
 | Effect of SCHED_IDLE on audio/shell latency under load | TCG timing; no real contention in the VM | device soak S2 with and without step 4 |
 | BT/AVRCP, USB DAC, headphone jack, streaming services with threads parked | not modelled in the VM | device soak S4 |
@@ -352,6 +356,59 @@ Audio safety is proven by the xrun counter (step 5) plus a continuous position c
 | `PROC_PAGE_MONITOR` and highatomic patch ABI neutrality | not built by me | K4 abiprobe |
 | Rates of `I2C0` 39/s and `adc` 20/s attribution | split not traced | `ftrace` not in the kernel: count `/proc/interrupts` with drivers unloaded one by one on our kernel |
 | 48 kHz tracks in the VM play ~8 % slow | fixed sink rate | make `sink-bps` follow the AIC clock registers (AIC not modelled) |
+
+### 5.1 W5 root cause: the watchdog reset loop after a fresh install
+
+**Cause.** QEMU emulator artefact. The stock X1600 kernel's watchdog ping writes
+TCSR |= bit 10. That bit clears the counter. The QEMU TCU model only honoured it for
+XBurst2 parts, so on `-M x1600` every feed from `hibyguard` was ignored. The armed
+watchdog then reset the guest exactly 30 s after it was armed, on every boot, until
+ByOS's 3-failed-boots rule switched to safe mode (which does not start the guard).
+On hardware the feed works. **Classification: (b), emulator artefact.**
+
+**Evidence:**
+
+| What | Result |
+|---|---|
+| Reproduction: pristine NAND/SD, fresh install, no `guard_nowd`, unpatched model (`WDT_CLRZ=off`) | the install boot halts at its own `reboot` (VM). After a power cycle: the first-setup boot restarts at 24 s; then boots 3, 4 and 5 reset with **no shutdown message** at ~43 s uptime; safe mode follows [V-vm, `serial.w5.repro.log`] |
+| Guard state captured each second to the SD (`os/stockui/guest/w5_autorun.sh` as SD `s1/autorun.sh` → `s1/w5/up.N.log`, `guard.N.log`) | `13 s watchdog: armed, timeout 30 s`; the guard is alive and sleeping (`S hrtimer_nanosleep`) up to the last line, 42.8 s; reset at 13 + 30 s. The guard never took a restart decision (no `RESTART` line) [V-vm] |
+| Code path | `hibyguard.c:325` `wd_open()` (30 s, `:264`); `:334` `wd_feed()` every second (`WDIOC_KEEPALIVE`). It runs before the 90 s boot grace `continue` at `:356`, so it feeds during boot too |
+| Stock driver ping | `ingenic_wdt_ping` (stock vmlinux `0x804165d0`): `lw TCSR(0xc)`, `ori 0x400`, `sw TCSR`. That is `INGENIC_WDT_CLOCK_CLRZ` = BIT(10) in the SDK `module_drivers/drivers/watchdog/ingenic_wdt.{c,h}` [V-static] |
+| QEMU model | `hw/timer/ingenic-tcu.c`: `if (s->xburst2 && (val & (1u << 10))) wcnt = 0`. X1600 is not `xburst2`, so the bit is ignored [V-static] |
+| Isolation test in the guest (guard off) | busybox `watchdog -T 30 -t 1` (driver ping every 1 s): **reset after 32 s**. Same timeout, but writing `TCNT=0` with `devmem` every 1 s: **0 resets in 75 s** [V-vm] |
+| After the model fix (`0102`, `wdt-clrz=on`) | fresh install, guard armed with watchdog on: **no reset for 4+ min**, guard status `watchdog on` [V-vm] |
+
+**A real bug found on the way: (a), fixed.** In the boot after installation the shell
+restarts once to activate the home mirror (`first_setup_tick`, `hibyshell.c:1798`,
+which calls `sys_restart` at `:1808`; `sys_restart` is at `hibyshell.c:1780`). `sys_restart` restarts by opening
+`/dev/watchdog` and not feeding it. But `hibyguard` has already held `/dev/watchdog`
+since ~13 s, and the device admits a single opener. So `open` fails with `EBUSY`: shown
+in the guest, the guard holds fd 4 → `/dev/watchdog`, and `exec 3>/dev/watchdog` gives
+"Device or resource busy". The shell then falls back to `system("reboot")`. In the VM
+that restarts (serial: "The system is going down NOW!" at 23.6 s). On the R3 II
+`reboot` **powers the player off**, per the comments in `hibyshell.c` and `hibyguard.c`
+(owner observation, not measured by me). So on the device, every fresh install would
+end its first setup switched off instead of restarted.
+
+- **Condition:** first boot after a ByOS install, with the guard enabled (the default),
+  and no music playing.
+- **Fix** (`src/hibyshell.c`, `sys_restart`): on `EBUSY`, create
+  `/tmp/hibymod/guard_reboot`. That is the guard's own restart request
+  (`hibyguard.c:335`, the same as `hibyguard reboot`). The guard syncs and restarts
+  through its watchdog descriptor with a 5 s timeout. Requested restarts are not
+  counted by its boot-loop breaker. Without a guard holding the device, the old path
+  is unchanged.
+- **After the fix** [V-vm, fresh install, patched shell, fixed model]:
+  - shell log at 20.4 s: `primera puesta en marcha … reiniciando para activarlo` and
+    `reinicio: watchdog en uso por hibyguard, reinicio pedido al guardian`;
+  - guard log at 21 s: `RESTART through the watchdog: requested (hibyguard reboot)`;
+  - the machine resets without a shutdown sequence, and the next boot runs normally
+    with the watchdog on and no further restarts.
+
+**Side observation.** With music stopped and the ByOS launcher in front, the stock
+player's own idle auto power-off still fires (~5.5 min uptime: "Requesting system
+poweroff" / "reboot: Power down"). This is a stock UI timer that keeps acting behind
+ByOS (§3, M2a). It is intended stock behaviour and is set through the stock settings.
 
 ## 6. Files
 
@@ -365,3 +422,4 @@ Audio safety is proven by the xrun counter (step 5) plus a continuous position c
 | `os/stockui/s1freeze_test.py`, `guest/s1freeze.sh`, `tools/s1thr.c` | freeze / SCHED_IDLE experiments with functional checks |
 | `os/stockui/guest/s1zram.sh` | zram pressure test |
 | `os/stockui/qemu/0101-s1-pdma-i2s-sink.patch`, `qemu/apply_pdma_sink.py` | private QEMU change for PCM progress (for review; not in 0003) |
+| `os/stockui/qemu/0102-s1-tcu-wdt-clrz.patch`, `qemu/apply_tcu_wdt_clrz.py` | private QEMU fix: X1600 watchdog ping (TCSR bit 10) clears the counter (W5; for the bench maintainer's review) |

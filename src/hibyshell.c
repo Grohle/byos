@@ -1780,8 +1780,16 @@ static void wifi_tcpack_off(void)
 static void sys_restart(void)
 {
     sync();
-    int f = open("/dev/watchdog", O_WRONLY);
-    if (f < 0) { lg("reinicio: sin watchdog (%s), se usa reboot", strerror(errno)); if (system("reboot")) {} return; }
+    int f = open("/dev/watchdog", O_WRONLY), e = errno;
+    if (f < 0 && e == EBUSY) {
+        /* /dev/watchdog admits one opener and hibyguard holds it (armed at boot): "reboot" here
+         * would power the player off. Ask the guard, which restarts through its own descriptor
+         * (hibyguard.c REBOOT_REQ, checked every second; "requested" restarts never count as
+         * watchdog restarts). */
+        int r = open("/tmp/hibymod/guard_reboot", O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+        if (r >= 0) { close(r); lg("reinicio: watchdog en uso por hibyguard, reinicio pedido al guardian"); return; }
+    }
+    if (f < 0) { lg("reinicio: sin watchdog (%s), se usa reboot", strerror(e)); if (system("reboot")) {} return; }
     if (write(f, "1", 1) != 1) lg("reinicio: watchdog sin escritura");
     lg("reinicio: watchdog armado (~30 s)");
     /* no se cierra f */

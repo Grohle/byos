@@ -19,6 +19,8 @@ Q=${QEMU:-$S1/bin/qemu-system-mipsel.s1}
 # PCM: the X1600 AIC is not modelled; with qemu/0101-s1-pdma-i2s-sink.patch the AIC TX
 # DMA request (0x3E) is consumed at SINK_BPS bytes/s (0 = off): 352800 = 44.1 kHz x 2 x 32 bit
 SINK_BPS=${SINK_BPS:-352800}
+# Watchdog: the X1600 4.4 driver pings with TCSR bit 10 (counter clear); with
+# qemu/0102-s1-tcu-wdt-clrz.patch WDT_CLRZ=on honours it (off = the old reset-loop model)
 DEPS=${QEMU_DEPS:-$HOME/hiby/vm/qemu-deps}
 MEM=${MEM:-64M}
 [ -x "$Q" ] || { echo "missing $Q" >&2; exit 1; }
@@ -42,6 +44,7 @@ rm -f "$DIR/mon.sock" "$DIR/con.sock"
     -serial chardev:con \
     -monitor "unix:$DIR/mon.sock,server=on,wait=off" \
     -global "ingenic-pdma.sink-bps=$SINK_BPS" \
+    -global "ingenic-tcu.wdt-clrz=${WDT_CLRZ:-on}" \
     "${SD[@]}" "$@" </dev/null >"$DIR/qemu.out" 2>&1 &
 echo $! > "$DIR/qemu.pid"
 if [ ${#SD[@]} -gt 0 ]; then
