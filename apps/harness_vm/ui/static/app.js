@@ -124,6 +124,21 @@ function renderState() {
   $("device").classList.remove("model-r3ii_2025", "model-r1", "model-malta_l1");
   $("device").classList.add("model-" + model);
   $("device").classList.remove("input-off");
+  // Physical keys the model really has (bench.py MODELS[..].keys) and how its volume is driven.
+  const KEY_NAMES = { VOLUMEUP: "VOLUP", VOLUMEDOWN: "VOLDOWN", PREVIOUSSONG: "PREV",
+                      NEXTSONG: "NEXT", PLAYPAUSE: "PLAY", POWER: "POWER" };
+  const haveKeys = Array.isArray(minfo.keys) ? minfo.keys : null;
+  document.querySelectorAll(".side-btn").forEach((btn) => {
+    const name = KEY_NAMES[btn.dataset.key] || btn.dataset.key;
+    btn.classList.toggle("key-absent", !!haveKeys && !haveKeys.includes(name));
+  });
+  const wheel = minfo.volume === "wheel";
+  const vu = document.querySelector('.side-btn[data-key="VOLUMEUP"]');
+  const vd = document.querySelector('.side-btn[data-key="VOLUMEDOWN"]');
+  if (vu) { vu.dataset.label = wheel ? "Rueda +" : "Vol +"; vu.title = wheel ? "Rueda de volumen +" : "Volumen +"; }
+  if (vd) { vd.dataset.label = wheel ? "Rueda −" : "Vol −"; vd.title = wheel ? "Rueda de volumen −" : "Volumen −"; }
+  // Stock screen-off: the panel is dark and the touch driver is suspended until POWER.
+  $("panel-sleep").classList.toggle("hidden", !(running && ready && vm.display_on === false));
   $("x1600-note").textContent = minfo.note || "Arranca el firmware real desde la NAND emulada.";
   $("brand-sub").textContent = (minfo.name || "Banco de pruebas") + " · banco de pruebas";
   document.title = "ByOS Bench · " + (minfo.name || "ByOS");
