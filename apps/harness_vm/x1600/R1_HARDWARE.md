@@ -58,10 +58,10 @@ GPIO numbering below is `port * 32 + pin`; X1600 GPIO ports are at
 | Fuel gauge | I2C0, addr `0x62`, INT `PA09`; 64-byte battery table passed as `fuel_gauge="18,0A,65,..."` | `cw2015.ko` | `hiby-cw2015` stub: SOC `0x04` (0..100), voltage `0x02/0x03` (≈305 µV/LSB), table `0x10..0x4F`, mode `0x08` bit 1; power-supply `battery` capacity/status |
 | Codec / audio | CS43131 on bit-banged I2C bus 3 (`PB30` SCL, `PB31` SDA, 200 kHz), power `PB02`, reset `PB21`; sound card maps `cs43131.3-0030` | `i2c_gpio_add.ko`, `codec_cs43131.ko`, `soc_aic.ko`, `sa_hgl_dma.ko` (6 MiB), `x1600_hiby_r1_sound_card.ko` | card/AIC mapping probes; actual I2C codec registers/PCM not modelled yet |
 | Headset / switch | earpods ADC channel 2, Headset ADC channel 1 (`2800..3300`); switch driver `sa_sound_switch` | `sa_sound_switch.ko`, `sa_earpods_adc.ko` | keys/ADC not modelled yet |
-| Buttons | Power `PC31` active-low; Next `PC28` active-high (`KEY_NEXTSONG`); ADC channel 0 keys: `0` = play/pause (164), `1000` = vol down (114), `1650` = vol up (115) | `keyboard_gpio_add.ko`, `keyboard_adc_multifunc.ko` | POWER injectable through `/machine/gpio pc`; other keys next |
+| Buttons | Power `PC31` active-low; Next `PC28` active-high (`KEY_NEXTSONG`); ADC channel 0 keys (`adc_init_value=3300`, ±100 mV): `0` = play/pause (164), `1000` = vol down (114), `1650` = vol up (115) | `keyboard_gpio_add.ko`, `keyboard_adc_multifunc.ko` | all modelled: `/machine key-power`, `key-next`, `adc-ch0-mv` (idle 3300 mV); bench keys POWER, NEXT, PLAY, VOLUP, VOLDOWN |
 | LEDs / sensors | LED PWM `PC01` red, `PC02` blue; `tcs1421` config `PA09`/`PB24` | `leds_pwm_add.ko`, `tcs1421_add.ko` | not modelled |
 | SD / MMC | MSC0 SDIO (non-removable, 4-bit, 50 MHz) for Wi-Fi; MSC1 SD card removable, CD `PB22`, power `PC25`, 4-bit | `soc_msc.ko` | MMC model present; no SDIO radio, optional `--skip-cywdhd` fast-boot |
-| Wi-Fi / Bluetooth | BCM4343A1 combo: WLAN reg-on `PB03`, WLAN wake-host `PA08`, BT reg-on `PB04`, host-wake `PB05`; `cywdhd.ko`, BlueZ (`S43wifi_bcm_init_config`, `S80_bt_init`) | `cywdhd.ko` | radios not modelled; stock Bluetooth toggle/UI state and top-bar icon work |
+| Wi-Fi / Bluetooth | BCM4343A1 combo: WLAN reg-on `PB03`, WLAN wake-host `PA08`, BT reg-on `PB04`, host-wake `PB05`; `cywdhd.ko`, BlueZ (`S43wifi_bcm_init_config`, `S80_bt_init`) | `cywdhd.ko` | Wi-Fi not modelled; Bluetooth: BT HCI UART is `ttyS0` (UART0, `brcm_patchram_plus … /dev/ttyS0`), answered by the controller-only `hiby-bthci` model (patch 0003), so `hci0` comes up; no radio |
 | RTC / watchdog | X1600 OST/TCU/RTC; `rtc32k_init_on=0` | `soc_utils.ko`, `rmem_manager.ko` | modelled in the machine |
 | USB | USB gadget mass storage role on boot (`system_if_usb_select_device`), VID/PID from `config.json` | DWC2 not wired for device role | UI shows USB role; not a full USB device model |
 
@@ -70,11 +70,19 @@ GPIO numbering below is `port * 32 + pin`; X1600 GPIO ports are at
 - **CST816S (R1, I2C1 0x15)**: standard 8-bit register pointer. Driver reads
   from `0x00` (packet starts at `0x02` finger count, `0x03` XH/event bits,
   `0x04` XL, `0x05` YH/id, `0x06` YL, `0x07` pressure); probe reads `0xAA`,
-  `0xA6`, `0xA8`. INT is active-low pulsed per report; touch down/up each pulse.
+  `0xA6`, `0xA8`. INT is active-low pulsed per report; the model reports every
+  10 ms while touched and once on release (a repeated "no finger" frame makes
+  the stock driver emit a phantom contact).
 - **GT9xx (R3 II, I2C1 0x14)**: 16-bit big-endian register pointers; status at
   `0x814E` (`0x80 | count`), point 0 at `0x814F` (id, XL, XH, YL, YH, size,
-  weight); version at `0x8140`, sensor id `0x814A`. The driver drops the very
-  first touch interrupt after boot; Bench sends a corner warm-up pulse.
+  weight); version at `0x8140`, sensor id `0x814A`. The stock work function
+  drops a point that comes within 2 jiffies of the last reported one, and the
+  first point after boot/resume; the host clears `0x814E` after each read. The
+  model therefore reports every 10 ms while touched and publishes a new frame
+  only after the host's clear (unread frames are re-signalled), as the chip.
+- **Screen-off**: after ~30 s idle the stock UI stops the DPU and sets the
+  backlight to 0; both touch drivers suspend on the fb blank (GT9xx frees its
+  IRQ) until POWER. The DPU model shows a dark panel (`/machine/dpu panel-on`).
 - **AXP2101 (I2C0 0x34)**: regmap 8-bit; `0x03` chip ID `0x4A`; `0x00/0x01`
   status bits report VBUS/AC and charging (`0x60/0x40` charging, `0x10/0x00`
   discharging).
@@ -91,8 +99,8 @@ GPIO numbering below is `port * 32 + pin`; X1600 GPIO ports are at
    selecting **HiBy R1**; Bench shows the R3 II X1600 SPL as *SPL X1600
    compatible* when no R1-specific dump is present).
 4. Run with `run_x1600.sh --model r1` or Bench; the stock wizard, main menu,
-   top bar, touch, POWER key and battery simulation are available.
+   top bar, touch, all physical keys and battery simulation are available.
 
 Missing for deeper R1 fidelity: an original R1 `mtd0`/`userdata` dump (optional,
 shared X1600 works), modelled BCM4343 SDIO Wi-Fi / Bluetooth HCI radio, CS43131
-bit-banged I2C + AIC/I2S PCM path, remaining ADC/ring keys, and USB OTG.
+bit-banged I2C + AIC/I2S PCM path, headset/earpods ADC channels 1/2, and USB OTG.

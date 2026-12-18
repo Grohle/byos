@@ -8,8 +8,9 @@ It drives the existing QEMU harness (`apps/harness_vm` / ~/hiby/vm):
   * starts/stops the VM with the matching machine/model properties, memory profile and zram,
   * streams the guest framebuffer / X1600 DPU screen to a virtual device,
   * sends touch gestures and side buttons for Malta L1 via hibyinput, and for
-    X1600 models injects touch / POWER key / battery state over QEMU's HMP
-    monitor (`/machine touch-*`, `/machine/gpio`, `/machine battery-*`),
+    X1600 models injects touch, every physical key/wheel and battery state over
+    QEMU's HMP monitor (`/machine touch`, `key-*`, `adc-ch0-mv`, `wheel-steps`,
+    `battery-*`; see X1600_KEYS),
   * shows the serial log and live MemAvailable/Swap stats.
 
 Nothing here touches a physical device: it only launches QEMU and talks to
@@ -65,6 +66,10 @@ MODELS = {
         "firmware_hint": "r3ii_2025.upt",
         "uboot_hint": "mtd0_uboot.bin",
         "snapshot_prefix": "r3ii",
+        # Physical controls (stock module_driver parameters): POWER PC31,
+        # PREV PC28, PLAY/NEXT on the SADC ch0 ladder, volume = wheel PC25/PB21.
+        "keys": ["POWER", "PREV", "PLAY", "NEXT", "VOLUP", "VOLDOWN"],
+        "volume": "wheel",
         "firmware_paths": ["~/hiby/orig/r3ii_2025.upt"],
         "uboot_paths": ["~/hiby/bootloader/mtd0_uboot.bin",
                         "{vm}/x1600/mtd0_uboot.bin"],
@@ -86,6 +91,9 @@ MODELS = {
         "firmware_hint": "r1.upt",
         "uboot_hint": "mtd0_uboot_r1.bin",
         "snapshot_prefix": "r1",
+        # POWER PC31, NEXT PC28, PLAY/VOLDOWN/VOLUP on the SADC ch0 ladder.
+        "keys": ["POWER", "PLAY", "NEXT", "VOLUP", "VOLDOWN"],
+        "volume": "keys",
         "firmware_paths": ["~/hiby/orig/r1.upt",
                            "~/hiby/orig/r1(v1.6).upt",
                            "~/hiby/orig/r1(v2.0).upt"],
@@ -111,6 +119,8 @@ MODELS = {
         "firmware_hint": "",
         "uboot_hint": "mtd0_uboot.bin",
         "snapshot_prefix": "malta",
+        "keys": ["POWER", "PREV", "PLAY", "NEXT", "VOLUP", "VOLDOWN"],
+        "volume": "keys",
         "firmware_paths": [],
         "uboot_paths": [],
         "note": "",
@@ -121,6 +131,40 @@ KEY_NAMES = {
     "POWER", "VOLUMEUP", "VOLUMEDOWN", "PLAYPAUSE", "NEXTSONG", "PREVIOUSSONG",
     "VOLUP", "VOLDOWN", "PLAY", "NEXT", "PREV",
 }
+# Accepted key names -> canonical name (both the short set and the Linux
+# KEY_* style names the web front-end sends).
+KEY_ALIASES = {
+    "POWER": "POWER", "POWERKEY": "POWER",
+    "PREV": "PREV", "PREVIOUSSONG": "PREV",
+    "NEXT": "NEXT", "NEXTSONG": "NEXT",
+    "PLAY": "PLAY", "PLAYPAUSE": "PLAY",
+    "VOLUP": "VOLUP", "VOLUMEUP": "VOLUP",
+    "VOLDOWN": "VOLDOWN", "VOLUMEDOWN": "VOLDOWN",
+}
+# X1600 physical controls as the QEMU machine models them (patch 0003):
+#   ("gpio", prop)      /machine <prop> = 1 pressed / 0 released
+#   ("adc", mV)         /machine adc-ch0-mv = mV while pressed, 3300 released
+#   ("wheel", detents)  /machine wheel-steps += detents (R3 II volume wheel:
+#                       -1 = KEY_RIGHT 106 = volume up, +1 = KEY_LEFT 105)
+X1600_KEYS = {
+    "r3ii_2025": {
+        "POWER": ("gpio", "key-power"),        # PC31, KEY_POWER 116
+        "PREV": ("gpio", "key-prev"),          # PC28, KEY_PREVIOUSSONG 165
+        "PLAY": ("adc", 0),                    # keyboard_adc key1 164
+        "NEXT": ("adc", 2150),                 # keyboard_adc key2 163
+        "VOLUP": ("wheel", -1),                # keyboard_ring ccw 106
+        "VOLDOWN": ("wheel", 1),               # keyboard_ring cw 105
+    },
+    "r1": {
+        "POWER": ("gpio", "key-power"),        # PC31, KEY_POWER 116
+        "NEXT": ("gpio", "key-next"),          # PC28, KEY_NEXTSONG 163
+        "PLAY": ("adc", 0),                    # keyboard_adc_multifunc 164
+        "VOLDOWN": ("adc", 1000),              # 114
+        "VOLUP": ("adc", 1650),                # 115
+    },
+}
+ADC_IDLE_MV = 3300
+WHEEL_DETENT_S = 0.15       # QEMU turns one detent in ~124 ms
 MAX_UPLOAD = 512 * 1024 * 1024
 
 DEFAULTS = {
@@ -261,10 +305,13 @@ class Bench:
         except Exception:
             self.state["battery_percent"] = DEFAULTS["battery_percent"]
         self.state["battery_charging"] = bool(self.state["battery_charging"])
-        self._x1600_gpio = {"pa": 0xFFFFFFFF, "pb": 0xFFFFFFFF,
-                            "pc": 0xFFFFFFFF, "pd": 0xFFFFFFFF}
-        self._x1600_warmed = False
+        self.serial_sock = os.path.join(self.bench_dir, "x1600-serial.sock")
+        self._x1600_reset_inputs()
         self._save_state()
+
+    def _x1600_reset_inputs(self):
+        self._x1600_touch_state = [0, 0, 0]     # x, y, down (as last sent)
+        self._x1600_display = {"t": 0.0, "on": None}
 
     # ---- persisted state ---------------------------------------------------------------
     @staticmethod
@@ -356,7 +403,7 @@ class Bench:
         return {k: m[k] for k in (
             "id", "name", "short", "label", "soc", "machine", "ram_mb",
             "screen", "storage", "dac", "firmware_hint", "uboot_hint",
-            "snapshot_prefix", "note")}
+            "snapshot_prefix", "note", "keys", "volume")}
 
     def _expand_path(self, raw):
         return os.path.expanduser(raw.replace("{vm}", self.vm))
@@ -381,7 +428,22 @@ class Bench:
         for f in firmwares:
             if f.get("kind") == "builtin" and f.get("model") == model:
                 return f["id"]
+        # an upload that carries the model's own file name (it hides the
+        # local copy of the same name)
+        hint = MODELS.get(model, {}).get("firmware_hint")
+        for f in firmwares:
+            if hint and f.get("kind") == "uploaded" and f.get("name") == hint:
+                return f["id"]
         return None
+
+    @staticmethod
+    def _firmware_of_other_model(fw, model):
+        """True for an uploaded .upt named after another model's firmware
+        (e.g. r3ii_2025.upt still selected after switching to the R1)."""
+        if not fw or fw.get("kind") != "uploaded":
+            return False
+        return any(m != model and MODELS[m].get("firmware_hint") == fw.get("name")
+                   for m in MODELS)
 
     @staticmethod
     def _default_uboot(uboots, model):
@@ -404,6 +466,8 @@ class Bench:
         fws = self.firmwares()
         fw = self.firmware_by_id(self.state["firmware"]) if self.state["firmware"] else None
         if fw and fw.get("kind") == "builtin" and fw.get("model") != model:
+            fw = None
+        if self._firmware_of_other_model(fw, model):
             fw = None
         if fw is None:
             self.state["firmware"] = self._default_firmware(fws, model)
@@ -564,10 +628,11 @@ class Bench:
                     os.remove(self.serial_path)
                 except OSError:
                     pass
-                try:
-                    os.remove(self.mon_sock)
-                except OSError:
-                    pass
+                for sock in (self.mon_sock, self.serial_sock):
+                    try:
+                        os.remove(sock)
+                    except OSError:
+                        pass
                 self.activity.clear()
                 self.activity_add("Construyendo NAND X1600 · %s · %s + %s" % (
                     minfo["name"], ub["name"], fw["name"]))
@@ -591,12 +656,18 @@ class Bench:
                 self.active_port = self.vm_port
                 self.last_frame_raw = None
                 self.last_frame_png = None
-                self._x1600_warmed = False
+                self._x1600_reset_inputs()
                 self.stats_cache = {"t": 0.0, "data": None}
+                # The UART2 console goes to the serial log; the same chardev is
+                # also a local unix socket (the stock inittab runs a shell on the
+                # console), used by x1600_input_smoke.py to read kernel input
+                # events with the stock /usr/bin/getevent.
                 cmd = [self.x1600_runner, "-M", "x1600", "-m", "64M", "-nographic",
                        "-monitor", "unix:%s,server,nowait" % self.mon_sock,
                        "-machine", "flash-file=%s,hiby-model=%s" % (self.nand_path, model),
-                       "-serial", "file:" + self.serial_path]
+                       "-chardev", "socket,id=ser0,path=%s,server=on,wait=off,logfile=%s" % (
+                           self.serial_sock, self.serial_path),
+                       "-serial", "chardev:ser0"]
                 out_path = os.path.join(self.bench_dir, "vm.out")
                 self.proc_out = open(out_path, "wb")
                 self.activity_add("Arrancando %s · firmware %s · SPL %s" % (
@@ -701,10 +772,12 @@ class Bench:
             self.last_frame_raw = None
             self.last_frame_png = None
             self.stats_cache = {"t": 0.0, "data": None}
-            try:
-                os.remove(self.mon_sock)
-            except OSError:
-                pass
+            for sock in (self.mon_sock, self.serial_sock):
+                try:
+                    os.remove(sock)
+                except OSError:
+                    pass
+            self._x1600_reset_inputs()
             self.activity_add("VM detenida")
             return True
 
@@ -795,6 +868,12 @@ class Bench:
 
     def _x1600_frame(self):
         """Grab the QEMU DPU console via the HMP monitor's screendump (PPM -> PNG)."""
+        # The monitor serves one client at a time: share io_lock with the
+        # input/battery HMP commands instead of queueing in the backlog.
+        with self.io_lock:
+            return self._x1600_frame_locked()
+
+    def _x1600_frame_locked(self):
         ppm = os.path.join(self.bench_dir, "frame.ppm")
         try:
             os.remove(ppm)
@@ -858,43 +937,82 @@ class Bench:
         self.last_frame_png = png
         return png
 
-    def _x1600_hmp(self, commands, settle=0.02):
-        """Send HMP commands over the X1600 monitor socket (serialized)."""
+    _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+    def _x1600_hmp(self, commands, settle=None):
+        """Run HMP commands over the X1600 monitor socket (serialized).
+
+        Each command is sent only after the previous one has finished (QEMU
+        printed its next "(qemu) " prompt), so ordered qom-sets cannot race.
+        Returns the output lines of each command; an "Error: ..." reply
+        raises ValueError (e.g. a key the model does not have).  `settle` is
+        accepted for compatibility and ignored.
+        """
+        outs = []
         with self.io_lock:
             s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             s.settimeout(2.0)
             s.connect(self.mon_sock)
             try:
-                s.settimeout(0.05)
-                try:
-                    s.recv(65536)
-                except OSError:
-                    pass
-                s.settimeout(1.0)
+                def read_prompt(deadline):
+                    buf = b""
+                    while time.time() < deadline:
+                        try:
+                            d = s.recv(65536)
+                        except socket.timeout:
+                            continue
+                        if not d:
+                            break
+                        buf += d
+                        if buf.rstrip().endswith(b"(qemu)"):
+                            break
+                    return buf.decode("utf-8", "replace")
+
+                s.settimeout(0.2)
+                read_prompt(time.time() + 2.0)          # banner + first prompt
                 for c in commands:
                     s.sendall((c + "\n").encode("ascii"))
-                    time.sleep(settle)
-                    s.settimeout(0.01)
-                    try:
-                        while True:
-                            d = s.recv(65536)
-                            if not d:
-                                break
-                    except OSError:
-                        pass
-                    s.settimeout(1.0)
+                    raw = read_prompt(time.time() + 3.0)
+                    text = self._ANSI.sub("", raw).replace("\r", "")
+                    lines = text.split("\n")
+                    # line 0 is the echoed command (with line-editing noise)
+                    lines = [l for l in lines[1:]
+                             if l.strip() and not l.startswith("(qemu)")]
+                    for l in lines:
+                        if l.startswith("Error:"):
+                            raise ValueError("QEMU: " + l[6:].strip())
+                    outs.append(lines)
             finally:
                 try:
                     s.close()
                 except OSError:
                     pass
+        return outs
+
+    def x1600_display_on(self, max_age=1.0):
+        """Panel state from the DPU model (False while the stock UI has the
+        screen off: backlight 0, DPU stopped, touch driver suspended)."""
+        if not (self.running() and self.active_machine == "x1600"):
+            return None
+        now = time.time()
+        if now - self._x1600_display["t"] < max_age:
+            return self._x1600_display["on"]
+        on = None
+        try:
+            out = self._x1600_hmp(["qom-get /machine/dpu panel-on"])
+            val = (out[0][-1] if out and out[0] else "").strip()
+            on = {"true": True, "false": False}.get(val)
+        except Exception:
+            on = None
+        self._x1600_display = {"t": now, "on": on}
+        return on
 
     def _x1600_apply_battery(self):
         pct = max(0, min(100, int(self.state.get("battery_percent",
                                                 DEFAULTS["battery_percent"]))))
         chg = 1 if self.state.get("battery_charging") else 0
         self._x1600_hmp(["qom-set /machine battery-percent %d" % pct,
-                         "qom-set /machine battery-charging %d" % chg], 0.02)
+                         "qom-set /machine battery-charging %d" % chg])
 
     def set_battery(self, percent, charging):
         with self.lock:
@@ -909,34 +1027,65 @@ class Bench:
                 self._x1600_apply_battery()
         return self.snapshot_state()
 
-    def _x1600_touch(self, x=None, y=None, down=None, settle=0.02):
-        cmds = []
+    def _x1600_touch(self, x=None, y=None, down=None):
+        """Set the touch point atomically (/machine touch "X,Y,DOWN").
+
+        The QEMU touch model (patch 0003) reports every 10 ms while the
+        finger is down, like the real GT9xx/CST816S, so no warm-up pulse or
+        serial-log heuristic is needed for the stock drivers' debounce."""
+        st = self._x1600_touch_state
         if x is not None:
-            cmds.append("qom-set /machine touch-x %d" % int(x))
+            st[0] = int(x)
         if y is not None:
-            cmds.append("qom-set /machine touch-y %d" % int(y))
+            st[1] = int(y)
         if down is not None:
-            cmds.append("qom-set /machine touch-down %d" % (1 if down else 0))
-        if cmds:
-            self._x1600_hmp(cmds, settle)
+            st[2] = 1 if down else 0
+        self._x1600_hmp(["qom-set /machine touch %d,%d,%d" % tuple(st)])
+
+    @staticmethod
+    def canonical_key(name):
+        key = KEY_ALIASES.get(str(name or "").strip().upper())
+        if key is None:
+            raise ValueError("Tecla no válida: %s (usa %s)" % (
+                name, ", ".join(sorted(set(KEY_ALIASES.values())))))
+        return key
+
+    def _x1600_key_spec(self, key):
+        model = self.active_model
+        keys = X1600_KEYS.get(model, {})
+        if key not in keys:
+            minfo = MODELS.get(model, {})
+            have = [k for k in minfo.get("keys", []) if k in keys]
+            other = [MODELS[m]["name"] for m in X1600_KEYS
+                     if m != model and key in X1600_KEYS[m]]
+            raise ValueError("La tecla %s no existe en %s (teclas: %s)%s" % (
+                key, minfo.get("name", model), ", ".join(have),
+                (" — existe en " + ", ".join(other)) if other else ""))
+        return keys[key]
+
+    def _x1600_key_set(self, spec, pressed):
+        kind, arg = spec
+        if kind == "gpio":
+            self._x1600_hmp(["qom-set /machine %s %d" % (arg, 1 if pressed else 0)])
+        elif kind == "adc":
+            mv = arg if pressed else ADC_IDLE_MV
+            self._x1600_hmp(["qom-set /machine adc-ch0-mv %d" % mv])
+        elif kind == "wheel" and pressed:
+            self._x1600_hmp(["qom-set /machine wheel-steps %d" % arg])
+            time.sleep(WHEEL_DETENT_S * abs(arg))
 
     def x1600_input(self, body):
         if not self.running():
             raise RuntimeError("La VM no está en marcha")
-        # The stock Goodix driver (R3 II) drops the very first touch interrupt
-        # after boot (last_jiffies initial debounce).  Absorb that one with a
-        # harmless corner pulse before the user's first real gesture.
-        if (self.active_model == "r3ii_2025" and not self._x1600_warmed and
-                ("hgl_ts" in self.serial_text(30000) or
-                 "event_x1000_detect" in self.serial_text(30000))):
-            self._x1600_touch(0, 0, 1)
-            time.sleep(0.04)
-            self._x1600_hmp(["qom-set /machine touch-down 0"], 0.02)
-            self._x1600_warmed = True
-            time.sleep(0.05)
         sc = (MODELS.get(self.active_model) or {}).get("screen", [320, 480])
         W, H = int(sc[0]), int(sc[1])
         typ = body.get("type")
+        # The stock UI turns the screen off after ~30 s idle; the touch
+        # drivers are then suspended (IRQ freed) until POWER wakes it, and
+        # the DPU model shows a dark panel.  Report it with the result.
+        warn = ""
+        if typ in ("tap", "down", "swipe") and self.x1600_display_on(0.0) is False:
+            warn = " [pantalla apagada: el táctil está suspendido, pulsa POWER]"
 
         def xy(name, lim):
             try:
@@ -950,71 +1099,69 @@ class Bench:
         if typ in ("tap", "down", "move"):
             x, y = xy("x", W), xy("y", H)
             if typ == "tap":
-                ms = max(20, min(2000, int(body.get("ms", 120))))
-                self._x1600_touch(x, y)
-                self._x1600_hmp(["qom-set /machine touch-down 1"], 0.02)
+                # >= 50 ms: like a finger, several 10 ms reports reach the driver
+                ms = max(50, min(5000, int(body.get("ms", 120))))
+                self._x1600_touch(x, y, 1)
                 time.sleep(ms / 1000.0)
-                self._x1600_hmp(["qom-set /machine touch-down 0"], 0.02)
-                return "tap (%d, %d)" % (x, y)
+                self._x1600_touch(x, y, 0)
+                return "tap (%d, %d)%s" % (x, y, warn)
             if typ == "down":
                 self._x1600_touch(x, y, 1)
-                return "down (%d, %d)" % (x, y)
+                return "down (%d, %d)%s" % (x, y, warn)
             self._x1600_touch(x, y)
             return "move (%d, %d)" % (x, y)
         if typ == "up":
-            self._x1600_hmp(["qom-set /machine touch-down 0"], 0.02)
+            self._x1600_touch(down=0)
             return "up"
         if typ == "swipe":
             x1, y1 = xy("x1", W), xy("y1", H)
             x2, y2 = xy("x2", W), xy("y2", H)
             ms = max(50, min(3000, int(body.get("ms", 250))))
             steps = max(2, min(40, int(body.get("steps", 12))))
-            self._x1600_touch(x1, y1)
-            self._x1600_hmp(["qom-set /machine touch-down 1"], 0.02)
+            self._x1600_touch(x1, y1, 1)
             time.sleep(0.05)
             for i in range(1, steps + 1):
                 x = int(round(x1 + (x2 - x1) * i / steps))
                 y = int(round(y1 + (y2 - y1) * i / steps))
-                self._x1600_touch(x, y)
+                self._x1600_touch(x, y, 1)
                 time.sleep(ms / 1000.0 / steps)
             time.sleep(0.04)
-            self._x1600_hmp(["qom-set /machine touch-down 0"], 0.02)
-            return "swipe (%d,%d)->(%d,%d)" % (x1, y1, x2, y2)
+            self._x1600_touch(x2, y2, 0)
+            return "swipe (%d,%d)->(%d,%d)%s" % (x1, y1, x2, y2, warn)
         if typ == "key":
-            key = str(body.get("key", "")).upper()
+            key = self.canonical_key(body.get("key"))
             mode = body.get("mode", "click")
             if mode not in ("click", "down", "up"):
                 raise ValueError("Modo de tecla no válido")
-            if key in ("POWER", "POWERKEY"):
-                def set_power(pressed):
-                    cur = self._x1600_gpio["pc"]
-                    val = (cur & ~(1 << 31)) if pressed else (cur | (1 << 31))
-                    self._x1600_gpio["pc"] = val & 0xFFFFFFFF
-                    self._x1600_hmp(["qom-set /machine/gpio pc 0x%08x" % (val & 0xFFFFFFFF)], 0.02)
-                if mode == "down":
-                    set_power(True)
-                elif mode == "up":
-                    set_power(False)
-                else:
-                    set_power(True)
-                    time.sleep(0.12)
-                    set_power(False)
-                return "key POWER %s" % mode
-            raise ValueError("Tecla %s no modelada en R1 (solo POWER)" % key)
+            spec = self._x1600_key_spec(key)
+            if spec[0] == "wheel":
+                # a wheel has no held state: click/down turn one detent
+                if mode != "up":
+                    self._x1600_key_set(spec, True)
+                return "key %s %s (rueda %+d)" % (key, mode, spec[1])
+            if mode in ("click", "down"):
+                self._x1600_key_set(spec, True)
+            if mode == "click":
+                # ADC keys are polled every 100 ms by the stock driver
+                time.sleep(0.3 if spec[0] == "adc" else 0.12)
+            if mode in ("click", "up"):
+                self._x1600_key_set(spec, False)
+            return "key %s %s" % (key, mode)
         if typ == "hold":
-            key = str(body.get("key", "")).upper()
+            key = self.canonical_key(body.get("key"))
             ms = max(100, min(10000, int(body.get("ms", 1500))))
-            if key not in ("POWER", "POWERKEY"):
-                raise ValueError("Solo POWER se puede mantener en R1")
-            cur = self._x1600_gpio["pc"]
-            down = cur & ~(1 << 31)
-            self._x1600_gpio["pc"] = down & 0xFFFFFFFF
-            self._x1600_hmp(["qom-set /machine/gpio pc 0x%08x" % (down & 0xFFFFFFFF)], 0.02)
-            time.sleep(ms / 1000.0)
-            up = down | (1 << 31)
-            self._x1600_gpio["pc"] = up & 0xFFFFFFFF
-            self._x1600_hmp(["qom-set /machine/gpio pc 0x%08x" % (up & 0xFFFFFFFF)], 0.02)
-            return "hold POWER %d ms" % ms
+            spec = self._x1600_key_spec(key)
+            if spec[0] == "wheel":
+                n = max(1, int(round(ms / 1000.0 / WHEEL_DETENT_S)))
+                n = min(n, 64)
+                self._x1600_key_set((spec[0], spec[1] * n), True)
+                return "hold %s %d ms (rueda %+d)" % (key, ms, spec[1] * n)
+            self._x1600_key_set(spec, True)
+            try:
+                time.sleep(ms / 1000.0)
+            finally:
+                self._x1600_key_set(spec, False)
+            return "hold %s %d ms" % (key, ms)
         raise ValueError("Tipo de entrada no válido")
 
     def stats(self):
@@ -1129,6 +1276,7 @@ class Bench:
     def snapshot_state(self):
         with self.lock:
             running = self.running()
+            machine = self.active_machine if running else MODELS[self.state["model"]]["machine"]
             return {
                 "vm": {
                     "running": running,
@@ -1138,6 +1286,12 @@ class Bench:
                     "last_exit": self.last_exit,
                     "port": self.vm_port,
                     "active_kernel": self.active_kernel["name"] if self.active_kernel else None,
+                    # /api/sh works only with the Malta lab's hibyinput daemon;
+                    # the X1600 models run the stock firmware (no guest agent).
+                    "guest_shell": machine == "malta",
+                    # X1600: the panel is dark (stock screen-off) -> touch is
+                    # suspended until POWER; None when unknown / not X1600.
+                    "display_on": self.x1600_display_on() if running else None,
                 },
                 "state": dict(self.state),
                 "models": [self.model_public(m) for m in MODEL_ORDER],
@@ -1154,7 +1308,8 @@ class Bench:
                 "profiles": PROFILES,
                 "cpus": CPUS,
                 "activity": list(self.activity)[:60],
-                "paths": {"vm": self.vm, "uploads": self.uploads, "logs": self.bench_dir},
+                "paths": {"vm": self.vm, "uploads": self.uploads, "logs": self.bench_dir,
+                          "serial_sock": self.serial_sock},
             }
 
 

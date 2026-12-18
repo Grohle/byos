@@ -13,6 +13,12 @@
 #   - 0002: PDMA stride mode, GPIO unittest signal/masked-pin + X1600 EDG IRQ,
 #     CST816S touch (I2C1 0x15, INT PA16), AXP2101 + CW2015 battery stubs (I2C0)
 #     and the /machine touch-*, battery-* harness properties.
+#   - 0003: input fidelity: GT9xx/CST816S report every 10 ms while touched (GT9xx
+#     0x814E buffer handshake), GPIO fix for unmasked function pins (no endless
+#     IRQ), physical controls on /machine (key-power, key-prev/key-next,
+#     adc-ch0-mv with the 3300 mV idle ladder, R3 II wheel-steps, atomic touch),
+#     a dark DPU panel while the stock UI has the screen off (panel-on), and a
+#     minimal Bluetooth HCI controller on UART0 (hiby-bthci, no radio).
 #
 # No device or firmware is touched; dumps/.upt enter only at run time.
 #
@@ -34,6 +40,7 @@ OUT=${QEMU_OUT:-$VM/x1600}
 VENV=${VENV:-$HOME/hiby/venv}
 PATCH="$HARNESS/x1600/qemu/0001-ingenic-x1600-hiby-r3ii-machine.patch"
 PATCH2="$HARNESS/x1600/qemu/0002-ingenic-x1600-touch-pmic-gpio-pdma.patch"
+PATCH3="$HARNESS/x1600/qemu/0003-ingenic-x1600-input-fidelity.patch"
 mkdir -p "$VM" "$OUT" "$VM/logs"
 
 # ---- 1. host tools (meson/ninja in the existing venv) and dev libs without root ----
@@ -170,6 +177,19 @@ KCONFIG
     git -C "$QEMU_SRC" apply "$PATCH2"
     touch "$QEMU_SRC/.prepared_x1600"
 fi
+# Later patches also reach trees prepared before they existed: apply each one
+# unless it is already in the tree (its reverse applies), else stop.
+for p in "$PATCH3"; do
+    if git -C "$QEMU_SRC" apply --check "$p" 2>/dev/null; then
+        echo "== applying $(basename "$p")"
+        git -C "$QEMU_SRC" apply "$p"
+    elif git -C "$QEMU_SRC" apply -R --check "$p" 2>/dev/null; then
+        echo "== $(basename "$p") already applied"
+    else
+        echo "cannot apply $p to $QEMU_SRC (tree differs from 0001+0002)" >&2
+        exit 1
+    fi
+done
 
 # ---- 3. configure + build ----
 export PATH="$VENV/bin:$PATH"

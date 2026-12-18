@@ -18,7 +18,9 @@ real-firmware X1600 models).
   a `vmlinux`/kernel file (or pick them with the file dialogs). Files are stored
   under `$VM/uploads/` (`firmware/`, `uboot/`, `kernels/`) and stay out of git.
   Local dumps under `~/hiby/orig/` and `~/hiby/bootloader/` are picked up
-  automatically for the selected model.
+  automatically for the selected model. Changing the model also drops a
+  selected upload named after the other model's firmware (`r3ii_2025.upt` /
+  `r1.upt`), so the R1 never boots the R3 II `.upt` by accident.
 - **Real X1600 firmware mode**: `nand_image.py` verifies the user's `.upt`
   (MD5 chain), writes `ota:kernel` + `theme:2`, extracts kernel/rootfs, rebuilds
   the rootfs without the ~40 s `cywdhd.sh` Wi-Fi loop (`--skip-cywdhd`), and boots
@@ -27,11 +29,15 @@ real-firmware X1600 models).
   For R1, the R3 II X1600 `mtd0` dump is offered as a compatible SPL when no
   R1-specific dump exists; see `x1600/R1_HARDWARE.md`.
 - **Full stock UI and input** (X1600): stream the real screen via QEMU HMP
-  `screendump`. Click = tap and drag = swipe through `/machine touch-*`
-  (CST816S on R1, GT9xx on R3 II); the right-side **Power** button pulses PC31
-  (short press or hold). The stock first-run wizard (language/region/time zone),
-  main menu, System, About, Wireless/Bluetooth toggle, top bar and battery icon
-  are all usable.
+  `screendump`. Click = tap and drag = swipe through `/machine touch`
+  (CST816S on R1, GT9xx on R3 II, both reporting every 10 ms while touched);
+  the side buttons drive the model's real controls: POWER, PREV/NEXT (GPIO),
+  PLAY/NEXT/VOL (SADC key ladder) and the R3 II volume wheel (see
+  `x1600/README.md`, *Physical controls*). The stock first-run wizard
+  (language/region/time zone), main menu, System, About, Wireless/Bluetooth
+  toggle, top bar and battery icon are all usable. After ~30 s without input the
+  stock UI turns the screen off (dark panel, `vm.display_on: false`, touch
+  suspended) until POWER, as on the device.
 - **Simulated battery** (X1600): the **Batería simulada** panel sets
   `/machine battery-percent` and `/machine battery-charging`; the stock AXP2101 +
   CW2015 drivers report the new capacity/status and the top-bar battery icon
@@ -102,11 +108,17 @@ python3 apps/harness_vm/scripts/bench_smoke.py --model r1 --port 8897 \
     --firmware ~/hiby/orig/r1.upt --uboot ~/hiby/bootloader/mtd0_uboot_r1.bin
 ```
 
+`scripts/x1600_input_smoke.py --model r3ii_2025|r1 [--port N]` is the X1600 input
+regression: wizard to the main menu by taps, swipe and long press, every key of
+the model (kernel event + screen change where visible), POWER off/on, refused
+keys; PNGs under `$VM/logs/bench/x1600-input-<model>-*.png`, non-zero exit on
+failure.
+
 ## HTTP API (used by the page)
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/api/state` | VM status, selected config, models info, kernel/firmware lists, activity |
+| GET | `/api/state` | VM status, selected config, models info, kernel/firmware lists, activity (details below) |
 | GET | `/api/frame` | current visible screen as PNG (320×480 or 480×800) |
 | GET | `/api/serial?tail=N` | tail of the QEMU serial log |
 | GET | `/api/stats` | `MemTotal`/`MemAvailable`/swap/kernel/uptime from the guest (Malta) |
@@ -114,6 +126,33 @@ python3 apps/harness_vm/scripts/bench_smoke.py --model r1 --port 8897 \
 | POST | `/api/select` | change model/kernel/profile/cpu/zram/firmware selection |
 | POST | `/api/upload?kind=kernel\|firmware\|uboot&name=...` | raw file upload |
 | POST | `/api/battery` | set simulated battery `{percent, charging}` (X1600) |
-| POST | `/api/input` | `tap`, `down`/`move`/`up`, `swipe`, `key` (POWER), `hold` (X1600/Malta) |
-| POST | `/api/sh` | run a command in the guest (`sh CMD`, Malta) |
+| POST | `/api/input` | `tap`, `down`/`move`/`up`, `swipe`, `key`, `hold` (X1600/Malta), see below |
+| POST | `/api/sh` | run a command in the guest (`sh CMD`, Malta only: `vm.guest_shell`) |
 | POST | `/api/snapshot` | save current screen to `logs/bench/<model>-*.png` |
+
+`/api/state` fields used by the page besides the selection lists:
+
+- `vm.guest_shell`: `true` only for the Malta lab (hibyinput); `false` on the
+  X1600 stock firmware (no guest agent, `/api/sh` refused).
+- `vm.display_on` (X1600): `false` while the stock UI has the screen off (dark
+  panel, touch suspended until POWER), `true` when on, `null` if unknown or not
+  X1600.
+- `models[]` / `model_info`: `keys` = canonical keys the model physically has
+  (R3 II `POWER PREV PLAY NEXT VOLUP VOLDOWN`, R1 `POWER PLAY NEXT VOLUP VOLDOWN`)
+  and `volume` = `"wheel"` (R3 II) or `"keys"` (R1, Malta).
+
+`/api/input` bodies (X1600; coordinates in panel pixels):
+
+| `type` | Fields | Effect |
+|---|---|---|
+| `tap` | `x`, `y`, `ms` (120, 50..5000) | finger down for `ms` at (x, y) |
+| `down` / `move` / `up` | `x`, `y` (not for `up`) | manual gesture; long press = `down`, wait, `up` |
+| `swipe` | `x1`, `y1`, `x2`, `y2`, `ms` (250), `steps` (12) | drag |
+| `key` | `key`, `mode` `click`\|`down`\|`up` | press/release a physical key; on the R3 II wheel `VOLUP`/`VOLDOWN` turn one detent (`up` is a no-op) |
+| `hold` | `key`, `ms` (1500, 100..10000) | key held for `ms`; the wheel turns one detent per 150 ms |
+
+Key names: `POWER`, `PREV`, `NEXT`, `PLAY`, `VOLUP`, `VOLDOWN`, and the aliases
+`PREVIOUSSONG`, `NEXTSONG`, `PLAYPAUSE`, `VOLUMEUP`, `VOLUMEDOWN`. A key the
+model does not have (e.g. `PREV` on the R1) gets HTTP 400 naming the model and
+its keys. Tap/swipe/down results note `[pantalla apagada …]` when the panel is
+off.
