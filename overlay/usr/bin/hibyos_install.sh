@@ -1,5 +1,5 @@
 #!/bin/sh
-# HIBYOS_SYS_REV=3
+# HIBYOS_SYS_REV=4
 # ByOS: instala/actualiza en /usr/data/hibymod el payload de la SD (ByOS/payload).
 # El rootfs no tiene sitio: shell, binarios, libreria de pantalla y tema viven en la
 # particion de datos (UBIFS, sobrevive al flasheo). Ver docs/INSTALLER.md.
@@ -325,7 +325,30 @@ dest_of()
     esac
 }
 
+# One installation at a time (rev 4). S95hibymod runs "late" at boot and shells since 0.9.2
+# also ran it when the card mounted after they started: two copies wrote the same .new files and
+# failed each other (VM 18-12, update 1.2.3 -> 1.2.4 from the card). The second one now leaves.
+install_lock()
+{
+    mkdir -p $TMPD 2>/dev/null
+    if ! mkdir $TMPD/install.lock 2>/dev/null; then
+        op=$(cat $TMPD/install.lock/pid 2>/dev/null)
+        if [ -n "$op" ] && kill -0 "$op" 2>/dev/null; then
+            log "otra instalacion en curso (pid $op): esta no hace nada"
+            return 1
+        fi
+        rm -rf $TMPD/install.lock; mkdir $TMPD/install.lock 2>/dev/null || return 1
+    fi
+    echo $$ > $TMPD/install.lock/pid
+}
 do_install()
+{
+    install_lock || return 1
+    do_install_locked; r=$?
+    rm -rf $TMPD/install.lock
+    return $r
+}
+do_install_locked()
 {
     NEWV=$(sd_ver)
     OLDV=$(installed_ver)
@@ -339,7 +362,9 @@ do_install()
     stock_open || { fail "tema de fabrica no disponible"; return 1; }
     derive_prepare || { fail "this payload does not fit the firmware of this player (see the lines above); nothing was changed"; return 1; }
     # everything to install: the files of the payload + the derived ones
-    awk 'NF >= 2' $PL/MANIFEST.md5 > $DRV/all && cat $DRV/list >> $DRV/all || { fail "no puedo escribir en $TMPD"; return 1; }
+    # sys/ first (rev 4): if the copy stops half way, the newer installer is already in place and,
+    # being a newer revision, tries again at the next start
+    { awk 'NF >= 2 && $2 ~ /^sys\//' $PL/MANIFEST.md5; awk 'NF >= 2 && $2 !~ /^sys\//' $PL/MANIFEST.md5; cat $DRV/list; } > $DRV/all || { fail "no puedo escribir en $TMPD"; return 1; }
 
     # espacio: ficheros nuevos + el mayor (copia .new) + tema de fabrica si falta + 1 MB
     need=1024; big=0

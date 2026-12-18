@@ -2309,7 +2309,7 @@ static int hiby_modal_tick(void)
  * installer exits at once when the card's ByOS/payload is not newer) and restart. */
 static void sd_return_tick(void)
 {
-    static double next; static int prev = -1; static pid_t child;
+    static double next; static int prev = -1, seen; static pid_t child;
     double t = now_ms(); if (t < next) return; next = t + 2000;
     if (child > 0) {
         int stt; pid_t r = waitpid(child, &stt, WNOHANG);
@@ -2324,11 +2324,45 @@ static void sd_return_tick(void)
         return;
     }
     int m = sd_mounted();
-    if (prev == 0 && m == 1 && !access("/usr/bin/hibyos_install.sh", X_OK) && access("/data/.hibymod_noinstall", F_OK)) {
+    /* Self-repair of an update from the card that two installers broke (shells before 1.2.4 also
+     * ran "late" at the first mount: VM 18-12). It leaves install_failed = "<version>\nrev <n>"
+     * and the rootfs installer of the same revision never retries it, while this new shell is
+     * already in place. If the card still holds that version and its installer is a newer
+     * revision (it has the install lock), run that one once. At most twice per player. */
+    if (m == 1 && !child) {
+        static int heal_done;
+        if (!heal_done) {
+            heal_done = 1;
+            char fv[32] = "", fr[32] = "", sv[32] = "", sl[96] = "";
+            int frev = -1, srev = -1, tries = 0;
+            FILE *f = fopen("/usr/data/hibymod/install_failed", "r");
+            if (f) { if (fgets(fv, sizeof fv, f) && fgets(fr, sizeof fr, f)) sscanf(fr, "rev %d", &frev); fclose(f); }
+            f = fopen(FS_SD "/ByOS/payload/VERSION", "r");
+            if (f) { if (!fgets(sv, sizeof sv, f)) sv[0] = 0; fclose(f); }
+            f = fopen(FS_SD "/ByOS/payload/sys/hibyos_install.sh", "r");
+            if (f) { while (fgets(sl, sizeof sl, f)) if (sscanf(sl, "# HIBYOS_SYS_REV=%d", &srev) == 1) break; fclose(f); }
+            f = fopen("/usr/data/hibymod/heal_tries", "r");
+            if (f) { if (fscanf(f, "%d", &tries) != 1) tries = 0; fclose(f); }
+            fv[strcspn(fv, "\r\n")] = 0; sv[strcspn(sv, "\r\n")] = 0;
+            if (fv[0] && !strcmp(fv, sv) && frev >= 0 && srev > frev && tries < 2) {
+                if ((f = fopen("/usr/data/hibymod/heal_tries", "w"))) { fprintf(f, "%d\n", tries + 1); fclose(f); }
+                char *argv[] = { "/bin/sh", FS_SD "/ByOS/payload/sys/hibyos_install.sh", "install", 0 };
+                char *envp[] = { "HIBYOS_SELF=sys", "PATH=/usr/bin:/bin:/usr/sbin:/sbin", 0 };
+                if (posix_spawn(&child, argv[0], 0, 0, argv, envp)) child = 0;
+                else lg("sd: ByOS %s did not finish installing (installer rev %d); retrying once with the card's rev %d", fv, frev, srev);
+                return;
+            }
+        }
+    }
+    /* only a card that comes BACK (it was mounted earlier in this run, e.g. lent to the PC as USB
+     * storage): its first mount after start-up is S95hibymod's job, and running "late" then too
+     * made two installers fail each other (VM 18-12, update from the card) */
+    if (seen && prev == 0 && m == 1 && !access("/usr/bin/hibyos_install.sh", X_OK) && access("/data/.hibymod_noinstall", F_OK)) {
         char *argv[] = { "/usr/bin/hibyos_install.sh", "late", 0 };
         if (posix_spawn(&child, argv[0], 0, 0, argv, environ)) child = 0;
         else lg("sd: card back, checking for a ByOS update on it");
     }
+    if (m == 1) seen = 1;
     prev = m;
 }
 int main(int argc, char **argv)
