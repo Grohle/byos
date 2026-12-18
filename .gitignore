@@ -31,3 +31,6 @@ backups/
 
 # local agent state and worktrees
 .claude/
+# ByOS Bench standalone exe (built locally, published as release attachment)
+apps/harness_vm/ui/build/
+apps/harness_vm/ui/dist/

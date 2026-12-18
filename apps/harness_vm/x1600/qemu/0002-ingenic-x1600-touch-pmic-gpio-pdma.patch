@@ -1,0 +1,1049 @@
+diff --git a/hw/mips/ingenic.c b/hw/mips/ingenic.c
+--- a/hw/mips/ingenic.c
++++ b/hw/mips/ingenic.c
+@@ -80,6 +80,7 @@
+ 
+ #include "qemu/osdep.h"
+ #include "qapi/error.h"
++#include "qapi/visitor.h"
+ #include "qemu/error-report.h"
+ #include "qemu/units.h"
+ #include "qemu/bswap.h"
+@@ -90,6 +91,7 @@
+ #include "hw/i2c/i2c.h"
+ #include "hw/i2c/image-sensor.h"
+ #include "hw/i2c/bitbang_i2c.h"
++#include "hw/i2c/hiby-i2c.h"
+ #include "hw/clock.h"
+ #include "hw/qdev-clock.h"
+ #include "hw/irq.h"
+@@ -373,6 +375,10 @@
+     Clock *cpuclk;
+     DeviceState *intc, *sfc, *sfc1;
+     DeviceState *nand;      /* the boot flash is a SPI NAND */
++    DeviceState *touch_dev; /* hiby-touch I2C slave on I2C1 (X1600) */
++    uint32_t touch_x, touch_y, touch_down;
++    DeviceState *axp_dev, *cw_dev;  /* AXP2101 + CW2015 on I2C0 (X1600) */
++    uint32_t battery_percent, battery_charging;
+     uint32_t uart_ext[6][8];        /* each UART's registers past the 16550 */
+ };
+ 
+@@ -1072,6 +1078,8 @@
+     qdev_realize_and_unref(card, qdev_get_child_bus(host, "sd-bus"),
+                            &error_fatal);
+ }
++
++static void ingenic_battery_update(IngenicMachineState *ims);
+ 
+ static void ingenic_init(MachineState *ms)
+ {
+@@ -1417,6 +1425,27 @@
+             strcmp(ims->sensor2, "none")) {
+             ims->sensor2_dev = image_sensor_create(I2C_BUS(qdev_get_child_bus(dev, "i2c")), ims->sensor2);
+         }
++        if (info->soc == INGENIC_X1600 && i == 0) {
++            DeviceState *axp = DEVICE(i2c_slave_create_simple(
++                I2C_BUS(qdev_get_child_bus(dev, "i2c")), "hiby-axp2101", 0x34));
++            DeviceState *cw = DEVICE(i2c_slave_create_simple(
++                I2C_BUS(qdev_get_child_bus(dev, "i2c")), "hiby-cw2015", 0x62));
++            ims->axp_dev = axp;
++            ims->cw_dev = cw;
++            /* IRQ lines left idle while the battery models are polled */
++        }
++        if (info->soc == INGENIC_X1600 && i == 1) {
++            DeviceState *ts = DEVICE(i2c_slave_create_simple(
++                I2C_BUS(qdev_get_child_bus(dev, "i2c")),
++                hiby_r1 ? "hiby-touch" : "hiby-gt9xx",
++                hiby_r1 ? 0x15 : 0x14));
++            ims->touch_dev = ts;
++            /* CST816S/GT9xx INT -> PA16 input line (port A, pin 16) */
++            qdev_connect_gpio_out(ts, 0, qdev_get_gpio_in(gpio, 16));
++        }
++    }
++    if (info->soc == INGENIC_X1600) {
++        ingenic_battery_update(ims);
+     }
+ 
+     /*
+@@ -2155,6 +2184,133 @@
+     ims->sensor = g_strdup(value);
+ }
+ 
++/* touch/battery state exposed to the harness as /machine properties */
++
++static void ingenic_battery_update(IngenicMachineState *ims)
++{
++    if (ims->axp_dev) {
++        hiby_pmic_set_state(I2C_SLAVE(ims->axp_dev),
++                            ims->battery_percent, ims->battery_charging != 0);
++    }
++    if (ims->cw_dev) {
++        hiby_pmic_set_state(I2C_SLAVE(ims->cw_dev),
++                            ims->battery_percent, ims->battery_charging != 0);
++    }
++}
++
++static void ingenic_get_battery_percent(Object *obj, Visitor *v,
++                                        const char *name, void *opaque,
++                                        Error **errp)
++{
++    uint32_t val = INGENIC_MACHINE(obj)->battery_percent;
++    visit_type_uint32(v, name, &val, errp);
++}
++
++static void ingenic_set_battery_percent(Object *obj, Visitor *v,
++                                        const char *name, void *opaque,
++                                        Error **errp)
++{
++    IngenicMachineState *ims = INGENIC_MACHINE(obj);
++    uint32_t val;
++    if (!visit_type_uint32(v, name, &val, errp)) {
++        return;
++    }
++    ims->battery_percent = val > 100 ? 100 : val;
++    ingenic_battery_update(ims);
++}
++
++static void ingenic_get_battery_charging(Object *obj, Visitor *v,
++                                         const char *name, void *opaque,
++                                         Error **errp)
++{
++    uint32_t val = INGENIC_MACHINE(obj)->battery_charging;
++    visit_type_uint32(v, name, &val, errp);
++}
++
++static void ingenic_set_battery_charging(Object *obj, Visitor *v,
++                                         const char *name, void *opaque,
++                                         Error **errp)
++{
++    IngenicMachineState *ims = INGENIC_MACHINE(obj);
++    uint32_t val;
++    if (!visit_type_uint32(v, name, &val, errp)) {
++        return;
++    }
++    ims->battery_charging = val ? 1 : 0;
++    ingenic_battery_update(ims);
++}
++
++static void ingenic_touch_update(IngenicMachineState *ims)
++{
++    if (ims->touch_dev) {
++        hiby_touch_set_state(I2C_SLAVE(ims->touch_dev),
++                             ims->touch_x, ims->touch_y, ims->touch_down != 0);
++    }
++}
++
++static void ingenic_get_touch_x(Object *obj, Visitor *v, const char *name,
++                                void *opaque, Error **errp)
++{
++    uint32_t val = INGENIC_MACHINE(obj)->touch_x;
++
++    visit_type_uint32(v, name, &val, errp);
++}
++
++static void ingenic_set_touch_x(Object *obj, Visitor *v, const char *name,
++                                void *opaque, Error **errp)
++{
++    IngenicMachineState *ims = INGENIC_MACHINE(obj);
++    uint32_t val;
++
++    if (!visit_type_uint32(v, name, &val, errp)) {
++        return;
++    }
++    ims->touch_x = val;
++    ingenic_touch_update(ims);
++}
++
++static void ingenic_get_touch_y(Object *obj, Visitor *v, const char *name,
++                                void *opaque, Error **errp)
++{
++    uint32_t val = INGENIC_MACHINE(obj)->touch_y;
++
++    visit_type_uint32(v, name, &val, errp);
++}
++
++static void ingenic_set_touch_y(Object *obj, Visitor *v, const char *name,
++                                void *opaque, Error **errp)
++{
++    IngenicMachineState *ims = INGENIC_MACHINE(obj);
++    uint32_t val;
++
++    if (!visit_type_uint32(v, name, &val, errp)) {
++        return;
++    }
++    ims->touch_y = val;
++    ingenic_touch_update(ims);
++}
++
++static void ingenic_get_touch_down(Object *obj, Visitor *v, const char *name,
++                                   void *opaque, Error **errp)
++{
++    uint32_t val = INGENIC_MACHINE(obj)->touch_down;
++
++    visit_type_uint32(v, name, &val, errp);
++}
++
++static void ingenic_set_touch_down(Object *obj, Visitor *v, const char *name,
++                                   void *opaque, Error **errp)
++{
++    IngenicMachineState *ims = INGENIC_MACHINE(obj);
++    uint32_t val;
++
++    if (!visit_type_uint32(v, name, &val, errp)) {
++        return;
++    }
++    ims->touch_down = val ? 1 : 0;
++    ingenic_touch_update(ims);
++}
++
+ static void ingenic_machine_instance_init(Object *obj)
+ {
+     IngenicMachineState *ims = INGENIC_MACHINE(obj);
+@@ -2162,6 +2318,20 @@
+     ims->sensor_bus = -1;
+     ims->msc0_cd = -1;
+     ims->auto_mem = true;
++    ims->battery_percent = 76;
++    ims->battery_charging = 0;
++    object_property_add(obj, "battery-percent", "uint32",
++                        ingenic_get_battery_percent, ingenic_set_battery_percent,
++                        NULL, NULL);
++    object_property_add(obj, "battery-charging", "uint32",
++                        ingenic_get_battery_charging, ingenic_set_battery_charging,
++                        NULL, NULL);
++    object_property_add(obj, "touch-x", "uint32",
++                        ingenic_get_touch_x, ingenic_set_touch_x, NULL, NULL);
++    object_property_add(obj, "touch-y", "uint32",
++                        ingenic_get_touch_y, ingenic_set_touch_y, NULL, NULL);
++    object_property_add(obj, "touch-down", "uint32",
++                        ingenic_get_touch_down, ingenic_set_touch_down, NULL, NULL);
+ }
+ 
+ static char *ingenic_get_msc0_cd(Object *obj, Error **errp)
+@@ -2489,7 +2659,7 @@
+         .name = "x1600", .desc = "Ingenic X1600/X1600E (HiBy R3 II 2025)",
+         .soc = INGENIC_X1600, .cpu = MIPS_CPU_TYPE_NAME("XBurst1"),
+         .ram_default = 64 * MiB, .num_uarts = 4,
+-        .gpio_ports = 4, .gpio_stride = 0x1000, .gpio_shadow = 0x7000,
++        .gpio_ports = 4, .gpio_stride = 0x100, .gpio_shadow = 0x700,
+         .sfc_version = 2, .mtd_id = "sfc", .nand_mtd_id = "sfc_nand",
+         .rtc_base = RTC_BASE, .max_cpus = 1, .num_i2c = 2,
+         .soc_id = 0x10016003, .prid = 0, .l1_kib = 16,
+diff --git a/hw/gpio/ingenic-gpio.c b/hw/gpio/ingenic-gpio.c
+--- a/hw/gpio/ingenic-gpio.c
++++ b/hw/gpio/ingenic-gpio.c
+@@ -56,6 +56,7 @@
+ #define R_PAT1          0x30
+ #define R_PAT0          0x40
+ #define R_FLG           0x50
++#define R_EDG           0x70       /* X1600/X2000: both-edge enables */
+ #define R_GID2LD        0xF0
+ 
+ struct IngenicGpioState {
+@@ -107,10 +108,14 @@
+ /* Latch interrupt-pin events for a port whose input levels went old -> new */
+ static void gpio_events(IngenicGpioState *s, int p, uint32_t old, uint32_t new)
+ {
+-    uint32_t irqpin = *gp_reg(s, p, R_INT);
++    /* The vendor 4.4 GPIO irqchip unmasks a pin (MSK=0) without setting
++     * INT, so an unmasked pin must latch its edge too (X1600/R1). */
++    uint32_t irqpin = *gp_reg(s, p, R_INT) | ~*gp_reg(s, p, R_MSK);
+     uint32_t pat1 = *gp_reg(s, p, R_PAT1), pat0 = *gp_reg(s, p, R_PAT0);
++    uint32_t edg = *gp_reg(s, p, R_EDG);
+     uint32_t level = ~pat1 & ((pat0 & new) | (~pat0 & ~new));
+     uint32_t edge = pat1 & ((pat0 & ~old & new) | (~pat0 & old & ~new));
++    edge |= edg & (old ^ new);
+ 
+     *gp_reg(s, p, R_FLG) |= irqpin & (level | edge);
+     gpio_update(s, p);
+diff --git a/hw/dma/ingenic-pdma.c b/hw/dma/ingenic-pdma.c
+--- a/hw/dma/ingenic-pdma.c
++++ b/hw/dma/ingenic-pdma.c
+@@ -94,6 +94,7 @@
+ #define DCM_DAI         (1u << 22)
+ #define DCM_TIE         (1u << 1)
+ #define DCM_LINK        (1u << 0)
++#define DCM_STDE        (1u << 2)
+ 
+ #define DMAC_DMAE       (1u << 0)
+ #define DMAC_AR         (1u << 2)
+@@ -111,6 +112,9 @@
+ typedef struct IngenicPdmaChan {
+     uint32_t dsa, dta, dtc, drt, dcs, dcm, dda, dsd;
+     uint32_t unit_done;     /* bytes of the current unit moved */
++    uint32_t stride_len;    /* stride sub-block length in bytes */
++    uint32_t stride_left;   /* stride sub-blocks remaining */
++    uint32_t stride_pos;    /* bytes moved in the current sub-block */
+     bool loaded;            /* a descriptor (or NDES registers) is live */
+ } IngenicPdmaChan;
+ 
+@@ -177,6 +181,15 @@
+     }
+     c->dcs = deposit32(c->dcs, 8, 8, extract32(c->dtc, 24, 8));
+     c->unit_done = 0;
++    if (c->dcm & DCM_STDE) {
++        unsigned unit = pdma_unit(c->dcm);
++        uint32_t low = extract32(c->dtc, 0, 16);
++        c->stride_len = unit ? low * unit : low;
++        c->stride_left = extract32(c->dtc, 16, 8);
++        c->stride_pos = 0;
++    } else {
++        c->stride_len = c->stride_left = c->stride_pos = 0;
++    }
+     c->loaded = true;
+     return true;
+ }
+@@ -195,6 +208,7 @@
+     uint32_t doa = extract32(c->dtc, 24, 8);
+ 
+     c->loaded = false;
++    c->stride_left = c->stride_len = c->stride_pos = 0;
+     if ((c->dcm & DCM_LINK) && !(c->dcs & DCS_NDES)) {
+         c->dda = (c->dda & 0xfffff000) | (doa << 4);
+         if (c->dcm & DCM_TIE) {
+@@ -234,12 +248,24 @@
+                 break;
+             }
+         }
+-        count = extract32(c->dtc, 0, 24);
+-        if (!count) {
+-            if (!pdma_desc_done(s, n)) {
+-                break;
+-            }
+-            continue;
++        bool stride = c->dcm & DCM_STDE;
++
++        if (stride) {
++            count = c->stride_left;
++            if (!count) {
++                if (!pdma_desc_done(s, n)) {
++                    break;
++                }
++                continue;
++            }
++        } else {
++            count = extract32(c->dtc, 0, 24);
++            if (!count) {
++                if (!pdma_desc_done(s, n)) {
++                    break;
++                }
++                continue;
++            }
+         }
+         sai = c->dcm & DCM_SAI;
+         dai = c->dcm & DCM_DAI;
+@@ -250,7 +276,11 @@
+         sw = pdma_port(extract32(c->dcm, 14, 2));
+         dw = pdma_port(extract32(c->dcm, 12, 2));
+         unit = pdma_unit(c->dcm);
+-        left = unit ? (uint64_t)count * unit - c->unit_done : count;
++        if (stride) {
++            left = c->stride_len - c->stride_pos;
++        } else {
++            left = unit ? (uint64_t)count * unit - c->unit_done : count;
++        }
+         if (paced) {
+             /* one access of the peripheral side's width */
+             w = !sai ? sw : dw;
+@@ -275,14 +305,33 @@
+         if (dai) {
+             c->dta += w;
+         }
+-        if (unit) {
++        if (stride) {
++            c->stride_pos += w;
++            if (c->stride_pos >= c->stride_len) {
++                c->stride_pos = 0;
++                c->stride_left--;
++                if (sai) {
++                    c->dsa += c->dsd & 0xffff;
++                }
++                if (dai) {
++                    c->dta += (c->dsd >> 16) & 0xffff;
++                }
++            }
++            {
++                uint32_t rem = c->stride_len - c->stride_pos;
++                uint32_t remu = unit ? rem / unit : rem;
++                uint32_t d = deposit32(c->dtc, 0, 16, remu);
++                c->dtc = deposit32(d, 16, 8, c->stride_left);
++            }
++        } else if (unit) {
+             c->unit_done += w;
+             count -= c->unit_done / unit;
+             c->unit_done %= unit;
++            c->dtc = deposit32(c->dtc, 0, 24, count);
+         } else {
+             count -= w;
+-        }
+-        c->dtc = deposit32(c->dtc, 0, 24, count);
++            c->dtc = deposit32(c->dtc, 0, 24, count);
++        }
+     }
+     return moved;
+ }
+@@ -454,6 +503,9 @@
+         VMSTATE_UINT32(dda, IngenicPdmaChan),
+         VMSTATE_UINT32(dsd, IngenicPdmaChan),
+         VMSTATE_UINT32(unit_done, IngenicPdmaChan),
++        VMSTATE_UINT32(stride_len, IngenicPdmaChan),
++        VMSTATE_UINT32(stride_left, IngenicPdmaChan),
++        VMSTATE_UINT32(stride_pos, IngenicPdmaChan),
+         VMSTATE_BOOL(loaded, IngenicPdmaChan),
+         VMSTATE_END_OF_LIST()
+     }
+diff --git a/hw/i2c/meson.build b/hw/i2c/meson.build
+--- a/hw/i2c/meson.build
++++ b/hw/i2c/meson.build
+@@ -23,3 +23,5 @@
+ system_ss.add(when: 'CONFIG_INGENIC', if_true: files('ingenic-i2c.c'))
+ system_ss.add(when: 'CONFIG_INGENIC', if_true: files('image-sensor.c', 'sensor-sync.c'))
+ system_ss.add(when: 'CONFIG_INGENIC', if_true: files('galaxycore.c', 'hisi-smartsens.c', 'hisi-f37.c'))
++system_ss.add(when: 'CONFIG_INGENIC', if_true: files('hiby-touch.c'))
++system_ss.add(when: 'CONFIG_INGENIC', if_true: files('hiby-pmic.c'))
+diff --git a/hw/i2c/hiby-touch.c b/hw/i2c/hiby-touch.c
+new file mode 100644
+--- /dev/null
++++ b/hw/i2c/hiby-touch.c
+@@ -0,0 +1,391 @@
++/*
++ * HiBy R1 touchscreen stub: Hynitron CST816S on I2C1 at 0x15.
++ *
++ * Modeled registers (standard CST816S map):
++ *   0x01 gesture, 0x02 finger count, 0x03 XH, 0x04 XL, 0x05 YH, 0x06 YL,
++ *   0x07 pressure, 0xA7 chip ID, 0xA8 project ID, 0xA9 fw version.
++ *
++ * The qom properties "touch-x", "touch-y" and "touch-down" let the harness
++ * inject touches from the monitor; the INT pin (active low) is wired to
++ * PA16 and the I2C data is served to the stock cst8xx_touch driver.
++ */
++#include "qemu/osdep.h"
++#include "qapi/error.h"
++#include "qapi/visitor.h"
++#include "hw/i2c/i2c.h"
++#include "hw/i2c/hiby-i2c.h"
++#include "hw/irq.h"
++#include "hw/qdev-properties.h"
++#include "migration/vmstate.h"
++#include "qemu/log.h"
++#include "qemu/module.h"
++#include "qom/object.h"
++
++#define TYPE_HIBY_TOUCH "hiby-touch"
++OBJECT_DECLARE_SIMPLE_TYPE(HibyTouchState, HIBY_TOUCH)
++#define TYPE_HIBY_GT9XX "hiby-gt9xx"
++OBJECT_DECLARE_SIMPLE_TYPE(HibyGt9xxState, HIBY_GT9XX)
++
++struct HibyTouchState {
++    I2CSlave parent_obj;
++
++    uint8_t regs[256];
++    uint8_t ptr;
++    bool first;
++    bool reading;
++    uint32_t x, y, down;
++    qemu_irq irq_out;
++};
++
++struct HibyGt9xxState {
++    I2CSlave parent_obj;
++
++    uint8_t regs[0x1000];       /* Goodix register window 0x8000..0x8fff */
++    uint16_t ptr;
++    uint8_t addr_hi, addr_n;
++    bool first;
++    uint32_t x, y, down;
++    qemu_irq irq_out;
++};
++
++static void touch_sync(HibyTouchState *s)
++{
++    uint32_t x = s->x & 0xfff, y = s->y & 0xfff;
++    uint8_t down = s->down ? 1 : 0;
++
++    memset(s->regs, 0, sizeof(s->regs));
++    s->regs[0x01] = 0;                 /* gesture */
++    s->regs[0x02] = down;              /* finger count */
++    s->regs[0x03] = (down ? 0x00 : 0) | ((x >> 8) & 0x0f);
++    s->regs[0x04] = x & 0xff;
++    s->regs[0x05] = ((y >> 8) & 0x0f);
++    s->regs[0x06] = y & 0xff;
++    s->regs[0x07] = down ? 0x40 : 0;   /* pressure */
++    s->regs[0xA7] = 0xB5;              /* CST816S chip id */
++    s->regs[0xA8] = 0x00;              /* project id */
++    s->regs[0xA9] = 0x01;              /* firmware version */
++}
++
++/* The CST816S pulses its active-low INT line for every touch report
++ * (down, move, up).  The stock driver requests a falling-edge IRQ and then
++ * reads the packet over I2C, so pulse instead of holding the line low. */
++static void touch_irq_pulse(HibyTouchState *s)
++{
++    if (s->irq_out) {
++        qemu_set_irq(s->irq_out, 0);
++        qemu_set_irq(s->irq_out, 1);
++    }
++}
++
++static void touch_get_x(Object *obj, Visitor *v, const char *name,
++                        void *opaque, Error **errp)
++{
++    uint32_t val = HIBY_TOUCH(obj)->x;
++    visit_type_uint32(v, name, &val, errp);
++}
++
++static void touch_set_x(Object *obj, Visitor *v, const char *name,
++                        void *opaque, Error **errp)
++{
++    HibyTouchState *s = HIBY_TOUCH(obj);
++    uint32_t val;
++    if (!visit_type_uint32(v, name, &val, errp)) {
++        return;
++    }
++    s->x = val;
++    touch_sync(s);
++}
++
++static void touch_get_y(Object *obj, Visitor *v, const char *name,
++                        void *opaque, Error **errp)
++{
++    uint32_t val = HIBY_TOUCH(obj)->y;
++    visit_type_uint32(v, name, &val, errp);
++}
++
++static void touch_set_y(Object *obj, Visitor *v, const char *name,
++                        void *opaque, Error **errp)
++{
++    HibyTouchState *s = HIBY_TOUCH(obj);
++    uint32_t val;
++    if (!visit_type_uint32(v, name, &val, errp)) {
++        return;
++    }
++    s->y = val;
++    touch_sync(s);
++}
++
++static void touch_get_down(Object *obj, Visitor *v, const char *name,
++                           void *opaque, Error **errp)
++{
++    uint32_t val = HIBY_TOUCH(obj)->down;
++    visit_type_uint32(v, name, &val, errp);
++}
++
++static void touch_set_down(Object *obj, Visitor *v, const char *name,
++                           void *opaque, Error **errp)
++{
++    HibyTouchState *s = HIBY_TOUCH(obj);
++    uint32_t val;
++    if (!visit_type_uint32(v, name, &val, errp)) {
++        return;
++    }
++    s->down = val ? 1 : 0;
++    touch_sync(s);
++}
++
++static int hiby_touch_event(I2CSlave *i2c, enum i2c_event event)
++{
++    HibyTouchState *s = HIBY_TOUCH(i2c);
++
++    switch (event) {
++    case I2C_START_SEND:
++        s->first = true;
++        s->reading = false;
++        break;
++    case I2C_START_RECV:
++        s->reading = true;
++        break;
++    case I2C_FINISH:
++        s->reading = false;
++        break;
++    default:
++        break;
++    }
++    return 0;
++}
++
++static int hiby_touch_send(I2CSlave *i2c, uint8_t data)
++{
++    HibyTouchState *s = HIBY_TOUCH(i2c);
++
++    if (s->first) {
++        s->ptr = data;
++        s->first = false;
++    } else {
++        s->regs[s->ptr++] = data;
++    }
++    return 0;
++}
++
++static uint8_t hiby_touch_recv(I2CSlave *i2c)
++{
++    HibyTouchState *s = HIBY_TOUCH(i2c);
++
++    return s->regs[s->ptr++];
++}
++
++/* Used by the X1600 machine's touch-x/touch-y/touch-down properties. */
++static void gt9xx_sync(HibyGt9xxState *s)
++{
++    uint8_t *r = s->regs;
++    uint32_t x = s->x & 0xfff, y = s->y & 0xfff;
++    bool down = s->down != 0;
++
++    r[0x814E - 0x8000] = 0x80 | (down ? 1 : 0);
++    memset(&r[0x814F - 0x8000], 0, 8);
++    if (down) {
++        r[0x814F - 0x8000] = 0x00;            /* point 0: track id 0 */
++        r[0x8150 - 0x8000] = x & 0xff;        /* X low */
++        r[0x8151 - 0x8000] = (x >> 8) & 0xff; /* X high */
++        r[0x8152 - 0x8000] = y & 0xff;        /* Y low */
++        r[0x8153 - 0x8000] = (y >> 8) & 0xff; /* Y high */
++        r[0x8154 - 0x8000] = 0x10;            /* size low */
++        r[0x8155 - 0x8000] = 0x00;
++        r[0x8156 - 0x8000] = 0x10;            /* weight */
++    }
++}
++
++static void gt9xx_irq_pulse(HibyGt9xxState *s)
++{
++    if (s->irq_out) {
++        qemu_set_irq(s->irq_out, 0);
++        qemu_set_irq(s->irq_out, 1);
++    }
++}
++
++void hiby_touch_set_state(I2CSlave *i2c, uint32_t x, uint32_t y, bool down)
++{
++    if (object_dynamic_cast(OBJECT(i2c), TYPE_HIBY_GT9XX)) {
++        HibyGt9xxState *g = HIBY_GT9XX(i2c);
++        bool down_changed = (g->down != (down ? 1u : 0u));
++        bool moved = (g->x != x || g->y != y);
++        g->x = x;
++        g->y = y;
++        g->down = down ? 1 : 0;
++        gt9xx_sync(g);
++        if (down_changed || (moved && g->down)) {
++            gt9xx_irq_pulse(g);
++        }
++        return;
++    }
++    HibyTouchState *s = HIBY_TOUCH(i2c);
++    bool down_changed = (s->down != (down ? 1u : 0u));
++    bool moved = (s->x != x || s->y != y);
++
++    s->x = x;
++    s->y = y;
++    s->down = down ? 1 : 0;
++    touch_sync(s);
++    if (down_changed || (moved && s->down)) {
++        touch_irq_pulse(s);
++    }
++}
++
++static void hiby_touch_reset(DeviceState *dev)
++{
++    HibyTouchState *s = HIBY_TOUCH(dev);
++
++    s->x = 0;
++    s->y = 0;
++    s->down = 0;
++    s->ptr = 0;
++    s->first = false;
++    touch_sync(s);
++}
++
++static void hiby_touch_instance_init(Object *obj)
++{
++    HibyTouchState *s = HIBY_TOUCH(obj);
++
++    qdev_init_gpio_out(DEVICE(obj), &s->irq_out, 1);
++    object_property_add(obj, "touch-x", "uint32", touch_get_x, touch_set_x,
++                        NULL, NULL);
++    object_property_add(obj, "touch-y", "uint32", touch_get_y, touch_set_y,
++                        NULL, NULL);
++    object_property_add(obj, "touch-down", "uint32", touch_get_down,
++                        touch_set_down, NULL, NULL);
++    touch_sync(s);
++}
++
++static void hiby_touch_class_init(ObjectClass *klass, const void *data)
++{
++    DeviceClass *dc = DEVICE_CLASS(klass);
++    I2CSlaveClass *sc = I2C_SLAVE_CLASS(klass);
++
++    sc->event = hiby_touch_event;
++    sc->send = hiby_touch_send;
++    sc->recv = hiby_touch_recv;
++    device_class_set_legacy_reset(dc, hiby_touch_reset);
++}
++
++static const TypeInfo hiby_touch_info = {
++    .name = TYPE_HIBY_TOUCH,
++    .parent = TYPE_I2C_SLAVE,
++    .instance_size = sizeof(HibyTouchState),
++    .instance_init = hiby_touch_instance_init,
++    .class_init = hiby_touch_class_init,
++};
++
++static uint8_t gt9xx_reg_read(HibyGt9xxState *s, uint16_t reg)
++{
++    if (reg >= 0x8000 && reg < 0x9000) {
++        return s->regs[reg - 0x8000];
++    }
++    return 0;
++}
++
++static void gt9xx_seed(HibyGt9xxState *s)
++{
++    memset(s->regs, 0, sizeof(s->regs));
++    s->regs[0x8140 - 0x8000] = '9';
++    s->regs[0x8141 - 0x8000] = '1';
++    s->regs[0x8142 - 0x8000] = '1';
++    s->regs[0x8143 - 0x8000] = 0x00;
++    s->regs[0x8144 - 0x8000] = 0x00;      /* firmware version */
++    s->regs[0x8145 - 0x8000] = 0x10;
++    s->regs[0x8146 - 0x8000] = 0x00;
++    s->regs[0x8147 - 0x8000] = 0x00;
++    s->regs[0x814A - 0x8000] = 0x00;      /* sensor id < 6 */
++    s->regs[0x8047 - 0x8000] = 0x41;      /* config version (driver may rewrite) */
++    s->regs[0x8048 - 0x8000] = 0x20;      /* X_MAX low (320) */
++    s->regs[0x8049 - 0x8000] = 0x03;      /* X_MAX high */
++    s->regs[0x804A - 0x8000] = 0xE0;      /* Y_MAX low (480) */
++    s->regs[0x804B - 0x8000] = 0x01;      /* Y_MAX high */
++    s->regs[0x814E - 0x8000] = 0x00;
++}
++
++static int gt9xx_event(I2CSlave *i2c, enum i2c_event event)
++{
++    HibyGt9xxState *s = HIBY_GT9XX(i2c);
++    switch (event) {
++    case I2C_START_SEND:
++        s->first = true;
++        s->addr_n = 0;
++        break;
++    case I2C_START_RECV:
++        break;
++    default:
++        break;
++    }
++    return 0;
++}
++
++static int gt9xx_send(I2CSlave *i2c, uint8_t data)
++{
++    HibyGt9xxState *s = HIBY_GT9XX(i2c);
++    if (s->addr_n == 0) {
++        s->addr_hi = data;
++        s->addr_n = 1;
++    } else if (s->addr_n == 1) {
++        s->ptr = (uint16_t)((s->addr_hi << 8) | data);
++        s->addr_n = 2;
++        s->first = false;
++    } else {
++        if (s->ptr >= 0x8000 && s->ptr < 0x9000) {
++            s->regs[s->ptr - 0x8000] = data;
++        }
++        s->ptr++;
++    }
++    return 0;
++}
++
++static uint8_t gt9xx_recv(I2CSlave *i2c)
++{
++    HibyGt9xxState *s = HIBY_GT9XX(i2c);
++    uint8_t v = gt9xx_reg_read(s, s->ptr);
++    s->ptr++;
++    return v;
++}
++
++static void gt9xx_reset(DeviceState *dev)
++{
++    HibyGt9xxState *s = HIBY_GT9XX(dev);
++    s->x = s->y = s->down = 0;
++    s->ptr = 0;
++    s->addr_n = 0;
++    s->first = false;
++    gt9xx_seed(s);
++}
++
++static void gt9xx_instance_init(Object *obj)
++{
++    HibyGt9xxState *s = HIBY_GT9XX(obj);
++    qdev_init_gpio_out(DEVICE(obj), &s->irq_out, 1);
++    gt9xx_seed(s);
++}
++
++static void gt9xx_class_init(ObjectClass *klass, const void *data)
++{
++    DeviceClass *dc = DEVICE_CLASS(klass);
++    I2CSlaveClass *sc = I2C_SLAVE_CLASS(klass);
++    sc->event = gt9xx_event;
++    sc->send = gt9xx_send;
++    sc->recv = gt9xx_recv;
++    device_class_set_legacy_reset(dc, gt9xx_reset);
++}
++
++static const TypeInfo hiby_gt9xx_info = {
++    .name = TYPE_HIBY_GT9XX,
++    .parent = TYPE_I2C_SLAVE,
++    .instance_size = sizeof(HibyGt9xxState),
++    .instance_init = gt9xx_instance_init,
++    .class_init = gt9xx_class_init,
++};
++
++static void hiby_touch_register_types(void)
++{
++    type_register_static(&hiby_touch_info);
++    type_register_static(&hiby_gt9xx_info);
++}
++type_init(hiby_touch_register_types)
+diff --git a/hw/i2c/hiby-pmic.c b/hw/i2c/hiby-pmic.c
+new file mode 100644
+--- /dev/null
++++ b/hw/i2c/hiby-pmic.c
+@@ -0,0 +1,228 @@
++/*
++ * HiBy R1 power-management stubs on I2C0:
++ *   - AXP2101 PMIC (addr 0x34, IRQ PB23 also drives regulators/USB/battery)
++ *   - CW2015 fuel gauge (addr 0x62, IRQ PA9, SOC in register 0x04)
++ *
++ * The models keep an 8-bit register file, seed the CW2015 battery table
++ * passed by the stock insmod script, and expose the simulated battery
++ * percentage / charging state to the X1600 machine's battery-* properties.
++ * AXI/other side effects are intentionally minimal: the stock drivers see
++ * a present, responsive PMIC and fuel gauge so the UI's top-bar battery
++ * indicator reflects the harness state.
++ */
++#include "qemu/osdep.h"
++#include "qapi/error.h"
++#include "hw/i2c/i2c.h"
++#include "hw/i2c/hiby-i2c.h"
++#include "hw/irq.h"
++#include "hw/qdev-properties.h"
++#include "qom/object.h"
++
++#define TYPE_HIBY_AXP2101 "hiby-axp2101"
++#define TYPE_HIBY_CW2015  "hiby-cw2015"
++OBJECT_DECLARE_SIMPLE_TYPE(HibyPmicState, HIBY_AXP2101)
++OBJECT_DECLARE_SIMPLE_TYPE(HibyFuelState, HIBY_CW2015)
++
++typedef struct HibyPmicState {
++    I2CSlave parent_obj;
++    uint8_t regs[256];
++    uint8_t ptr;
++    bool first;
++    qemu_irq irq_out;
++} HibyPmicState;
++
++typedef struct HibyFuelState {
++    I2CSlave parent_obj;
++    uint8_t regs[256];
++    uint8_t ptr;
++    bool first;
++    qemu_irq irq_out;
++} HibyFuelState;
++
++/* The 64-byte battery table from cw2015.sh fuel_gauge="..." (hex bytes). */
++static const uint8_t cw2015_table[64] = {
++    0x18, 0x0A, 0x65, 0x65, 0x69, 0x6A, 0x6A, 0x68,
++    0x66, 0x61, 0x5F, 0x59, 0x53, 0x4F, 0x4A, 0x46,
++    0x42, 0x3B, 0x33, 0x29, 0x24, 0x33, 0x45, 0x4B,
++    0x27, 0x21, 0x0C, 0xCD, 0x20, 0x40, 0x43, 0x4A,
++    0x4F, 0x4D, 0x4E, 0x4E, 0x3C, 0x1A, 0x65, 0x30,
++    0x09, 0x43, 0x11, 0x38, 0x70, 0x9A, 0xB5, 0x1E,
++    0x44, 0x77, 0x97, 0x9B, 0x80, 0xCD, 0xFF, 0xCB,
++    0x2F, 0x00, 0x64, 0xA5, 0xB5, 0x08, 0x40, 0x99,
++};
++
++static void cw2015_seed(HibyFuelState *s)
++{
++    memset(s->regs, 0, sizeof(s->regs));
++    s->regs[0x00] = 0x20;          /* version */
++    s->regs[0x02] = 0x2E;          /* VCELL high (12000 * 305 uV) */
++    s->regs[0x03] = 0xE0;          /* VCELL low (~3.66 V) */
++    s->regs[0x04] = 0x4C;          /* SOC (%) */
++    s->regs[0x06] = 0x0C;          /* time-to-empty hi */
++    s->regs[0x07] = 0x00;
++    s->regs[0x08] = 0x02;          /* mode: skip POR/config rewrite */
++    s->regs[0x0A] = 0x00;
++    memcpy(&s->regs[0x10], cw2015_table, sizeof(cw2015_table));
++}
++
++static void axp2101_seed(HibyPmicState *s)
++{
++    memset(s->regs, 0, sizeof(s->regs));
++    s->regs[0x00] = 0x00;
++    s->regs[0x03] = 0x4A;          /* AXP2101 chip id */
++    s->regs[0x40] = 0x00;          /* IRQ enable 0 */
++    s->regs[0x41] = 0x00;
++    s->regs[0x42] = 0x00;
++    s->regs[0x43] = 0x00;
++    s->regs[0x48] = 0x00;
++    s->regs[0x49] = 0x00;
++}
++
++static int hiby_pmic_event(I2CSlave *i2c, enum i2c_event event)
++{
++    HibyPmicState *s = HIBY_AXP2101(i2c);
++    if (event == I2C_START_SEND) {
++        s->first = true;
++    }
++    return 0;
++}
++
++static int hiby_pmic_send(I2CSlave *i2c, uint8_t data)
++{
++    HibyPmicState *s = HIBY_AXP2101(i2c);
++    if (s->first) {
++        s->ptr = data;
++        s->first = false;
++    } else {
++        s->regs[s->ptr++] = data;
++    }
++    return 0;
++}
++
++static uint8_t hiby_pmic_recv(I2CSlave *i2c)
++{
++    HibyPmicState *s = HIBY_AXP2101(i2c);
++    return s->regs[s->ptr++];
++}
++
++static int hiby_fuel_event(I2CSlave *i2c, enum i2c_event event)
++{
++    HibyFuelState *s = HIBY_CW2015(i2c);
++    if (event == I2C_START_SEND) {
++        s->first = true;
++    }
++    return 0;
++}
++
++static int hiby_fuel_send(I2CSlave *i2c, uint8_t data)
++{
++    HibyFuelState *s = HIBY_CW2015(i2c);
++    if (s->first) {
++        s->ptr = data;
++        s->first = false;
++    } else {
++        s->regs[s->ptr++] = data;
++    }
++    return 0;
++}
++
++static uint8_t hiby_fuel_recv(I2CSlave *i2c)
++{
++    HibyFuelState *s = HIBY_CW2015(i2c);
++    uint8_t v = s->regs[s->ptr++];
++    return v;
++}
++
++void hiby_pmic_set_state(I2CSlave *i2c, uint32_t percent, bool charging)
++{
++    Object *o = OBJECT(i2c);
++    if (object_dynamic_cast(o, TYPE_HIBY_CW2015)) {
++        HibyFuelState *s = HIBY_CW2015(i2c);
++        s->regs[0x04] = percent > 100 ? 100 : percent;
++        s->regs[0x02] = charging ? 0x30 : 0x2E;
++        s->regs[0x03] = charging ? 0x20 : 0xE0;
++        s->regs[0x0A] = (s->regs[0x0A] & 0x7f) | (charging ? 0x80 : 0);
++    } else if (object_dynamic_cast(o, TYPE_HIBY_AXP2101)) {
++        HibyPmicState *s = HIBY_AXP2101(i2c);
++        /* AXP2101 battery/charger status bits kept plausible */
++        s->regs[0x00] = charging ? 0x60 : 0x10;
++        s->regs[0x01] = charging ? 0x40 : 0x00;
++    }
++}
++
++static void hiby_pmic_reset(DeviceState *dev)
++{
++    HibyPmicState *s = HIBY_AXP2101(dev);
++    axp2101_seed(s);
++    s->ptr = 0;
++    s->first = false;
++}
++
++static void hiby_pmic_instance_init(Object *obj)
++{
++    HibyPmicState *s = HIBY_AXP2101(obj);
++    qdev_init_gpio_out(DEVICE(obj), &s->irq_out, 1);
++    axp2101_seed(s);
++    s->ptr = 0;
++    s->first = false;
++}
++
++static void hiby_pmic_class_init(ObjectClass *klass, const void *data)
++{
++    DeviceClass *dc = DEVICE_CLASS(klass);
++    I2CSlaveClass *sc = I2C_SLAVE_CLASS(klass);
++    sc->event = hiby_pmic_event;
++    sc->send = hiby_pmic_send;
++    sc->recv = hiby_pmic_recv;
++    device_class_set_legacy_reset(dc, hiby_pmic_reset);
++}
++
++static void hiby_fuel_reset(DeviceState *dev)
++{
++    HibyFuelState *s = HIBY_CW2015(dev);
++    cw2015_seed(s);
++    s->ptr = 0;
++    s->first = false;
++}
++
++static void hiby_fuel_instance_init(Object *obj)
++{
++    HibyFuelState *s = HIBY_CW2015(obj);
++    qdev_init_gpio_out(DEVICE(obj), &s->irq_out, 1);
++    cw2015_seed(s);
++    s->ptr = 0;
++    s->first = false;
++}
++
++static void hiby_fuel_class_init(ObjectClass *klass, const void *data)
++{
++    DeviceClass *dc = DEVICE_CLASS(klass);
++    I2CSlaveClass *sc = I2C_SLAVE_CLASS(klass);
++    sc->event = hiby_fuel_event;
++    sc->send = hiby_fuel_send;
++    sc->recv = hiby_fuel_recv;
++    device_class_set_legacy_reset(dc, hiby_fuel_reset);
++}
++
++static const TypeInfo hiby_axp_info = {
++    .name = TYPE_HIBY_AXP2101,
++    .parent = TYPE_I2C_SLAVE,
++    .instance_size = sizeof(HibyPmicState),
++    .instance_init = hiby_pmic_instance_init,
++    .class_init = hiby_pmic_class_init,
++};
++
++static const TypeInfo hiby_fuel_info = {
++    .name = TYPE_HIBY_CW2015,
++    .parent = TYPE_I2C_SLAVE,
++    .instance_size = sizeof(HibyFuelState),
++    .instance_init = hiby_fuel_instance_init,
++    .class_init = hiby_fuel_class_init,
++};
++
++static void hiby_pmic_register_types(void)
++{
++    type_register_static(&hiby_axp_info);
++    type_register_static(&hiby_fuel_info);
++}
++type_init(hiby_pmic_register_types)
+diff --git a/include/hw/i2c/hiby-i2c.h b/include/hw/i2c/hiby-i2c.h
+new file mode 100644
+--- /dev/null
++++ b/include/hw/i2c/hiby-i2c.h
+@@ -0,0 +1,12 @@
++/*
++ * HiBy X1600 I2C stubs shared by the machine and the I2C device models.
++ */
++#ifndef HW_I2C_HIBY_I2C_H
++#define HW_I2C_HIBY_I2C_H
++
++#include "hw/i2c/i2c.h"
++
++void hiby_touch_set_state(I2CSlave *i2c, uint32_t x, uint32_t y, bool down);
++void hiby_pmic_set_state(I2CSlave *i2c, uint32_t percent, bool charging);
++
++#endif
