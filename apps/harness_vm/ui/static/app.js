@@ -25,6 +25,7 @@ let lastUbootSig = "";
 let lastModelSig = "";
 let lastActivitySig = "";
 let liveStats = null;
+let statsOk = false;
 let frameUrl = null;
 let frameBusy = false;
 let frameWanted = false;
@@ -88,6 +89,11 @@ function screenSize() {
 
 function isX1600() {
   return (modelInfo().machine || (S && S.state && S.state.machine)) === "x1600";
+}
+
+function hasGuestShell() {
+  const v = S && S.vm ? S.vm.guest_shell : undefined;
+  return v !== undefined ? !!v : !isX1600();
 }
 
 /* ---- rendering ------------------------------------------------------------------- */
@@ -281,21 +287,38 @@ function renderState() {
     }
   }
 
+  // Guest shell availability
+  const shellOk = hasGuestShell();
+  $("guest-input").disabled = !shellOk;
+  $("guest-form").querySelector('button[type="submit"]').disabled = !shellOk;
+  $("guest-input").placeholder = shellOk
+    ? "Comando en el invitado…"
+    : "Sin shell de invitado con este firmware (usa la consola serie)";
+
   // Active kernel in stats when running
   if (!running) {
+    statsOk = false;
     liveStats = null;
     $("st-kernel").textContent = "—";
     $("st-mem").textContent = "—";
     $("st-swap").textContent = "—";
     $("bar-mem").style.width = "0%";
+    $("stat-hw").hidden = true;
   } else {
     $("st-kernel").textContent = liveStats || vm.active_kernel || "—";
     if ((S.active_machine || machine) === "x1600") {
       const activeInfo = modelInfo();
       const asc = activeInfo.screen || [320, 480];
-      $("st-mem").textContent = "Consola serie (" + (activeInfo.soc || "X1600") + ")";
-      $("st-swap").textContent = "SPI NAND · DPU " + asc[0] + "×" + asc[1];
-      $("bar-mem").style.width = "0%";
+      $("st-hw").textContent = (activeInfo.soc || "X1600") + " · SPI NAND · DPU " +
+        asc[0] + "×" + asc[1];
+      $("stat-hw").hidden = false;
+      if (!statsOk) {
+        $("st-mem").textContent = "Sin telemetría";
+        $("st-swap").textContent = "Sin telemetría";
+        $("bar-mem").style.width = "0%";
+      }
+    } else {
+      $("stat-hw").hidden = true;
     }
   }
 
@@ -321,6 +344,7 @@ function clearScreen() {
 
 function renderStats(j) {
   if (!j || !j.ok) return;
+  statsOk = true;
   if (j.mem_available != null && j.mem_total) {
     $("st-mem").textContent = fmtKb(j.mem_available) + " / " + fmtKb(j.mem_total);
     const pct = Math.max(0, Math.min(100, (j.mem_available / j.mem_total) * 100));
@@ -369,7 +393,6 @@ async function refreshSerial() {
 
 async function refreshStats() {
   if (!S || !S.vm.running || !S.vm.ready) return;
-  if (isX1600()) return;
   try {
     const j = await (await fetch("/api/stats", { cache: "no-store" })).json();
     renderStats(j);
@@ -743,6 +766,7 @@ function initControls() {
   // guest shell
   $("guest-form").addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (!hasGuestShell()) return;
     const inp = $("guest-input");
     const cmd = inp.value.trim();
     if (!cmd) return;
