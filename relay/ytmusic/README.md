@@ -1,10 +1,11 @@
 # hibytube - YouTube Music relay for ByOS
 
-A small, ad-free YouTube Music relay for the HiBy R3 II running **ByOS**. It runs on a
-computer, Raspberry Pi or NAS on the same Wi-Fi network as the player and serves a compact HTTP
-API that the native **YT Music** app in `hibyshell` understands (plain TSV, M4A audio ready for
-the stock HiBy player). The app also has a **Local** tab that plays the music already on the SD
-card without any relay or network.
+An optional, small, ad-free YouTube Music relay for the HiBy R3 II running **ByOS**. It runs
+on a computer, Raspberry Pi or NAS on the same Wi-Fi network as the player and serves a compact
+HTTP API that the native **YT Music** app in `hibyshell` understands (plain TSV, M4A audio
+ready for the stock HiBy player). The app works directly on the device by default and does not
+need this relay; the relay is the optional **Relay** tab (useful for personal `--auth` cookies
+or as a fallback).
 
 Built on open-source components:
 
@@ -39,10 +40,7 @@ inspiration (no code copied).
 python3 hibytube.py --port 8765
 ```
 
-On the HiBy: open **YT Music**, tap **··· › Relay**, enter `http://<this-computer-ip>:8765` and
-tap **Probar conexión** (it should say *Conectado*). Leave the tab **YouTube** selected; the
-shelves load. The relay binds all local interfaces by default. Use `--host 127.0.0.1` if only
-the same machine should reach it.
+On the HiBy: open **YT Music** -> **...** (top right) -> **Relay**, enter `http://<this-computer-ip>:8765` and tap **Probar conexion** (it should say *Conectado*). Go back and select the **Relay** tab; the shelves load. The relay binds all local interfaces by default. Use `--host 127.0.0.1` if only the same machine should reach it.
 
 Options:
 
@@ -138,7 +136,4 @@ cleared in the app's Settings.
 - Without `--auth`, `get_home` needs an account, so `/home` falls back to public searches per
   language (playlists, new releases, top songs). With `--auth` it uses your YouTube Music home
   and library playlists.
-- **No relay?** The HiBy app's **Local** tab works on its own with the music on the SD card
-  (folder `Music`, or `Music/YouTube`): search, play and queue without any network or external
-  device. If the relay has been set up before and is off, the YouTube tab reports the error and
-  Local keeps working.
+- **No relay?** That is the default: the **YouTube** tab works directly on the HiBy without this relay, a computer or an account. This relay is optional.

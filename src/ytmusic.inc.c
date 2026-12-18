@@ -15,7 +15,7 @@ static double ym_now_t;
 static float ym_maxpos(int idx)
 {
     struct ym_nav *n = &ym_navs[idx];
-    int top = n->page == YP_ROOT ? 160 : n->page == YP_SEARCH ? (ym_local_search ? 82 : 120) : 78;
+    int top = n->page == YP_ROOT ? 160 : n->page == YP_SEARCH ? 120 : 78;
     int bottom = ym_bottom();
     float m = (float)(n->ch - (bottom - top));
     return m > 0 ? m : 0;
@@ -57,7 +57,7 @@ static void ym_pop_from(int x0)
         present();
         if (t >= 1) break;
     }
-    if (ym_navs[ym_sp].page == YP_SEARCH) ym_local_search = 0;
+    if (ym_navs[ym_sp].page == YP_SEARCH) {}
     ym_nav_free(&ym_navs[ym_sp]);
     memset(&ym_navs[ym_sp], 0, sizeof ym_navs[ym_sp]);
     ym_sp--;
@@ -66,7 +66,7 @@ static void ym_pop_from(int x0)
 
 static int ym_open_detail(int kind, const char *id, const char *title)
 {
-    if (!ym_conf.url[0]) { toast(tr("Configura el relay en Ajustes")); return -1; }
+    if (ym_conf.mode == 1 && !ym_conf.url[0]) { toast(tr("Configura el relay en Ajustes")); return -1; }
     if (!ym_valid_id(id)) return -1;
     if (ym_sp >= YM_PAGE_MAX - 1) return -1;
     memcpy(fm_pa, fr0, HM_FRAME_BYTES);
@@ -99,7 +99,6 @@ static void ym_search_redraw(uint16_t *d, int pressed)
 
 static void ym_search_commit(int force)
 {
-    if (ym_local_search) return;
     const char *q = ym_search.q; while (*q == ' ') q++;
     if (strlen(q) < 2) {
         ym_list_free(&ym_search.items);
@@ -114,7 +113,6 @@ static void ym_search_commit(int force)
 static void ym_search_edit_ui(void)
 {
     if (ym_sp <= 0 || ym_navs[ym_sp].page != YP_SEARCH) return;
-    int local = ym_local_search;
     struct ebuf e = { ym_search.q, (int)strlen(ym_search.q), sizeof ym_search.q - 1, (int)strlen(ym_search.q) };
     ym_editing = 1; ym_edit_e = 1.f;
     kb_layer = 0; kb_shift = 0; kb_layout(tr("Buscar"));
@@ -127,19 +125,19 @@ static void ym_search_edit_ui(void)
         if (strcmp(last, ym_search.q)) {
             ym_cpy(last, sizeof last, ym_search.q);
             qtyped = now_ms();
-            if (!local && strlen(ym_search.q) < 2) { ym_list_free(&ym_search.items); ym_search.state = 0; ym_search.rc = 0; ym_search.qsent[0] = 0; }
+            if (strlen(ym_search.q) < 2) { ym_list_free(&ym_search.items); ym_search.state = 0; ym_search.rc = 0; ym_search.qsent[0] = 0; }
             dirty = 1;
         }
-        if (!local && qtyped > 0 && now_ms() - qtyped > 450) { ym_search_commit(0); qtyped = 0; dirty = 1; }
+        if (qtyped > 0 && now_ms() - qtyped > 450) { ym_search_commit(0); qtyped = 0; dirty = 1; }
         if (now_ms() - blink > 530) { blink = now_ms(); dirty = 1; }
-        int spin = !local && ym_search.state == 1;
+        int spin = ym_search.state == 1;
         if (dirty || spin) { ym_search_redraw(fr0, -1); present(); dirty = 0; }
         struct pkt p;
         if (!read_pkt(&p, spin ? 40 : 120)) continue;
         if (!p.down) continue;
         if (!kb_off && p.y >= KB_Y) {
             int r = kb_touch(&p, &e, fr0, ym_search_redraw, 0);
-            if (r == K_ENTER) { qtyped = 0; if (!local) ym_search_commit(1); break; }
+            if (r == K_ENTER) { qtyped = 0; ym_search_commit(1); break; }
             dirty = 1;
             continue;
         }
@@ -147,7 +145,7 @@ static void ym_search_edit_ui(void)
         while (cur_down && read_pkt(&p, 3000)) if (abs(cur_y - y) > 12) moved = 1;
         if (k == FH_CLEAR) {
             ym_search.q[0] = 0; e.len = e.cur = 0; kb_autoshift(&e);
-            if (!local) { ym_list_free(&ym_search.items); ym_search.state = 0; ym_search.rc = 0; ym_search.qsent[0] = 0; }
+            ym_list_free(&ym_search.items); ym_search.state = 0; ym_search.rc = 0; ym_search.qsent[0] = 0;
             if (kb_off) kb_reveal(fr0, ym_search_redraw);
             dirty = 1; continue;
         }
@@ -177,7 +175,7 @@ static void ym_do_search_edit(void)
 
 static void ym_search_set_tab(int tab)
 {
-    if (ym_local_search || tab < 0 || tab > 3) return;
+    if (tab < 0 || tab > 3) return;
     if (tab == ym_search_tab) return;
     ym_search_tab = tab; ym_seg_t0 = now_ms();
     ym_navs[ym_sp].pos = 0; ym_navs[ym_sp].vel = 0;
@@ -225,11 +223,10 @@ static void ym_tap(int k, int i)
     case FH_BACK: if (ym_sp > 0) ym_pop_from(0); break;
     case FH_BAR:
         if (pg == YP_ROOT) {
-            ym_local_search = ym_conf.mode == 1;
             ym_search.q[0] = 0; ym_search.qsent[0] = 0;
-            if (!ym_local_search) { ym_list_free(&ym_search.items); ym_search.state = 0; ym_search.rc = 0; }
+            ym_list_free(&ym_search.items); ym_search.state = 0; ym_search.rc = 0;
             int ni = ym_push_page(YP_SEARCH);
-            if (ni >= 0) ym_do_search_edit(); else ym_local_search = 0;
+            if (ni >= 0) ym_do_search_edit();
         } else if (pg == YP_SEARCH) ym_do_search_edit();
         break;
     case FH_CLEAR:
@@ -238,27 +235,21 @@ static void ym_tap(int k, int i)
         if (pg == YP_SEARCH) ym_do_search_edit();
         break;
     case FH_RETRY:
-        if (pg == YP_ROOT) { if (ym_conf.mode == 1) ym_req_local(); else ym_req_home(); }
-        else if (pg == YP_SEARCH) { if (ym_local_search) ym_req_local(); else ym_search_commit(1); }
+        if (pg == YP_ROOT) ym_req_home();
+        else if (pg == YP_SEARCH) ym_search_commit(1);
         else if (pg == YP_DETAIL) {
-            if (nav->det.hdr.id[0]) { ym_req_detail(ym_sp, nav->det.kind, nav->det.hdr.id); nav->det.state = 1; }
+            if (nav->det.hdr.id[0] && !(ym_conf.mode == 1 && !ym_conf.url[0])) { ym_req_detail(ym_sp, nav->det.kind, nav->det.hdr.id); nav->det.state = 1; }
         }
         break;
     case YH_RTAB: {
-        int mode = i == 1 ? 1 : 0;
+        int mode = i == 1 ? 1 : 0;            /* tab 0: YouTube directo en el aparato; tab 1: relay */
         if (mode != ym_conf.mode) {
             ym_conf.mode = mode; ym_conf_save();
             nav->pos = 0; nav->vel = 0;
-            if (mode == 1) { if (!ym_local || ym_local->state != 2) ym_req_local(); }
-            else if (ym_conf.url[0] && (!ym_home || ym_home->state != 2)) ym_req_home();
+            if (ym_home) { ym_home_free(ym_home); ym_home = 0; }
+            if (mode == 0 || ym_conf.url[0]) ym_req_home();
         }
         break; }
-    case YH_LOCAL_ROW:
-        if (pg == YP_ROOT && ym_local && i >= 0 && i < ym_local->n) {
-            if (ym_play_local(ym_local, 0, i) < 0) toast(tr("No se pudo reproducir"));
-            else ym_now_t = 0;
-        }
-        break;
     case YH_MORE: if (pg == YP_ROOT) ym_push_page(YP_SET); break;
     case YH_OPEN_SET: if (pg == YP_ROOT) ym_push_page(YP_SET); break;
     case YH_SEG: ym_search_set_tab(i); break;
@@ -279,12 +270,7 @@ static void ym_tap(int k, int i)
         }
         break;
     case YH_ROW:
-        if (pg == YP_SEARCH && ym_local_search) {
-            if (ym_local && i >= 0 && i < ym_local->n) {
-                if (ym_play_local(ym_local, ym_search.q, i) < 0) toast(tr("No se pudo reproducir"));
-                else ym_now_t = 0;
-            }
-        } else if (pg == YP_SEARCH) {
+        if (pg == YP_SEARCH) {
             if (i >= 0 && i < ym_search.items.n) {
                 struct ym_item *it = &ym_search.items.it[i];
                 if (it->kind == YMK_SONG) ym_play_items(ym_search.items.it, ym_search.items.n, i, ym_search.q, 0);
@@ -334,7 +320,7 @@ static void ytmusic_app_at(int ix, int iy)
 {
     if (!ym_conf_loaded) {
         ym_conf_load(); ym_conf_loaded = 1;
-        if (ym_conf.mode < 0) { ym_conf.mode = ym_conf.url[0] ? 0 : 1; ym_conf_save(); }
+        if (ym_conf.mode < 0) { ym_conf.mode = 0; ym_conf_save(); }   /* default: direct on-device YouTube */
     }
     ym_dirs();
     ym_thumb_want_fn = ym_thumb_want;
@@ -349,18 +335,15 @@ static void ytmusic_app_at(int ix, int iy)
     memset(&ym_navs[0], 0, sizeof ym_navs[0]); ym_navs[0].page = YP_ROOT;
     ym_search_free(&ym_search); memset(&ym_search, 0, sizeof ym_search);
     ym_search_tab = 0; ym_seg_t0 = now_ms();
-    ym_local_search = 0;
     if (ym_home) { ym_home_free(ym_home); ym_home = 0; }
-    if (ym_local) { ym_local_free(ym_local); ym_local = 0; }
     ym_editing = 0; ym_edit_e = 0;
     ym_ping_state = 0;
     fm_press_kind = 0; fm_press_idx = -1;
     ym_gone_req = 0;
     ym_now_refresh();
     ym_cache_measure();
-    if (ym_conf.mode == 1) ym_req_local();
-    else if (ym_conf.url[0]) ym_req_home();
-    lg("ytmusic: abrir (%s%s)", ym_conf.mode == 1 ? "local" : "relay", ym_conf.mode == 1 ? "" : ym_conf.url[0] ? " configurado" : " sin configurar");
+    if (ym_conf.mode == 0 || ym_conf.url[0]) ym_req_home();
+    lg("ytmusic: abrir (%s%s)", ym_conf.mode == 1 ? "relay" : "direct", ym_conf.mode == 1 ? (ym_conf.url[0] ? " configurado" : " sin configurar") : "");
 
     render_launcher(img_base, now_ms());
     ym_render_page(fm_pb, YP_ROOT, 1);
@@ -399,9 +382,8 @@ static void ytmusic_app_at(int ix, int iy)
             dirty = 1;
         }
         int busy = 0;
-        if (pg == YP_ROOT && ym_conf.mode == 1 && (!ym_local || (ym_local->state == 1 && ym_local->n == 0))) busy = 1;
-        if (pg == YP_ROOT && ym_conf.mode == 0 && ym_conf.url[0] && (!ym_home || (ym_home->state == 1 && ym_home->nsec == 0))) busy = 1;
-        if (pg == YP_SEARCH && (ym_local_search ? (!ym_local || (ym_local->state == 1 && ym_local->n == 0)) : ym_search.state == 1)) busy = 1;
+        if (pg == YP_ROOT && (ym_conf.mode == 0 || ym_conf.url[0]) && (!ym_home || (ym_home->state == 1 && ym_home->nsec == 0))) busy = 1;
+        if (pg == YP_SEARCH && ym_search.state == 1) busy = 1;
         if (pg == YP_DETAIL && nav->det.state == 1) busy = 1;
         if (pg == YP_SET && ym_ping_state == 1) busy = 1;
         if (ym_now.have && ym_now.state == YM_NOW_PREP) busy = 1;
@@ -475,9 +457,7 @@ static void ytmusic_app_at(int ix, int iy)
     for (int s = 1; s <= YM_PAGE_MAX - 1; s++) { ym_nav_free(&ym_navs[s]); memset(&ym_navs[s], 0, sizeof ym_navs[s]); }
     ym_sp = 0;
     ym_search_free(&ym_search); memset(&ym_search, 0, sizeof ym_search);
-    ym_local_search = 0;
     if (ym_home) { ym_home_free(ym_home); ym_home = 0; }
-    if (ym_local) { ym_local_free(ym_local); ym_local = 0; }
     ym_thumb_clear();
     ym_thumb_want_fn = 0;
     ym_jobs_clear();

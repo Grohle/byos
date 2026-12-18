@@ -1,6 +1,6 @@
-/* ytmusic_net.inc.c - YouTube Music: relay requests (worker thread), thumbnails (low worker),
- * streaming cache and play queue (download worker), and the config/cache files on the card.
- * Only compiled into hibyshell (not in the UI render test). */
+/* ytmusic_net.inc.c - YouTube Music: API jobs (direct `hibynet yt` or optional relay), thumbnails
+ * (low worker), streaming cache and play queue (download worker), and the config/cache files
+ * on the card. Only compiled into hibyshell (not in the UI render test). */
 
 #include <sys/wait.h>
 
@@ -150,7 +150,7 @@ static int ym_net_foreground(void)
 }
 
 /* ------------------------------------------------------------------ API jobs */
-enum { YJ_HOME = 1, YJ_SEARCH, YJ_DETAIL, YJ_PING, YJ_THUMB, YJ_LOCAL };
+enum { YJ_HOME = 1, YJ_SEARCH, YJ_DETAIL, YJ_PING, YJ_THUMB };
 
 struct ym_job {
     struct ym_job *next;
@@ -158,14 +158,12 @@ struct ym_job {
     int rc;
     char url[760];
     char id[YM_ITEM_ID];
+    char q[80], lang_code[16];
     int dkind;
     struct ym_home *home;
     struct ym_detail *det;
     struct ym_list items;
-    struct ym_local_list *loc;
 };
-
-static struct ym_local_list *ym_scan_local(void);
 
 static pthread_mutex_t ym_jmu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t ym_jcv = PTHREAD_COND_INITIALIZER;
@@ -184,7 +182,6 @@ static void ym_job_free(struct ym_job *j)
     if (!j) return;
     if (j->home) ym_home_free(j->home);
     if (j->det) { ym_list_free(&j->det->items); free(j->det); }
-    if (j->loc) ym_local_free(j->loc);
     ym_list_free(&j->items);
     free(j);
 }
@@ -236,23 +233,67 @@ static char *ym_slurp_tmp(const char *path, long max, long *len)
     return b;
 }
 
+/* runs `hibynet yt ...` for one direct-mode API job; returns YM_ERR_* */
+static int ym_direct_api(struct ym_job *j, char *out, int n)
+{
+    ym_req_file(j->uid, out, n);
+    char lang[16];
+    ym_cpy(lang, sizeof lang, j->lang_code[0] ? j->lang_code : "en");
+    char *argv[10]; int na = 0;
+    argv[na++] = NETBIN; argv[na++] = "yt";
+    if (j->kind == YJ_HOME) {
+        argv[na++] = "home"; argv[na++] = lang; argv[na++] = out;
+    } else if (j->kind == YJ_SEARCH) {
+        static const char *const TY[4] = { "songs", "albums", "artists", "playlists" };
+        int t = j->type; if (t < 0 || t > 3) t = 0;
+        argv[na++] = "search"; argv[na++] = (char *)TY[t]; argv[na++] = lang; argv[na++] = j->q; argv[na++] = out;
+    } else if (j->kind == YJ_DETAIL) {
+        const char *kn = j->dkind == YMK_ALBUM ? "album" : j->dkind == YMK_ARTIST ? "artist" : "playlist";
+        argv[na++] = (char *)kn; argv[na++] = lang; argv[na++] = j->id; argv[na++] = out;
+    } else return YM_ERR_BAD;
+    argv[na] = 0;
+    unlink(out);
+    const char *env[] = { "HIBYNET_TIMEOUT=25", 0 };
+    pid_t pid = ym_spawn(argv, 0, env, ym_net_foreground());
+    if (pid <= 0) return YM_ERR_NET;
+    int rc = ym_wait(pid);
+    if (rc != 0) { unlink(out); return rc == 1 ? YM_ERR_NOTFOUND : YM_ERR_NET; }
+    return YM_ERR_NONE;
+}
+
+/* leaves a failed result in the job so the UI leaves the loading state */
+static void ym_job_fail(struct ym_job *j, int rc)
+{
+    j->rc = rc;
+    if (j->kind == YJ_HOME) {
+        struct ym_home *h = ym_home_new();
+        if (h) { h->gen = j->gen; h->state = 3; h->rc = rc; j->home = h; }
+    } else if (j->kind == YJ_DETAIL) {
+        struct ym_detail *d = calloc(1, sizeof *d);
+        if (d) {
+            d->kind = j->dkind; d->gen = j->gen; d->state = 3; d->rc = rc;
+            ym_cpy(d->hdr.id, sizeof d->hdr.id, j->id);
+            j->det = d;
+        }
+    }
+}
+
 static void ym_run_api(struct ym_job *j)
 {
     if (j->kind == YJ_THUMB) return;
-    if (j->kind == YJ_LOCAL) {
-        j->loc = ym_scan_local();
-        if (j->loc) j->loc->gen = j->gen;
-        j->rc = j->loc ? j->loc->rc : YM_ERR_NET;
-        return;
-    }
     char out[220]; ym_req_file(j->uid, out, sizeof out);
     ym_dirs();
-    if (access(NETBIN, X_OK)) { j->rc = YM_ERR_NET; return; }
-    int protect = ym_net_foreground();
-    int rc = ym_http_get(j->url, out, protect);
-    if (rc) { j->rc = rc; return; }
+    if (access(NETBIN, X_OK)) { ym_job_fail(j, YM_ERR_NET); return; }
+    int direct = (ym_conf.mode == 0) && j->kind != YJ_PING;
+    if (direct) {
+        int rc = ym_direct_api(j, out, sizeof out);
+        if (rc) { ym_job_fail(j, rc); return; }
+    } else {
+        int rc = ym_http_get(j->url, out, ym_net_foreground());
+        if (rc) { ym_job_fail(j, rc); return; }
+    }
     char *body = ym_slurp_tmp(out, 256 * 1024, 0);
-    if (!body) { j->rc = YM_ERR_NET; return; }
+    if (!body) { ym_job_fail(j, YM_ERR_NET); return; }
     if (j->kind == YJ_PING) {
         j->rc = !strncmp(body, "hibytube", 8) ? 0 : YM_ERR_BACKEND;
     } else if (j->kind == YJ_HOME) {
@@ -448,20 +489,26 @@ static void ym_url_home(char *o, int n)
 
 static void ym_req_home(void)
 {
-    if (!ym_conf.url[0]) return;
+    int direct = ym_conf.mode != 1;
+    if (!direct && !ym_conf.url[0]) return;
     int gen = 1;
     if (ym_home) { gen = ym_home->gen + 1; ym_home->state = 1; ym_home->rc = 0; }
     struct ym_job *j = ym_job_new(YJ_HOME);
     if (!j) return;
     j->gen = gen;
-    ym_url_home(j->url, sizeof j->url);
+    ym_cpy(j->lang_code, sizeof j->lang_code, ym_lang_code());
+    if (!direct) ym_url_home(j->url, sizeof j->url);
     if (!ym_home) { ym_home = ym_home_new(); if (ym_home) { ym_home->state = 1; ym_home->gen = gen; } }
     ym_submit(j, 0);
 }
 
 static void ym_req_search(const char *q, int type)
 {
-    if (!ym_conf.url[0]) return;
+    if (ym_conf.mode == 1 && !ym_conf.url[0]) {
+        ym_list_free(&ym_search.items);
+        ym_search.state = 3; ym_search.rc = YM_ERR_BACKEND;
+        return;
+    }
     int gen = ++ym_search.gen;
     ym_search.state = 1; ym_search.rc = 0; ym_search.type = type;
     ym_cpy(ym_search.qsent, sizeof ym_search.qsent, q);
@@ -472,13 +519,17 @@ static void ym_req_search(const char *q, int type)
     struct ym_job *j = ym_job_new(YJ_SEARCH);
     if (!j) { ym_search.state = 3; ym_search.rc = YM_ERR_BACKEND; return; }
     j->gen = gen; j->type = type;
-    snprintf(j->url, sizeof j->url, "%s/search?q=%s&type=%s&lang=%s", ym_conf.url, eq, TY[type], ym_lang_code());
+    ym_cpy(j->q, sizeof j->q, q);
+    ym_cpy(j->lang_code, sizeof j->lang_code, ym_lang_code());
+    if (ym_conf.mode == 1)
+        snprintf(j->url, sizeof j->url, "%s/search?q=%s&type=%s&lang=%s", ym_conf.url, eq, TY[type], ym_lang_code());
     ym_submit(j, 0);
 }
 
 static void ym_req_detail(int nav_idx, int kind, const char *id)
 {
-    if (!ym_conf.url[0] || nav_idx < 0 || nav_idx >= YM_PAGE_MAX) return;
+    if (nav_idx < 0 || nav_idx >= YM_PAGE_MAX) return;
+    if (ym_conf.mode == 1 && !ym_conf.url[0]) return;
     struct ym_nav *nav = &ym_navs[nav_idx];
     int gen = ++nav->det.gen;
     nav->det.state = 1; nav->det.rc = 0; nav->det.kind = kind;
@@ -488,7 +539,9 @@ static void ym_req_detail(int nav_idx, int kind, const char *id)
     if (!j) { nav->det.state = 3; nav->det.rc = YM_ERR_BACKEND; return; }
     j->gen = gen; j->dkind = kind; j->nav_idx = nav_idx;
     ym_cpy(j->id, sizeof j->id, id);
-    snprintf(j->url, sizeof j->url, "%s/%s/%s?lang=%s", ym_conf.url, kn, id, ym_lang_code());
+    ym_cpy(j->lang_code, sizeof j->lang_code, ym_lang_code());
+    if (ym_conf.mode == 1)
+        snprintf(j->url, sizeof j->url, "%s/%s/%s?lang=%s", ym_conf.url, kn, id, ym_lang_code());
     ym_submit(j, 0);
 }
 
@@ -502,81 +555,6 @@ static void ym_req_ping(void)
     ym_submit(j, 0);
 }
 
-/* ------------------------------------------------------------------ local library (SD/Music)
- * No relay, no network: the files already on the card. Tags via hibytag (FLAC/MP3/M4A); other
- * formats and untagged files fall back to "NN - Title" and the folder names. */
-static int ym_audio_ext(const char *name)
-{
-    const char *dot = strrchr(name, '.');
-    if (!dot) return 0;
-    static const char *const E[] = { ".mp3", ".m4a", ".flac", ".wav", ".aac", ".ogg", ".oga", ".opus", ".ape", ".dsf", ".dff", ".wv", ".aiff", ".aif", ".alac", 0 };
-    for (int i = 0; E[i]; i++) if (!strcasecmp(dot, E[i])) return 1;
-    return 0;
-}
-
-static void ym_local_walk(struct ym_local_list *L, const char *dir, int depth)
-{
-    if (!L || L->n >= YM_LOCAL_CAP || depth > 5) return;
-    DIR *d = opendir(dir);
-    if (!d) return;
-    struct dirent *e;
-    while ((e = readdir(d)) && L->n < YM_LOCAL_CAP) {
-        if (e->d_name[0] == '.') continue;
-        char p[YM_LOCAL_PATH];
-        int w = snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
-        if (w <= 0 || w >= (int)sizeof p) continue;
-        struct stat st;
-        if (lstat(p, &st)) continue;
-        if (S_ISDIR(st.st_mode)) { ym_local_walk(L, p, depth + 1); continue; }
-        if (!S_ISREG(st.st_mode) || !ym_audio_ext(e->d_name)) continue;
-        struct ym_local x; memset(&x, 0, sizeof x);
-        ym_cpy(x.path, sizeof x.path, p);
-        ym_local_defaults(p, x.title, sizeof x.title, x.artist, sizeof x.artist, x.album, sizeof x.album);
-        ht_tags t;
-        if (ht_read(p, &t) == HT_OK) {
-            if (t.v[HT_TITLE] && *t.v[HT_TITLE]) ym_cpy(x.title, sizeof x.title, t.v[HT_TITLE]);
-            if (t.v[HT_ARTIST] && *t.v[HT_ARTIST]) ym_cpy(x.artist, sizeof x.artist, t.v[HT_ARTIST]);
-            else if (t.v[HT_ALBUMARTIST] && *t.v[HT_ALBUMARTIST]) ym_cpy(x.artist, sizeof x.artist, t.v[HT_ALBUMARTIST]);
-            if (t.v[HT_ALBUM] && *t.v[HT_ALBUM]) ym_cpy(x.album, sizeof x.album, t.v[HT_ALBUM]);
-            ht_tags_free(&t);
-        }
-        ym_local_add(L, &x);
-    }
-    closedir(d);
-}
-
-static int ym_local_cmp(const void *a, const void *b)
-{
-    const struct ym_local *x = a, *y = b;
-    int r = strcasecmp(x->title, y->title);
-    return r ? r : strcasecmp(x->path, y->path);
-}
-
-static struct ym_local_list *ym_scan_local(void)
-{
-    struct ym_local_list *L = calloc(1, sizeof *L);
-    if (!L) return 0;
-    if (!sd_present()) { L->state = 3; L->rc = YM_ERR_SD; return L; }
-    ym_local_walk(L, YM_SDROOT "/Music", 0);
-    if (L->n > 1) qsort(L->it, (size_t)L->n, sizeof *L->it, ym_local_cmp);
-    L->state = 2; L->rc = 0;
-    return L;
-}
-
-static void ym_req_local(void)
-{
-    int gen = ym_local ? ym_local->gen + 1 : 1;
-    if (!ym_local) {
-        ym_local = calloc(1, sizeof *ym_local);
-        if (!ym_local) return;
-    }
-    ym_local->state = 1; ym_local->rc = 0; ym_local->gen = gen;
-    struct ym_job *j = ym_job_new(YJ_LOCAL);
-    if (!j) { ym_local->state = 3; ym_local->rc = YM_ERR_NET; return; }
-    j->gen = gen;
-    ym_submit(j, 0);
-}
-
 /* ------------------------------------------------------------------ play queue and stream cache
  * Each queued song is cached whole on the card under ByOS/cache/ytmusic/audio/<id>/track.m4a
  * (with cover.jpg beside it). The stock player opens M4A files from the SD card; hibytag reads
@@ -586,7 +564,7 @@ enum { YQ_NONE = 0, YQ_QUEUED, YQ_RUN, YQ_DONE, YQ_FAIL };
 struct ym_qitem {
     struct ym_item it;
     char path[340];
-    unsigned char state, err, tries, local;
+    unsigned char state, err, tries, direct;
     long long got, total;
     double last_fail;
 };
@@ -740,9 +718,16 @@ static void ym_audio_evict(long long need)
         long long tot = 0; time_t oldest = 0; char victim[400] = ""; int nv = 0; struct dirent *e;
         while ((e = readdir(d))) {
             if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-            char dir[420], tr[460]; snprintf(dir, sizeof dir, YM_AUDIO "/%s", e->d_name); snprintf(tr, sizeof tr, "%s/track.m4a", dir);
+            char dir[420], tr[460]; snprintf(dir, sizeof dir, YM_AUDIO "/%s", e->d_name);
             struct stat s;
-            if (stat(tr, &s) || !S_ISREG(s.st_mode)) { if (!stat(dir, &s) && S_ISDIR(s.st_mode)) tot += ym_dir_usage(dir); continue; }
+            int have_tr = 0;
+            snprintf(tr, sizeof tr, "%s/track.m4a", dir);
+            if (!stat(tr, &s) && S_ISREG(s.st_mode)) have_tr = 1;
+            else {
+                snprintf(tr, sizeof tr, "%s/track.aac", dir);
+                if (!stat(tr, &s) && S_ISREG(s.st_mode)) have_tr = 1;
+            }
+            if (!have_tr) { if (!stat(dir, &s) && S_ISDIR(s.st_mode)) tot += ym_dir_usage(dir); continue; }
             tot += ym_dir_usage(dir);
             pthread_mutex_lock(&ym_qmu); int keep = ym_q_in_session_locked(tr); pthread_mutex_unlock(&ym_qmu);
             if (!keep && (!victim[0] || s.st_mtime < oldest)) { oldest = s.st_mtime; ym_cpy(victim, sizeof victim, dir); nv = 1; }
@@ -774,7 +759,7 @@ static int ym_fetch_cover(const char *id, const char *thumb, int protect)
 }
 
 /* downloads one queue item; returns 0 ok, or a YM_ERR_* code. gen/idx identify the queue entry. */
-static int ym_dl_item(int idx, unsigned gen, const struct ym_item *it, const char *path)
+static int ym_dl_item(int idx, unsigned gen, const struct ym_item *it, const char *path, int direct)
 {
     if (!sd_present()) return YM_ERR_SD;
     ym_dirs();
@@ -783,14 +768,27 @@ static int ym_dl_item(int idx, unsigned gen, const struct ym_item *it, const cha
     if (access(dir, F_OK)) return YM_ERR_SD;
     int prot = ym_net_foreground();
     if (!access(path, R_OK) && ym_file_size(path) > 1024) goto have_audio;
-    ym_audio_evict(12LL << 20);
+    ym_audio_evict(direct ? 8LL << 20 : 12LL << 20);
     long long fr = free_bytes(YM_AUDIO);
     if (fr >= 0 && fr < (16LL << 20)) return YM_ERR_SPACE;
-    char url[900];
-    if (ym_stream_url(ym_conf.url, it, url, sizeof url)) return YM_ERR_BAD;
     char part[360]; snprintf(part, sizeof part, "%s.part", path);
-    char *argv[] = { NETBIN, "get", url, (char *)path, 0 };
-    const char *env[] = { "HIBYNET_RESUME=1", "HIBYNET_TIMEOUT=90", 0 };
+    char url[900] = "", lang[16] = "";
+    char *rargv[5] = { 0 };
+    char *dargv[11] = { 0 };
+    const char *env_res[] = { "HIBYNET_RESUME=1", "HIBYNET_TIMEOUT=90", 0 };
+    const char *env_dir[] = { "HIBYNET_TIMEOUT=60", 0 };
+    char **argv; const char *const *env;
+    if (direct) {
+        ym_cpy(lang, sizeof lang, ym_lang_code());
+        dargv[0] = NETBIN; dargv[1] = "yt"; dargv[2] = "play"; dargv[3] = lang;
+        dargv[4] = (char *)it->id; dargv[5] = (char *)path;
+        dargv[6] = (char *)it->title; dargv[7] = (char *)it->artist; dargv[8] = (char *)it->extra; dargv[9] = 0;
+        argv = dargv; env = env_dir;
+    } else {
+        if (ym_stream_url(ym_conf.url, it, url, sizeof url)) return YM_ERR_BAD;
+        rargv[0] = NETBIN; rargv[1] = "get"; rargv[2] = url; rargv[3] = (char *)path; rargv[4] = 0;
+        argv = rargv; env = env_res;
+    }
     int efd = -1;
     pid_t pid = ym_spawn(argv, &efd, env, prot);
     if (pid <= 0) return YM_ERR_NET;
@@ -823,7 +821,14 @@ static int ym_dl_item(int idx, unsigned gen, const struct ym_item *it, const cha
         usleep(80000);
     }
     if (efd >= 0) close(efd);
-    if (killed) { unlink(part); return YM_ERR_BAD; }
+    if (killed) {
+        if (direct) {
+            char t[400];
+            snprintf(t, sizeof t, "%s.m4a.part", path); unlink(t);
+            snprintf(t, sizeof t, "%s.aac.part", path); unlink(t);
+        } else unlink(part);
+        return YM_ERR_BAD;
+    }
     if (!access(path, R_OK) && ym_file_size(path) > 1024) goto have_audio;
     if (!access(part, R_OK) && ym_file_size(part) > 1024) {
         if (!rename(part, path)) goto have_audio;
@@ -852,7 +857,7 @@ static void *ym_dl_worker(void *arg)
         struct np_info ni; memset(&ni, 0, sizeof ni); np_get(&ni);
         ym_q_sync(&ni, 0);
 
-        int target = -1; unsigned gen = 0; struct ym_item it; char path[340];
+        int target = -1, target_direct = 0; unsigned gen = 0; struct ym_item it; char path[340];
         pthread_mutex_lock(&ym_qmu);
         if (ym_qs.on && ym_qs.n > 0) {
             int c = ym_qs.cur;
@@ -863,11 +868,6 @@ static void *ym_dl_worker(void *arg)
                 int i = pass == 0 ? c : c + 1;
                 if (i < 0 || i >= ym_qs.n) continue;
                 struct ym_qitem *q = &ym_qs.q[i];
-                if (q->local) {                                     /* already on the card: never download */
-                    q->state = YQ_DONE; q->err = 0;
-                    if (i == c && !ym_qs.started) ym_send_play_locked();
-                    continue;
-                }
                 int have = q->path[0] && !access(q->path, R_OK) && ym_file_size(q->path) > 1024;
                 if (have) {
                     if (q->state != YQ_DONE) { q->state = YQ_DONE; q->err = 0; }
@@ -882,7 +882,8 @@ static void *ym_dl_worker(void *arg)
                 }
                 if (q->state == YQ_QUEUED) {
                     q->state = YQ_RUN; q->err = 0; q->got = q->total = 0;
-                    target = i; gen = ym_qs.gen; it = q->it; ym_cpy(path, sizeof path, q->path);
+                    target = i; gen = ym_qs.gen; it = q->it; target_direct = q->direct;
+                    ym_cpy(path, sizeof path, q->path);
                     break;
                 }
             }
@@ -897,7 +898,7 @@ static void *ym_dl_worker(void *arg)
             pthread_mutex_unlock(&ym_qmu);
             continue;
         }
-        int rc = ym_dl_item(target, gen, &it, path);
+        int rc = ym_dl_item(target, gen, &it, path, target_direct);
         if (rc) ym_q_mark_fail(target, gen, rc);
         else ym_cache_measure();
     }
@@ -915,7 +916,7 @@ static void ym_dl_start(void)
 /* start playing a list of song items from index `start` */
 static int ym_play_list(const struct ym_item *items, int n, int start, const char *title, int shuffle)
 {
-    if (!ym_conf.url[0]) return -1;
+    if (ym_conf.mode == 1 && !ym_conf.url[0]) return -1;
     if (!sd_present()) return YM_ERR_SD;
     int nsong = 0;
     for (int i = 0; i < n; i++) if (items[i].kind == YMK_SONG && ym_valid_id(items[i].id)) nsong++;
@@ -926,7 +927,8 @@ static int ym_play_list(const struct ym_item *items, int n, int start, const cha
     for (int i = 0; i < n; i++) {
         if (items[i].kind != YMK_SONG || !ym_valid_id(items[i].id)) continue;
         nq[k].it = items[i]; nq[k].state = YQ_QUEUED; nq[k].tries = 0;
-        ym_track_path(items[i].id, nq[k].path, sizeof nq[k].path);
+        nq[k].direct = (unsigned char)(ym_conf.mode != 1);
+        ym_track_path_for(items[i].id, ym_conf.mode, nq[k].path, sizeof nq[k].path);
         if (cur < 0 && i >= start) cur = k;
         k++;
     }
@@ -946,44 +948,6 @@ static int ym_play_list(const struct ym_item *items, int n, int start, const cha
     pthread_cond_broadcast(&ym_qcv);
     pthread_mutex_unlock(&ym_qmu);
     ym_dl_start();
-    ym_now_refresh();
-    return 0;
-}
-
-/* play local files from the card (filtered by `filter` if given); nothing is downloaded */
-static int ym_play_local(const struct ym_local_list *L, const char *filter, int start_full_idx)
-{
-    if (!L || L->n <= 0) return -1;
-    int nmatch = 0;
-    for (int i = 0; i < L->n; i++) if (ym_local_match(&L->it[i], filter)) nmatch++;
-    if (nmatch <= 0) return -1;
-    struct ym_qitem *nq = calloc((size_t)nmatch, sizeof *nq);
-    if (!nq) return -1;
-    int k = 0, cur = 0;
-    for (int i = 0; i < L->n; i++) {
-        const struct ym_local *x = &L->it[i];
-        if (!ym_local_match(x, filter)) continue;
-        struct ym_qitem *q = &nq[k];
-        q->it.kind = YMK_SONG;
-        snprintf(q->it.id, sizeof q->it.id, "loc%08x", ym_hash(x->path));
-        ym_cpy(q->it.title, sizeof q->it.title, x->title);
-        ym_cpy(q->it.artist, sizeof q->it.artist, x->artist);
-        ym_cpy(q->it.extra, sizeof q->it.extra, x->album);
-        q->it.dur = x->dur;
-        ym_cpy(q->path, sizeof q->path, x->path);
-        q->local = 1; q->state = YQ_DONE; q->tries = 0;
-        if (i == start_full_idx) cur = k;
-        k++;
-    }
-    pthread_mutex_lock(&ym_qmu);
-    ym_q_free_locked();
-    ym_qs.q = nq; ym_qs.n = nmatch; ym_qs.cur = cur; ym_qs.on = 1;
-    ym_qs.gen++;
-    ym_qs.mode = 0xff; ym_qs.started = 0; ym_qs.sent_id = 0; ym_qs.t0 = now_ms();
-    ym_cpy(ym_qs.title, sizeof ym_qs.title, "Local");
-    ym_send_play_locked();
-    pthread_cond_broadcast(&ym_qcv);
-    pthread_mutex_unlock(&ym_qmu);
     ym_now_refresh();
     return 0;
 }
@@ -1048,13 +1012,6 @@ static int ym_poll(void)
             break;
         case YJ_PING:
             ym_ping_state = j->rc ? 3 : 2; changed = 1;
-            break;
-        case YJ_LOCAL:
-            if (j->loc) {
-                if (!ym_local || j->loc->gen >= ym_local->gen) {
-                    ym_local_free(ym_local); ym_local = j->loc; j->loc = 0; changed = 1;
-                }
-            } else if (ym_local) { ym_local->state = 3; ym_local->rc = j->rc; changed = 1; }
             break;
         case YJ_THUMB: {
             uint32_t h = ym_hash(j->url);

@@ -18,7 +18,7 @@
 enum {
     YH_ROW = 100, YH_CARD, YH_SEG, YH_MORE, YH_SET_URL, YH_PING, YH_CLEAR_CACHE,
     YH_DET_PLAY, YH_DET_SHUFFLE, YH_MINI, YH_MPLAY, YH_OPEN_SET, YH_OPEN_RELAY,
-    YH_RTAB, YH_LOCAL_ROW
+    YH_RTAB
 };
 
 static int ym_clip0, ym_clip1;
@@ -197,58 +197,7 @@ static void ym_mini(uint16_t *d)
     draw_toast(d);
 }
 
-/* ------------------------------------------------------------------ local rows */
-static void ym_tile_text(uint16_t *d, int x, int y, int sz, const char *name)
-{
-    uint16_t col = ym_tile_col(name && *name ? name : "yt");
-    fill_rrect(d, x, y, sz, sz, sz * 0.17f, col, 255);
-    char g[8] = "";
-    if (name && *name) {
-        unsigned char c0 = (unsigned char)name[0];
-        int l = c0 < 0x80 ? 1 : c0 >= 0xF0 ? 4 : c0 >= 0xE0 ? 3 : 2;
-        if (l > (int)strlen(name)) l = (int)strlen(name);
-        memcpy(g, name, (size_t)l); g[l] = 0;
-    }
-    if (g[0]) { int fs = sz >= 80 ? 28 : 22; if (tw_n(g, fs, -1) > sz - 6) fs = 15; ym_center(d, x + sz / 2, y + sz / 2 + fs / 3, g, fs, mix565(col, 0xFFFF, 210), sz - 4); }
-    else fill_circle(d, x + sz / 2.f, y + sz / 2.f, sz / 5.f, mix565(col, 0xFFFF, 120), 255);
-}
-
-static void ym_local_row(uint16_t *d, int y, const struct ym_local *x, int idx, int kind_hit)
-{
-    if (y + 64 <= 30 || y >= H) return;
-    if (fm_pressed(kind_hit, idx)) for (int yy = y < 30 ? 30 : y; yy < y + 64 && yy < H; yy++) ym_hline(d, 0, W, yy, YMC_ROW);
-    ym_tile_text(d, 14, y + 8, 48, x->title);
-    draw_text(d, 74, y + 27, x->title, 15, 0xFFFF, W - 74 - 14, 0, H);
-    char sub[220] = "";
-    if (x->artist[0] && x->album[0]) snprintf(sub, sizeof sub, "%s · %s", x->artist, x->album);
-    else snprintf(sub, sizeof sub, "%s", x->artist[0] ? x->artist : x->album);
-    if (sub[0]) draw_text(d, 74, y + 45, sub, 12, YMC_GREY, W - 74 - 14, 0, H);
-    ym_hline(d, 74, W, y + 63, YMC_SEP);
-    ym_hit(0, y, W, y + 64, kind_hit, idx);
-}
-
-static void ym_local_empty(uint16_t *d, int y0)
-{
-    if (ym_local && ym_local->state == 3) {
-        ym_center(d, W / 2, y0 + 40, ym_local->rc == YM_ERR_SD ? tr("No hay tarjeta SD") : tr("No se pudo cargar"), 15, YMC_GREY, W - 40);
-        return;
-    }
-    int y = y0 + 56;
-    const char *m = tr("No hay música local en la tarjeta");
-    y += draw_wrapped(0, 30, y, W - 60, m, 15, 0, 22, 0);
-    draw_wrapped(d, 30, y0 + 56, W - 60, m, 15, rgb(210, 210, 216), 22, 1);
-    const char *h = tr("Copia tus canciones a la carpeta Music de la tarjeta, o descárgalas con el relay.");
-    y += 14;
-    int hh = draw_wrapped(0, 30, y, W - 60, h, 12, 0, 17, 0);
-    draw_wrapped(d, 30, y, W - 60, h, 12, YMC_GREY, 17, 1);
-    y += hh + 26;
-    (void)hh;
-    const char *t = tr("Reintentar"); int w = tw_n(t, 15, -1);
-    draw_text(d, (W - w) / 2, y, t, 15, fm_pressed(FH_RETRY, 0) ? rgb(5, 66, 128) : YMC_BLUE, 0, 0, H);
-    ym_hit(W / 2 - w / 2 - 24, y - 22, W / 2 + w / 2 + 24, y + 14, FH_RETRY, 0);
-}
-
-/* ------------------------------------------------------------------ root (home shelves / local) */
+/* ------------------------------------------------------------------ root (home shelves / relay setup) */
 static int ym_root_hb(float pos)
 {
     float c = pos < 0 ? 0 : pos > 46 ? 46 : pos;
@@ -266,30 +215,11 @@ static void ym_render_root(uint16_t *d)
     int hb = ty + 36;
     int base_y = 160 - (int)pos;
     int bottom = ym_bottom();
-    int local_tab = ym_conf.mode == 1;
+    int relay_tab = ym_conf.mode == 1;
     for (int i = 30 * W; i < W * H; i++) d[i] = 0;
     ym_clip0 = hb; ym_clip1 = bottom;
 
-    if (local_tab) {
-        int y = base_y;
-        if (!ym_local || (ym_local->state == 1 && ym_local->n == 0)) {
-            fm_spinner_at(d, W / 2, hb + 86);
-            ym_center(d, W / 2, hb + 122, tr("Buscando…"), 14, YMC_GREY, W - 40);
-            nav->ch = 0;
-        } else if (ym_local->state == 3) {
-            ym_local_empty(d, hb);
-            nav->ch = 0;
-        } else if (ym_local->n == 0) {
-            ym_local_empty(d, hb);
-            nav->ch = 0;
-        } else {
-            for (int i = 0; i < ym_local->n; i++) {
-                ym_local_row(d, y, &ym_local->it[i], i, YH_LOCAL_ROW);
-                y += 64;
-            }
-            nav->ch = y - base_y + 14; if (nav->ch < 0) nav->ch = 0;
-        }
-    } else if (!ym_conf.url[0]) {
+    if (relay_tab && !ym_conf.url[0]) {
         int y = hb + 60;
         const char *m = tr("Configura el relay de YouTube Music en tu red local para buscar y escuchar sin anuncios.");
         int mh = draw_wrapped(0, 26, y, W - 52, m, 14, 0, 20, 0);
@@ -308,12 +238,9 @@ static void ym_render_root(uint16_t *d)
         int y = hb + 78;
         ym_center(d, W / 2, y, tr("No se pudo cargar"), 16, YMC_GREY, W - 40);
         y += 26;
-        if (!ym_conf.url[0]) ym_center(d, W / 2, y, tr("Configura el relay en Ajustes"), 13, YMC_GREY, W - 40);
-        else {
-            const char *t = tr("Reintentar"); int w = tw_n(t, 15, -1);
-            draw_text(d, (W - w) / 2, y, t, 15, fm_pressed(FH_RETRY, 0) ? rgb(5, 66, 128) : YMC_BLUE, 0, 0, H);
-            ym_hit(W / 2 - w / 2 - 24, y - 22, W / 2 + w / 2 + 24, y + 14, FH_RETRY, 0);
-        }
+        const char *t = tr("Reintentar"); int w = tw_n(t, 15, -1);
+        draw_text(d, (W - w) / 2, y, t, 15, fm_pressed(FH_RETRY, 0) ? rgb(5, 66, 128) : YMC_BLUE, 0, 0, H);
+        ym_hit(W / 2 - w / 2 - 24, y - 22, W / 2 + w / 2 + 24, y + 14, FH_RETRY, 0);
         nav->ch = 0;
     } else {
         int y = base_y, drew_any = 0;
@@ -360,12 +287,12 @@ static void ym_render_root(uint16_t *d)
     fm_glyph_search(d, 32, by + 18, YMC_GREY);
     draw_text(d, 46, by + 24, tr("Buscar música"), 16, YMC_GREY, W - 46 - 24, 30, H);
     fm_hit(16, by - 4, W - 16, by + 40, FH_BAR, 0);
-    /* source tabs: YouTube (relay) / Local (the card, no network) */
+    /* source tabs: YouTube (direct on the device) / Relay (optional LAN server) */
     int sx = 16, sw = W - 32, pw = (sw - 4) / 2;
     fill_rrect(d, sx, ty, sw, 30, 9, YMC_FIELD, 255);
-    fill_rrect(d, sx + 2 + (local_tab ? pw : 0), ty + 2, pw, 26, 7, rgb(99, 99, 104), 255);
-    ym_center(d, sx + 2 + pw / 2, ty + 20, tr("YouTube"), 13, local_tab ? YMC_GREY : 0xFFFF, pw - 4);
-    ym_center(d, sx + 2 + pw + pw / 2, ty + 20, tr("Local"), 13, local_tab ? 0xFFFF : YMC_GREY, pw - 4);
+    fill_rrect(d, sx + 2 + (relay_tab ? pw : 0), ty + 2, pw, 26, 7, rgb(99, 99, 104), 255);
+    ym_center(d, sx + 2 + pw / 2, ty + 20, tr("YouTube"), 13, relay_tab ? YMC_GREY : 0xFFFF, pw - 4);
+    ym_center(d, sx + 2 + pw + pw / 2, ty + 20, tr("Relay"), 13, relay_tab ? 0xFFFF : YMC_GREY, pw - 4);
     fm_hit(sx + 2, ty - 2, sx + 2 + pw, ty + 32, YH_RTAB, 0);
     fm_hit(sx + 2 + pw, ty - 2, sx + sw - 2, ty + 32, YH_RTAB, 1);
     fm_chrome_status(d);
@@ -377,25 +304,12 @@ static void ym_render_search(uint16_t *d)
 {
     struct ym_nav *nav = &ym_navs[ym_sp];
     int bottom = ym_bottom();
-    int local = ym_local_search;
-    int top = local ? 82 : 120;
+    int top = 120;
     int y = top - (int)(nav->pos < 0 ? 0 : nav->pos), y0 = y;
     for (int i = 30 * W; i < W * H; i++) d[i] = 0;
     ym_clip0 = top; ym_clip1 = bottom;
 
-    if (local) {
-        if (!ym_local || (ym_local->state == 1 && ym_local->n == 0)) { fm_spinner_at(d, W / 2, top + 40); ym_center(d, W / 2, top + 76, tr("Buscando…"), 14, YMC_GREY, W - 40); y = top + 120; }
-        else if (ym_local->state == 3 || ym_local->n == 0) { ym_local_empty(d, top); y = top + 220; }
-        else {
-            int shown = 0;
-            for (int i = 0; i < ym_local->n; i++) {
-                if (!ym_local_match(&ym_local->it[i], ym_search.q)) continue;
-                ym_local_row(d, y, &ym_local->it[i], i, YH_ROW);
-                y += 64; shown++;
-            }
-            if (!shown) { ym_center(d, W / 2, top + 40, tr("Sin resultados"), 15, YMC_GREY, W - 40); y = top + 100; }
-        }
-    } else if (ym_search.state == 1) { fm_spinner_at(d, W / 2, top + 40); ym_center(d, W / 2, top + 76, tr("Buscando…"), 14, YMC_GREY, W - 40); y = top + 120; }
+    if (ym_search.state == 1) { fm_spinner_at(d, W / 2, top + 40); ym_center(d, W / 2, top + 76, tr("Buscando…"), 14, YMC_GREY, W - 40); y = top + 120; }
     else if (ym_search.state == 3) {
         ym_center(d, W / 2, top + 40, tr("No se pudo cargar"), 15, YMC_GREY, W - 40);
         const char *t = tr("Reintentar"); int w = tw_n(t, 15, -1);
@@ -438,7 +352,7 @@ static void ym_render_search(uint16_t *d)
         fm_glyph_x(d, W - 28, 53, 3, YMC_FIELD);
         fm_hit(W - 46, 33, W - 10, 73, FH_CLEAR, 0);
     }
-    if (!local) {
+    {
         /* four-way segmented control (Songs / Albums / Artists / Playlists) */
         int sx = 12, sw = W - 24, pw = (sw - 4) / 4;
         fill_rrect(d, sx, YM_TAB_Y, sw, 30, 9, YMC_FIELD, 255);
@@ -598,10 +512,6 @@ static void ym_render_set(uint16_t *d)
     int hh = draw_wrapped(0, 16, y, W - 32, help, 12, 0, 17, 0);
     draw_wrapped(d, 16, y, W - 32, help, 12, YMC_GREY, 17, 1);
     y += hh + 14;
-    const char *lnote = tr("La pestaña Local reproduce la música de la tarjeta sin relay.");
-    int hhl = draw_wrapped(0, 16, y, W - 32, lnote, 12, 0, 17, 0);
-    draw_wrapped(d, 16, y, W - 32, lnote, 12, YMC_GREY, 17, 1);
-    y += hhl + 12;
     const char *note = tr("YTM_NOTE");
     int hh2 = draw_wrapped(0, 16, y, W - 32, note, 11, 0, 15, 0);
     draw_wrapped(d, 16, y, W - 32, note, 11, rgb(110, 110, 116), 15, 1);

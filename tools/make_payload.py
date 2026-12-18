@@ -91,7 +91,7 @@ SRCS = {
     "hibymix": ["src/hibymix.c"],
     "hibytag": ["src/hibytag.c", "src/hibytag.h"],
     "hibymod_disp.so": ["src/hibymod_disp.c", "src/hm_shared.h"],
-    "hibynet": ["src/hibynet.c"],
+    "hibynet": ["src/hibynet.c", "src/hibynet_yt.inc.c", "src/yt_inner.inc.c", "src/hibynet_radio.inc.c", "src/radio_stream.inc.c"],
     "hibybudsd": ["src/hibybudsd.c"],
     "hibyguard": ["src/hibyguard.c", "src/hm_shared.h"],
     "hibysync": ["src/hibysync.c", "src/btp.h", "src/btp_*.inc.c", "src/ota_net.inc.c"],

@@ -192,7 +192,6 @@ int main(void)
         ui_lang = langs[li]; char n[64];
         for (int s = 1; s < 5; s++) ym_detail_free(&ym_navs[s].det);
         ym_list_free(&ym_search.items);
-        ym_local_free(ym_local); ym_local = 0;
         ym_conf_default(&ym_conf);
         snprintf(ym_conf.url, sizeof ym_conf.url, "http://192.168.1.20:8765");
         ym_conf.mode = 0;
@@ -228,32 +227,18 @@ int main(void)
         snprintf(n, sizeof n, "%s_09_settings", lc[li]); frame(4, n);
         ym_navs[4].pos = 230; snprintf(n, sizeof n, "%s_09b_settings_notes", lc[li]); frame(4, n);
         ym_conf.url[0] = 0; memset(&ym_now, 0, sizeof ym_now);
-        ym_now.have = 0; ym_navs[0].page = YP_ROOT; ym_navs[0].pos = 0;
-        snprintf(n, sizeof n, "%s_10_setup", lc[li]); frame(0, n);
-        /* local library (no relay): songs on the card */
-        ym_conf.mode = 1;
-        ym_local = calloc(1, sizeof *ym_local); ym_local->state = 2; ym_local->gen = 1;
-        static const char *const LT[] = { "Get Lucky", "Blinding Lights", "Bohemian Rhapsody", "Creep", "Instant Crush", "Uptown Funk" };
-        static const char *const LA[] = { "Daft Punk", "The Weeknd", "Queen", "Radiohead", "Daft Punk", "Mark Ronson" };
-        static const char *const LB[] = { "Random Access Memories", "After Hours", "A Night at the Opera", "Pablo Honey", "Random Access Memories", "Uptown Special" };
-        for (int i = 0; i < 6; i++) {
-            struct ym_local x; memset(&x, 0, sizeof x);
-            snprintf(x.path, sizeof x.path, "/usr/data/mnt/sd_0/Music/YouTube/%s/0%d - %s.m4a", LB[i], i + 1, LT[i]);
-            snprintf(x.title, sizeof x.title, "%s", LT[i]);
-            snprintf(x.artist, sizeof x.artist, "%s", LA[i]);
-            snprintf(x.album, sizeof x.album, "%s", LB[i]);
-            ym_local_add(ym_local, &x);
-        }
-        ym_navs[0].pos = 0;
-        snprintf(n, sizeof n, "%s_11_local", lc[li]); frame(0, n);
-        ym_now.have = 1; ym_now.state = YM_NOW_PLAY; ym_now.cur = SONG("loc1", "Get Lucky", "Daft Punk", 248, "Random Access Memories");
-        snprintf(n, sizeof n, "%s_12_local_playing", lc[li]); frame(0, n);
-        memset(&ym_now, 0, sizeof ym_now);
-        ym_local_free(ym_local); ym_local = 0;
+        ym_now.have = 1; ym_now.state = YM_NOW_PLAY; ym_now.cur = SONG("dQw4w9WgXcQ", "Get Lucky", "Daft Punk", 248, "Random Access Memories");
+        seed_item(&ym_now.cur, 0);
+        ym_navs[0].page = YP_ROOT; ym_navs[0].pos = 0;
+        snprintf(n, sizeof n, "%s_11_direct_home", lc[li]); frame(0, n);
+        ym_now.have = 0; memset(&ym_now, 0, sizeof ym_now);
+        ym_conf.mode = 1; ym_conf.url[0] = 0;
+        ym_home_free(ym_home); ym_home = 0;
+        ym_navs[0].page = YP_ROOT; ym_navs[0].pos = 0;
+        snprintf(n, sizeof n, "%s_12_relay_setup", lc[li]); frame(0, n);
         ym_conf.mode = 0;
     }
     ym_home_free(ym_home); ym_home = 0;
-    ym_local_free(ym_local); ym_local = 0;
     ym_list_free(&ym_search.items);
     for (int s = 1; s < 5; s++) ym_detail_free(&ym_navs[s].det);
     ym_thumb_clear();

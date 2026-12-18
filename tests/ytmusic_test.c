@@ -1,7 +1,7 @@
 /* ytmusic_test.c - PC tests of the YouTube Music app's pure parts (src/ytmusic_core.inc.c):
- * relay TSV protocol (items, home sections, detail header, #err codes), URL normalisation and
- * encoding, stream URL with metadata, cache paths, config, durations and the small thumbnail
- * cache. ASan/UBSan.  Run: bash tests/ytmusic_test.sh */
+ * TSV protocol (items, home sections, detail header, #err codes), URL normalisation and
+ * encoding, stream URL with metadata, cache paths, config (direct / relay modes), durations
+ * and the small thumbnail cache. ASan/UBSan.  Run: bash tests/ytmusic_test.sh */
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <stdint.h>
@@ -116,23 +116,19 @@ static void t_conf_paths(void)
     struct ym_conf c;
     ym_conf_default(&c);
     CHECK(c.mode == -1 && c.cache_mb == 300, "default mode unset");
-    ym_conf_parse(&c, "url=192.168.1.50:8765/\ncache_mb=512\nmode=1\n");
+    ym_conf_parse(&c, "url=192.168.1.50:8765/\ncache_mb=512\nmode=relay\n");
     CHECK(!strcmp(c.url, "http://192.168.1.50:8765") && c.cache_mb == 512 && c.mode == 1, "conf parse %s %d mode %d", c.url, c.cache_mb, c.mode);
+    ym_conf_parse(&c, "mode=direct\n");
+    CHECK(c.mode == 0, "mode direct");
     ym_conf_parse(&c, "mode=0\n");
-    CHECK(c.mode == 0, "mode relay");
+    CHECK(c.mode == 0, "legacy numeric mode becomes direct");
+    ym_conf_parse(&c, "mode=1\n");
+    CHECK(c.mode == 0, "legacy local mode becomes direct");
     char wbuf[128]; FILE *wf = tmpfile(); ym_conf_write(&c, wf); rewind(wf); size_t wn = fread(wbuf, 1, sizeof wbuf - 1, wf); wbuf[wn] = 0; fclose(wf);
-    CHECK(strstr(wbuf, "mode=0\n") != 0, "conf write mode: %s", wbuf);
-    {
-        char t[96], a[96], al[64];
-        ym_local_defaults("/usr/data/mnt/sd_0/Music/YouTube/Daft Punk/Random Access Memories/07 - Get Lucky.m4a", t, sizeof t, a, sizeof a, al, sizeof al);
-        CHECK(!strcmp(t, "Get Lucky") && !strcmp(a, "Daft Punk") && !strcmp(al, "Random Access Memories"), "local defaults 3 dirs: '%s' '%s' '%s'", t, a, al);
-        ym_local_defaults("/usr/data/mnt/sd_0/Music/YouTube/04. One More Time.flac", t, sizeof t, a, sizeof a, al, sizeof al);
-        CHECK(!strcmp(t, "One More Time") && !strcmp(a, "") && !strcmp(al, ""), "local defaults flat: '%s' '%s'", t, al);
-        struct ym_local x; memset(&x, 0, sizeof x); strcpy(x.title, "Get Lucky"); strcpy(x.artist, "Daft Punk"); strcpy(x.album, "RAM");
-        CHECK(ym_local_match(&x, "daft") && ym_local_match(&x, "GET") && ym_local_match(&x, "") && !ym_local_match(&x, "queen"), "local match");
-        struct ym_local_list L; memset(&L, 0, sizeof L); for (int i = 0; i < 400; i++) ym_local_add(&L, &x);
-        CHECK(L.n == YM_LOCAL_CAP, "local cap %d", L.n); free(L.it);
-    }
+    CHECK(strstr(wbuf, "mode=direct\n") != 0, "conf write mode: %s", wbuf);
+    ym_conf_parse(&c, "mode=relay\n"); ym_conf_default(&c); c.mode = 1;
+    wf = tmpfile(); ym_conf_write(&c, wf); rewind(wf); wn = fread(wbuf, 1, sizeof wbuf - 1, wf); wbuf[wn] = 0; fclose(wf);
+    CHECK(strstr(wbuf, "mode=relay\n") != 0, "conf write relay: %s", wbuf);
     ym_conf_parse(&c, "url=http://x\nmode=0\n");
     ym_conf_parse(&c, "url=http://x\ncache_mb=2\n");
     CHECK(c.cache_mb == 64, "cache clamp low %d", c.cache_mb);
@@ -148,10 +144,16 @@ static void t_conf_paths(void)
     char p[340];
     ym_track_path("abc_DEF-123", p, sizeof p);
     CHECK(!strcmp(p, YM_AUDIO "/abc_DEF-123/track.m4a"), "track path %s", p);
+    ym_track_path_for("abc_DEF-123", 0, p, sizeof p);
+    CHECK(!strcmp(p, YM_AUDIO "/abc_DEF-123/track.aac"), "direct track path %s", p);
+    ym_track_path_for("abc_DEF-123", 1, p, sizeof p);
+    CHECK(!strcmp(p, YM_AUDIO "/abc_DEF-123/track.m4a"), "relay track path %s", p);
     ym_cover_path("abc_DEF-123", p, sizeof p);
     CHECK(!strcmp(p, YM_AUDIO "/abc_DEF-123/cover.jpg"), "cover path %s", p);
     ym_track_path("../x", p, sizeof p);
     CHECK(!p[0], "unsafe id path refused");
+    ym_track_path_for("../x", 0, p, sizeof p);
+    CHECK(!p[0], "unsafe direct id path refused");
     char th[300]; ym_thumb_path("https://img/1.jpg", 0, th, sizeof th);
     CHECK(strstr(th, YM_THUMBS "/") == th && strlen(th) > strlen(YM_THUMBS) + 5, "thumb path %s", th);
     char th2[300]; ym_thumb_path("https://img/1.jpg", 0, th2, sizeof th2);

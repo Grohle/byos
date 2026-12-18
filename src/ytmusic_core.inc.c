@@ -2,9 +2,10 @@
  * and the small thumbnail cache. No network, no threads, no drawing: the same code is compiled
  * into hibyshell and into the PC tests (tests/ytmusic_test.c, tests/ytmusic_render.c).
  *
- * The app talks to a small relay on the local network (relay/ytmusic/hibytube.py), which knows
- * nothing about the HiBy: plain HTTP, compact UTF-8 TSV lines (a few KB per page), and M4A
- * audio files ready for the stock player (docs/YT_MUSIC.md). */
+ * Default mode is DIRECT: the device itself talks to YouTube Music (through `hibynet yt`, see
+ * src/hibynet_yt.inc.c + src/yt_inner.inc.c) and gets the same compact UTF-8 TSV pages the
+ * optional LAN relay (relay/ytmusic/hibytube.py) speaks. Audio is cached on the SD card as
+ * ADTS .aac (direct) or M4A (relay) and played by the stock HiBy player (docs/YT_MUSIC.md). */
 
 #define YM_DATA    "/usr/data/hibymod/appdata/ytmusic"
 #define YM_SDROOT  "/usr/data/mnt/sd_0"
@@ -76,19 +77,11 @@ struct ym_now {
 };
 enum { YM_NOW_IDLE, YM_NOW_PREP, YM_NOW_PLAY, YM_NOW_PAUSE, YM_NOW_ERR };
 
-struct ym_conf { char url[200]; int cache_mb; int mode; };   /* mode: 0 relay/YouTube, 1 local, -1 unset */
-
-/* local library on the card (SD/Music): songs with paths, no network and no relay needed */
-#define YM_LOCAL_CAP  300
-#define YM_LOCAL_PATH 360
-struct ym_local { char path[YM_LOCAL_PATH]; char title[96]; char artist[96]; char album[64]; int dur; };
-struct ym_local_list { struct ym_local *it; int n, cap; int state, rc, gen; };
+struct ym_conf { char url[200]; int cache_mb; int mode; };   /* mode: 0 direct on-device YouTube, 1 LAN relay, -1 unset */
 
 /* shared app state (declared here so the UI render test sees exactly the same objects) */
 static struct ym_conf ym_conf;
 static struct ym_home *ym_home;
-static struct ym_local_list *ym_local;
-static int ym_local_search;        /* the Search page is filtering the local library, not the relay */
 static struct ym_search ym_search;
 static struct ym_nav ym_navs[YM_PAGE_MAX];
 static int ym_sp;
@@ -407,6 +400,14 @@ static void ym_track_path(const char *id, char *o, int n)
     snprintf(o, n, YM_AUDIO "/%s/track.m4a", id);
 }
 
+/* track file in the cache: direct mode writes ADTS .aac, relay mode M4A */
+static void ym_track_path_for(const char *id, int mode, char *o, int n)
+{
+    if (n <= 0) return;
+    if (!ym_valid_id(id)) { o[0] = 0; return; }
+    snprintf(o, n, YM_AUDIO "/%s/%s", id, mode == 1 ? "track.m4a" : "track.aac");
+}
+
 static void ym_cover_path(const char *id, char *o, int n)
 {
     if (n <= 0) return;
@@ -471,7 +472,10 @@ static void ym_conf_parse(struct ym_conf *c, const char *text)
             if (v > 2048) v = 2048;
             c->cache_mb = v;
         } else if (!strncmp(line, "mode=", 5)) {
-            c->mode = atoi(line + 5) == 1 ? 1 : 0;
+            const char *v = line + 5;
+            if (!strncmp(v, "direct", 6)) c->mode = 0;
+            else if (!strncmp(v, "relay", 5)) c->mode = 1;
+            else if (v[0] == '0' || v[0] == '1') c->mode = 0;   /* old configs: direct is the new default (relay URL kept) */
         }
     }
 }
@@ -479,99 +483,7 @@ static void ym_conf_parse(struct ym_conf *c, const char *text)
 static void ym_conf_write(const struct ym_conf *c, FILE *f)
 {
     if (!f) return;
-    fprintf(f, "url=%s\ncache_mb=%d\nmode=%d\n", c->url, c->cache_mb, c->mode == 1 ? 1 : 0);
-}
-
-/* ------------------------------------------------------------------ local library helpers */
-static void ym_local_free(struct ym_local_list *l)
-{
-    if (!l) return;
-    free(l->it);
-    free(l);
-}
-
-static int ym_local_add(struct ym_local_list *l, const struct ym_local *x)
-{
-    if (l->n >= YM_LOCAL_CAP) return -1;
-    if (l->n >= l->cap) {
-        int nc = l->cap ? l->cap * 2 : 32;
-        if (nc > YM_LOCAL_CAP) nc = YM_LOCAL_CAP;
-        struct ym_local *ni = realloc(l->it, (size_t)nc * sizeof *ni);
-        if (!ni) return -1;
-        l->it = ni; l->cap = nc;
-    }
-    l->it[l->n++] = *x;
-    return 0;
-}
-
-/* ASCII case-insensitive substring (UTF-8 bytes pass through unchanged) */
-static int ym_ci_has(const char *hay, const char *needle)
-{
-    if (!needle || !*needle) return 1;
-    if (!hay) return 0;
-    size_t nl = strlen(needle);
-    for (; *hay; hay++) {
-        size_t i = 0;
-        while (i < nl && hay[i]) {
-            unsigned char a = (unsigned char)hay[i], b = (unsigned char)needle[i];
-            if (a >= 'A' && a <= 'Z') a = (unsigned char)(a + 32);
-            if (b >= 'A' && b <= 'Z') b = (unsigned char)(b + 32);
-            if (a != b) break;
-            i++;
-        }
-        if (i == nl) return 1;
-    }
-    return 0;
-}
-
-static int ym_local_match(const struct ym_local *x, const char *q)
-{
-    if (!q || !*q) return 1;
-    while (*q == ' ') q++;
-    if (!*q) return 1;
-    return ym_ci_has(x->title, q) || ym_ci_has(x->artist, q) || ym_ci_has(x->album, q);
-}
-
-/* fallback title / album / artist from a path under .../Music/Album/NN - Title.ext or
- * .../Music/Artist/Album/NN - Title.ext (used when the file has no tags) */
-static void ym_local_defaults(const char *path, char *title, int tcap, char *artist, int acap, char *album, int alcap)
-{
-    if (title && tcap > 0) title[0] = 0;
-    if (artist && acap > 0) artist[0] = 0;
-    if (album && alcap > 0) album[0] = 0;
-    if (!path) return;
-    const char *base = strrchr(path, '/');
-    base = base ? base + 1 : path;
-    char t[128]; ym_cpy(t, sizeof t, base);
-    char *dot = strrchr(t, '.');
-    if (dot) *dot = 0;
-    /* strip a leading track number: "01 - ", "01. ", "01 " */
-    if (t[0] >= '0' && t[0] <= '9') {
-        int i = 0; while (t[i] >= '0' && t[i] <= '9') i++;
-        int j = i;
-        while (t[j] == ' ' || t[j] == '.' || t[j] == '-' || t[j] == '_') j++;
-        if (j > i && t[j]) memmove(t, t + j, strlen(t + j) + 1);
-    }
-    ym_trim(t);
-    if (title) ym_cpy(title, tcap, t[0] ? t : base);
-    char tmp[YM_LOCAL_PATH]; ym_cpy(tmp, sizeof tmp, path);
-    char *sl = strrchr(tmp, '/');
-    if (!sl) return;
-    *sl = 0;                                             /* without the file name */
-    char *d1 = strrchr(tmp, '/');
-    const char *album_dir = d1 ? d1 + 1 : tmp;
-    int generic = !strcmp(album_dir, "Music") || !strcmp(album_dir, "Musica") || !strcmp(album_dir, "YouTube") ||
-                  !strcmp(album_dir, "sd_0") || !album_dir[0];
-    if (generic) return;
-    if (album) ym_cpy(album, alcap, album_dir);
-    if (!d1) return;
-    *d1 = 0;
-    char *d2 = strrchr(tmp, '/');
-    const char *artist_dir = d2 ? d2 + 1 : tmp;
-    if (d2 && artist_dir[0] && strcmp(artist_dir, "Music") && strcmp(artist_dir, "Musica") &&
-        strcmp(artist_dir, "YouTube") && strcmp(artist_dir, "sd_0")) {
-        if (artist) ym_cpy(artist, acap, artist_dir);
-    }
+    fprintf(f, "url=%s\ncache_mb=%d\nmode=%s\n", c->url, c->cache_mb, c->mode == 1 ? "relay" : "direct");
 }
 
 /* ------------------------------------------------------------------ thumbnail cache in RAM
