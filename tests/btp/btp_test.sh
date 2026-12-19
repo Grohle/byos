@@ -25,6 +25,12 @@ if grep -q "ERROR: AddressSanitizer\|runtime error" $T/work/daemon.log 2>/dev/nu
     echo "  FAIL sanitizer report in the daemon log:"; grep -A5 "AddressSanitizer\|runtime error" $T/work/daemon.log | head -30; fails=$((fails + 1))
 else echo "  ok   no sanitizer reports from the daemon"; fi
 
+echo "=== 2b. daemon, HiBy R1 build (-DHM_MODEL_R1: MODEL \"R1\", also takes hibyos-update-r1.json)"
+if gcc $CF -DBTP_TEST -DHM_MODEL_R1 -I$R/src -o $T/hibysync-x86-r1 $R/src/hibysync.c; then
+    BTP_DAEMON_R1=1 ASAN_OPTIONS=detect_leaks=0 $T/btp_test daemon $T/hibysync-x86-r1 $T/work_r1 || fails=$((fails + 1))
+    if grep -q "ERROR: AddressSanitizer\|runtime error" $T/work_r1/daemon.log 2>/dev/null; then echo "  FAIL sanitizer report in the R1 daemon log"; fails=$((fails + 1)); fi
+else echo "  FAIL build of the R1 daemon"; fails=$((fails + 1)); fi
+
 echo "=== 3. release build of the core (no BTP_TEST) compiles cleanly"
 if gcc -fsyntax-only -Wall -Wextra -Wno-unused-function -I$R/src $R/src/hibysync.c 2>&1 | grep -q .; then
     gcc -fsyntax-only -Wall -Wextra -Wno-unused-function -I$R/src $R/src/hibysync.c; echo "  FAIL warnings"; fails=$((fails + 1))

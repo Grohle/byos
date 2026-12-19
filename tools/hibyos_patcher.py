@@ -15,6 +15,16 @@ The result is written to a "ByOS-<version>" folder next to the input file.
 It produces the same root filesystem content as tools/build.py (the Linux build), see
 docs/PATCHER.md. Unlike build.py it does not recompress HiBy's data: the compressed blocks
 of untouched files are copied byte for byte.
+
+Players: --model (ids of tools/models.json, default r3ii_2025). The input must be exactly the
+official file models.json names for that player, and the output is named after its "out_name".
+What goes in per player follows tools/build.py (OVERLAY_SKIP, the "models" of
+tools/vendor_edits.json, the TEXT_PATCHES and BIN_PATCHES rules, ROOTFS_LIMITS). A player whose
+"supported" is false is refused, unless --allow-unsupported is given (hidden; the HiBy R1, whose
+ByOS is an optional alpha that was never tested on a real player). Even then the patcher writes
+nothing until the user has read the alpha warning and typed its confirmation phrase at the
+keyboard ("R1 ALPHA AT MY OWN RISK"); without a keyboard (no terminal) or with any other answer it
+stops. --accept-alpha-risk (hidden) skips the typing, for automated tests only.
 """
 import argparse
 import hashlib
@@ -77,6 +87,21 @@ commit the published kernel names as its source (the "source" link of the ByOS f
 default this ByOS version's release tag). The device tree is not part of it and is not distributed: it is
 taken from your own firmware here, on your computer. See THIRD_PARTY_NOTICES.md, "Linux
 kernel (optional ByOS kernel)"."""
+
+
+ALPHA_WARNING = """\
+ByOS for the {name} is an ALPHA, and it is OPTIONAL.
+ - It has NEVER been tested on a real {name}: only in an emulator (a virtual player).
+ - You install it AT YOUR OWN RISK. The player may not start, and the touch screen, buttons,
+   battery, charging, Wi-Fi or other parts may not work.
+ - What is known to be missing and how to go back to HiBy's firmware are in the release
+   notes. Read them first. If you are not sure, stop here and keep HiBy's firmware.
+ - ByOS for the {name} is "coming soon" in the ByOS apps; this alpha is for testers."""
+
+
+def alpha_phrase(spec):
+    """What the user types to accept an alpha: "R1 ALPHA AT MY OWN RISK" for the R1."""
+    return f"{spec['id'].upper()} ALPHA AT MY OWN RISK"
 
 
 class PatchError(Exception):
@@ -158,13 +183,15 @@ def normalize_like_build_py(root):
     root.uid = root.gid = 0
 
 
-def apply_overlay(root, overlay, mtime, edited=()):
+def apply_overlay(root, overlay, mtime, edited=(), model=MODEL):
     count = 0
     for d, dirs, names in os.walk(overlay):
         dirs.sort()
         for name in sorted(names):
             src = os.path.join(d, name)
             rel = os.path.relpath(src, overlay)
+            if not build.overlay_wanted(rel, model):      # e.g. the R3 II artwork on the R1
+                continue
             data, mode = build.overlay_file(rel, open(src, "rb").read())
             parts = rel.replace(os.sep, "/").encode().split(b"/")
             node = root
@@ -224,20 +251,26 @@ def write_in_place(img, root, rel, data):
     return node
 
 
-def apply_patches(img, root, log):
+def apply_patches(img, root, log, model=MODEL):
     for rel, old, new in build.TEXT_PATCHES:
         node = lookup(root, rel)
         if node is None or node.kind != "file":
             raise PatchError(f"patch {rel}: file not found")
         t = content(img, node)
-        o, nw = old.encode(), new.encode()
-        cnt = t.count(o)
-        if cnt != 1:
-            raise PatchError(f"patch {rel}: original text found {cnt} times (expected 1)")
-        write_in_place(img, root, rel, t.replace(o, nw))
+        try:
+            nt = build.text_patch(t, rel, old, new)
+        except ValueError as err:
+            raise PatchError(str(err))
+        if nt is None:                                    # this firmware already has it
+            log(f"patch: {rel}: {new} already set")
+            continue
+        write_in_place(img, root, rel, nt)
         log(f"patch: {rel}")
     for rel, want_md5, edits in build.BIN_PATCHES:
         node = lookup(root, rel)
+        if not build.bin_patch_wanted(model, node is not None and node.kind == "file"):
+            log(f"patch bin: {rel}: not in this player's firmware")
+            continue
         if node is None or node.kind != "file":
             raise PatchError(f"binary patch {rel}: file not found")
         b = bytearray(content(img, node))
@@ -314,17 +347,21 @@ def find_kernel_image(cli, model):
                      "with --kernel-image PATH, or install without --kernel byos.")
 
 
-def check_firmware(upt_path, model, chosen=False):
+def check_firmware(upt_path, model, chosen=False, allow_unsupported=False):
     """The official firmware must be exactly the one the table names for `model`; any other file
     is refused with what it is (another player, another version, a ByOS build, a changed file).
     `chosen`: the user named the player (--model); else a file of another player is described
-    as that player's firmware."""
+    as that player's firmware. `allow_unsupported` (developers): a player that is not supported
+    yet is patched too, when its official file is known (stock size, md5 and sha256 filled)."""
     spec = byos_models.by_id(MODELS, model)
-    if not spec["supported"]:
-        raise PatchError(f"ByOS for the {spec['name']} is coming soon: it cannot be installed yet. Nothing was changed.")
-    if model != MODEL:                                       # pragma: no cover (one supported model today)
-        raise PatchError(f"this patcher has the ByOS files of the {byos_models.by_id(MODELS, MODEL)['name']} only")
     s = spec["stock"]
+    if not spec["supported"]:
+        if not allow_unsupported:
+            raise PatchError(f"ByOS for the {spec['name']} is coming soon: it cannot be installed yet. Nothing was changed.")
+        if not (s.get("md5") and s.get("sha256") and s.get("size") and spec.get("out_name")):
+            raise PatchError(f"the official firmware of the {spec['name']} is not known yet (tools/models.json). Nothing was changed.")
+        info(f"ALPHA: ByOS for the {spec['name']} is not supported yet (--allow-unsupported); "
+             "you will be asked to confirm")
     info("ByOS starts from: " + byos_models.stock_line(spec))
     info(f"Download it from HiBy: {s['page']}")
     size, md5, sha = byos_models.file_hashes(upt_path)
@@ -351,8 +388,27 @@ def accept_kernel_risk(accepted):
         raise PatchError("the ByOS kernel was not accepted. Nothing was changed.")
 
 
+def accept_alpha_risk(spec, accepted):
+    """A player that is not supported (an alpha, never tested on the real player) needs the typed
+    confirmation phrase: --allow-unsupported alone is not enough. No terminal, an empty or any
+    other answer stops before anything is written. `accepted`: --accept-alpha-risk (tests only)."""
+    phrase = alpha_phrase(spec)
+    print("\n" + "!" * 78 + "\n" + ALPHA_WARNING.format(name=spec["name"]) + "\n" + "!" * 78)
+    if accepted:
+        info("accepted with --accept-alpha-risk (automated tests only)")
+        return
+    if not sys.stdin or not sys.stdin.isatty():
+        raise PatchError(f"ByOS for the {spec['name']} is an alpha: it needs your typed confirmation at the "
+                         "keyboard (run the patcher in a terminal window). Nothing was changed.")
+    print(f'To install this alpha at your own risk, type exactly:  {phrase}')
+    ans = input("Anything else stops here: ")
+    if " ".join(ans.split()).upper() != phrase:
+        raise PatchError(f"the {spec['name']} alpha was not accepted. Nothing was changed.")
+    info("accepted (typed)")
+
+
 def patch(upt_path, out_dir=None, overlay=None, build_id=None, model=None, kernel="stock", kernel_image=None,
-          accept_kernel=False):
+          accept_kernel=False, allow_unsupported=False, accept_alpha=False):
     t0 = time.time()
     overlay = find_overlay(overlay)
     version = hibyos_version(overlay)
@@ -368,8 +424,11 @@ def patch(upt_path, out_dir=None, overlay=None, build_id=None, model=None, kerne
     upt_path = os.path.abspath(upt_path)
     if not os.path.isfile(upt_path):
         raise PatchError(f"file not found: {upt_path}")
-    check_firmware(upt_path, model, chosen)
+    check_firmware(upt_path, model, chosen, allow_unsupported)
     spec = byos_models.by_id(MODELS, model)
+    if not spec["supported"]:                 # only reached with --allow-unsupported and the exact file
+        accept_alpha_risk(spec, accept_alpha)
+    out_name = spec["out_name"]
     kimage = None
     if kernel == "byos":
         kpath = find_kernel_image(kernel_image, model)
@@ -411,12 +470,12 @@ def patch(upt_path, out_dir=None, overlay=None, build_id=None, model=None, kerne
     step("Applying the ByOS changes")
     normalize_like_build_py(root)
     try:
-        edits = vendor_edits.load()
+        edits = vendor_edits.load(model=model)
     except (OSError, ValueError, KeyError, vendor_edits.EditError) as e:
         raise PatchError(f"cannot read the list of edits (vendor_edits.json): {e}")
-    n = apply_overlay(root, overlay, img.mtime, {e["path"] for e in edits})
+    n = apply_overlay(root, overlay, img.mtime, {e["path"] for e in edits}, model)
     if kinfo is not None:                     # the boot guard's userland half, only with the ByOS kernel
-        n += apply_overlay(root, find_kernel_overlay(overlay), img.mtime, {e["path"] for e in edits})
+        n += apply_overlay(root, find_kernel_overlay(overlay), img.mtime, {e["path"] for e in edits}, model)
     info(f"{n} ByOS files added or replaced")
     n = apply_vendor_edits(img, root, edits, img.mtime, lambda m: None)
     info(f"{n} official files edited in place (start-up scripts and screen layouts)")
@@ -431,12 +490,12 @@ def patch(upt_path, out_dir=None, overlay=None, build_id=None, model=None, kerne
         record += byos_kernel.record_line(kinfo, kdtb) + "\n"
     node.set_data(record.encode())
     info(f"build id: {bid}")
-    apply_patches(img, root, info)
+    apply_patches(img, root, info, model)
 
     step("Building the new root filesystem")
     new_rdata, st = squashfs.write_image(root, img)
     new_rdata += b"\0" * ((-len(new_rdata)) % build.ALIGN)
-    limit = build.ROOTFS_LIMIT
+    limit = build.ROOTFS_LIMITS[model]
     info(f"HiBy data kept as is: {st['kept_data']} bytes; new data: {st['new_data_in']} -> "
          f"{st['new_data_out']} bytes; metadata: {st['metadata']} bytes")
     info(f"rootfs: {len(new_rdata)} of {limit} bytes allowed ({len(new_rdata) * 100 / limit:.1f} %)")
@@ -450,7 +509,7 @@ def patch(upt_path, out_dir=None, overlay=None, build_id=None, model=None, kerne
     step("Writing the ByOS firmware")
     out_dir = os.path.abspath(out_dir or os.path.join(os.path.dirname(upt_path), f"ByOS-{version}"))
     os.makedirs(out_dir, exist_ok=True)
-    out = os.path.join(out_dir, OUT_NAME)
+    out = os.path.join(out_dir, out_name)
     if os.path.normcase(os.path.abspath(out)) == os.path.normcase(upt_path):
         raise PatchError("the output would overwrite the input file; choose another folder")
     out_files = {"ota_config.in": files["ota_config.in"],
@@ -493,7 +552,7 @@ def patch(upt_path, out_dir=None, overlay=None, build_id=None, model=None, kerne
           f"   size {os.path.getsize(out)} bytes, md5 {file_md5(out)}\n"
           + (f"   with the ByOS kernel (experimental): {kinfo['release']} ({kinfo['builder']}) {kinfo['build']}\n"
              if kinfo else "") + "\n"
-          "Next: copy this r3ii_2025.upt and the ByOS/ folder from the release to the root\n"
+          f"Next: copy this {out_name} and the ByOS/ folder from the release to the root\n"
           "of the SD card, then on the player: Settings > Firmware update > Via SD card.")
     return out
 
@@ -515,6 +574,8 @@ def main(argv=None):
     ap.add_argument("--list-models", action="store_true", help="show the players ByOS knows and exit")
     ap.add_argument("--overlay", help=argparse.SUPPRESS)
     ap.add_argument("--build-id", help=argparse.SUPPRESS)
+    ap.add_argument("--allow-unsupported", action="store_true", help=argparse.SUPPRESS)   # the R1 alpha
+    ap.add_argument("--accept-alpha-risk", action="store_true", help=argparse.SUPPRESS)   # automated tests only
     a = ap.parse_args(argv)
     if a.list_models:
         for m in MODELS:
@@ -538,7 +599,8 @@ def main(argv=None):
             if not path:
                 raise PatchError("no file given")
         patch(path, a.out_dir, a.overlay, a.build_id, model=a.model, kernel=a.kernel,
-              kernel_image=a.kernel_image, accept_kernel=a.accept_kernel_risk)
+              kernel_image=a.kernel_image, accept_kernel=a.accept_kernel_risk,
+              allow_unsupported=a.allow_unsupported, accept_alpha=a.accept_alpha_risk)
     except PatchError as e:
         print("\nERROR:", e)
         rc = 1

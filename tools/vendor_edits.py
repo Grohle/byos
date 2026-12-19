@@ -19,6 +19,7 @@ Format of tools/vendor_edits.json (version 1), precise enough to re-implement:
     {"format": 1,
      "files": [
        {"path": "usr/bin/hiby_player.sh",            # in the root filesystem, no leading "/"
+        "models": ["r3ii_2025", "r1"],               # optional, see "Players" below
         "stock":  {"size": N, "sha256": "..."},      # the official file, as found in the firmware
         "strip_cr": false,                           # true: delete every 0x0D byte of the
                                                      #   official file BEFORE applying the ops
@@ -41,8 +42,21 @@ firmware builders ignore it. make_payload.py uses it so that a new payload can a
 player whose firmware already carries one of those older versions (the pristine official file
 is no longer on such a player).
 
+Players: "models" lists the players (ids of tools/models.json) whose firmware the entry is for.
+Without it the entry is for the HiBy R3 II (2025) only ("r3ii_2025"), the player every entry was
+written for. An entry is listed for another player only after its official file was checked to be
+byte-identical there (same `stock` size and SHA-256): today etc/init.d/S11jpeg_display_shell, which
+is the same on the R3 II v1.3 and the R1 V2.0. usr/bin/hiby_player.sh is the same official file on
+both too, but it has one entry per player: the R1's mirror home fallback names theme2 (its dark
+theme), the R3 II's theme3 (change one, change the other: export/update --model r1). The list is explicit
+on purpose (not "any firmware whose file has the stock SHA-256"): the screen layouts were drawn for
+the R3 II, and a layout file of another player that happened to match must not get them silently.
+load(model=...) returns the entries of one player; the same path may appear in two entries only
+for players that do not overlap.
+
 Developer commands (they need YOUR unpacked copy of the official root filesystem):
 
+    (each command takes --model ID, default r3ii_2025: the entries of that player only)
     python tools/vendor_edits.py check  --stock ROOTFS          verify every entry, show numbers
     python tools/vendor_edits.py export --stock ROOTFS [--out DIR]
                          write the full ByOS versions to DIR (default out/vendor_files,
@@ -56,6 +70,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -70,10 +85,18 @@ FORMAT = 1
 MIN_MATCH = 8
 MIN_MATCH_SCRIPT = 16
 EXPORT_DIR = os.path.join(HERE, "..", "out", "vendor_files")
+# the player of an entry without "models" (see "Players" above)
+DEFAULT_MODELS = ("r3ii_2025",)
+MODEL_ID = re.compile(r"[a-z0-9_]{1,32}")
 
 
 class EditError(Exception):
     pass
+
+
+def models_of(entry):
+    """The players an entry is for."""
+    return tuple(entry.get("models") or DEFAULT_MODELS)
 
 
 def sha256(b):
@@ -85,8 +108,8 @@ def ident(b):
 
 
 # ------------------------------------------------------------------ applying (runtime)
-def load(path=None):
-    """The list of entries of vendor_edits.json, validated."""
+def load(path=None, model=DEFAULT_MODELS[0]):
+    """The entries of vendor_edits.json for the player `model` (None: every entry), validated."""
     with open(path or JSON_PATH, encoding="utf-8") as f:
         doc = json.load(f)
     if doc.get("format") != FORMAT:
@@ -94,15 +117,21 @@ def load(path=None):
     seen = set()
     for e in doc["files"]:
         p = e["path"]
-        if p in seen or p.startswith("/") or "\\" in p or ".." in p.split("/"):
+        ms = e.get("models", list(DEFAULT_MODELS))
+        if (not isinstance(ms, list) or not ms or len(set(ms)) != len(ms)
+                or not all(isinstance(m, str) and MODEL_ID.fullmatch(m) for m in ms)):
+            raise EditError(f"vendor_edits.json: {p}: bad models {ms!r}")
+        if any((p, m) in seen for m in ms) or p.startswith("/") or "\\" in p or ".." in p.split("/"):
             raise EditError(f"vendor_edits.json: bad or repeated path {p!r}")
-        seen.add(p)
+        seen.update((p, m) for m in ms)
         for key in ("stock", "result"):
             if not (isinstance(e[key]["size"], int) and len(e[key]["sha256"]) == 64):
                 raise EditError(f"vendor_edits.json: {p}: bad {key!r}")
         if not isinstance(e.get("strip_cr", False), bool) or not isinstance(e["ops"], list):
             raise EditError(f"vendor_edits.json: {p}: bad entry")
-    return doc["files"]
+    if model is None:
+        return doc["files"]
+    return [e for e in doc["files"] if model in models_of(e)]
 
 
 def base_of(entry, stock_bytes):
@@ -244,7 +273,8 @@ def dump(entries, path=None):
     for e in entries:
         s = ("  {\n"
              f'   "path": {json.dumps(e["path"])},\n'
-             f'   "stock": {json.dumps(e["stock"])},\n'
+             + (f'   "models": {json.dumps(e["models"])},\n' if e.get("models") else "")
+             + f'   "stock": {json.dumps(e["stock"])},\n'
              f'   "strip_cr": {json.dumps(bool(e.get("strip_cr")))},\n'
              f'   "result": {json.dumps(e["result"])},\n'
              '   "ops": [\n' + _dump_ops(e["ops"], "    ") + "\n   ]")
@@ -265,15 +295,22 @@ def dump(entries, path=None):
         f.write(text)
 
 
-def record(path, stock_bytes, result, keep_previous=False, json_path=None, min_match=None):
-    """Create or replace the entry for `path` (used by the theme generators). Returns True when
-    the entry changed. With keep_previous the replaced version is kept in "previous"."""
+def record(path, stock_bytes, result, keep_previous=False, json_path=None, min_match=None,
+           model=DEFAULT_MODELS[0]):
+    """Create or replace the entry for `path` of the player `model` (used by the theme
+    generators). Returns True when the entry changed. With keep_previous the replaced version is
+    kept in "previous". An existing entry keeps its "models"; a new entry for a player other than
+    the default one gets "models": [model]."""
     jp = json_path or JSON_PATH
-    entries = load(jp) if os.path.isfile(jp) else []
+    entries = load(jp, model=None) if os.path.isfile(jp) else []
     new = make_entry(path, stock_bytes, result, min_match)
+    if model not in DEFAULT_MODELS:
+        new = {"path": path, "models": [model], **{k: v for k, v in new.items() if k != "path"}}
     for i, e in enumerate(entries):
-        if e["path"] != path:
+        if e["path"] != path or model not in models_of(e):
             continue
+        if e.get("models"):
+            new = {"path": path, "models": e["models"], **{k: v for k, v in new.items() if k not in ("path", "models")}}
         if e["stock"] != new["stock"]:
             raise EditError(f"{path}: the official file differs from the one the entry was made for")
         if e["result"] == new["result"]:
@@ -302,7 +339,7 @@ def _stock(root, rel):
 
 
 def cmd_check(a):
-    entries = load(a.json)
+    entries = load(a.json, model=a.model)
     print(f"{len(entries)} files in {a.json or JSON_PATH}")
     print(f"{'file':58s} {'stock':>6s} {'result':>6s} {'ops':>4s} {'copied':>6s} {'added':>6s} {'shared':>6s}")
     worst = 0
@@ -323,7 +360,7 @@ def cmd_check(a):
 
 def cmd_export(a):
     out = os.path.abspath(a.out or EXPORT_DIR)
-    for e in load(a.json):
+    for e in load(a.json, model=a.model):
         data = apply(e, _stock(a.stock, e["path"]))
         p = os.path.join(out, *e["path"].split("/"))
         os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -337,20 +374,20 @@ def cmd_export(a):
 def cmd_update(a):
     src = os.path.abspath(a.src or EXPORT_DIR)
     n = 0
-    for e in load(a.json):
+    for e in load(a.json, model=a.model):
         p = os.path.join(src, *e["path"].split("/"))
         if not os.path.isfile(p):
             continue
         with open(p, "rb") as f:
             data = f.read().replace(b"\r\n", b"\n")
-        if record(e["path"], _stock(a.stock, e["path"]), data, a.keep_previous, a.json):
+        if record(e["path"], _stock(a.stock, e["path"]), data, a.keep_previous, a.json, model=a.model):
             print("  updated:", e["path"])
             n += 1
     for rel in a.add or []:
         p = os.path.join(src, *rel.split("/"))
         with open(p, "rb") as f:
             data = f.read().replace(b"\r\n", b"\n")
-        if record(rel, _stock(a.stock, rel), data, False, a.json):
+        if record(rel, _stock(a.stock, rel), data, False, a.json, model=a.model):
             print("  added:", rel)
             n += 1
     print(f"{n} entries changed")
@@ -364,6 +401,8 @@ def main(argv=None):
         p = sub.add_parser(name)
         p.add_argument("--stock", required=True, help="your unpacked official root filesystem")
         p.add_argument("--json", help=argparse.SUPPRESS)
+        p.add_argument("--model", default=DEFAULT_MODELS[0],
+                       help="the player whose entries are used (default: %(default)s); --stock must be its firmware")
         if name == "export":
             p.add_argument("--out", help="folder for the full files (default: out/vendor_files)")
         if name == "update":

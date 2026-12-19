@@ -36,12 +36,39 @@ static void draw_toast(uint16_t *dst)
 
 /* ------------------------------------------------------------------ abrir apps */
 static int nav_app;
-/* pagina intermedia "Stream media" (TIDAL / Qobuz): fichas grises con iconos negros */
+/* pagina intermedia "Stream media" (TIDAL / Qobuz): fichas grises con iconos negros.
+ * R1 V2.0: fichas 0x18E3 de (13,107) a (153,227) y (167,107) a (307,227), icono negro de TIDAL
+ * (60,128) y de Qobuz (256,128), "Custom radio" debajo a la izquierda; negro entre fichas y a la derecha abajo. */
+#ifdef HM_MODEL_R1
+#define SK_STREAM_BLK { {60, 128}, {256, 128}, {160, 120}, {160, 330}, {240, 330} }
+#define SK_STREAM_GY 120
+#define SK_STREAM_TILE_Y 167                 /* centro de las fichas TIDAL (83) / Qobuz (233) */
+#define SK_STREAM_TAP_X 240                  /* "Stream media" en el inicio de fabrica */
+#define SK_STREAM_TAP_Y 127
+#define SK_MUSIC_TAP_X 80                    /* "Music" en el inicio de fabrica */
+#define SK_MUSIC_TAP_Y 127
+#define SK_GEAR_X 291                        /* engranaje de la app Musica */
+#define SK_GEAR_Y 60
+#define SK_ROW(r) (133 + ((r) - 110) * 21 / 20)   /* filas de Play: 110/190/270 (R3 II) -> 133/217/301 */
+#define SK_LIST_X 14
+#else
+#define SK_STREAM_BLK { {58, 150}, {210, 150}, {58, 100}, {210, 100}, {80, 380} }
+#define SK_STREAM_GY 95
+#define SK_STREAM_TILE_Y 140
+#define SK_STREAM_TAP_X 319                  /* elemento de 1x1 oculto del tema de ByOS */
+#define SK_STREAM_TAP_Y 479
+#define SK_MUSIC_TAP_X 116
+#define SK_MUSIC_TAP_Y 425
+#define SK_GEAR_X 296
+#define SK_GEAR_Y 48
+#define SK_ROW(r) (r)
+#define SK_LIST_X 10
+#endif
 static int is_stream_page(const uint16_t *img)
 {
-    static const int blk[][2] = { {58, 150}, {210, 150}, {58, 100}, {210, 100}, {80, 380} };
+    static const int blk[][2] = SK_STREAM_BLK;
     for (unsigned i = 0; i < 5; i++) if (lum(img[blk[i][1] * W + blk[i][0]]) > 8) return 0;
-    int g = lum(img[95 * W + 30]), g2 = lum(img[95 * W + 190]);
+    int g = lum(img[SK_STREAM_GY * W + 30]), g2 = lum(img[SK_STREAM_GY * W + 190]);
     return g > 14 && g < 40 && g2 > 14 && g2 < 40 && has_statusbar(img);
 }
 static int stream_launched;
@@ -68,9 +95,9 @@ static int fr1_bright(int x0, int y0, int x1, int y1)
 }
 static int is_hiby_list_page(const uint16_t *img)
 {
-    static const int card[] = { 110, 190, 270 }, gap[] = { 150, 230 };
-    for (int i = 0; i < 3; i++) { int l = lum(img[card[i] * W + 10]); if (l < 15 || l > 45) return 0; }
-    for (int i = 0; i < 2; i++) if (lum(img[gap[i] * W + 10]) > 8) return 0;
+    static const int card[] = { SK_ROW(110), SK_ROW(190), SK_ROW(270) }, gap[] = { SK_ROW(150), SK_ROW(230) };
+    for (int i = 0; i < 3; i++) { int l = lum(img[card[i] * W + SK_LIST_X]); if (l < 15 || l > 45) return 0; }
+    for (int i = 0; i < 2; i++) if (lum(img[gap[i] * W + SK_LIST_X]) > 8) return 0;
     return has_statusbar(img);
 }
 /* espera (hilo de navegacion) a que fr1 muestre lo pedido (1 el engranaje de Musica, 2 la lista
@@ -81,7 +108,7 @@ static int nav_still_until(int what, int max_ms, int quiet_ms)
     while (now_ms() - t < max_ms) {
         msleep(10); st->shell_beat++;
         if (st->cap_frames != last) { last = st->cap_frames; q = now_ms(); continue; }
-        int ok = what == 1 ? fr1_bright(284, 36, 308, 60) >= 120 : is_hiby_list_page(fr1);
+        int ok = what == 1 ? fr1_bright(SK_GEAR_X - 12, SK_GEAR_Y - 12, SK_GEAR_X + 12, SK_GEAR_Y + 12) >= 120 : is_hiby_list_page(fr1);
         if (ok && now_ms() - q >= quiet_ms) return 1;
     }
     return 0;
@@ -89,23 +116,23 @@ static int nav_still_until(int what, int max_ms, int quiet_ms)
 static int open_stock_play_nav(void)
 {
     double n0 = now_ms();
-    inj_tap(116, 425);                                      /* la app Musica de HiBy */
+    inj_tap(SK_MUSIC_TAP_X, SK_MUSIC_TAP_Y);                /* la app Musica de HiBy */
     if (!wait_left_home(6000)) { lg("nav: la app Musica de HiBy no se abrio (inicio %d)", is_home(fr1)); return 0; }
     double n1 = now_ms();
     /* lista cuando su engranaje esta y la pantalla lleva 150 ms quieta (antes: 1,5 s fijos) */
     nav_still_until(1, 2500, 150);
     double n2 = now_ms();
     /* puede abrirse donde se dejo: atras hasta su pagina principal (la del engranaje) */
-    for (int i = 0; i < 4 && fr1_bright(284, 36, 308, 60) < 120; i++) { uint32_t c = st->cap_frames; inj_tap(22, 48); settle(c, 1200, 200); }
-    if (fr1_bright(284, 36, 308, 60) < 120) { lg("nav: la app Musica de HiBy no muestra su engranaje"); return 0; }
-    inj_tap(296, 48);
+    for (int i = 0; i < 4 && fr1_bright(SK_GEAR_X - 12, SK_GEAR_Y - 12, SK_GEAR_X + 12, SK_GEAR_Y + 12) < 120; i++) { uint32_t c = st->cap_frames; inj_tap(SK_BACK_X, SK_BACK_Y); settle(c, 1200, 200); }
+    if (fr1_bright(SK_GEAR_X - 12, SK_GEAR_Y - 12, SK_GEAR_X + 12, SK_GEAR_Y + 12) < 120) { lg("nav: la app Musica de HiBy no muestra su engranaje"); return 0; }
+    inj_tap(SK_GEAR_X, SK_GEAR_Y);
     nav_still_until(2, 2500, 150);
     if (!is_hiby_list_page(fr1)) { lg("nav: el engranaje no abrio Play"); return 0; }
     double n3 = now_ms();
     /* su lista entra deslizandose: un toque a mitad de la animacion se pierde. Quieta, tocar, y
      * si en 1,5 s la pantalla sigue siendo la lista, otro toque */
     for (int k = 0; k < 2; k++) {
-        inj_tap(160, nav_stock_row);
+        inj_tap(160, SK_ROW(nav_stock_row));
         /* el editor tarda en cargar (MSEB ~1 s): esperar a que la lista se vaya antes de
          * repetir; un segundo toque a destiempo caia ya dentro del editor (en un control) */
         double tw = now_ms();
@@ -115,7 +142,7 @@ static int open_stock_play_nav(void)
              * lleva el engranaje arriba a la derecha, que Play no tiene) y quieto; si no, el
              * fundido mostraba Play a medias y un fotograma partido (revisor, 12-11) */
             double tw2 = now_ms();
-            while (fr1_bright(284, 36, 308, 60) < 20 && now_ms() - tw2 < 4000) { msleep(20); st->shell_beat++; }
+            while (fr1_bright(SK_GEAR_X - 12, SK_GEAR_Y - 12, SK_GEAR_X + 12, SK_GEAR_Y + 12) < 20 && now_ms() - tw2 < 4000) { msleep(20); st->shell_beat++; }
             double n4 = now_ms();
             uint32_t c2 = st->cap_frames; settle(c2, 150, 220);
             lg("nav musica: abrir %.0f, quieta %.0f, Play %.0f, editor %.0f, quieto %.0f ms", n1 - n0, n2 - n1, n3 - n2, n4 - n3, now_ms() - n4);
@@ -129,9 +156,12 @@ static int open_app_nav(void)   /* en el hilo de navegacion; pantalla congelada 
 {
     struct lapp *ap = &apps[nav_app];
     uint32_t c = st->cap_frames;
+#ifdef HM_MODEL_R1
+    if (ap->act == ACT_MUSIC) { inj_tap(SK_MUSIC_TAP_X, SK_MUSIC_TAP_Y); return wait_left_home(2500); }   /* the stock home, not the theme dock */
+#endif
     if (ap->act == ACT_TAP || ap->act == ACT_MUSIC) { inj_tap(ap->ax, ap->ay); return wait_left_home(2500); }
     if (ap->act == ACT_STREAM) {
-        inj_tap(319, 479);                                   /* "Stream media" (oculto en el tema) */
+        inj_tap(SK_STREAM_TAP_X, SK_STREAM_TAP_Y);           /* "Stream media" (oculto en el tema) */
         if (!wait_left_home(6000)) return 0;                 /* la primera vez tras arrancar tarda >2,5 s ("No se pudo abrir") */
         /* la pagina intermedia entra deslizando: tocar la casilla a mitad de la animacion se perdia
          * o se comprobaba la pagina antes de que estuviera ("No se pudo abrir" la primera vez tras
@@ -139,8 +169,8 @@ static int open_app_nav(void)   /* en el hilo de navegacion; pantalla congelada 
          * (la primera vez Qobuz tarda > 1 s); si a los 3 s sigue ahi, otro toque. */
         { double tw = now_ms(); while (!is_stream_page(fr1) && now_ms() - tw < 4000) { msleep(20); st->shell_beat++; } }
         c = st->cap_frames; settle(c, 300, 120);
-        int tx = ap->ax ? 236 : 84;
-        inj_tap(tx, 140);
+        int tx = ap->ax ? 236 : 84;   /* R1: 233 / 83, within the same tiles */
+        inj_tap(tx, SK_STREAM_TILE_Y);
         /* abierta = una pantalla que no es ni la intermedia ni el inicio y que sigue asi al asentarse
          * (tras tocar, HiBy puede tapar un momento la intermedia con un aviso de carga y volver a
          * ella antes de abrir el servicio: medido, fallaba a los 1,1 s y se abria a los 3 s) */
@@ -151,7 +181,7 @@ static int open_app_nav(void)   /* en el hilo de navegacion; pantalla congelada 
                 if (!is_stream_page(fr1) && !is_home(fr1)) { lg("stream: abierto en %.0f ms", now_ms() - tw); return 1; }
             }
             msleep(20); st->shell_beat++;
-            if (!again && now_ms() - tw > 4000 && is_stream_page(fr1)) { again = 1; lg("stream: la casilla no respondio; otro toque"); inj_tap(tx, 140); }
+            if (!again && now_ms() - tw > 4000 && is_stream_page(fr1)) { again = 1; lg("stream: la casilla no respondio; otro toque"); inj_tap(tx, SK_STREAM_TILE_Y); }
         }
         lg("stream: sigue en %s tras 12 s", is_stream_page(fr1) ? "la pagina intermedia" : "el inicio");
         return 0;
@@ -385,7 +415,7 @@ static void launch_app_body(int a, int ix, int iy)
         present();
         if (t >= 1) break;
     }
-    if (!is_home(fr1)) { uint32_t c = st->cap_frames; inj_tap(22, 48); settle(c, 600, 120); }
+    if (!is_home(fr1)) { uint32_t c = st->cap_frames; inj_tap(SK_BACK_X, SK_BACK_Y); settle(c, 600, 120); }
     toast(tr("No se pudo abrir"));
     launcher_present();
 }

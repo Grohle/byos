@@ -112,13 +112,28 @@ def doc(**kw):
     return (json.dumps(d, ensure_ascii=False, indent=1) + "\n").encode()
 
 
+R1PL = "hibyos-payload-r1-0.9.1.tar"
+
+
+def r1doc(**kw):
+    """what tools/ota_release.py --model r1 writes: format 2, "model": "r1", the R1's tar name"""
+    d = dict(format=2, model="r1", pl_name=R1PL, pl_url="https://github.com/Grohle/hibyos/releases/download/v0.9.1/" + R1PL)
+    d.update(kw)
+    return doc(**d)
+
+
 exp = []
 
 
-def put(name, data, sig, parse, *cl):
+def put(name, data, sig, parse, *cl, r1=None):
+    """expect.txt: "file sig parse parse_r1 [lang changelog]". parse = ota_parse() of the R3 II build
+    (format 1 only, as before the R1 port), parse_r1 = of the HiBy R1 build (-DHM_MODEL_R1: -2 = a
+    valid document of another player); by default a valid R3 II document is -2 on the R1."""
     with open(os.path.join(OUT, "json", name), "wb") as f:
         f.write(data)
-    exp.append(" ".join([name, str(sig), str(parse)] + list(cl)))
+    if r1 is None:
+        r1 = -2 if parse == 0 else parse
+    exp.append(" ".join([name, str(sig), str(parse), str(r1)] + list(cl)))
 
 
 S = lambda d, s=seed1: ota_sign.sign_bytes(d, s)  # noqa: E731
@@ -132,13 +147,42 @@ put("twosig.json", doc(extra={"signature": "x"}), 2, 0)
 put("badsigfmt.json", doc(signature="rsa:" + "0" * 128), 2, 0)
 put("otherkey.json", S(doc(), seed2), 3, 0)
 put("rotated.json", S(doc(), seed2), "R", 0)            # R: valid with [pub1, pub2]
-for name, kw in (("format2", dict(format=2)), ("product", dict(product="other")), ("version", dict(version="1.x")),
-                 ("version_long", dict(version="1." + "1" * 30)), ("sha_short", dict(pl_sha256="ab" * 31)),
-                 ("sha_hex", dict(pl_sha256="zz" * 32)), ("size0", dict(pl_size=0)), ("size_big", dict(pl_size=200 * 1024 * 1024)),
-                 ("size_str", dict(pl_size="12")), ("url_ftp", dict(pl_url="ftp://x/y.tar")), ("url_space", dict(pl_url="https://x/a b.tar")),
-                 ("name_dots", dict(pl_name="../x.tar")), ("name_ext", dict(pl_name="x.zip")), ("gzip", dict(pl_compression="gzip")),
-                 ("needs_str", dict(needs_firmware="yes")), ("no_payload", dict(payload=None)), ("minver_bad", dict(min_version="x"))):
+BAD = (("product", dict(product="other")), ("version", dict(version="1.x")),
+       ("version_long", dict(version="1." + "1" * 30)), ("sha_short", dict(pl_sha256="ab" * 31)),
+       ("sha_hex", dict(pl_sha256="zz" * 32)), ("size0", dict(pl_size=0)), ("size_big", dict(pl_size=200 * 1024 * 1024)),
+       ("size_str", dict(pl_size="12")), ("url_ftp", dict(pl_url="ftp://x/y.tar")), ("url_space", dict(pl_url="https://x/a b.tar")),
+       ("name_dots", dict(pl_name="../x.tar")), ("name_ext", dict(pl_name="x.zip")), ("gzip", dict(pl_compression="gzip")),
+       ("needs_str", dict(needs_firmware="yes")), ("no_payload", dict(payload=None)), ("minver_bad", dict(min_version="x")))
+for name, kw in (("format2", dict(format=2)),) + BAD:          # format2: format 2 without "model"
     put(name + ".json", S(doc(**kw)), 0, -1)
+# an R1 release (tools/ota_release.py --model r1: format 2 + "model"), signed with the right key:
+# a client that predates the R1 port (it reads format 1 only) must refuse it outright; the R1 takes it
+put("r1_release.json", S(doc(format=2, model="r1", pl_name="hibyos-payload-r1-0.9.1.tar")), 0, -1, r1=0)
+# format 2 on the R1 build (docs/OTA.md, "Players"): the same checks on every field, a "model" field
+# is required and must be this player's; format 1 is the R3 II (2025)
+r1good = S(r1doc())
+put("r1_good.json", r1good, 0, -1, "fr", "Corrections.", r1=0)
+put("r1_tampered.json", r1good.replace(b'"model": "r1"', b'"model": "r2"'), 3, -1, r1=-2)
+put("r1_tampered_model.json", r1good.replace(b'"format": 2', b'"format": 1'), 3, 0, r1=-1)
+put("r1_otherkey.json", S(r1doc(), seed2), 3, -1, r1=0)
+for name, kw in BAD + (("format3", dict(format=3)), ("format_str", dict(format="2")),
+                       ("nomodel", dict(model=None)), ("model_empty", dict(model="")), ("model_num", dict(model=1)),
+                       ("model_long", dict(model="r1" + "x" * 40)), ("model_list", dict(model=["r1"]))):
+    put("r1_" + name + ".json", S(r1doc(**kw)), 0, -1, r1=-1)
+# the R1 alpha line (tools/ota_release.py --model r1 --version 0.1.0-alpha: tag r1-v0.1.0-alpha,
+# min_version/min_firmware 0.1.0-alpha): the R1 takes it, the R3 II refuses it (format 2)
+A1 = "hibyos-payload-r1-0.1.0-alpha.tar"
+put("r1_alpha.json", S(r1doc(version="0.1.0-alpha", min_version="0.1.0-alpha", min_firmware="0.1.0-alpha",
+                             firmware_url="https://github.com/Grohle/hibyos/releases/tag/r1-v0.1.0-alpha", pl_name=A1,
+                             pl_url="https://github.com/Grohle/hibyos/releases/download/r1-v0.1.0-alpha/" + A1)), 0, -1, r1=0)
+put("r1_model_r3.json", S(r1doc(model="r3ii_2025")), 0, -1, r1=-2)       # format 2 for the R3 II: not this player
+put("r1_model_other.json", S(r1doc(model="r9")), 0, -1, r1=-2)
+put("r1_model_case.json", S(r1doc(model="R1")), 0, -1, r1=-2)            # exact id only
+put("fmt1_model_r3.json", S(doc(model="r3ii_2025")), 0, 0, r1=-2)        # format 1 may say r3ii_2025
+# format 1 that names another player is inconsistent: the R1 refuses it; the R3 II client of today
+# reads format 1 only and ignores the field (as before the R1 port: tools/ota_release.py never
+# writes it, and the tar under payload-r1/ would still extract nothing there)
+put("fmt1_model_r1.json", S(doc(model="r1")), 0, 0, r1=-1)
 put("trailing.json", S(doc()[:-1] + b"{}\n"), 0, -1)
 nest = "x"
 for _ in range(20):
@@ -221,6 +265,13 @@ with tarfile.open(fileobj=bio, mode="w", format=tarfile.PAX_FORMAT) as t:
     ti = tarfile.TarInfo("payload/" + "n" * 150 + ".txt"); ti.size = 1
     t.addfile(ti, io.BytesIO(b"x"))
 tput("pax.tar", bio.getvalue(), -1)
+# an R1 payload tar (entries under payload-r1/, its own SD folder): nothing for a "payload/" client
+tput("r1_payload.tar", entry(b"payload-r1/", typ=b"5", mode=0o755) + entry(b"payload-r1/VERSION", b"0.9.1\n") +
+     entry(b"payload-r1/MODEL", b"r1\n") + END, -1)
+# hostile R1 archives (ota_test.c also extracts them with the R1 build's prefix "payload-r1/")
+tput("r1_traversal.tar", entry(b"payload-r1/", typ=b"5", mode=0o755) + entry(b"payload-r1/../payload/x", b"x") + END, -1)
+tput("r1_prefix.tar", entry(b"payload-r1x/a", b"x") + END, -1)              # the prefix includes the "/"
+tput("r1_mixed.tar", entry(b"payload-r1/VERSION", b"0.9.1\n") + entry(b"payload/VERSION", b"0.9.1\n") + END, -1)
 # what tools/ota_release.py writes (python USTAR, directories with "/")
 bio = io.BytesIO()
 with tarfile.open(fileobj=bio, mode="w", format=tarfile.USTAR_FORMAT) as t:

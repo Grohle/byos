@@ -1308,9 +1308,9 @@ static void mu_statusbar(uint16_t *d)
 }
 static void mu_statusbar_body(uint16_t *d)
 {
-    if (!is_home(fr1)) { memcpy(d, fr1, 30 * W * 2); return; }
-    for (int y = 0; y < 30; y++) {
-        int k = 22 + y * 10 / 30;
+    if (!is_home(fr1)) { memcpy(d, fr1, HM_SB_H * W * 2); return; }
+    for (int y = 0; y < HM_SB_H; y++) {
+        int k = 22 + y * 10 / HM_SB_H;
         const uint16_t *s = fr1 + y * W, *w = wall + y * W; uint16_t *o = d + y * W;
         for (int x = 0; x < W; x++) {
             uint16_t p = s[x], b = dim565(w[x], k);

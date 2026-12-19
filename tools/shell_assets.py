@@ -152,7 +152,39 @@ def cc_icons():
     print("glifos cc:", n)
 
 
+# HiBy R1 home screen signature (shell/r1/home.sig): 8 points away from the status bar (clock) and the
+# icon art, two of them distinctive (Wireless blue, divider). Logical 320x533 coordinates of the R1 build.
+R1_SIG_POINTS = ((80, 100), (240, 100), (80, 263), (240, 257), (80, 426), (240, 426), (160, 120), (20, 300))
+R1_SIG = os.path.join(OUT, "r1", "home.sig")
+
+
+def r1_home_sig(png, out=R1_SIG):
+    """home.sig of the R1 build, sampled from a 480x800 screenshot of the stock home screen in the dark
+    theme (the one ByOS uses; theme2 on the R1). Each logical point (x, y) is read at the panel pixel the
+    library reads for it (src/hm_scale.h: logical 2i -> panel 3i, 2i+1 -> 3i+2) and stored as the RGB565
+    value it has on the panel, with tolerance 24 ("x y r g b tol" per line, like shell/home.sig). The
+    screenshot is HiBy's screen and stays outside the repository; only these numbers are kept."""
+    def panel(v):
+        return (v >> 1) * 3 + (2 if v & 1 else 0)
+    im = Image.open(png).convert("RGB")
+    if im.size != (480, 800):
+        raise SystemExit(f"{png}: {im.size[0]}x{im.size[1]}, expected a 480x800 screenshot of the R1")
+    lines = []
+    for x, y in R1_SIG_POINTS:
+        r, g, b = im.getpixel((panel(x), panel(y)))
+        lines.append("%d %d %d %d %d 24\n" % (x, y, (r >> 3) * 255 // 31, (g >> 2) * 255 // 63, (b >> 3) * 255 // 31))
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with open(out, "w", newline="\n") as o:
+        o.writelines(lines)
+    print("firma del inicio del R1:", out)
+    return "".join(lines)
+
+
 def main():
+    # python tools/shell_assets.py --r1-home-sig SCREENSHOT.png   only rebuilds shell/r1/home.sig
+    if len(sys.argv) == 3 and sys.argv[1] == "--r1-home-sig":
+        r1_home_sig(sys.argv[2])
+        return 0
     os.makedirs(OUT, exist_ok=True)
     save_ov(home_button(), "home_btn")
     save_ov(chevron(), "chevron")

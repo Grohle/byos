@@ -184,7 +184,7 @@ static int is_home_frame(const unsigned char *b)
  * launcher (w), oscurecido como lo hace el shell */
 static void home_row(uint16_t *d, const uint16_t *w, int y)
 {
-    int k = 22 + y * 10 / 30;
+    int k = 22 + y * 10 / HM_SB_H;
     for (int x = 0; x < HM_W; x++) {
         uint16_t p = d[x], q = w[x];
         unsigned r = p >> 11, g = (p >> 5) & 63, bl = p & 31;
@@ -214,8 +214,8 @@ static void home_substitute(unsigned char *b)
      * dc3a888 (11-11) dejo de componerla aqui y la dejo al shell: desde entonces, cada vez que el
      * reproductor repintaba su barra negra (reloj, bateria, volumen) asomaba sobre ByOS y la
      * interfaz parpadeaba (biseccion con el dueno, 12-11: 9cfbe9d bien, dc3a888 mal). */
-    memcpy(b + 30 * fline, homeimg + 30 * fline, fsize - 30 * fline);
-    for (int y = 0; y < 30; y++) home_row((uint16_t *)(b + y * fline), (const uint16_t *)(homeimg + y * fline), y);
+    memcpy(b + HM_SB_H * fline, homeimg + HM_SB_H * fline, fsize - HM_SB_H * fline);
+    for (int y = 0; y < HM_SB_H; y++) home_row((uint16_t *)(b + y * fline), (const uint16_t *)(homeimg + y * fline), y);
     st->home_hits++;
 }
 
@@ -379,6 +379,68 @@ static void sb_bolt(unsigned char *b)
         }
     }
 }
+
+#ifdef HM_MODEL_R1
+/* HiBy R1 V2.0 status bar (stock theme2, no ByOS theme yet), panel pixels. sb_fix/sb_bolt above
+ * are for the R3 II's ByOS theme (transparent digits, horizontal battery) and are not used here.
+ * Measured in the VM (battery-percent / battery-charging of the machine): HiBy's numview already
+ * puts "NN%" right against the icon (5, 50, 76, 100 %), so the digits need no moving; the
+ * battery is vertical, 20x30 at (440, 10): white frame (x 440-459, y 13-36, cap y 13-14), fill
+ * from the bottom (x 444-455, y 19-32), a red frame at low charge and, while charging, a green
+ * bolt (0,153,68) drawn over everything; "Full" (100 % on the charger) has no bolt. ByOS's own
+ * look on the R3 II (theme/topbar.py) is a green frame while charging, a dark bolt over the
+ * fill and a red "%" at low charge: sb_r1 gives the R1 the same, from HiBy's pixels only. */
+#define R1B_X 440
+#define R1B_Y 10
+static int r1_white(uint16_t p) { return (p >> 11) >= 28 && ((p >> 5) & 63) >= 56 && (p & 31) >= 28; }
+static int r1_red(uint16_t p) { return (p >> 11) >= 26 && ((p >> 5) & 63) < 20 && (p & 31) < 10; }
+static int r1_green(uint16_t p) { int r = p >> 11, g = (p >> 5) & 63, bl = p & 31; return g > 2 * r + 10 && g > 2 * bl + 6; }
+static uint16_t r1_scale(unsigned r8, unsigned g8, unsigned b8, unsigned a)   /* colour * a/255 */
+{
+    return (uint16_t)((r8 * a / 255 >> 3) << 11 | (g8 * a / 255 >> 2) << 5 | (b8 * a / 255 >> 3));
+}
+static void sb_r1(unsigned char *b)
+{
+    if (!b || fline < (size_t)PW * 2) return;
+#define R1P(x, y) (((uint16_t *)(b + (size_t)(R1B_Y + (y)) * fline))[R1B_X + (x)])
+    /* the icon: both sides of the frame and its top, dark just outside (not Now Playing etc.) */
+    uint16_t l = R1P(1, 15), r = R1P(18, 15), t = R1P(10, 6);
+    int white = r1_white(l) && r1_white(r) && r1_white(t), red = r1_red(l) && r1_red(r) && r1_red(t);
+    if (!white && !red) return;
+    if ((R1P(22, 15) >> 5 & 63) > 20 || (R1P(10, 0) >> 5 & 63) > 20) return;
+    if (red) {
+        /* low battery: HiBy's white "NN%" (numview x 388-439, rows 10-39) turns red, as ByOS's */
+        for (int y = 0; y < 30; y++) {
+            uint16_t *row = (uint16_t *)(b + (size_t)(R1B_Y + y) * fline);
+            for (int x = 388; x < R1B_X; x++) {
+                uint16_t p = row[x]; int pr = p >> 11, pg = (p >> 5) & 63, pb = p & 31;
+                if (pg < 8 || abs(pr * 2 - pg) > 6 || abs(pb * 2 - pg) > 6) continue;   /* grey/white text only */
+                row[x] = r1_scale(255, 69, 58, (unsigned)pg * 255 / 63);
+            }
+        }
+        return;
+    }
+    int green = 0;                                   /* HiBy's charging bolt */
+    for (int y = 8; y < 23; y++) for (int x = 3; x < 17; x++) green += r1_green(R1P(x, y));
+    if (green < 4) return;
+    for (int y = 3; y < 27; y++) for (int x = 0; x < 20; x++) {
+        uint16_t *p = &R1P(x, y);
+        int in = x >= 3 && x < 17 && y >= 8 && y < 24;
+        if (!in) {                                   /* frame and cap: white -> green, keeping the edge's coverage */
+            int pr = *p >> 11, pg = (*p >> 5) & 63, pb = *p & 31;
+            if (pg && abs(pr * 2 - pg) <= 6 && abs(pb * 2 - pg) <= 6) *p = r1_scale(52, 199, 89, (unsigned)pg * 255 / 63);
+            continue;
+        }
+        /* inside: a row of the fill (its sides white) gets the bolt dark; above it HiBy's green
+         * bolt on black stays. Red measures how white a pixel is (the bolt has none). */
+        if (!r1_white(R1P(4, y)) || !r1_white(R1P(15, y)) || x < 4 || x > 15) continue;
+        unsigned w = (unsigned)(*p >> 11) * 255 / 31, k = 255 - w, d = 3;
+        if (!k) continue;
+        *p = (uint16_t)(((d * k + 31 * w) / 255) << 11 | ((2 * d * k + 63 * w) / 255) << 5 | ((d * k + 31 * w) / 255));
+    }
+#undef R1P
+}
+#endif
 
 /* ---------------------------------------------------------------- esquinas redondeadas
  * Mascara negra con borde suavizado en las cuatro esquinas, aplicada a cada imagen justo antes
@@ -725,7 +787,7 @@ static void compose_logical_player(void)
     if (!lp || !frames) return;
     int home = st->home_sub_on && home_map() && is_home_frame(lp);
     memcpy(frames, home ? homeimg : lp, LSZ);
-    if (home) memcpy(frames, lp, (size_t)30 * HM_W * 2);
+    if (home) memcpy(frames, lp, (size_t)HM_SB_H * HM_W * 2);
 }
 #else
 
@@ -751,7 +813,7 @@ static int compose(unsigned char *d, int src, uint32_t y0, uint32_t y1, int fl)
     for (uint32_t y = y0; y < y1; y++) {
         uint16_t *row = (uint16_t *)(d + y * fline);
         memcpy(row, (home && y >= 30 ? homeimg : s) + y * fline, HM_W * 2);
-        if (home && y < 30) home_row(row, (const uint16_t *)(homeimg + y * fline), (int)y);
+        if (home && y < HM_SB_H) home_row(row, (const uint16_t *)(homeimg + y * fline), (int)y);
         if (oh && y >= oy && y < oy + oh) ov_row(row, y - oy, ox, ow);
         if (cr && (y < cr || y >= HM_H - cr)) corner_row(row, y, cr);
     }
@@ -811,9 +873,10 @@ static void comp_take_player(const unsigned char *b)
     syscall(__NR_cacheflush, (void *)b, (int)fsize, 3);
 #endif
 #ifdef HM_MODEL_R1
-    /* panel-size copy for the panel, logical copy (1.5 down) for the shell; no status bar fixes
-     * (they are drawn for the R3 II's bar) */
+    /* panel-size copy for the panel, logical copy (1.5 down) for the shell; the R1's own status
+     * bar touches (sb_r1: charging and low battery colours) on the copy, before both */
     memcpy(pl_nat, b, fsize);
+    sb_r1(pl_nat);
     if (d != pl_priv) fr1_begin();
     hm_down_frame((uint16_t *)d, pl_nat, fline);
     if (d != pl_priv) fr1_end();

@@ -20,7 +20,22 @@ flashing). A public release is distributed in two pieces:
 python tools\make_payload.py            # version = the one in overlay/usr/bin/hibymod ("ByOS 0.6.0")
 python tools\make_payload.py --version 0.6.1
 python tools\make_payload.py --out DIR --expect DIR2   # another output folder; --expect: see "Testing on the PC"
+python tools\make_payload.py --model r1   # the HiBy R1 payload: out/sd/ByOS/payload-r1/ (binaries from bin_r1/)
 ```
+
+Players: each one has its own folder on the card, `ByOS/payload` (R3 II (2025)) and
+`ByOS/payload-r1` (R1), and a build replaces only its own folder, so one card can hold both.
+An installer older than the R1 port only knows `ByOS/payload` and can never see an R1
+payload. The R1 payload also carries `MODEL` ("r1"); a payload without it is an R3 II one
+(the R3 II payload does not get the file, so it stays byte-identical). The R1 binaries are
+built with `-DHM_MODEL_R1` by `bash tools/wsl/zbuild_all.sh --model r1` (into `bin_r1/`;
+without `--model` it builds the R3 II ones into `bin/` with the usual command lines). The R1
+payload has `wall.raw` and `Pictures/` at 320x533, `shell/home.sig` from `shell/r1/home.sig`
+(`python tools/shell_assets.py --r1-home-sig SCREENSHOT.png`, from a 480x800 screenshot of the
+stock home screen in the dark theme, kept outside the repository) and no `theme/`, `mirror/`
+or theme files in `derive/` yet. Its stock root file system defaults to
+`~/hiby/r1v20/extracted/rootfs`; the script checks that `usr/share/web/hostname` of the one
+used is the player's.
 
 The script needs **your own unpacked copy** of the official root file system, outside the
 repository: set `HIBY_STOCK_ROOT` to it (or `HIBY_STOCK` to its `usr/resource` folder). It
@@ -111,6 +126,17 @@ does it again byte by byte with `dd`. A payload in the old format (full files, n
 Never in safe mode; `/data/.hibymod_noinstall` disables it. Log in `ByOS/install.log`
 on the SD (and `/tmp/hibymod/install.txt`).
 
+Players (revision 5, kept in 6): the installer reads the player from `/usr/share/web/hostname` (`R1` =
+HiBy R1, anything else = R3 II (2025); `HIBYOS_MODEL` overrides it in the PC tests) and uses
+its folder (`ByOS/payload` or `ByOS/payload-r1`). A payload whose `MODEL` names another
+player is refused after the MANIFEST check and before anything is changed (logged, recorded in
+`install_failed` like any failed version); `verify` does not compare it (2). On the R1 the
+theme folders are `layout/theme2` and `litegui/theme2` (its dark theme; it has no theme3),
+and the home mirror and the launcher backups use its theme2 (`HOMETH`, `MIRROR_PNG`): an R1
+payload carries its theme in theme2 (`make_payload.py --model r1`). `dark_theme` writes 2 at 0x1c of `user.ini` on the R3 II and
+1 on the R1 (same offsets; the colour flag at 0x3e0 is cleared on both). The R3 II path is the
+one of revision 4.
+
 Installation steps:
 1. Verifies `MANIFEST.md5`, builds the files of `derive/` (previous section) and checks the
    free space. If that fails, it touches nothing and records the version and the revision of
@@ -140,7 +166,7 @@ On the first boot `mirror.png` does not exist yet: the stock home screen uses th
 view and icons (and `home.sig`). hibyshell generates `mirror.png` and `mirror.next.sig`; on the
 next boot `boot` applies the mirror view and transparent icons (`mirror_on`).
 
-### HiBy's settings (`user.ini`), revision 5
+### HiBy's settings (`user.ini`), revision 6 (R3 II)
 The player rewrites `/usr/data/user.ini` in place on every change, without `fsync`, and
 `/usr/data` has no `-o sync`: a power cut a few seconds after a save could leave it empty, and the
 player then started with its factory settings (research_settings_api.md §13). hibyshell flushes
@@ -153,8 +179,11 @@ this firmware's format (0xad0 bytes, `0xff`, version `0x0134fe6e`) and configure
 Region and time zone are put back when missing. HiBy's own "Restore factory settings" deletes
 `state/` with the rest of `/data`, so a deliberate reset is never undone. It writes
 `/tmp/hibymod/userini_checked`: the shell keeps new copies only in a start that was checked.
+R3 II only (`UI_GUARD`): the R1 V2.0 player keeps another settings struct (fields past `0x111c`)
+whose format this guard does not know, and the shell never keeps a copy of it, so on the R1
+`userini_guard` returns at once (no `userini_checked`, no copy).
 
-### HiBy's light theme ("stock mode"), revision 5
+### HiBy's light theme ("stock mode"), revision 6 (R3 II)
 `boot` turns on HiBy's dark theme (`user.ini` `0x1c` = 2) at every start, unless the user picked
 the light one in HiBy's own settings while ByOS was running (`state/theme_light`, kept by the
 shell). When the player runs light (theme2), `boot` (`stock_binds`) adds bind mounts before it
@@ -164,6 +193,12 @@ invisible on HiBy's light-blue bar), and, while the ByOS launcher runs, `layout/
 `litegui/theme2/launcher` and `layout/theme2/dialog` from ByOS's theme3 (the mirror home and
 the dialogs ByOS recognises). HiBy's own pages keep its light theme; what the shell reads from the
 player's frames is the same in both themes.
+
+R3 II only (`STOCK_MODE`). On the R1 theme2 is the dark theme ByOS itself lives in and HiBy's
+light theme is theme1, so the R3 II's theme2 mounts would land on ByOS's own theme; the R1 keeps
+the rule of the R1 port: `dark_theme` writes 1 at every start, `state/theme_light` is ignored
+(the shell never writes it there: it only reads `user.ini` files of the R3 II's format) and
+`stock_binds` does nothing.
 
 ### Restarts the installer asks for
 `restart_player` (after an install that left no 8 MiB block) restarts through `hibyguard` or the
@@ -211,9 +246,18 @@ simulation compares the rebuilt files with them byte by byte. Environment of the
 `hibyos_install.sh` carries `# HIBYOS_SYS_REV=N`; a payload brings the newest installer in
 `sys/` and the installer in the firmware hands over to it when it is newer (docs/OTA.md).
 
-- **Revision 5** (current, ByOS 1.2.6): puts back HiBy's settings (`userini_guard`), respects a
-  light theme the user picked, prepares HiBy's light theme (`stock_binds`) and does not count its
-  own restarts as failed starts. Reaches every player through a normal update (`sys/`).
+- **Revision 6** (current): revisions 5 of both branches together. ByOS 1.2.6's boot health
+  (puts back HiBy's settings, `userini_guard`; respects a light theme the user picked and
+  prepares HiBy's light theme, `stock_binds`; does not count its own restarts as failed starts,
+  `boot_uncount`) and the players (one folder per player, `ByOS/payload` and `ByOS/payload-r1`,
+  refuses a payload of another player, `MODEL`, theme steps per player, see "Players" above).
+  The settings guard and the light theme are R3 II only (`UI_GUARD`, `STOCK_MODE`); the R1 gets
+  `boot_uncount` and keeps its dark theme forced at every start. Reaches every player through a
+  normal update (`sys/`).
+- **Revision 5**: two different installers carried this number: the one of ByOS 1.2.6 (boot
+  health, R3 II only) and the one of the R1 port (players). Revision 6 replaces both.
+- **Revisions 3 and 4**: see the comments of the script (revision 4: one installation at a
+  time, `sys/` copied first).
 - **Revision 2**: understands `derive/` and writes the revision in `install_failed`.
 - **Revision 1** (development firmware only, never published): does not know `derive/`.
   With a payload that has `derive/`, its first attempt stops at the home-view backup and

@@ -298,7 +298,7 @@ static const uint16_t *cc_blur_buf;            /* (defined with the animation, b
 static void cc_bar_on(uint16_t *dst, const uint16_t *blur)
 {
     if (!cc_under || !has_statusbar(fr1)) return;
-    for (int i = 0; i < 30 * W; i++) {
+    for (int i = 0; i < HM_SB_H * W; i++) {
         uint16_t q = fr1[i]; int r = q >> 11, g = (q >> 5) & 63, b = q & 31, a = r * 2 > g ? r * 2 : g; if (b * 2 > a) a = b * 2;
         if (!a) { dst[i] = blur[i]; continue; }
         uint16_t bg = blur[i]; int na = 63 - a;

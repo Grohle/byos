@@ -376,7 +376,7 @@ TLV tags:
 | 0x03 | DEVICE_ID | 8 bytes = first 8 bytes of SHA-256(Ds) | device |
 | 0x04 | BYOS_VERSION | installed payload version (`/usr/data/hibymod/payload_version`) | device |
 | 0x05 | FIRMWARE | ByOS rootfs version ("ByOS X.Y.Z" line of `/usr/bin/hibymod`) | device |
-| 0x06 | MODEL | `R3II-2025` | device |
+| 0x06 | MODEL | `R3II-2025` (HiBy R1: `R1`) | device |
 
 **Version negotiation**: the session version is `v = min(proto_max_c, proto_max_d)`. If
 `v < max(proto_min_c, proto_min_d)`, the device answers `ERROR E_VERSION` on stream 0 instead of
@@ -772,7 +772,7 @@ The client uploads the two release assets with PUT in ns 1, mode REPLACE:
 
 | Allowed name | Limit | Stored as |
 |---|---|---|
-| `hibyos-update.json` | 64 KiB | `SD/ByOS/ota/sync-update.json` (kept apart from the OTA page's own verified copy until it is verified) |
+| `hibyos-update.json` (HiBy R1: also `hibyos-update-r1.json`) | 64 KiB | `SD/ByOS/ota/sync-update.json` (kept apart from the OTA page's own verified copy until it is verified) |
 | `hibyos-payload-<version>.tar`, where the name passes the OTA `ota_name_ok()` check | 64 MiB (`OTA_PAYLOAD_MAX`) | `SD/ByOS/ota/hibyos-payload-<version>.tar` (exactly where the OTA download leaves it) |
 
 Any other name is `E_BAD_PATH`. The PUT `.part` lives in `SD/ByOS/ota/`, like every other PUT.

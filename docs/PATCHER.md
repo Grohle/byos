@@ -33,8 +33,33 @@ download links and page, the names that identify the model, the kernel partition
 how HiBy's recovery starts. The Patcher reads it (`tools/byos_models.py`);
 `android/hibyos-install/tools/export_bundle.py` copies it into `bundle.json` ("models",
 "model"), so ByOS (Android) and byos-cli / ByOS Desktop use the same data. A player with
-`"supported": false` (the HiBy R1 today) is listed as "coming soon" and never installed; its
-stock fields stay `null` until they are measured on HiBy's own file.
+`"supported": false` (the HiBy R1 today) is listed as "coming soon" and never installed. A
+stock field stays `null` until it is measured on HiBy's own file (the R1 entry now has its
+official V2.0 `r1.upt`: size, md5, sha256, images, HiBy's page and Drive link; its date and
+BuildTime are still `null`).
+
+What each player gets (`--model`, default `r3ii_2025`; `tools/build.py` has the same rules):
+
+| | R3 II (2025) | R1 |
+|---|---|---|
+| input / output | `r3ii_2025.upt` v1.3 → `r3ii_2025.upt` | `r1.upt` V2.0 → `r1.upt` |
+| overlay | everything | everything except the R3 II artwork: `usr/resource/litegui/**` (theme2/theme3 images, boot animation) and `etc/logo*.jpeg` (`OVERLAY_SKIP`) |
+| `vendor_edits.json` | entries without `"models"` and those naming it | only the entries whose `"models"` names `r1`: `S11jpeg_display_shell` and `hiby_player.sh`, byte-identical on both firmwares |
+| `TEXT_PATCHES` | all, as before | a patch whose new text is already in the firmware is skipped (V2.0 already has `lyric_color_enable` and `standby` on); a missing original text still stops the build |
+| `BIN_PATCHES` | all, as before | only where the file exists (the ES9219 module is R3 II only) |
+| rootfs limit | 0x2D00000 × 0.95 | the same (same partition) |
+
+The R1 is refused while `"supported"` is `false`. The R1 alpha (a separate, optional pre-release,
+never tested on a real R1) is built with the hidden `--allow-unsupported` flag
+(`hibyos_patcher.py --model r1 --allow-unsupported r1.upt`) **and** a typed confirmation: once
+the file is recognised as the official R1 V2.0, the Patcher shows the alpha warning and writes
+nothing unless the user types `R1 ALPHA AT MY OWN RISK` (case and extra spaces ignored) at the
+keyboard. Without a terminal (stdin is not a TTY), an empty answer or any other text it stops
+("Nothing was changed"). The hidden `--accept-alpha-risk` skips the typing for automated tests
+only. The R3 II path never reaches this code (its output is byte for byte the same).
+`python tools/build_patcher.py --alpha-model r1 --alpha-version 0.1.0-alpha` packages the same
+Patcher as `ByOS-R1-Patcher-0.1.0-alpha-python.zip` (and `-windows.zip` on Windows) with an R1
+README (the warnings, the exact command and the phrase).
 
 Before anything is read the Patcher prints which file it starts from ("HiBy R3 II (2025),
 official firmware v1.3 of 2 March 2026 (r3ii_2025.upt, 46,759,936 bytes, md5 …)") and HiBy's

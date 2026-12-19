@@ -2,10 +2,13 @@
 # hibymix: estatico (musl) con SQLite (sin extensiones, sin hilos)
 set -e
 . "$(dirname "$0")/fetch.sh"; zig_check   # pinned compiler: ziglang 0.17.1, see tools/wsl/fetch.sh
-S=/mnt/c/Users/alber/Downloads/Hiby/hibymod/src
-~/hiby/venv/bin/python -m ziglang cc -target mipsel-linux-musleabihf -mcpu=mips32r2 -Os -static -s \
+model_setup   # MODEL=r1: -DHM_MODEL_R1, output in bin_r1/ (tools/wsl/fetch.sh)
+R=${R:-/mnt/c/Users/alber/Downloads/Hiby/hibymod}
+S=$R/src
+mkdir -p $R/$HM_BIN
+~/hiby/venv/bin/python -m ziglang cc -target mipsel-linux-musleabihf -mcpu=mips32r2 -Os -static -s $HM_DEF \
   -I$HOME/hiby/third -w \
   -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_OMIT_DEPRECATED \
   -DSQLITE_OMIT_SHARED_CACHE -DSQLITE_DEFAULT_CACHE_SIZE=-256 \
-  -o /mnt/c/Users/alber/Downloads/Hiby/hibymod/bin/hibymix $S/hibymix.c $HOME/hiby/third/sqlite3.c
-ls -la /mnt/c/Users/alber/Downloads/Hiby/hibymod/bin/hibymix
+  -o $R/$HM_BIN/hibymix $S/hibymix.c $HOME/hiby/third/sqlite3.c
+ls -la $R/$HM_BIN/hibymix

@@ -1,5 +1,5 @@
 #!/bin/sh
-# HIBYOS_SYS_REV=5
+# HIBYOS_SYS_REV=6
 # ByOS: instala/actualiza en /usr/data/hibymod el payload de la SD (ByOS/payload).
 # El rootfs no tiene sitio: shell, binarios, libreria de pantalla y tema viven en la
 # particion de datos (UBIFS, sobrevive al flasheo). Ver docs/INSTALLER.md.
@@ -27,6 +27,16 @@
 # in the payload: derive/ holds only our changes and the file is rebuilt here from the copy
 # in the player's own firmware, then checked against its SHA-256 (see "derived files" below
 # and docs/INSTALLER.md).
+#
+# Players (rev 5; rev 6 adds boot health, the user.ini guard and stock mode, the last two R3 II
+# only: UI_GUARD, STOCK_MODE): the HiBy R3 II (2025) and the HiBy R1. The player is read from
+# /usr/share/web/hostname ("R1" = HiBy R1; anything else, or no file = R3 II (2025), the only player
+# before the R1 port); HIBYOS_MODEL (r3ii_2025 | r1) overrides it for the PC tests. Each player has
+# its own payload folder on the card: ByOS/payload (R3 II) and ByOS/payload-r1 (R1), so that an
+# installer that predates the R1 port (it only knows ByOS/payload) never meets an R1 payload. A
+# payload names its player in its MODEL file (no MODEL = r3ii_2025, as every payload before the R1
+# port) and one for another player is refused before anything is changed. On the R1 the ByOS
+# theme and the home mirror live in theme2 (its dark theme; it has no theme3): HOMETH below.
 
 HM=${HIBYOS_HM:-/usr/data/hibymod}
 DATA=${HIBYOS_DATA:-/usr/data}
@@ -40,11 +50,47 @@ WAIT=${HIBYOS_WAIT:-15}
 FLAGS=${HIBYOS_FLAGS:-/data}
 SYSD=$HM/sys
 ROOTBIN=${HIBYOS_ROOTBIN:-/usr/bin}
+WEBHOST=${HIBYOS_WEBHOST:-/usr/share/web/hostname}
 
-PL=$SDM/ByOS/payload
+MODEL=$HIBYOS_MODEL
+if [ -z "$MODEL" ]; then
+    case "$(cat $WEBHOST 2>/dev/null | tr -d '\r\n\t ')" in R1) MODEL=r1 ;; *) MODEL=r3ii_2025 ;; esac
+fi
+# per player: payload folder, theme folders of /usr/resource, the one that must exist, the theme
+# folder of the home screen and its mirror picture, the value of the dark theme in user.ini
+# (see dark_theme), and two R3 II-only parts:
+#   UI_GUARD    the user.ini guard (userini_guard): it knows the R3 II's settings format only
+#               (hiby_player v1.3: 0xad0 bytes, version 0x0134fe6e). The R1 V2.0 player has
+#               another struct (fields past 0x111c), the shell never keeps a copy of it
+#               (src/health.inc.c), so there is nothing to put back: off.
+#   STOCK_MODE  HiBy's light theme kept when the user picks it (state/theme_light) and the
+#               theme2 bind mounts that make it usable under ByOS (stock_binds). On the R3 II
+#               theme2 is the light theme; on the R1 theme2 is the DARK theme ByOS lives in
+#               (theme1 is its light one), so those mounts would hit ByOS's own theme: off,
+#               the R1 keeps the dark theme forced at every start (dark_theme), as before.
+case "$MODEL" in
+  r3ii_2025)
+    PL=$SDM/ByOS/payload
+    ALLSUBS="layout/theme2 layout/theme3 litegui/theme2 litegui/theme3"
+    STOCK_REQ=layout/theme3
+    HOMETH=theme3
+    MIRROR_PNG=litegui/theme3/launcher/mirror.png
+    DARK=2
+    UI_GUARD=1
+    STOCK_MODE=1 ;;
+  r1)
+    PL=$SDM/ByOS/payload-r1
+    ALLSUBS="layout/theme2 litegui/theme2"
+    STOCK_REQ=layout/theme2
+    HOMETH=theme2
+    MIRROR_PNG=litegui/theme2/launcher/mirror.png
+    DARK=1
+    UI_GUARD=0
+    STOCK_MODE=0 ;;
+  *) echo "hibyos_install.sh: unknown player '$MODEL' (r3ii_2025 or r1)" >&2; exit 1 ;;
+esac
 LOG=$SDM/ByOS/install.log
 TH=$HM/theme
-ALLSUBS="layout/theme2 layout/theme3 litegui/theme2 litegui/theme3"
 PRISTINE=$TMPD/rootfs_ro
 DRV=$TMPD/derive
 
@@ -108,6 +154,8 @@ log()
 ver_of() { [ -f "$1" ] && head -n 1 "$1" 2>/dev/null | tr -d '\r\n\t '; }
 installed_ver() { ver_of $HM/payload_version; }
 sd_ver() { ver_of $PL/VERSION; }
+# the player a payload is for (MODEL file; none = r3ii_2025)
+pl_model() { m=$(ver_of $PL/MODEL); echo ${m:-r3ii_2025}; }
 
 nfiles() { find "$1" -type f 2>/dev/null | wc -l; }
 mounted() { grep -q " $1 " $MOUNTS 2>/dev/null; }
@@ -140,7 +188,7 @@ stock_open()
         STOCK=$PRISTINE/${RES#/}
         break
     done
-    [ -d $STOCK/layout/theme3 ] || { log "ERROR: falta $STOCK/layout/theme3"; return 1; }
+    [ -d $STOCK/$STOCK_REQ ] || { log "ERROR: falta $STOCK/$STOCK_REQ"; return 1; }
 }
 stock_close() { [ "$STOCK" = "$RES" ] || umount $PRISTINE 2>/dev/null; STOCK=; }
 
@@ -190,10 +238,10 @@ clean_partial()
 # ------------------------------------------------------------------ inicio espejo
 # El inicio de fabrica pasa a ser un espejo del launcher cuando hibyshell ha generado
 # launcher/mirror.png (en el primer arranque aun no existe: se queda el inicio normal).
-MIRROR_PNG=litegui/theme3/launcher/mirror.png
+# MIRROR_PNG (arriba, por reproductor): vacio = sin inicio espejo.
 mirror_apply()
 {
-    [ -f $TH/$MIRROR_PNG ] && [ -d $HM/payload_mirror ] || return 0
+    [ -n "$MIRROR_PNG" ] && [ -f $TH/$MIRROR_PNG ] && [ -d $HM/payload_mirror ] || return 0
     (cd $HM/payload_mirror && find . -type f) | while read -r f; do
         put "$HM/payload_mirror/$f" "$TH/$f" || exit 1
     done || return 1
@@ -365,6 +413,7 @@ do_install_locked()
     log "instalando ByOS $NEWV (instalada: ${OLDV:-ninguna})"
     [ -f $PL/MANIFEST.md5 ] || { fail "falta MANIFEST.md5"; return 1; }
     (cd $PL && md5sum -c MANIFEST.md5 >/dev/null 2>&1) || { fail "payload danado o incompleto en la SD (vuelve a copiar la carpeta ByOS)"; return 1; }
+    [ "$(pl_model)" = $MODEL ] || { fail "este payload es para otro reproductor ($(pl_model)), no para este ($MODEL): no se instala nada"; return 1; }
     mkdir -p $HM || { fail "no puedo crear $HM"; return 1; }
 
     # derived files (derive/): built and checked in $DRV before anything is changed
@@ -431,12 +480,15 @@ do_install_locked()
     done
 
     # 3. inicio de fabrica sin launcher (hiby_player.sh lo usa si el launcher no arranca):
-    #    iconos y vista normales del tema, tambien cuando el espejo esta activo
-    rm -rf $HM/mirror_bak; mkdir -p $HM/mirror_bak
-    for f in $PL/theme/litegui/theme3/launcher/*.png; do
-        [ -f "$f" ] && { put "$f" $HM/mirror_bak/$(basename "$f") || { fail "mirror_bak"; return 1; }; }
-    done
-    put "$(src_of theme/layout/theme3/launcher/hiby_launcher_apps.view)" $HM/launcher_view.bak || { fail "launcher_view.bak"; return 1; }
+    #    iconos y vista normales del tema, tambien cuando el espejo esta activo (solo con
+    #    inicio espejo; tema del inicio: HOMETH)
+    if [ -n "$MIRROR_PNG" ]; then
+        rm -rf $HM/mirror_bak; mkdir -p $HM/mirror_bak
+        for f in $PL/theme/litegui/$HOMETH/launcher/*.png; do
+            [ -f "$f" ] && { put "$f" $HM/mirror_bak/$(basename "$f") || { fail "mirror_bak"; return 1; }; }
+        done
+        put "$(src_of theme/layout/$HOMETH/launcher/hiby_launcher_apps.view)" $HM/launcher_view.bak || { fail "launcher_view.bak"; return 1; }
+    fi
     rm -f $HM/mirror_on
     mirror_apply || { fail "no se pudo aplicar el inicio espejo"; return 1; }
 
@@ -489,6 +541,7 @@ do_verify()
 {
     [ -f $PL/MANIFEST.md5 ] && [ -n "$(sd_ver)" ] || { log "verify: no hay payload en la SD"; return 2; }
     [ "$(sd_ver)" = "$(installed_ver)" ] || { log "verify: la SD tiene $(sd_ver) y esta instalada $(installed_ver): no se compara"; return 2; }
+    [ "$(pl_model)" = $MODEL ] || { log "verify: el payload de la SD es para otro reproductor ($(pl_model)): no se compara"; return 2; }
     op=$(cat $TMPD/install.lock/pid 2>/dev/null)
     if [ -n "$op" ] && kill -0 "$op" 2>/dev/null; then log "verify: instalacion en curso (pid $op)"; return 2; fi
     mkdir -p $TMPD || return 2
@@ -610,6 +663,7 @@ ui_state()   # FILE -> ok | missing | short | header | defaults | other
 }
 userini_guard()
 {
+    [ $UI_GUARD = 1 ] || return 0                # R3 II's v1.3 format only (UI_GUARD above)
     U=${HIBYOS_USERINI:-$DATA/user.ini}
     G=$HM/state/user.ini.good
     mkdir -p $TMPD 2>/dev/null; : > $TMPD/userini_checked     # the shell may keep a new copy this start
@@ -636,22 +690,25 @@ userini_guard()
     return 0
 }
 
-# ByOS is drawn for the player's dark theme (theme3). After a factory reset the player starts
+# ByOS is drawn for the player's dark theme (theme3; R1 theme2). After a factory reset the player starts
 # with the light one and its menus show over ByOS. user.ini is the player's settings struct as
 # is (docs/research_settings_api.md); the UI theme is the 32-bit value at 0x1c (2 = dark,
-# found by comparing the file before and after changing it in the stock settings).
+# found by comparing the file before and after changing it in the stock settings). On the R1 the
+# dark theme is theme2 and its value is 1 (DARK, set per player above; same offsets).
 # A light theme the user picked in HiBy's own settings while ByOS ran (state/theme_light, kept by
 # the shell, src/health.inc.c) is respected: the player then runs in "stock mode" (stock_binds).
+# R3 II only (STOCK_MODE): on the R1 the dark theme is forced at every start, as before (see
+# STOCK_MODE above).
 dark_theme() {
     U=${HIBYOS_USERINI:-$DATA/user.ini}
     [ -f $U ] || return 0
     [ "$(wc -c < $U)" -ge 32 ] || return 0
     v=$(dd if=$U bs=1 skip=28 count=1 2>/dev/null | od -An -tu1 | tr -d ' ')
-    if [ -f $HM/state/theme_light ]; then
+    if [ $STOCK_MODE = 1 ] && [ -f $HM/state/theme_light ]; then
         [ "$v" = 1 ] || rm -f $HM/state/theme_light   # back to dark in HiBy: no choice to keep
-    elif [ "$v" != 2 ]; then
-        printf '\002' | dd of=$U bs=1 seek=28 count=1 conv=notrunc 2>/dev/null && sync
-        log "tema de la interfaz: $v -> 2 (oscuro)"
+    elif [ "$v" != $DARK ]; then
+        printf "\\00$DARK" | dd of=$U bs=1 seek=28 count=1 conv=notrunc 2>/dev/null && sync
+        log "tema de la interfaz: $v -> $DARK (oscuro)"
     fi
     # "Theme color" tints every screen with a hue, ByOS included: always off. 32-bit flag at
     # 0x3e0 (0 off, 1 on; the hue itself is at 0x3dc and is left alone). Same method.
@@ -721,6 +778,7 @@ boot_uncount()
 # launcher will run (the same test as hiby_player.sh: without it the mirror home would be empty).
 stock_binds()
 {
+    [ $STOCK_MODE = 1 ] || return 0              # R3 II only (STOCK_MODE above)
     [ -n "$(installed_ver)" ] || return 0          # ByOS not installed (yet): nothing of ours in /usr/data
     tv=$RES/layout/theme2/topbar/topbar.view
     # in RAM (/tmp), made again at every start: nothing written to flash
@@ -756,7 +814,7 @@ case "$1" in
     clean_partial
     userini_guard
     dark_theme
-    [ -f $TH/$MIRROR_PNG ] && [ ! -f $HM/mirror_on ] && mirror_apply
+    [ -n "$MIRROR_PNG" ] && [ -f $TH/$MIRROR_PNG ] && [ ! -f $HM/mirror_on ] && mirror_apply
     stock_binds
     if ! sd_ok; then
         # instalado (o sin payload la ultima vez): no se espera a la SD; si hay una version

@@ -59,9 +59,12 @@ class ModelsTest {
         assertEquals("none", r3.recovery)
         val r1 = real.byId("r1")!!
         assertFalse(r1.supported)
-        assertNull("no checksum may be invented for the R1", r1.stock.md5)
-        assertNull(r1.stock.sha256)
-        assertNull(r1.stock.size)
+        // measured on HiBy's own r1.upt V2.0; the R1 stays "coming soon" until ByOS for it is released
+        assertEquals("c9577de224859fc76272ca340ed6eb82", r1.stock.md5)
+        assertEquals("0fec88bb3ad0baa55a703e4e2b1038560d4a526f0dd024d2ed037f1560ed09f9", r1.stock.sha256)
+        assertEquals(44255232L, r1.stock.size)
+        assertEquals("2.0", r1.stock.version)
+        assertEquals("r1.upt", r1.outName)
         assertEquals("vol_up", r1.recovery)
         assertEquals(r3, real.match(ModelTable.WEB_HOSTNAME, "R3II_2025\n"))
         assertEquals(r1, real.match(ModelTable.CONFIG_DEVICE, "R1"))

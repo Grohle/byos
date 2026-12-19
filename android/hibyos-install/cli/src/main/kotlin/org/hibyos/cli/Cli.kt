@@ -1799,7 +1799,9 @@ class Cli(
         pkg.checkPayload(tarF)
         val tarSha = sha256File(tarF, "hash", pkg.payloadName)
         return withConn { c ->
-            for ((name, f, sha) in listOf(Triple("hibyos-update.json", jsonF, BtpCrypto.sha256(pkg.json)), Triple(pkg.payloadName, tarF, tarSha))) {
+            // staged under its player's release name when the device says which player it is (R1: hibyos-update-r1.json)
+            val jsonName = UpdatePackage.stagingName(c.session.device.model)
+            for ((name, f, sha) in listOf(Triple(jsonName, jsonF, BtpCrypto.sha256(pkg.json)), Triple(pkg.payloadName, tarF, tarSha))) {
                 var attempt = 0
                 while (true) {
                     try {

@@ -25,6 +25,29 @@
 #define HM_PW HM_W
 #define HM_PH HM_H
 #endif
+/* rows of the stock status bar in the shell's pixels: R3 II 30; R1 50 panel rows = 33 */
+/* the payload folder on the card (docs/INSTALLER.md): an older R3 II installer only reads
+ * ByOS/payload, so the R1's lives apart and can never be installed on the other player */
+#ifdef HM_MODEL_R1
+#define HM_PAYLOAD "/ByOS/payload-r1"
+#else
+#define HM_PAYLOAD "/ByOS/payload"
+#endif
+/* volume keys the shell reads (shows the pill, applies the limiter): R3 II its wheel, R1 Vol+/Vol- */
+#ifdef HM_MODEL_R1
+#define HM_VOLKEYS "jz adc keyboard"
+#define HM_KEY_VUP KEY_VOLUMEUP
+#define HM_KEY_VDN KEY_VOLUMEDOWN
+#else
+#define HM_VOLKEYS "sa-ring-keys"
+#define HM_KEY_VUP KEY_RIGHT
+#define HM_KEY_VDN KEY_LEFT
+#endif
+#ifdef HM_MODEL_R1
+#define HM_SB_H 33
+#else
+#define HM_SB_H 30
+#endif
 #define HM_FRAME_BYTES (HM_W * HM_H * 2)
 #define HM_PFRAME_BYTES (HM_PW * HM_PH * 2)
 /* highest value of the player's digital filter setting (0x21, user.ini 0x3c0): ES9219 0..1 (the R3 II

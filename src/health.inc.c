@@ -132,6 +132,11 @@ static uint32_t hl_u32(const unsigned char *b, int off) { return b[off] | b[off 
 /* complete, this firmware's format, and configured (first-run wizard done) */
 static int hl_ui_ok(const unsigned char *b, ssize_t n)
 {
+#ifdef HM_MODEL_R1
+    /* HiBy R1 V2.0: another settings struct (fields past 0x111c), not this format; the installer's
+     * user.ini guard and stock mode are R3 II only (hibyos_install.sh UI_GUARD, STOCK_MODE) */
+    (void)b; (void)n; return 0;
+#endif
     return n == UI_SIZE && hl_u32(b, 0) == 0xff && hl_u32(b, 4) == UI_VERSION && hl_u32(b, UI_REGION) != 0;
 }
 static ssize_t hl_read(const char *p, unsigned char *b, size_t cap)

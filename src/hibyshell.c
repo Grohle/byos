@@ -218,16 +218,16 @@ static void buds_sb_draw(uint16_t *bar);   /* buds.inc.c: headphone battery in t
 static void statusbar_tint(uint16_t *d)
 {
     int dark = 0;
-    for (int y = 2; y < 30; y += 3) for (int x = 1; x < W; x += 5) { uint16_t q = d[y * W + x]; if ((q >> 11) < 2 && ((q >> 5) & 63) < 4 && (q & 31) < 2) dark++; }
+    for (int y = 2; y < HM_SB_H; y += 3) for (int x = 1; x < W; x += 5) { uint16_t q = d[y * W + x]; if ((q >> 11) < 2 && ((q >> 5) & 63) < 4 && (q & 31) < 2) dark++; }
     if (dark < 10 * 64 * 80 / 100) return;                      /* no es la barra negra del reproductor */
     buds_sb_draw(d);                                            /* bateria de los auriculares (hueco del codec) */
-    const uint16_t *ref = d + 31 * W;
+    const uint16_t *ref = d + (HM_SB_H + 1) * W;
     int lum = 0; for (int x = 0; x < W; x += 8) { uint16_t q = ref[x]; lum += (q >> 11) * 2 + ((q >> 5) & 63) + (q & 31) * 2 / 2; }
     lum /= W / 8;                                               /* ~0..157 */
     int any = 0; for (int x = 0; x < W; x += 8) if (ref[x] > 0x0841) { any = 1; break; }
     if (!any) return;                                           /* la app tambien es negra: nada que hacer */
     int light = lum > 90;
-    for (int y = 0; y < 30; y++) {
+    for (int y = 0; y < HM_SB_H; y++) {
         uint16_t *row = d + y * W;
         for (int x = 0; x < W; x++) {
             uint16_t q = row[x], bg = ref[x];
@@ -263,7 +263,7 @@ static void statusbar_tint(uint16_t *d)
  * Anything else in rows 0-29 (a dimmed sheet, a header of the app's own) matches nothing and is
  * never touched. Cost: one 19 KB hash per HiBy frame (at most ~7 per second) and per presented bar. */
 #define SBL_RING 6
-static uint16_t sbl_bar[30 * W];                 /* HiBy's current bar (copy) */
+static uint16_t sbl_bar[HM_SB_H * W];                 /* HiBy's current bar (copy) */
 static uint32_t sbl_cur, sbl_old[SBL_RING], sbl_gen; static int sbl_have, sbl_oi;
 static struct { uint32_t out, src; void (*fn)(uint16_t *); } sbl_fx[SBL_RING]; static int sbl_fi;
 static int has_statusbar(const uint16_t *img);
@@ -271,7 +271,7 @@ static int hud_cap;                              /* 1: capturamos una pantalla d
 static uint32_t sbl_hash(const uint16_t *d)
 {
     const uint32_t *w = (const uint32_t *)(const void *)d; uint32_t h = 2166136261u;
-    for (int i = 0; i < 30 * W / 2; i++) h = (h ^ w[i]) * 16777619u;
+    for (int i = 0; i < HM_SB_H * W / 2; i++) h = (h ^ w[i]) * 16777619u;
     return h | 1;                                    /* 0 = nothing recorded */
 }
 static void sbl_sample(void)
@@ -283,8 +283,8 @@ static void sbl_sample(void)
     uint32_t q = st->fr1_seq;
     if (q && q == seq_seen) return;                  /* no HiBy frame since the last look */
     seq_seen = q;
-    static uint16_t tmp[30 * W];
-    fr1_copy(tmp, 0, 30);
+    static uint16_t tmp[HM_SB_H * W];
+    fr1_copy(tmp, 0, HM_SB_H);
     if (!has_statusbar(tmp)) return;                 /* HiBy shows a page without its bar */
     uint32_t h = sbl_hash(tmp);
     if (sbl_have && h == sbl_cur) return;
@@ -320,7 +320,7 @@ static void sbl_tick(void)
     gen_done = sbl_gen;
     /* with the volume pill up (the wheel just changed the volume) its next frame is made from fr0
      * (hud_frame): it carries the new bar by itself */
-    if (sbl_rebind(fr0) && !hud_active) present_rows(0, 30);
+    if (sbl_rebind(fr0) && !hud_active) present_rows(0, HM_SB_H);
 }
 static void present(void)
 {
@@ -346,12 +346,12 @@ static void present(void)
     }
     /* a bar copied (or processed) from an older HiBy bar, e.g. from a page the app cached: the
      * current one (sbl_rebind); then the bar's rows go to the panel whole */
-    if ((dirty_y1 <= dirty_y0 || dirty_y0 < 30) && sbl_rebind(fr0) && dirty_y1 > dirty_y0) { dirty_y0 = 0; if (dirty_y1 < 30) dirty_y1 = 30; }
+    if ((dirty_y1 <= dirty_y0 || dirty_y0 < HM_SB_H) && sbl_rebind(fr0) && dirty_y1 > dirty_y0) { dirty_y0 = 0; if (dirty_y1 < HM_SB_H) dirty_y1 = HM_SB_H; }
     st->fr0_seq++;                                   /* impar: copiando */
     __sync_synchronize();
     if (dirty_y1 > dirty_y0) memcpy(fr0_shm + dirty_y0 * W, fr0 + dirty_y0 * W, (dirty_y1 - dirty_y0) * W * 2);
     else memcpy(fr0_shm, fr0, HM_FRAME_BYTES);
-    if (dirty_y1 <= dirty_y0 || dirty_y0 < 31) statusbar_tint(fr0_shm);   /* barra del color de la app */
+    if (dirty_y1 <= dirty_y0 || dirty_y0 < HM_SB_H + 1) statusbar_tint(fr0_shm);   /* barra del color de la app */
     homebar_layer(fr0_shm, fr0, &dirty_y0, &dirty_y1);                    /* barra de inicio de las apps */
     st->dirty_y0 = dirty_y0; st->dirty_y1 = dirty_y1;
     __sync_synchronize();
@@ -605,18 +605,63 @@ static int is_home(const uint16_t *img)
     return 1;
 }
 /* la barra de estado siempre tiene el icono de bateria arriba a la derecha */
+/* Stock UI geometry, in the shell's (logical) pixels. R3 II: the stock UI is the screen.
+ * HiBy R1 V2.0 (-DHM_MODEL_R1, dark theme2, measured on its 480x800 screens at 1/1.5): 50-px
+ * status bar (33 rows here), back arrow at (30,59) on pages and (21,25) on Now Playing, the
+ * confirm dialog's buttons fill the bottom (rows 473-533, Cancel 0x73AE, OK 0x04FE). */
+#ifdef HM_MODEL_R1
+#define SK_BATT_X0 296
+#define SK_BATT_Y0 10
+#define SK_BATT_Y1 30
+#define SK_BATT_MIN 20
+#define SK_PLANE_Y 487
+#define SK_MODAL_Y0 483
+#define SK_MODAL_Y1 513
+#define SK_MODAL_GREY 0x73AE
+#define SK_MODAL_DK { {20, 90}, {300, 90}, {20, 400}, {300, 400}, {160, 450} }
+#define SK_BACK_X 30
+#define SK_BACK_Y 59
+#define SK_PLANE_BACK_X 21
+#define SK_PLANE_BACK_Y 25
+#define SK_LOGIN_CANCEL_X 87       /* "Cancel" of the stock login page (is_stock_login) */
+#define SK_LOGIN_CANCEL_Y 186
+#else
+#define SK_BATT_X0 286
+#define SK_BATT_Y0 8
+#define SK_BATT_Y1 22
+#define SK_BATT_MIN 12
+#define SK_PLANE_Y 440
+#define SK_MODAL_Y0 424
+#define SK_MODAL_Y1 452
+#define SK_MODAL_GREY 0x18E3
+#define SK_MODAL_DK { {20, 90}, {300, 90}, {20, 330}, {300, 330}, {160, 370} }
+#define SK_BACK_X 22
+#define SK_BACK_Y 48
+#define SK_PLANE_BACK_X 22
+#define SK_PLANE_BACK_Y 48
+#define SK_LOGIN_CANCEL_X 80
+#define SK_LOGIN_CANCEL_Y 165
+#endif
 static int has_statusbar(const uint16_t *img)
 {
     int bright = 0;
-    for (int y = 8; y < 22; y++) for (int x = 286; x < 318; x++) if (lum(img[y * W + x]) > 150) bright++;
-    return bright > 12;
+    for (int y = SK_BATT_Y0; y < SK_BATT_Y1; y++) for (int x = SK_BATT_X0; x < 318; x++) if (lum(img[y * W + x]) > 150) bright++;
+#ifdef HM_MODEL_R1
+    /* R1 V2.0 draws the low battery icon (5 %, VM) as a red frame (luma 77) with a thin white
+     * line: 8 bright pixels, so every stock screen lost its status bar (no back, no dialogs, the
+     * pull-down not seen) below ~10 %. Its red pixels count too (55 in the box at 5 %). */
+    for (int y = SK_BATT_Y0; y < SK_BATT_Y1; y++) for (int x = SK_BATT_X0; x < 318; x++) {
+        uint16_t p = img[y * W + x]; if ((p >> 11) >= 26 && ((p >> 5) & 63) < 20 && (p & 31) < 10) bright++;
+    }
+#endif
+    return bright > SK_BATT_MIN;
 }
 /* Now Playing: sin barra de estado y con el boton circular blanco de reproducir/pausa */
 static int is_plane(const uint16_t *img)
 {
     if (has_statusbar(img)) return 0;
     int white = 0;
-    static const int pts[][2] = { {140, 440}, {180, 440}, {160, 420}, {160, 460} };
+    static const int pts[][2] = { {140, SK_PLANE_Y}, {180, SK_PLANE_Y}, {160, SK_PLANE_Y - 20}, {160, SK_PLANE_Y + 20} };
     for (int i = 0; i < 4; i++) if (lum(img[pts[i][1] * W + pts[i][0]]) > 200) white++;
     return white >= 3;
 }
@@ -630,9 +675,9 @@ static int px_near(uint16_t p, uint16_t q)
 }
 static int is_hiby_modal(const uint16_t *img)
 {
-    if (!px_near(img[424 * W + 308], 0x04FE) || !px_near(img[424 * W + 12], 0x18E3)) return 0;
-    if (!px_near(img[452 * W + 300], 0x04FE) || !px_near(img[452 * W + 20], 0x18E3)) return 0;
-    static const int dk[][2] = { {20, 90}, {300, 90}, {20, 330}, {300, 330}, {160, 370} };
+    if (!px_near(img[SK_MODAL_Y0 * W + 308], 0x04FE) || !px_near(img[SK_MODAL_Y0 * W + 12], SK_MODAL_GREY)) return 0;
+    if (!px_near(img[SK_MODAL_Y1 * W + 300], 0x04FE) || !px_near(img[SK_MODAL_Y1 * W + 20], SK_MODAL_GREY)) return 0;
+    static const int dk[][2] = SK_MODAL_DK;
     for (int i = 0; i < 5; i++) if (lum(img[dk[i][1] * W + dk[i][0]]) > 24) return 0;
     return has_statusbar(img);
 }
@@ -640,6 +685,17 @@ static int is_hiby_modal(const uint16_t *img)
 /* centro de control: asa clara abajo en el centro y oscuro a los lados */
 static int is_cc(const uint16_t *img)
 {
+#ifdef HM_MODEL_R1
+    /* R1 V2.0's pull-down (hiby_pull_down_menu.view) has no handle: two rounded cards 0x18C3
+     * (logical x 13-305: toggles + brightness y 39-225, music y 242-486) on black, black gap at
+     * y 226-241 and black below 487, its own status bar on top. A swipe up from the bottom edge
+     * closes it (VM), so the bottom gesture stays HiBy's while it is open, as on the R3 II. */
+    static const int card[][2] = { {30, 45}, {30, 130}, {30, 215}, {290, 45}, {290, 130}, {30, 250}, {30, 370}, {30, 478}, {290, 300}, {290, 478} };
+    static const int dark[][2] = { {160, 233}, {160, 505}, {5, 300}, {314, 130} };
+    for (unsigned i = 0; i < sizeof card / sizeof *card; i++) if (!px_near(img[card[i][1] * W + card[i][0]], 0x18C3)) return 0;
+    for (unsigned i = 0; i < sizeof dark / sizeof *dark; i++) if (lum(img[dark[i][1] * W + dark[i][0]]) > 8) return 0;
+    return has_statusbar(img);
+#endif
     int c = 0, s = 0;
     for (int x = 140; x < 180; x++) if (lum(img[460 * W + x]) > 70) c++;
     for (int x = 40; x < 80; x++) if (lum(img[460 * W + x]) > 70) s++;
@@ -650,6 +706,20 @@ static int is_cc(const uint16_t *img)
  * app y no tiene flecha de atras; se sale con "Cancel", que lleva a "Stream media") */
 static int is_stock_login(const uint16_t *img)
 {
+#ifdef HM_MODEL_R1
+    /* R1 V2.0: Qobuz without a session opens hiby_tidal_login.view (VM, Wi-Fi state faked):
+     * user and password fields 0x2104 (logical x 47-272, y 95-123 / 127-155, black gap at 124),
+     * Cancel / Connect at y 186, its T9 below (keys 0x18E4 from y 277). It has a back arrow, but
+     * Cancel is what leaves it (to Stream media), as on the R3 II. Fields: their right end (no
+     * text); keys: away from the labels (0x0001 = a ByOS theme's invisible key, hibykb.inc.c). */
+    static const int lbox[][2] = { {268, 100}, {268, 150}, {240, 100}, {160, 282}, {8, 350}, {312, 380}, {160, 522} };
+    for (unsigned i = 0; i < sizeof lbox / sizeof *lbox; i++) {
+        uint16_t px = img[lbox[i][1] * W + lbox[i][0]]; int l = lum(px);
+        if (i >= 3 && px == 0x0001) continue;
+        if (l < 15 || l > 40) return 0;
+    }
+    return lum(img[125 * W + 160]) < 8 && lum(img[250 * W + 5]) < 8 && lum(img[240 * W + 240]) < 8 && has_statusbar(img);
+#endif
     static const int box[][2] = { {54, 66}, {262, 66}, {54, 123}, {262, 123}, {262, 87}, {160, 236}, {8, 300}, {312, 340}, {160, 440} };   /* fondo de las casillas (sin texto) y teclas */
     /* los 4 ultimos son teclas de su T9: con el tema de ByOS son invisibles (0x0001 exacto, ver
      * hibykb.inc.c); sin aceptarlo, el gesto de inicio no podia salir de esta pantalla */
@@ -799,7 +869,7 @@ static void compose_sheet(uint16_t *dst, const uint16_t *under, const uint16_t *
         /* la hoja en movimiento no lleva barra de estado propia (iOS): sus 30 primeras filas son
          * su fondo (la fila 30), y la barra es la de debajo, fija arriba (mas abajo). Antes se
          * veian dos barras, una encima de otra, al arrastrar Reproduciendo (revisor, 12-11) */
-        memcpy(d, sheet + (top > 0 && r < 30 ? 30 : r) * W, W * 2);
+        memcpy(d, sheet + (top > 0 && r < HM_SB_H ? HM_SB_H : r) * W, W * 2);
         if (r < R && top > 0) {
             int c = R - r, cut = R - (int)(sqrtf((float)(R * R - c * c)) + 0.5f);
             const uint16_t *o = under + y * W;
@@ -807,7 +877,7 @@ static void compose_sheet(uint16_t *dst, const uint16_t *under, const uint16_t *
         }
     }
     if (top > 0)                                        /* la barra de estado: la de debajo, siempre arriba */
-        for (int y = top; y < 30 && y < H; y++) { const uint16_t *o = under + y * W; uint16_t *d = dst + y * W; for (int i = 0; i < W; i++) d[i] = dim565(o[i], k); }
+        for (int y = top; y < HM_SB_H && y < H; y++) { const uint16_t *o = under + y * W; uint16_t *d = dst + y * W; for (int i = 0; i < W; i++) d[i] = dim565(o[i], k); }
     /* sombra suave alrededor del borde redondeado de la hoja (no una franja recta) */
     if (top <= 0) return;
     for (int y = top - 6 > 0 ? top - 6 : 0; y < top + R && y < H; y++) {
@@ -848,9 +918,12 @@ static int back_to_home(void)
     for (int i = 0; i < 8; i++) {
         if (is_home(fr1)) return 1;
         uint32_t c = st->cap_frames;
-        if (is_stock_login(fr1)) { lg("nav: inicio de sesion de fabrica -> Cancel"); inj_tap(80, 165); }
+        if (is_stock_login(fr1)) { lg("nav: inicio de sesion de fabrica -> Cancel"); inj_tap(SK_LOGIN_CANCEL_X, SK_LOGIN_CANCEL_Y); }
         else if (still >= 2) { lg("nav: la flecha no responde; deslizamiento de atras de HiBy"); inj_swipe(2, 240, 230, 240, 8, 120); still = 0; }
-        else inj_tap(22, 48);
+#ifdef HM_MODEL_R1
+        else if (is_plane(fr1)) inj_tap(SK_PLANE_BACK_X, SK_PLANE_BACK_Y);
+#endif
+        else inj_tap(SK_BACK_X, SK_BACK_Y);
         settle(c, 500, 120);
         if (st->cap_frames == c) still++; else still = 0;
     }
@@ -882,7 +955,7 @@ static void *nav_thread(void *arg)
             }
         } else if (req == NAV_BACK) {
             uint32_t c = st->cap_frames;
-            inj_tap(22, 48);
+            inj_tap(SK_BACK_X, SK_BACK_Y);
             settle(c, 600, 70);
             ok = st->cap_frames != c;
         } else if (req == NAV_HOME) {
@@ -1002,7 +1075,7 @@ static int read_pkt(struct pkt *p, int timeout_ms)
             if (r > 0 && keys >= 0 && (pk[1].revents & POLLIN)) {   /* rueda de volumen en cualquier app */
                 struct input_event ke[16]; ssize_t kn = read(keys, ke, sizeof ke);
                 for (int i = 0; i < (int)(kn / (ssize_t)sizeof ke[0]); i++)
-                    if (ke[i].type == EV_KEY && ke[i].value && (ke[i].code == KEY_LEFT || ke[i].code == KEY_RIGHT)) hud_key(ke[i].code);
+                    if (ke[i].type == EV_KEY && ke[i].value && (ke[i].code == HM_KEY_VDN || ke[i].code == HM_KEY_VUP)) hud_key(ke[i].code);
                 if (!(pk[0].revents & POLLIN)) r = 0;
             }
             pf.revents = pk[0].revents;
@@ -1192,7 +1265,7 @@ static int sheet_open_drag(int start_y)
         /* no hay musica cargada o no se pudo: la hoja vuelve a bajar */
         animate_sheet(img_under, placeholder, 0, H, 260, 0);
         if (ok == -1) nav_wait(3000);
-        if (!is_home(fr1) && is_plane(fr1)) { uint32_t c = st->cap_frames; inj_tap(22, 48); settle(c, 500, 100); }
+        if (!is_home(fr1) && is_plane(fr1)) { uint32_t c = st->cap_frames; inj_tap(SK_PLANE_BACK_X, SK_PLANE_BACK_Y); settle(c, 500, 100); }
         if (!launcher_resume()) { memcpy(fr1, img_under, sizeof img_under); cmd('R'); }
         return 0;
     }
@@ -1412,17 +1485,31 @@ static uint16_t *hud_base; static int hud_base_ok;
  * pantallas se ve tal cual y en las de ByOS se copia del fotograma vivo del reproductor (fr1, que
  * sigue en su inicio debajo) mientras ese dialogo esta a la vista. */
 static int vol_ui;
+#ifdef HM_MODEL_R1
+/* R1 V2.0 (theme2/dialog/volume.dlg: volume/bg.png 440x60 at panel x 20, y 50, the same grey
+ * rgb(87,87,91)): logical x 13-306, y 33-72, a capsule of radius 20 (measured in the VM, e_vol /
+ * k_vol). The ByOS theme lives in theme2 on the R1 (hibyos_install.sh); without one (R1 payloads
+ * carry none yet) vol_ui_apply finds no file and HiBy's strip stays visible. */
+#define VS_X 13
+#define VS_Y 33
+#define VS_W 294
+#define VS_H 40
+#define VS_R 20
+#define VS_DLG "/usr/data/hibymod/theme/layout/theme2/dialog/volume.dlg"
+#else
 #define VS_X 10
 #define VS_Y 30
 #define VS_W 300
 #define VS_H 38
+#define VS_R 19
 #define VS_DLG "/usr/data/hibymod/theme/layout/theme3/dialog/volume.dlg"
+#endif
 static uint8_t vs_a[VS_W * VS_H]; static int vs_a_ok;
-static void vs_mask(void)                   /* la forma del fondo del dialogo: capsula de radio 19 */
+static void vs_mask(void)                   /* la forma del fondo del dialogo: capsula de radio VS_R (19; R1 20) */
 {
     for (int y = 0; y < VS_H; y++) for (int x = 0; x < VS_W; x++) {
-        double px = x + 0.5, py = y + 0.5, cx = px < 19 ? 19 : px > VS_W - 19 ? VS_W - 19 : px;
-        double d = sqrt((px - cx) * (px - cx) + (py - 19) * (py - 19)), c = 19 - d + 0.5;
+        double px = x + 0.5, py = y + 0.5, cx = px < VS_R ? VS_R : px > VS_W - VS_R ? VS_W - VS_R : px;
+        double d = sqrt((px - cx) * (px - cx) + (py - VS_R) * (py - VS_R)), c = VS_R - d + 0.5;
         vs_a[y * VS_W + x] = c <= 0 ? 0 : c >= 1 ? 255 : (uint8_t)(c * 255);
     }
     vs_a_ok = 1;
@@ -1644,7 +1731,7 @@ static void hud_key(int code)
     if (sp_on) { lcd_boost(); return; }           /* su ventana es modal: la rueda no la atraviesa */
     vl_service();                                 /* desarma el aviso oculto de HiBy si aun lo estaba */
     vl_key_event(code);                           /* limite de volumen: ventana propia al pasar de 50 */
-    if (!hiby_modal) vl_wheel_key(code == KEY_RIGHT);   /* por si el reproductor no la aplica */
+    if (!hiby_modal) vl_wheel_key(code == HM_KEY_VUP);   /* por si el reproductor no la aplica */
     if (hiby_modal) { lcd_boost(); lg("volumen: tecla %d (dialogo de HiBy en pantalla)", code); return; }
     /* indicador de HiBy: en sus pantallas lo dibuja el reproductor; nada que hacer aqui */
     if (!vol_ui && !st->capture) { lcd_boost(); lg("volumen: tecla %d (indicador de HiBy)", code); return; }
@@ -1652,7 +1739,7 @@ static void hud_key(int code)
     hud_last_key = t; lcd_boost();
     hud_bump_t = t;                                 /* la pildora se ensancha un instante (iOS), suave */
     /* sin barra de estado (Now Playing): se sigue el paso de la rueda */
-    if (!st->vol_now && ocr_volume(st->capture ? fr1 : visible()) < 0) { vol_guess += code == KEY_RIGHT ? 1 : -1; if (vol_guess < 0) vol_guess = 0; if (vol_guess > 100) vol_guess = 100; }
+    if (!st->vol_now && ocr_volume(st->capture ? fr1 : visible()) < 0) { vol_guess += code == HM_KEY_VUP ? 1 : -1; if (vol_guess < 0) vol_guess = 0; if (vol_guess > 100) vol_guess = 100; }
     lg("volumen: tecla %d (pans al bufer visible: %u)", code, st->same_pans);
 }
 /* un paso de animacion; devuelve 1 mientras siga activo. present = 0: solo avanza el estado y
@@ -1808,7 +1895,11 @@ static float ocr_fg(uint16_t p)
     int r = (p >> 11) << 3, g = ((p >> 5) & 63) << 2, b = (p & 31) << 3, m = r > g ? r : g; if (b > m) m = b;
     return m / 255.f;
 }
+#ifdef HM_MODEL_R1
+#include "digits_r1.h"                  /* the R1's stock bar: its own figures and place */
+#else
 #include "digits.h"
+#endif
 /* Plantillas binarias reales de HiBy (digits.h); cada digito de la barra (fondo negro) se
  * compara con desplazamientos de +-1 px y gana el de menos pixeles distintos. */
 static int ocr_on(const uint16_t *img, int x, int y) { return ocr_fg(img[y * W + x]) > 0.55f; }
@@ -2097,6 +2188,8 @@ static void first_setup_tick(void)
     static double next; double t = now_ms();
     if (t < next) return;
     next = t + 3000;
+    /* HiBy R1 too (theme2, mirror.png at panel size: see MIRROR_DIR in launcher.inc.c). Without the
+     * ByOS theme installed, mirror_save() does nothing and MIRROR_PNG never appears: no restart. */
     if (mirror_dirty && !launcher_on) mirror_save();
     if (access(MIRROR_PNG, F_OK) || !access("/usr/data/hibymod/mirror_on", F_OK) || !access(FIRST_SETUP_DONE, F_OK)) return;
     if (st->pcm_open && t - st->pcm_last_ms < 2000) return;          /* sonando: esperar */
@@ -2578,7 +2671,7 @@ static int heal_tries_take(void)
 static pid_t card_installer(const char *mode)
 {
     pid_t p = 0;
-    char *argv[] = { "/bin/sh", FS_SD "/ByOS/payload/sys/hibyos_install.sh", (char *)mode, 0 };
+    char *argv[] = { "/bin/sh", FS_SD HM_PAYLOAD "/sys/hibyos_install.sh", (char *)mode, 0 };
     char *envp[] = { "HIBYOS_SELF=sys", "PATH=/usr/bin:/bin:/usr/sbin:/sbin", 0 };
     if (posix_spawn(&p, argv[0], 0, 0, argv, envp)) p = 0;
     return p;
@@ -2630,10 +2723,10 @@ static void sd_return_tick(void)
             int frev = -1, srev = -1, tries = 0;
             FILE *f = fopen("/usr/data/hibymod/install_failed", "r");
             if (f) { if (fgets(fv, sizeof fv, f) && fgets(fr, sizeof fr, f)) sscanf(fr, "rev %d", &frev); fclose(f); }
-            f = fopen(FS_SD "/ByOS/payload/VERSION", "r");
+            f = fopen(FS_SD HM_PAYLOAD "/VERSION", "r");
             if (f) { if (!fgets(sv, sizeof sv, f)) sv[0] = 0; fclose(f); }
             int has_verify = 0;
-            f = fopen(FS_SD "/ByOS/payload/sys/hibyos_install.sh", "r");
+            f = fopen(FS_SD HM_PAYLOAD "/sys/hibyos_install.sh", "r");
             if (f) {
                 while (fgets(sl, sizeof sl, f)) {
                     if (srev < 0) sscanf(sl, "# HIBYOS_SYS_REV=%d", &srev);
@@ -2748,7 +2841,7 @@ int main(int argc, char **argv)
         int f = open(pth, O_RDONLY | O_NONBLOCK);
         if (f < 0) continue;
         ioctl(f, EVIOCGNAME(sizeof name), name);
-        if (!strcmp(name, "sa-ring-keys")) { keys = f; fcntl(f, F_SETFD, FD_CLOEXEC); } else close(f);
+        if (!strcmp(name, HM_VOLKEYS)) { keys = f; fcntl(f, F_SETFD, FD_CLOEXEC); } else close(f);
     }
     pthread_t th; pthread_create(&th, 0, nav_thread, 0);
     text_init();
@@ -2818,7 +2911,7 @@ int main(int argc, char **argv)
             struct input_event ke[16];
             ssize_t n = read(keys, ke, sizeof ke);
             for (int i = 0; i < n / (ssize_t)sizeof ke[0]; i++)
-                if (ke[i].type == EV_KEY && ke[i].value && (ke[i].code == KEY_LEFT || ke[i].code == KEY_RIGHT)) hud_key(ke[i].code);
+                if (ke[i].type == EV_KEY && ke[i].value && (ke[i].code == HM_KEY_VDN || ke[i].code == HM_KEY_VUP)) hud_key(ke[i].code);
         }
         if (hiby_modal_tick()) {
             /* dialogo de HiBy (p. ej. el aviso de volumen alto): ni inicio, ni pildora, ni barra
@@ -2870,7 +2963,7 @@ int main(int argc, char **argv)
                     cmd('C');
                     double tc = now_ms(); while (!st->capture && now_ms() - tc < 200) msleep(2);
                     if (st->capture) {
-                        inj_tap(22, 48);
+                        inj_tap(SK_BACK_X, SK_BACK_Y);
                         double tw = now_ms(); while (!is_home(fr1) && now_ms() - tw < 1500) { msleep(10); st->shell_beat++; }
                         if (!launcher_resume()) cmd('R');
                         last_cap = st->cap_frames;

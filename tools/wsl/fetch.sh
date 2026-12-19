@@ -19,6 +19,15 @@
 #   zig_check [PYTHON]
 #       Checks that the cross compiler is the pinned one (see "Pinned toolchain" below).
 #
+#   model_setup
+#       The player the binaries are built for, from the environment variable MODEL:
+#         MODEL unset, "r3ii_2025" or "r3": the HiBy R3 II (2025), the default. HM_DEF is empty
+#           and HM_BIN is "bin": the command lines are exactly the ones without a model.
+#         MODEL=r1: the HiBy R1. HM_DEF=-DHM_MODEL_R1 (added to every compile) and HM_BIN=bin_r1
+#           (a separate output folder next to bin/; tools/make_payload.py --model r1 reads it).
+#       Sets HM_MODEL (r3ii_2025 | r1), HM_DEF and HM_BIN. tools/wsl/zbuild_all.sh builds every
+#       binary of the payload for one model.
+#
 # ---------------------------------------------------------------------------------------------
 # Pinned toolchain
 #
@@ -113,4 +122,12 @@ zig_check() {
     echo "  Install it with: $_zc_py -m pip install ziglang==$HIBYOS_ZIG_VERSION" >&2
     echo "  or set HIBYOS_ALLOW_OTHER_ZIG=1 to build with the installed version anyway." >&2
     return 1
+}
+
+model_setup() {
+    case "${MODEL:-r3ii_2025}" in
+        r3ii_2025|r3) HM_MODEL=r3ii_2025; HM_DEF=; HM_BIN=bin ;;
+        r1)           HM_MODEL=r1; HM_DEF=-DHM_MODEL_R1; HM_BIN=bin_r1 ;;
+        *) echo "ERROR: unknown MODEL=$MODEL (r3ii_2025 or r1)" >&2; return 1 ;;
+    esac
 }

@@ -907,6 +907,10 @@ static void daemon_tests(const char *bin, const char *W)
     CHECK(put(&c, 113, 1, PM_REPLACE, "evil.sh", (const uint8_t *)"x", 1, 0, 0, &ready, &err, &res) == T_ERROR && err == E_BAD_PATH, "NS_UPDATE: other names -> E_BAD_PATH");
     CHECK(put(&c, 115, 1, PM_REPLACE, "hibyos-update.json", (const uint8_t *)"{}", 2, 0, 0, &ready, &err, &res) == T_PUT_DONE, "NS_UPDATE: hibyos-update.json accepted");
     snprintf(p, sizeof p, "%s/sd/ByOS/ota/sync-update.json", W); CHECK(exists(p), "stored as ByOS/ota/sync-update.json");
+    if (getenv("BTP_DAEMON_R1"))   /* the R1 build (HM_MODEL_R1) also takes its release name; the R3 II's never */
+        CHECK(put(&c, 116, 1, PM_REPLACE, "hibyos-update-r1.json", (const uint8_t *)"{}", 2, 0, 0, &ready, &err, &res) == T_PUT_DONE && exists(p), "NS_UPDATE (R1): hibyos-update-r1.json accepted, stored as sync-update.json");
+    else
+        CHECK(put(&c, 116, 1, PM_REPLACE, "hibyos-update-r1.json", (const uint8_t *)"{}", 2, 0, 0, &ready, &err, &res) == T_ERROR && err == E_BAD_PATH, "NS_UPDATE (R3 II): hibyos-update-r1.json -> E_BAD_PATH");
     CHECK(rpc(&c, T_UPDATE_STAGE, 117, "\0", 1, &err, 0, 0) == T_ERROR && err == E_SIGNATURE, "UPDATE_STAGE of an unsigned JSON -> E_SIGNATURE");
     snprintf(p, sizeof p, "%s/sd/ByOS/ota/sync-update.json", W); unlink(p);
     CHECK(rpc(&c, T_UPDATE_STAGE, 119, "\0", 1, &err, 0, 0) == T_ERROR && err == E_NOT_STAGED, "UPDATE_STAGE with nothing uploaded -> E_NOT_STAGED");

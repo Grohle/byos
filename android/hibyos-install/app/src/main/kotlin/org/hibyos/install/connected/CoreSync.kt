@@ -431,6 +431,7 @@ private class CoreSession(private val link: BtpLink?, private val plain: BtpSess
         sdMounted = first.sdMounted,
         shellAttached = first.shellAttached,
         caps = first.device.caps,
+        model = first.device.model,
     )
 
     override val host: String? get() = link?.host

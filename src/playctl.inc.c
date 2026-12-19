@@ -8,6 +8,18 @@
  * KEY_PLAYPAUSE (164) en "jz adc keyboard" arranca y pausa.
  *   KEY_PLAYPAUSE 164, KEY_NEXTSONG 163: "jz adc keyboard"; KEY_PREVIOUSSONG 165: "md-gpio-keys"
  * (tambien "earpods_adc", pero se usa el primero que tenga la tecla).
+ * HiBy R1 V2.0 (VM, /proc/bus/input/devices): "md-gpio-keys" has KEY_POWER and KEY_NEXTSONG 163,
+ * "jz adc keyboard" (keyboard_adc_multifunc.ko) KEY_VOLUMEDOWN/UP and KEY_PLAYPAUSE 164 plus its
+ * reuse code KEY_PREVIOUSSONG 165, so pc_next goes to md-gpio-keys and pc_prev/pc_toggle to the
+ * ADC keyboard; the R1 player does previous on an injected 165 in any mode (checked). The R1 has
+ * no PREV key: its player offers Play settings > "Play key function" (settings word 0x8c0) and
+ * writes "<key> <multifunc> <swap>" to /sys/devices/platform/adc_key.0/key_config: 0 Play/pause
+ * ("0 0 0", default), 1 Previous song ("0 0 1": the driver swaps 164/165), 2 single click
+ * play/pause + double click previous ("0 1 0": the driver's multi-click timer sends 165 for a
+ * double click, 164 for a single one after its timeout; VM: "1 165 1/0" then "1 164 1/0"). It
+ * all happens in the driver, before any reader: these injected events bypass it (164 is always
+ * play/pause, 165 always previous) and the shell, which only reads the volume codes of that
+ * device, never sees a different code than the player. Nothing to do here for the R1.
  *
  *   pc_toggle() pc_play() pc_pause() pc_next() pc_prev()      0 = enviado, <0 error
  *   pc_play_list(paths, n, index, title, mode)  reproduce una lista con el motor de fabrica

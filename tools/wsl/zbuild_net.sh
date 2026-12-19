@@ -8,7 +8,9 @@
 set -e
 . "$(dirname "$0")/fetch.sh"
 zig_check   # pinned compiler: ziglang 0.17.1, see tools/wsl/fetch.sh
-R=/mnt/c/Users/alber/Downloads/Hiby/hibymod
+model_setup   # MODEL=r1: -DHM_MODEL_R1, output in bin_r1/ (tools/wsl/fetch.sh)
+R=${R:-/mnt/c/Users/alber/Downloads/Hiby/hibymod}
+mkdir -p $R/$HM_BIN
 S=$R/src
 N=$HOME/hiby/net
 DL=$HOME/hiby/vm/dl/deps
@@ -119,13 +121,13 @@ deps mips $N/xcc/mipsel-hf-cc $N/xcc/mipsel-hf-ar $N/xcc/mipsel-hf-ranlib mipsel
 # bundle de CA de Mozilla (via curl.se), se distribuye junto al binario
 # pinned to the dated bundle of 2026-11-05 (https://curl.se/docs/caextract.html) and its SHA-256;
 # to move to a newer bundle, change the date and the hash here and delete bin/cacert.pem
-fetch_verify https://curl.se/ca/cacert-2026-11-05.pem 427c064216761a1e72a8b30f0d954d08cb6e4435a82091fb865afd20c8497285 $R/bin/cacert.pem
+fetch_verify https://curl.se/ca/cacert-2026-11-05.pem 427c064216761a1e72a8b30f0d954d08cb6e4435a82091fb865afd20c8497285 $R/$HM_BIN/cacert.pem
 
 CF="-Os -Wno-format-truncation -ffunction-sections -fdata-sections -Wall -Wno-unused-function -I$HOME/hiby/third"
-$N/xcc/mipsel-hf-cc $CF -static -s -Wl,--gc-sections -I$N/mips/include -o $R/bin/hibynet $S/hibynet.c \
+$N/xcc/mipsel-hf-cc $CF $HM_DEF -static -s -Wl,--gc-sections -I$N/mips/include -o $R/$HM_BIN/hibynet $S/hibynet.c \
   -L$N/mips/lib -lmbedtls -lmbedx509 -lmbedcrypto -ljpeg -lm
-ls -la $R/bin/hibynet $R/bin/cacert.pem
-file $R/bin/hibynet
+ls -la $R/$HM_BIN/hibynet $R/$HM_BIN/cacert.pem
+file $R/$HM_BIN/hibynet
 if [ "$1" = "x86" ]; then
   gcc $CF -s -Wl,--gc-sections -I$N/x86/include -o $N/hibynet-x86 $S/hibynet.c \
     -L$N/x86/lib -lmbedtls -lmbedx509 -lmbedcrypto -ljpeg -lm

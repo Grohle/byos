@@ -43,22 +43,27 @@
    "id": "r1",
    "name": "HiBy R1",
    "supported": false,
-   "todo": "R1 port: fill in stock.* (label, version, date, build, file, size, md5, sha256, images, sources, page, folder) and out_name from the R1 firmware the port starts from, then set supported to true. Never write a checksum that was not measured on HiBy's own file.",
+   "todo": "R1 port: the official firmware V2.0 below was measured on HiBy's own file; what remains is setting supported to true when ByOS for the R1 is released (until then the Patcher refuses it, except for developers with --allow-unsupported).",
    "stock": {
-    "label": null,
-    "version": null,
+    "label": "HiBy R1, official firmware V2.0",
+    "version": "2.0",
     "date": null,
     "build": null,
-    "file": null,
-    "size": null,
-    "md5": null,
-    "sha256": null,
-    "images": null,
-    "sources": [],
-    "page": null,
-    "folder": null
+    "file": "r1.upt",
+    "size": 44255232,
+    "md5": "c9577de224859fc76272ca340ed6eb82",
+    "sha256": "0fec88bb3ad0baa55a703e4e2b1038560d4a526f0dd024d2ed037f1560ed09f9",
+    "images": {
+     "kernel": {"name": "xImage", "size": 3731520, "md5": "c446c0a3b770674ea13bf8e42f63be7e"},
+     "rootfs": {"name": "rootfs.squashfs", "size": 40103936, "md5": "f50a0ca01ddf12d789668261c1af2f77"}
+    },
+    "sources": [
+     "https://drive.usercontent.google.com/download?id=1l1FJDWuyGZXMx0jQChfiEuLHaOIHxvoQ&export=download"
+    ],
+    "page": "https://store.hiby.com/apps/help-center#hc-r1-firmware-v20-update",
+    "folder": "https://drive.google.com/drive/folders/1SbpnO8DanVWB54M4UeIM6XEzTCwzBbfB"
    },
-   "out_name": null,
+   "out_name": "r1.upt",
    "identify": {
     "web_hostname": "R1",
     "resource_hostname": "HiBy R1",
@@ -70,7 +75,7 @@
     "dtb": {"size": 15833, "md5": "e5c1217c3bc7b517bf1152d2bf4b36f0", "sha256": "8e99b1a2a0b18c18ba4bfd7240689c570a629e665147249ac2d2095974b33751"},
     "recovery": "vol_up"
    },
-   "notes": "480x800 screen. Holding Vol+ while switching it on starts HiBy's recovery."
+   "notes": "480x800 screen. Holding Vol+ while switching it on starts HiBy's recovery. V2.0 (HiBy's release notes: PEQ, Gaming function, scheduled pause, playlist operations, bug fixes): ota_compatibility hiby_r1_x1600_auto_rf_auto; date and BuildTime not read from the About screen yet (its hiby_player's newest compile date is Oct 9 2026)."
   }
  ]
 }

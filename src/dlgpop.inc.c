@@ -28,6 +28,30 @@ struct hd_def {
     short lx0, ly0, lx1, ly1;           /* rows lifted into the sheet (0 = none) */
     short t0x, t0y, t1x, t1y;           /* taps on HiBy's buttons for the left / right button */
 };
+#ifdef HM_MODEL_R1
+/* HiBy R1 V2.0 (logical 320x533, dark theme, measured in the VM): the confirm family has its
+ * buttons across the bottom (rows 473-533, taps at 503) and its text in rows ~173-273; power save
+ * is the same page (Cancel left 0x757575, OK right 0x009FF6) with its countdown at rows 247-287
+ * (theme2 layout y 370-430). The grey boxes are 0x18E3 (0x1C1C1E) on black:
+ *   notice.dlg          x 33-286, y 187-346 (Qobuz login "The username cannot be empty")
+ *   song_nosupport.dlg  x 13-306, y 150-349, song name in rows 152-215; a tap inside closes it
+ *                       (HiBy also closes it by itself after ~3 s and plays the next song)
+ *   data_dealing.dlg    x 13-306, y 177-349 (Files, multi-select Delete: "Working...Please wait")
+ *   shutdown_timer.dlg  its theme2 layout's box (the same as data_dealing), the count in rows
+ *                       270-292. NOT seen in the VM: the sleep timer's end is confirm.dlg on the R1
+ *                       ("Sleep timer reached.  Shut down?" + a count 10..1, Cancel / OK, then the
+ *                       R1 powers off), which HD_CONFIRM already turns into a ByOS alert. */
+static const struct hd_def hd_defs[HD_N] = {
+    [HD_CONFIRM]   = { "confirm.dlg", 1, 1, 0, 0, 0, 0, 4, 160, 316, 290, 80, 503, 240, 503 },
+    [HD_PWRSAVE]   = { "power_save_shutdown_timer.dlg", 1, 1, 0, 0, 0, 0, 4, 246, 316, 288, 240, 503, 80, 503 },
+    [HD_LINEOUT]   = { "output_select.dlg", 1, 4, 0, 0, 0, 0, 0, 0, 0, 0, 80, 503, 240, 503 },
+    [HD_NOTICE]    = { "notice.dlg", 1, 2, 33, 187, 287, 347, 35, 189, 285, 345, 0, 0, 0, 0 },
+    [HD_NOSUPPORT] = { "song_nosupport.dlg", 1, 3, 13, 150, 307, 350, 15, 152, 305, 216, 160, 250, 0, 0 },
+    [HD_WORKING]   = { "data_dealing.dlg", 1, 3, 13, 177, 307, 350, 0, 0, 0, 0, 0, 0, 0, 0 },
+    [HD_SHUTDOWN]  = { "shutdown_timer.dlg", 1, 3, 13, 177, 307, 350, 16, 268, 304, 294, 0, 0, 0, 0 },
+    [HD_LOWBATT]   = { "notice_second.dlg", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+};
+#else
 static const struct hd_def hd_defs[HD_N] = {
     [HD_CONFIRM]   = { "confirm.dlg", 1, 1, 0, 0, 0, 0, 4, 160, 316, 262, 80, 448, 240, 448 },
     [HD_PWRSAVE]   = { "power_save_shutdown_timer.dlg", 1, 1, 0, 0, 0, 0, 4, 206, 316, 252, 240, 448, 80, 448 },
@@ -38,6 +62,7 @@ static const struct hd_def hd_defs[HD_N] = {
     [HD_SHUTDOWN]  = { "shutdown_timer.dlg", 1, 3, 10, 163, 310, 363, 14, 259, 306, 307, 0, 0, 0, 0 },
     [HD_LOWBATT]   = { "notice_second.dlg", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
 };
+#endif
 static int hd_off = -1, hd_k = -1, hd_cand = -1, hd_held, hd_batt, hd_miss, hd_suppress;
 static uint32_t hd_vseq, hd_holds_seen, hd_lift_frames = ~0u, hd_miss_frames;
 static double hd_cand_t, hd_hold_t, hd_t0;
@@ -71,7 +96,7 @@ static int hd_sig(int k, const uint16_t *img)
 {
     const struct hd_def *d = &hd_defs[k];
     if (d->sig == 1) return is_hiby_modal(img);
-    if (d->sig == 4) return px_near(img[424 * W + 308], 0x04FE) && px_near(img[424 * W + 12], 0x18E3) && px_near(img[452 * W + 300], 0x04FE) && px_near(img[452 * W + 20], 0x18E3);
+    if (d->sig == 4) return px_near(img[SK_MODAL_Y0 * W + 308], 0x04FE) && px_near(img[SK_MODAL_Y0 * W + 12], SK_MODAL_GREY) && px_near(img[SK_MODAL_Y1 * W + 300], 0x04FE) && px_near(img[SK_MODAL_Y1 * W + 20], SK_MODAL_GREY);
     if (d->sig < 2) return 0;
     const int pt[4][2] = { { d->bx0 + 4, d->by0 + 4 }, { d->bx1 - 5, d->by0 + 4 }, { d->bx0 + 4, d->by1 - 5 }, { d->bx1 - 5, d->by1 - 5 } };
     for (int i = 0; i < 4; i++) if (!px_near(img[pt[i][1] * W + pt[i][0]], 0x18E3)) return 0;
@@ -80,6 +105,14 @@ static int hd_sig(int k, const uint16_t *img)
     if (d->sig == 3) {                  /* the rest of the page is black */
         if (lum(img[my * W + d->bx0 - 6]) > 24 || lum(img[my * W + d->bx1 + 5]) > 24) return 0;
         if (lum(img[(d->by1 + 30) * W + 160]) > 24 || lum(img[(d->by0 - 30) * W + 160]) > 24) return 0;
+#ifdef HM_MODEL_R1
+        /* R1: its boxes span x 13-306 like the pull-down's cards, the Music tiles and Now Playing's
+         * panels (all near 0x18E3): the box is also solid in the middle of its sides, at the top and
+         * bottom centre and across y 233 (the pull-down's gap). Checked on the stock screenshots. */
+        const int in[6][2] = { { d->bx0 + 4, my }, { d->bx1 - 5, my }, { 160, d->by0 + 4 }, { 160, d->by1 - 5 }, { 40, 233 }, { 280, 233 } };
+        for (int i = 0; i < 6; i++) if (!px_near(img[in[i][1] * W + in[i][0]], 0x18E3)) return 0;
+        if (!has_statusbar(img)) return 0;   /* the boot logo's grey page */
+#endif
     }
     return 1;
 }

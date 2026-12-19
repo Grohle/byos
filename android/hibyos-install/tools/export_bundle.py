@@ -91,7 +91,8 @@ def edit_steps(vendor_edits):
     """tools/vendor_edits.json as "edit" steps: only what the firmware builders use (the older
     versions kept under "previous" are for the installer on the player, not for patching)."""
     steps = []
-    for e in vendor_edits.load():
+    # the app patches the R3 II (2025) only: its entries ("models" absent or naming it)
+    for e in vendor_edits.load(model="r3ii_2025"):
         ops = []
         for op in e["ops"]:
             (kind, arg), = op.items()
@@ -107,7 +108,7 @@ def edit_steps(vendor_edits):
             else:
                 die(f"tools/vendor_edits.json: {e['path']}: operation {kind!r} is not known to "
                     "export_bundle.py. Teach it (and the app) about it.")
-        unknown = set(e) - {"path", "stock", "strip_cr", "result", "ops", "previous"}
+        unknown = set(e) - {"path", "models", "stock", "strip_cr", "result", "ops", "previous"}
         if unknown:
             die(f"tools/vendor_edits.json: {e['path']}: fields this script does not know: "
                 + ", ".join(sorted(unknown)))

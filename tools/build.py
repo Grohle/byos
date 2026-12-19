@@ -5,10 +5,22 @@ hibymod build: genera un .upt para HiBy R3 II 2025 a partir del firmware oficial
 Ejecutar en Linux/WSL (necesita unsquashfs/mksquashfs con lzo y pycdlib):
   python3 build.py --stock r3ii_2025.upt --overlay ../overlay --out r3ii_2025.upt
   python3 build.py --stock r3ii_2025.upt --roundtrip        # valida el empaquetador
+  python3 build.py --model r1 --stock r1_v2.0.upt --overlay ../overlay --out r1.upt
 
 Solo se modifica el rootfs. El kernel (xImage) se copia tal cual.
+
+Players (--model, ids of tools/models.json; default r3ii_2025, whose build is unchanged):
+  - overlay: every file, except those OVERLAY_SKIP names for the player (the R1 gets none of the
+    R3 II artwork: litegui/, boot_animation, etc/logo*.jpeg);
+  - tools/vendor_edits.json: the entries of that player ("models", see tools/vendor_edits.py);
+  - TEXT_PATCHES: applied where the original text is there once; skipped on a player whose
+    firmware already has the new text (the R1 V2.0 ships lyric_color_enable and standby on);
+    anything else stops the build, as before;
+  - BIN_PATCHES: on the R3 II as before; on another player only where its firmware has the file
+    (with the same md5, else the build stops);
+  - ROOTFS_LIMITS: the size the new root filesystem may have on that player.
 """
-import argparse, hashlib, io, os, re, shutil, stat, subprocess, sys, tempfile
+import argparse, fnmatch, hashlib, io, os, re, shutil, stat, subprocess, sys, tempfile
 
 import pycdlib
 
@@ -20,7 +32,16 @@ ALIGN = 4096            # img_size del oficial va alineado a 4 KiB
 # particion rootfs del R3 II 2025 (/proc/mtd): 0x2D00000 bytes. Se deja un 5 %
 # de margen para bloques defectuosos de la NAND.
 ROOTFS_LIMIT = int(0x2D00000 * 0.95)
+# per player (ids of tools/models.json): the R1 has the same 0x2D00000 rootfs partition
+ROOTFS_LIMITS = {"r3ii_2025": ROOTFS_LIMIT, "r1": int(0x2D00000 * 0.95)}
 BUILD_ID_PATH = "etc/hibymod_build"
+DEFAULT_MODEL = "r3ii_2025"
+# overlay files a player does not get (fnmatch patterns on the path inside the overlay; "*" also
+# matches "/"). The R1 (480x800, its theme2 is the dark theme) gets none of the R3 II artwork.
+OVERLAY_SKIP = {
+    "r3ii_2025": (),
+    "r1": ("usr/resource/litegui/*", "etc/logo*.jpeg", "*/boot_animation/*"),
+}
 
 # Parches de texto sobre ficheros existentes: (ruta, texto_original, texto_nuevo).
 # Si el texto original no aparece exactamente, la construccion se aborta.
@@ -74,6 +95,32 @@ def overlay_replace_ok(rel, edited_paths):
                 "copies of HiBy's files; describe the change in tools/vendor_edits.json "
                 "(python tools/vendor_edits.py --help)")
     return None
+
+
+def overlay_wanted(rel, model=DEFAULT_MODEL):
+    """True if the overlay file `rel` goes into the firmware of `model`."""
+    rel = rel.replace(os.sep, "/")
+    if model not in OVERLAY_SKIP:
+        raise SystemExit(f"unknown player {model!r} (known: {', '.join(OVERLAY_SKIP)})")
+    return not any(fnmatch.fnmatchcase(rel, pat) for pat in OVERLAY_SKIP[model])
+
+
+def text_patch(t, rel, old, new):
+    """TEXT_PATCHES rule shared with tools/hibyos_patcher.py: the patched bytes, or None when the
+    firmware already has the new text (and not the old one): nothing to do on that player."""
+    o, nw = old.encode(), new.encode()
+    cnt = t.count(o)
+    if cnt == 0 and t.count(nw) == 1:
+        return None
+    if cnt != 1:
+        raise ValueError(f"patch {rel}: original text found {cnt} times (expected 1)")
+    return t.replace(o, nw)
+
+
+def bin_patch_wanted(model, exists):
+    """BIN_PATCHES: always on the R3 II (a missing file stops the build); on another player only
+    where its firmware has the file."""
+    return model == DEFAULT_MODEL or exists
 
 
 def overlay_file(rel, data):
@@ -192,7 +239,7 @@ def listing(sqfs):
     return ent
 
 
-def build_rootfs(stock_sqfs, overlay, work):
+def build_rootfs(stock_sqfs, overlay, work, model=DEFAULT_MODEL):
     root = os.path.join(work, "rootfs")
     # en user namespace no se puede hacer chown a uid 33/1000 -> rc=2 no fatal;
     # los propietarios se restauran con el fichero pseudo y se verifican despues
@@ -204,7 +251,7 @@ def build_rootfs(stock_sqfs, overlay, work):
     # a partir de aqui, permisos normales para lo que crea hibymod (755/644)
     os.umask(0o022)
 
-    edits = vendor_edits.load()
+    edits = vendor_edits.load(model=model)
     edited = {e["path"] for e in edits}
 
     # capa de ficheros nuevos/reemplazados
@@ -213,6 +260,9 @@ def build_rootfs(stock_sqfs, overlay, work):
             for n in names:
                 src = os.path.join(d, n)
                 rel = os.path.relpath(src, overlay)
+                if not overlay_wanted(rel, model):
+                    print("  overlay (not for this player):", rel)
+                    continue
                 dst = os.path.join(root, rel)
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 data, mode = overlay_file(rel, open(src, "rb").read())
@@ -254,16 +304,21 @@ def build_rootfs(stock_sqfs, overlay, work):
     for rel, old, new in TEXT_PATCHES:
         p = os.path.join(root, rel)
         t = open(p, "rb").read()
-        o, nw = old.encode(), new.encode()
-        cnt = t.count(o)
-        # tolera espacios en JSON: compara sin espacios si no aparece literal
-        if cnt != 1:
-            raise SystemExit(f"patch {rel}: original text found {cnt} times (expected 1)")
-        open(p, "wb").write(t.replace(o, nw))
+        try:
+            nt = text_patch(t, rel, old, new)
+        except ValueError as err:
+            raise SystemExit(str(err))
+        if nt is None:
+            print("  patch (already in this firmware):", rel, new)
+            continue
+        open(p, "wb").write(nt)
         print("  patch:", rel)
 
     for rel, want_md5, edits in BIN_PATCHES:
         p = os.path.join(root, rel)
+        if not bin_patch_wanted(model, os.path.isfile(p)):
+            print("  patch bin (no such file on this player):", rel)
+            continue
         b = bytearray(open(p, "rb").read())
         if md5(bytes(b)) != want_md5:
             raise SystemExit(f"binary patch {rel}: unexpected md5 {md5(bytes(b))}")
@@ -333,6 +388,8 @@ def main():
     ap.add_argument("--out")
     ap.add_argument("--roundtrip", action="store_true",
                     help="reempaqueta las imagenes originales sin cambios y compara")
+    ap.add_argument("--model", choices=sorted(ROOTFS_LIMITS), default=DEFAULT_MODEL,
+                    help="the player of --stock (default %(default)s)")
     a = ap.parse_args()
     os.umask(0)  # conservar permisos exactos al extraer
 
@@ -354,12 +411,12 @@ def main():
     if a.roundtrip:
         new_rdata = rdata
     else:
-        sq, orig = build_rootfs(stock_sqfs, a.overlay, work)
+        sq, orig = build_rootfs(stock_sqfs, a.overlay, work, a.model)
         new_rdata = open(sq, "rb").read()
         compare_listings(orig, listing(sq))
         pad = (-len(new_rdata)) % ALIGN
         new_rdata += b"\0" * pad
-        limit = ROOTFS_LIMIT
+        limit = ROOTFS_LIMITS[a.model]
         print(f"rootfs: {len(new_rdata)} of {limit} bytes allowed ({len(new_rdata) * 100 // limit} %)")
         if len(new_rdata) > limit:
             raise SystemExit("rootfs too big for the partition; aborted")

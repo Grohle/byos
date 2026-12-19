@@ -8,6 +8,8 @@
 - home.sig: 8 points (logical x, y, r, g, b, tolerance) of the R1 stock home screen, sampled from a
   480x800 screenshot at the panel pixel the library reads for each logical point (hm_scale.h:
   logical 2i -> panel 3i, 2i+1 -> 3i+2). The library checks them on its 1.5-down copy (frames[1]).
+  Same generator as the payload's shell/r1/home.sig (tools/shell_assets.py r1_home_sig, whose points
+  and format it uses); ByOS runs on the dark theme, so give it a dark-theme screenshot.
 Needs Pillow.
 """
 import argparse
@@ -15,15 +17,7 @@ import os
 import shutil
 import sys
 
-from PIL import Image
-
 W, H = 320, 533
-# away from the status bar (clock) and the icon art; two distinctive ones (Wireless blue, divider)
-POINTS = ((80, 100), (240, 100), (80, 263), (240, 257), (80, 426), (240, 426), (160, 120), (20, 300))
-
-
-def panel(v):
-    return (v >> 1) * 3 + (2 if v & 1 else 0)
 
 
 def main():
@@ -41,14 +35,7 @@ def main():
     shell_assets.default_wall(a.dst, H)
     if os.path.getsize(os.path.join(a.dst, "wall.raw")) != W * H * 2:
         raise SystemExit("wall.raw: wrong size")
-    im = Image.open(a.home).convert("RGB")
-    if im.size != (480, 800):
-        raise SystemExit(f"{a.home}: {im.size}, expected 480x800")
-    with open(os.path.join(a.dst, "home.sig"), "w") as f:
-        for x, y in POINTS:
-            r, g, b = im.getpixel((panel(x), panel(y)))
-            f.write("%d %d %d %d %d 24\n" % (x, y, (r >> 3) * 255 // 31, (g >> 2) * 255 // 63, (b >> 3) * 255 // 31))
-    print(open(os.path.join(a.dst, "home.sig")).read().rstrip())
+    print(shell_assets.r1_home_sig(a.home, os.path.join(a.dst, "home.sig")).rstrip())
 
 
 if __name__ == "__main__":

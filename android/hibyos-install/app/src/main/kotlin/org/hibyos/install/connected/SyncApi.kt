@@ -48,6 +48,8 @@ data class SyncDeviceInfo(
     val sdMounted: Boolean,
     val shellAttached: Boolean,
     val caps: Int,
+    /** HELLO's MODEL ("R3II-2025", "R1"; null if the device sent none): names the update it takes. */
+    val model: String? = null,
 ) {
     fun can(cap: Int): Boolean = caps and cap != 0
 

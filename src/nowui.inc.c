@@ -344,7 +344,7 @@ static void nu_page_status(void)
     /* mu_statusbar deja icono * cobertura sobre negro: la cobertura es el canal mas alto y el color
      * del icono es el pixel escalado a pleno (blanco para los iconos blancos, verde la bateria
      * cargando) */
-    for (int i = 0; i < 30 * W; i++) {
+    for (int i = 0; i < HM_SB_H * W; i++) {
         uint16_t q = nu.page[i];
         int r = (q >> 11) * 255 / 31, g = ((q >> 5) & 63) * 255 / 63, b = (q & 31) * 255 / 31;
         int a = r > g ? r : g; if (b > a) a = b;
