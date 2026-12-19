@@ -19,7 +19,8 @@
  *     updates\ByOS-<version>.exe and names it in updates\latest.txt. On "Restart to Update" the
  *     server writes updates\restart and ends; the launcher closes the window and starts the new
  *     program, which unpacks itself and removes the older version's folder. Any older copy of the
- *     exe started later hands over to the newest one named there (forward_to_newer).
+ *     exe started later hands over to the newest one named there, and so does a newer copy
+ *     when the user picked an older version in the app's version list (forward_to_chosen).
  *
  * Build: tools/wsl/zbuild_desktop_exe.sh (zig cc, x86_64-windows-gnu, GUI subsystem).
  */
@@ -35,10 +36,10 @@
 #ifndef BYOS_VERSION
 #define BYOS_VERSION L"dev"
 #endif
-#define TITLE L"ByOS Desktop"
+#define TITLE L"ByOS"
 
 static HWND splash;
-static const wchar_t *splash_text = L"Opening ByOS Desktop\x2026";
+static const wchar_t *splash_text = L"Opening ByOS\x2026";
 
 static void fail(const wchar_t *msg)
 {
@@ -149,19 +150,19 @@ static void ensure_unpacked(const wchar_t *self, const wchar_t *base, const wcha
     wchar_t mark[MAX_PATH], tmp[MAX_PATH], zip[MAX_PATH], sys[MAX_PATH], cmd[4 * MAX_PATH];
     swprintf(mark, MAX_PATH, L"%ls\\installed.ok", appdir);
     if (exists(mark)) return;
-    splash_text = L"Preparing ByOS Desktop (first start)\x2026";
+    splash_text = L"Preparing ByOS (first start)\x2026";
     splash_show(inst);
     swprintf(tmp, MAX_PATH, L"%ls.unpacking", appdir);
     swprintf(zip, MAX_PATH, L"%ls\\payload.zip", base);
     remove_tree(tmp); remove_tree(appdir);
-    if (!CreateDirectoryW(tmp, 0)) fail(L"Could not create the ByOS Desktop folder in your user profile.");
-    if (!extract_payload(self, zip)) { DeleteFileW(zip); fail(L"This copy of ByOS Desktop.exe is damaged. Please download it again."); }
+    if (!CreateDirectoryW(tmp, 0)) fail(L"Could not create the ByOS folder in your user profile.");
+    if (!extract_payload(self, zip)) { DeleteFileW(zip); fail(L"This copy of ByOS.exe is damaged. Please download it again."); }
     GetSystemDirectoryW(sys, MAX_PATH);
     swprintf(cmd, 4 * MAX_PATH, L"\"%ls\\tar.exe\" -xf \"%ls\" -C \"%ls\"", sys, zip, tmp);
     int rc = run_hidden(cmd, tmp);
     DeleteFileW(zip);
-    if (rc != 0) fail(L"Could not unpack ByOS Desktop (Windows 10 version 1803 or newer is needed).");
-    if (!MoveFileExW(tmp, appdir, 0)) fail(L"Could not finish unpacking ByOS Desktop.");
+    if (rc != 0) fail(L"Could not unpack ByOS (Windows 10 version 1803 or newer is needed).");
+    if (!MoveFileExW(tmp, appdir, 0)) fail(L"Could not finish unpacking ByOS.");
     HANDLE m = CreateFileW(mark, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
     if (m != INVALID_HANDLE_VALUE) CloseHandle(m);
     /* older versions */
@@ -178,49 +179,87 @@ static void ensure_unpacked(const wchar_t *self, const wchar_t *base, const wcha
     }
 }
 
-/* "1.10.2" > "1.9.0": compares dotted numbers */
-static int version_cmp(const wchar_t *a, const wchar_t *b)
+static int is_digit(wchar_t c) { return c >= L'0' && c <= L'9'; }
+
+/* "1.2.3-beta.4": up to 4 numbers, and the beta number (-1: not a beta; "-beta" alone is beta.0) */
+static void version_parse(const wchar_t *s, unsigned long n[4], long *beta)
 {
-    while (*a || *b) {
-        unsigned long x = wcstoul(a, (wchar_t **)&a, 10), y = wcstoul(b, (wchar_t **)&b, 10);
-        if (x != y) return x > y ? 1 : -1;
-        if (*a == L'.') a++;
-        if (*b == L'.') b++;
-        if ((*a && (*a < L'0' || *a > L'9')) || (*b && (*b < L'0' || *b > L'9'))) break;
+    n[0] = n[1] = n[2] = n[3] = 0; *beta = -1;
+    for (int i = 0; i < 4 && is_digit(*s); i++) {
+        for (int d = 0; is_digit(*s); s++) if (d++ < 9) n[i] = n[i] * 10 + (unsigned long)(*s - L'0');
+        if (*s == L'.' && is_digit(s[1])) s++; else break;
     }
-    return 0;
+    if (!wcsncmp(s, L"-beta", 5)) {
+        *beta = 0; s += 5;
+        if (*s == L'.') for (s++; is_digit(*s) && *beta < 100000; s++) *beta = *beta * 10 + (*s - L'0');
+    }
 }
 
-/* "ByOS-1.2.3.exe": the version part, or 0 when the name is anything else */
+/* "1.10.2" > "1.9.0"; "1.2.0-beta" < "1.2.0-beta.2" < "1.2.0" < "1.2.1-beta" (as app-update.mjs) */
+static int version_cmp(const wchar_t *a, const wchar_t *b)
+{
+    unsigned long x[4], y[4]; long bx, by;
+    version_parse(a, x, &bx); version_parse(b, y, &by);
+    for (int i = 0; i < 4; i++) if (x[i] != y[i]) return x[i] > y[i] ? 1 : -1;
+    if (bx == by) return 0;
+    if (bx < 0) return 1;          /* a release is newer than its betas */
+    if (by < 0) return -1;
+    return bx > by ? 1 : -1;
+}
+
+/* "ByOS-1.2.3.exe", "ByOS-1.2.3-beta.exe", "ByOS-1.2.3-beta.2.exe": the version part, or 0 when
+ * the name is anything else */
 static const wchar_t *update_version(const wchar_t *name, wchar_t *ver, size_t cap)
 {
     size_t n = wcslen(name);
-    if (n < 14 || n > 40 || wcsncmp(name, L"ByOS-", 5) || _wcsicmp(name + n - 4, L".exe")) return 0;
-    size_t vl = n - 9, dots = 0;
+    if (n < 14 || n > 48 || wcsncmp(name, L"ByOS-", 5) || _wcsicmp(name + n - 4, L".exe")) return 0;
+    size_t vl = n - 9, dots = 0, nl = vl;
     if (vl + 1 > cap) return 0;
-    for (size_t i = 0; i < vl; i++) {
-        wchar_t c = name[5 + i];
-        if (c == L'.') { if (!i || name[5 + i - 1] == L'.') return 0; dots++; }
-        else if (c < L'0' || c > L'9') return 0;
+    const wchar_t *v = name + 5, *beta = 0;
+    for (size_t i = 0; i + 5 <= vl; i++) if (!wcsncmp(v + i, L"-beta", 5)) { beta = v + i; nl = i; break; }
+    if (beta) {   /* "-beta" or "-beta.N" (N: 1 to 4 digits) and nothing else */
+        size_t rest = vl - nl - 5;
+        if (rest == 1 || rest > 5 || (rest && beta[5] != L'.')) return 0;
+        for (size_t i = 1; i < rest; i++) if (!is_digit(beta[5 + i])) return 0;
     }
-    if (dots < 1 || dots > 3 || name[5 + vl - 1] == L'.') return 0;
-    wcsncpy(ver, name + 5, vl); ver[vl] = 0;
+    for (size_t i = 0; i < nl; i++) {
+        wchar_t c = v[i];
+        if (c == L'.') { if (!i || v[i - 1] == L'.') return 0; dots++; }
+        else if (!is_digit(c)) return 0;
+    }
+    if (!nl || dots < 1 || dots > 3 || v[nl - 1] == L'.') return 0;
+    wcsncpy(ver, v, vl); ver[vl] = 0;
     return ver;
 }
 
-/* A newer ByOS Desktop that the app downloaded and checked (its signature, size and SHA-256:
- * desktop/lib/app-update.mjs) is named in updates\latest.txt. When it is newer than this program
- * and is not this program, it is started instead and this one ends. Returns 1 when it started. */
-static int forward_to_newer(const wchar_t *base, const wchar_t *self, HANDLE *mutex)
+/* The ByOS Desktop that the app downloaded and checked (its signature, size and SHA-256:
+ * desktop/lib/app-update.mjs) is named in updates\latest.txt, first line. It is started instead
+ * of this program (which then ends) when it is not this version and either
+ *  - it is newer: an older copy started by hand does not undo an update, or
+ *  - the user picked it in the app's version list although it is older: the second line is then
+ *    "chosen X", X the version that was running, and every copy up to X hands over to it. A newer
+ *    program started by hand runs (and its app removes latest.txt: the choice is over).
+ * Returns 1 when it started. */
+static int forward_to_chosen(const wchar_t *base, const wchar_t *self, HANDLE *mutex)
 {
-    wchar_t latest[MAX_PATH], name[64] = L"", ver[32], exe[MAX_PATH], full_self[MAX_PATH], full_exe[MAX_PATH];
+    wchar_t latest[MAX_PATH], name[64] = L"", ver[64], chosen[64] = L"", exe[MAX_PATH], full_self[MAX_PATH], full_exe[MAX_PATH];
     swprintf(latest, MAX_PATH, L"%ls\\updates\\latest.txt", base);
     FILE *f = _wfopen(latest, L"rb");
     if (!f) return 0;
-    char line[64] = ""; size_t n = fread(line, 1, sizeof line - 1, f); fclose(f); line[n] = 0;
-    char *e = strpbrk(line, "\r\n"); if (e) *e = 0;
-    MultiByteToWideChar(CP_UTF8, 0, line, -1, name, 64);
-    if (!update_version(name, ver, 32) || version_cmp(ver, BYOS_VERSION) <= 0) return 0;
+    char line[160] = ""; size_t n = fread(line, 1, sizeof line - 1, f); fclose(f); line[n] = 0;
+    char *e = strpbrk(line, "\r\n"), *second = 0;
+    if (e) { *e++ = 0; while (*e == '\r' || *e == '\n') e++; second = e; }
+    if (!MultiByteToWideChar(CP_UTF8, 0, line, -1, name, 64)) return 0;
+    if (second && !strncmp(second, "chosen ", 7)) {
+        char *c = second + 7, *ce = strpbrk(c, "\r\n"); if (ce) *ce = 0;
+        wchar_t probe[64];
+        if (!MultiByteToWideChar(CP_UTF8, 0, c, -1, chosen, 40)) chosen[0] = 0;
+        swprintf(probe, 64, L"ByOS-%ls.exe", chosen);   /* the same version rules as the file name */
+        if (!update_version(probe, ver, 64)) chosen[0] = 0;
+    }
+    if (!update_version(name, ver, 64)) return 0;
+    int cmp = version_cmp(ver, BYOS_VERSION);
+    if (cmp == 0 || (cmp < 0 && !(chosen[0] && version_cmp(BYOS_VERSION, chosen) <= 0))) return 0;
     swprintf(exe, MAX_PATH, L"%ls\\updates\\%ls", base, name);
     if (!exists(exe)) return 0;
     GetFullPathNameW(self, MAX_PATH, full_self, 0); GetFullPathNameW(exe, MAX_PATH, full_exe, 0);
@@ -263,18 +302,20 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR args, int show)
     (void)prev; (void)args; (void)show;
     HANDLE once = CreateMutexW(0, TRUE, L"Local\\ByOSDesktop");
     if (once && GetLastError() == ERROR_ALREADY_EXISTS) {
-        MessageBoxW(0, L"ByOS Desktop is already open.", TITLE, MB_OK | MB_ICONINFORMATION);
+        MessageBoxW(0, L"ByOS is already open.", TITLE, MB_OK | MB_ICONINFORMATION);
         return 0;
     }
 
     wchar_t self[MAX_PATH], local[MAX_PATH], base[MAX_PATH], appdir[MAX_PATH];
     GetModuleFileNameW(0, self, MAX_PATH);
     if (!GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH)) fail(L"LOCALAPPDATA is not set.");
+    /* the folder keeps its old name: unpacked versions and downloaded updates live there */
     swprintf(base, MAX_PATH, L"%ls\\ByOS Desktop", local);
     CreateDirectoryW(base, 0);
     /* an older copy (for example the one first downloaded) hands over to the newer one the app
-       installed, so the update is not undone by starting the old file again */
-    if (forward_to_newer(base, self, &once)) return 0;
+       installed, so the update is not undone by starting the old file again; and any copy up to
+       the version that was running hands over to an older one the user chose in the app */
+    if (forward_to_chosen(base, self, &once)) return 0;
     splash_show(inst);                 /* until the app's window is there (the server needs a few seconds) */
     swprintf(appdir, MAX_PATH, L"%ls\\%ls", base, BYOS_VERSION);
     ensure_unpacked(self, base, appdir, inst);
@@ -286,7 +327,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR args, int show)
     swprintf(logf, MAX_PATH, L"%ls\\server.log", base);
     swprintf(java, MAX_PATH, L"%ls\\runtime\\java", appdir);
     if (!exists(node)) { wchar_t mark[MAX_PATH]; swprintf(mark, MAX_PATH, L"%ls\\installed.ok", appdir); DeleteFileW(mark);
-                         fail(L"ByOS Desktop is incomplete. Start it again to unpack it again."); }
+                         fail(L"ByOS is incomplete. Start it again to unpack it again."); }
     SetEnvironmentVariableW(L"JAVA_HOME", java);
     DeleteFileW(urlf);
     /* --app-version and --app-home: the app checks for its own updates and keeps them in
@@ -310,7 +351,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR args, int show)
     si.dwFlags = STARTF_USESTDHANDLES;
     si.hStdInput = GetStdHandle(STD_INPUT_HANDLE); si.hStdOutput = log; si.hStdError = log;
     if (!CreateProcessW(0, cmd, 0, 0, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED, 0, appdir, &si, &pi))
-        fail(L"Could not start ByOS Desktop's server.");
+        fail(L"Could not start ByOS's server.");
     if (job) AssignProcessToJobObject(job, pi.hProcess);
     ResumeThread(pi.hThread);
     if (log != INVALID_HANDLE_VALUE) CloseHandle(log);
@@ -320,13 +361,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR args, int show)
     for (int i = 0; i < 300 && !url[0]; i++) {
         if (pump_wait(pi.hProcess, 100) == WAIT_OBJECT_0) {
             wchar_t m[MAX_PATH + 120];
-            swprintf(m, MAX_PATH + 120, L"ByOS Desktop's server stopped at start. Details: %ls", logf);
+            swprintf(m, MAX_PATH + 120, L"ByOS's server stopped at start. Details: %ls", logf);
             fail(m);
         }
         FILE *f = _wfopen(urlf, L"rb");
         if (f) { size_t n = fread(url, 1, sizeof url - 1, f); fclose(f); url[n] = 0; char *e = strpbrk(url, "\r\n"); if (e) *e = 0; else url[0] = 0; }
     }
-    if (!url[0]) { if (job) TerminateJobObject(job, 1); fail(L"ByOS Desktop's server did not answer."); }
+    if (!url[0]) { if (job) TerminateJobObject(job, 1); fail(L"ByOS's server did not answer."); }
     wchar_t wurl[600]; MultiByteToWideChar(CP_UTF8, 0, url, -1, wurl, 600);
 
     wchar_t edge[MAX_PATH];
@@ -355,7 +396,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR args, int show)
                 CloseHandle(ep.hProcess); CloseHandle(ep.hThread);
                 if (job) TerminateJobObject(job, 0);
                 DeleteFileW(urlf);
-                forward_to_newer(base, self, &once);
+                forward_to_chosen(base, self, &once);
                 return 0;
             }
             CloseHandle(ep.hProcess); CloseHandle(ep.hThread);
@@ -364,7 +405,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR args, int show)
     }
     if (splash) { DestroyWindow(splash); splash = 0; }
     ShellExecuteW(0, L"open", wurl, 0, 0, SW_SHOWNORMAL);
-    MessageBoxW(0, L"ByOS Desktop is open in your web browser.\n\nPress OK to close ByOS Desktop.", TITLE, MB_OK | MB_ICONINFORMATION);
+    MessageBoxW(0, L"ByOS is open in your web browser.\n\nPress OK to close ByOS.", TITLE, MB_OK | MB_ICONINFORMATION);
 done:
     if (job) TerminateJobObject(job, 0); else TerminateProcess(pi.hProcess, 0);
     DeleteFileW(urlf);

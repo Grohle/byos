@@ -66,6 +66,7 @@ ARTEFACTS = {
         "LICENSES/glibc-LICENSES.txt",           # hibymod_disp.so
         "LICENSES/LGPL-2.1.txt",                 # glibc pieces in hibymod_disp.so
         "LICENSES/OFL-1.1-Inter.txt",            # digits and images drawn with Inter
+        "LICENSES/AutoEq-LICENSE.txt",           # shell/autoeq: the bundled AutoEq profiles
     ],
 
     # ByOS-Patcher-<version>-python.zip: Python scripts, vendor/pycdlib and a copy of overlay/.

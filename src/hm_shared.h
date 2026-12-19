@@ -70,6 +70,7 @@ struct hm_state {
         uint32_t frames_at_open;         /* pcm_frames al abrir */
         uint32_t nseeks, seek_ms, seek_frames;
         uint32_t seek_lo, seek_hi;       /* desplazamiento de la ultima lseek */
+        uint32_t start_ms;               /* posicion inicial pedida con 'L' (pos=), 0 = desde el principio */
     } np_open[8];
     /* salida PCM (tinyalsa por ioctl en hw:0 o libasound: BT/DAC USB) */
     volatile uint32_t pcm_open;          /* 1 con el PCM abierto (tambien en pausa) */
@@ -102,8 +103,22 @@ struct hm_state {
     /* cerrojo de secuencia de frames[1] (impar = la libreria lo esta escribiendo). Una libreria
      * anterior lo deja a 0: el shell copia como siempre. Ver fr1_copy() en hibyshell.c. */
     volatile uint32_t fr1_seq;
+    /* HiBy dialogs that ByOS draws as its own sheets (dlgpop.inc.c). The shell lists the files it
+     * handles ("|confirm.dlg|notice.dlg|"); when the player opens one of them (dlg_pend_ms = when,
+     * CLOCK_MONOTONIC ms | 1) the library freezes the panel like 'C' at the player's next frame
+     * (within 1 s), so the dialog's first frame never reaches it, and counts dlg_holds. The shell
+     * then shows its sheet over the frozen screen, or gives the screen back ('R') if the dialog is
+     * not there. An older shell leaves dlg_watch empty: nothing changes. */
+    char dlg_watch[240];
+    volatile uint32_t dlg_pend_ms, dlg_holds;
+    /* dac app (15-12): formato ALSA del PCM abierto (SNDRV_PCM_FORMAT_*, +1; 0 = no se sabe) y
+     * medidor de pico para los VU de la app DAC (src/dacamp.inc.c). La libreria solo mide si el
+     * shell lo pidio hace < 3 s (vu_req_ms = su reloj CLOCK_MONOTONIC en ms): sin nadie mirando
+     * no cuesta nada. vu_l / vu_r: pico de la ultima escritura, 0..32767; vu_ms: cuando;
+     * vu_dsd: 1 = DSD nativo (formato DSD_*), 2 = DoP (marcadores 0x05/0xFA en S24/S32). */
+    volatile uint32_t pcm_fmt, vu_req_ms, vu_ms, vu_l, vu_r, vu_dsd;
 };
-#define HM_NP_MAGIC 0x3550504eu   /* "NPP5" */
+#define HM_NP_MAGIC 0x3650504eu   /* "NPP6" */
 #define HM_NP_SLOTS 8
 #define HM_HOME "/dev/shm/hibymod_home"   /* imagen actual del launcher (RGB565 320x480) */
 

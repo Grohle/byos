@@ -17,6 +17,7 @@ import org.hibyos.install.core.BundleStore
 import org.hibyos.install.core.ByosBuild
 import org.hibyos.install.core.FirmwareCache
 import org.hibyos.install.core.BundleException
+import org.hibyos.install.core.BundleRelease
 import org.hibyos.install.core.BundleUpdater
 import org.hibyos.install.core.Discovery
 import org.hibyos.install.core.DownloadException
@@ -74,6 +75,9 @@ interface Host {
 
     /** Hands a checked APK to the system installer; false when it could not be opened. */
     fun installPackage(file: File): Boolean
+
+    /** Android 8 and 9: "save as" for the checked APK of an older version (answers with [InstallViewModel.appApkSaveTo]). */
+    fun createApkDocument(name: String)
 }
 
 /**
@@ -106,14 +110,32 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
     private var builtIn: Bundle? = null
     private var remote: RemoteBundle? = null
 
+    /** All published ByOS releases (betas included), read when About ? ByOS versions opens. */
+    private var byosAll: List<BundleRelease>? = null
+    /** The signed index of the ByOS version picked in the list, read before downloading it. */
+    private var byosRemote: RemoteBundle? = null
+
     // ---- this app's own updates: their own worker, so a check never waits for a build
     private val appWorker = Executors.newSingleThreadExecutor { r -> Thread(r, "hibyos-app-update") }
     @Volatile
     private var appStop = false
+    @Volatile
+    private var appChecking = false
+    @Volatile
+    private var lastQuietCheck = 0L
     private val appUpdateDir = File(files, "app-update")
     private var appRelease: AppRelease? = null
     private var appApk: File? = null
     private val prefs = app.getSharedPreferences("app_update", android.content.Context.MODE_PRIVATE)
+
+    /** About › All Versions: every release read with the last check (betas included), the picked one's signed index. */
+    @Volatile
+    private var appAll: List<AppUpdater.Candidate>? = null
+    private var pickRelease: AppRelease? = null
+
+    /** The checked APK of an older version, until it is saved to Downloads (never handed to the installer). */
+    private val appOlderDir = File(files, "app-older")
+    private var appSaveFile: File? = null
 
     /** What a build in [outDir] was made from: the ByOS files and this version of the app. */
     private fun stamp(b: Bundle) = ByosBuild.stamp(b, "android ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
@@ -169,6 +191,44 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
         }
     })
 
+    /** The companion features of the ByOS app (Library kinds, Organize, mixes, Spotify, sound). */
+    private val netWorker = Executors.newSingleThreadExecutor { r -> Thread(r, "hibyos-companion-net") }
+    val companion = org.hibyos.install.connected.CompanionModel(object : org.hibyos.install.connected.CompanionEnv {
+        override val http = org.hibyos.install.core.companion.Http.DEFAULT
+        override val filesDir: File = app.filesDir
+        override val cacheDir: File = app.cacheDir
+        override val userAgent = "ByOS-Android/${BuildConfig.VERSION_NAME} (https://github.com/Grohle/hibyos)"
+        override val fromName = "ByOS Android · " + (android.os.Build.MODEL ?: "Android").take(40)
+        override fun post(f: () -> Unit) {
+            main.post(f)
+        }
+        override fun network(f: () -> Unit) {
+            try {
+                netWorker.execute(f)
+            } catch (e: java.util.concurrent.RejectedExecutionException) {
+                // the view model is gone
+            }
+        }
+        override fun openUrl(url: String) {
+            host?.open(url)
+        }
+        override fun share(files: List<File>) {
+            host?.share(files)
+        }
+    }, connected)
+
+    /** The browser came back from Spotify's sign-in (byos-companion://spotify-callback). */
+    fun spotifyRedirect(uri: String) {
+        companion.loadSpotify()
+        companion.spotifyRedirect(uri)
+        if (!state.busy && !connected.state.busy) state = state.copy(stack = listOf(Screen.PLAYLISTS, Screen.SPOTIFY))
+    }
+
+    /** The phone joined a network or changed it: the remembered HiBy is looked for again. */
+    fun networkChanged() {
+        connected.networkChanged()
+    }
+
     fun syncFilesPicked(uris: List<Uri>) {
         val app = getApplication<Application>()
         connected.addPicked { Picked.files(app, uris) }
@@ -186,7 +246,7 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
         val app = getApplication<Application>()
         connected.addPicked { Picked.files(app, uris) }
         if (state.busy || connected.state.busy) return
-        state = state.copy(stack = listOf(Screen.HOME, Screen.SYNC, Screen.SYNC_SEND))
+        state = state.copy(stack = listOf(Screen.SYNC, Screen.SYNC_SEND))
     }
 
     /** The document created for "Save to phone": the card file is copied into it. */
@@ -214,9 +274,14 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
             ""
         }
         val auto = prefs.getBoolean("auto", true)
-        state = state.copy(appVersion = version, appUpdateAuto = auto)
+        // Beta Versions: on by default in a beta of the app, off in a stable one, until the user flips it
+        val betas = prefs.getBoolean("betas", AppUpdater.isBeta(BuildConfig.VERSION_NAME))
+        // a phone that paired with a HiBy opens on its library; otherwise on Device, where ByOS is installed and paired
+        val first = if (connected.state.paired.isNotEmpty()) Tab.LIBRARY else Tab.DEVICE
+        state = state.copy(appVersion = version, appUpdateAuto = auto, appBetas = betas, stack = listOf(first.root))
         worker.execute { start() }
         quietAppCheck()
+        connected.autoConnect(force = true)
     }
 
     // ---- small tools ------------------------------------------------------------------------
@@ -305,7 +370,7 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
     /** The space "Free space" gives back: the builds and partial files (the checked firmware is kept). */
     private fun used(): Long {
         var n = 0L
-        for (d in listOf(outDir, workDir, shareDir, appUpdateDir)) d.walkTopDown().forEach { if (it.isFile) n += it.length() }
+        for (d in listOf(outDir, workDir, shareDir, appUpdateDir, appOlderDir)) d.walkTopDown().forEach { if (it.isFile) n += it.length() }
         partialFirmware().forEach { n += it.length() }
         return n
     }
@@ -375,6 +440,17 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
         val at = s.stack.indexOf(screen)
         val stack = if (at >= 0) s.stack.subList(0, at + 1).toList() else s.stack + screen
         state = s.copy(stack = stack, delivered = s.delivered || screen == Screen.INSTALL)
+    }
+
+    override fun tab(tab: Tab) {
+        val s = state
+        if (s.busy || connected.state.busy || companion.state.busy) return
+        // the tab that is open already goes back to its first screen, as on iOS
+        state = s.copy(stack = listOf(tab.root))
+        when (tab) {
+            Tab.PLAYLISTS -> companion.loadSpotify()
+            else -> {}
+        }
     }
 
     /** False when there is nowhere to go back to (the activity then closes). */
@@ -779,19 +855,18 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
     override fun checkUpdate() {
         val base = builtIn ?: return
         val current = bundle ?: return
-        val index = base.updateIndex ?: return
-        val prefix = base.updatePrefix ?: return
+        if (base.updateIndex == null || base.updatePrefix == null) return
+        val betas = state.appBetas
         if (!begin()) return
         state = state.copy(update = UpdateState.Checking)
         worker.execute {
             try {
                 // the keys always come from the files built into the app, never from a download
-                val r = BundleUpdater.check(index, base.updateKeys, prefix, cancelled)
-                if (BundleUpdater.isNewer(r.version, current.hibyosVersion)) {
+                val r = store.check(base, current, cancelled, betas = betas, api = base.updateApi)
+                if (r == null) ui { it.copy(update = UpdateState.UpToDate(current.hibyosVersion)) }
+                else {
                     remote = r
                     ui { it.copy(update = UpdateState.Available(r.version, r.size)) }
-                } else {
-                    ui { it.copy(update = UpdateState.UpToDate(current.hibyosVersion)) }
                 }
             } catch (e: DownloadException) {
                 if (e.kind == DownloadException.Kind.CANCELLED) ui { it.copy(update = UpdateState.Idle) }
@@ -825,6 +900,8 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
                 ui {
                     it.copy(bundle = bi, firmware = if (it.firmware is FirmwareState.Ready) fw else it.firmware, patch = patch,
                         delivered = false, manual = ManualState.Idle, update = UpdateState.Installed(b.hibyosVersion),
+                        byosVersions = byosAll?.let { all -> ByosVersionsState.Loaded(byosItems(all, it.appBetas)) } ?: it.byosVersions,
+                        byosPick = it.byosPick?.takeIf { p -> p.version != b.hibyosVersion } ?: it.byosPick?.copy(phase = ByosPickPhase.Done),
                         wifi = it.wifi.copy(phase = if (it.wifi.player != null) WifiPhase.Connected(it.wifi.player) else WifiPhase.Idle))
                 }
             } catch (e: DownloadException) {
@@ -832,6 +909,143 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
                 else ui { it.copy(update = UpdateState.Failed(error(e, true))) }
             } catch (e: Exception) {
                 ui { it.copy(update = UpdateState.Failed(error(e, true))) }
+            }
+        }
+    }
+
+    // ---- About ? ByOS versions: published ByOS releases (betas with Beta Versions on) ----------
+
+    private fun byosItems(all: List<BundleRelease>, betas: Boolean): List<ByosVersionItem> =
+        BundleUpdater.visible(all, betas).map { ByosVersionItem(it.version, it.beta, it.published) }
+
+    private fun loadByosVersions() {
+        val base = builtIn ?: return
+        state = state.copy(byosVersions = ByosVersionsState.Loading)
+        stop = false
+        worker.execute {
+            try {
+                val all = store.releases(base, api = base.updateApi, cancelled = cancelled)
+                byosAll = all
+                ui { it.copy(byosVersions = ByosVersionsState.Loaded(byosItems(all, it.appBetas))) }
+            } catch (e: Exception) {
+                if (e is DownloadException && e.kind == DownloadException.Kind.CANCELLED) ui { it.copy(byosVersions = ByosVersionsState.Idle) }
+                else ui { it.copy(byosVersions = ByosVersionsState.Failed) }
+            }
+        }
+    }
+
+    override fun toggleByosVersions() {
+        val open = !state.byosVersionsOpen
+        val pick = state.byosPick
+        val keep = pick?.phase is ByosPickPhase.Reading || pick?.phase is ByosPickPhase.Downloading
+        state = state.copy(byosVersionsOpen = open, byosPick = if (open || keep) pick else null)
+        if (!open) return
+        val all = byosAll
+        if (all != null) {
+            state = state.copy(byosVersions = ByosVersionsState.Loaded(byosItems(all, state.appBetas)))
+        } else if (state.byosVersions !is ByosVersionsState.Loading) {
+            loadByosVersions()
+        }
+    }
+
+    override fun pickByosVersion(version: String) {
+        val cur = state.byosPick
+        if (cur?.phase is ByosPickPhase.Reading || cur?.phase is ByosPickPhase.Downloading) return
+        if (cur?.version == version) {
+            state = state.copy(byosPick = null)
+            return
+        }
+        val c = byosAll?.firstOrNull { it.version == version } ?: return
+        val base = builtIn ?: return
+        byosRemote = null
+        state = state.copy(byosPick = ByosPick(version, c.beta, included = version == base.hibyosVersion))
+        stop = false
+        worker.execute {
+            try {
+                if (version == base.hibyosVersion) {
+                    ui { s ->
+                        val p = s.byosPick
+                        if (p == null || p.version != version) s
+                        else s.copy(byosPick = p.copy(phase = ByosPickPhase.Shown, size = base.file.length()))
+                    }
+                } else {
+                    val r = store.describe(base, version, api = base.updateApi, cancelled = cancelled)
+                    byosRemote = r
+                    ui { s ->
+                        val p = s.byosPick
+                        if (p == null || p.version != version) s
+                        else s.copy(byosPick = p.copy(phase = ByosPickPhase.Shown, size = r.size))
+                    }
+                }
+            } catch (e: Exception) {
+                val wasCancelled = e is DownloadException && e.kind == DownloadException.Kind.CANCELLED
+                ui { s ->
+                    val p = s.byosPick
+                    if (p == null || p.version != version) s
+                    else s.copy(byosPick = p.copy(phase = if (wasCancelled) ByosPickPhase.Shown else ByosPickPhase.Failed(error(e, true))))
+                }
+            }
+        }
+    }
+
+    override fun getByosVersion() {
+        val p = state.byosPick ?: return
+        val ph = p.phase
+        if (ph !is ByosPickPhase.Shown && ph !is ByosPickPhase.Failed) return
+        val base = builtIn ?: return
+        if (!begin()) return
+        val version = p.version
+        state = state.copy(byosPick = p.copy(phase = ByosPickPhase.Downloading(0, p.size)))
+        worker.execute {
+            try {
+                val pace = Pace()
+                val b = if (version == base.hibyosVersion) {
+                    val old = bundle
+                    if (old != null && old !== builtIn) old.close()
+                    store.pick(base, version, api = base.updateApi, cancelled = cancelled)
+                } else {
+                    val r = byosRemote?.takeIf { it.version == version }
+                        ?: store.describe(base, version, api = base.updateApi, cancelled = cancelled)
+                    store.install(r, cancelled, { done, total ->
+                        if (pace.due(done == total)) ui { s ->
+                            val q = s.byosPick
+                            if (q == null || q.version != version) s
+                            else s.copy(byosPick = q.copy(phase = ByosPickPhase.Downloading(done, if (total > 0) total else r.size)))
+                        }
+                    }, chosen = true) {
+                        val old = bundle
+                        if (old != null && old !== builtIn) old.close()
+                    }
+                }
+                bundle = b
+                remote = null
+                byosRemote = null
+                val useBuiltIn = b.hibyosVersion == base.hibyosVersion
+                val bi = info(b, useBuiltIn)
+                val fw = restoreFirmware(b)
+                sweepBuild(b)
+                val patch = restorePatch(b)
+                ui { s ->
+                    val q = s.byosPick
+                    s.copy(
+                        bundle = bi,
+                        firmware = if (s.firmware is FirmwareState.Ready) fw else s.firmware,
+                        patch = patch,
+                        delivered = false,
+                        manual = ManualState.Idle,
+                        update = UpdateState.Installed(b.hibyosVersion),
+                        byosVersions = byosAll?.let { all -> ByosVersionsState.Loaded(byosItems(all, s.appBetas)) } ?: s.byosVersions,
+                        byosPick = if (q != null && q.version == version) q.copy(phase = ByosPickPhase.Done) else q,
+                        wifi = s.wifi.copy(phase = if (s.wifi.player != null) WifiPhase.Connected(s.wifi.player!!) else WifiPhase.Idle),
+                    )
+                }
+            } catch (e: Exception) {
+                val wasCancelled = e is DownloadException && e.kind == DownloadException.Kind.CANCELLED
+                ui { s ->
+                    val q = s.byosPick
+                    if (q == null || q.version != version) s
+                    else s.copy(byosPick = q.copy(phase = if (wasCancelled) ByosPickPhase.Shown else ByosPickPhase.Failed(error(e, true))))
+                }
             }
         }
     }
@@ -869,6 +1083,11 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
             for (d in listOf(outDir, workDir, shareDir)) d.deleteRecursively()
             partialFirmware().forEach { it.delete() }
             if (state.appUpdate !is AppUpdateState.Downloading) appUpdateDir.deleteRecursively()
+            val pickPhase = state.appPick?.phase
+            if (pickPhase !is AppPickPhase.Downloading && pickPhase !is AppPickPhase.Saving) {
+                appOlderDir.deleteRecursively()
+                if (pickPhase is AppPickPhase.Checked) ui { it.copy(appPick = it.appPick?.copy(phase = AppPickPhase.Shown)) }
+            }
             val usedNow = used()
             ui { it.copy(storageUsed = usedNow) }
         }
@@ -915,6 +1134,8 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
         val last = prefs.getLong("last", 0)
         val now = System.currentTimeMillis()
         if (now - last in 0 until 24L * 3600 * 1000) return
+        if (now - lastQuietCheck in 0 until 60_000L) return
+        lastQuietCheck = now
         appCheck(quiet = true)
     }
 
@@ -922,14 +1143,26 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
 
     private fun appCheck(quiet: Boolean) {
         val s = state.appUpdate
-        if (s is AppUpdateState.Checking || s is AppUpdateState.Downloading) return
+        if (appChecking || s is AppUpdateState.Checking || s is AppUpdateState.Downloading) return
+        appChecking = true
         appStop = false
         if (!quiet) state = state.copy(appUpdate = AppUpdateState.Checking)
+        if (appAll == null) state = state.copy(appVersions = AppVersionsState.Loading)
+        val betas = state.appBetas
         try {
             appWorker.execute {
                 try {
-                    val r = AppUpdater.check(AppId.ANDROID, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE.toLong(),
-                        cancelled = { appStop })
+                    // one request to GitHub's API: the list for All Versions and the update check
+                    val all = try {
+                        AppUpdater.fetchReleases(AppId.ANDROID, cancelled = { appStop })
+                    } catch (e: Exception) {
+                        ui { it.copy(appVersions = if (appAll == null) AppVersionsState.Failed else it.appVersions) }
+                        throw e
+                    }
+                    appAll = all
+                    ui { it.copy(appVersions = AppVersionsState.Loaded(versionItems(all, it.appBetas))) }
+                    val r = AppUpdater.newer(all, AppId.ANDROID, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE.toLong(),
+                        cancelled = { appStop }, betas = betas)
                     prefs.edit().putLong("last", System.currentTimeMillis()).apply()
                     val minSdk = r?.minOs?.substringBefore('.')?.toIntOrNull()
                     when {
@@ -949,10 +1182,13 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
                         val err = if (e is DownloadException && e.kind == DownloadException.Kind.CANCELLED) null else appError(e)
                         ui { it.copy(appUpdate = if (err == null) AppUpdateState.Idle else AppUpdateState.Failed(err)) }
                     }
+                } finally {
+                    appChecking = false
                 }
             }
         } catch (e: java.util.concurrent.RejectedExecutionException) {
             // the view model is gone
+            appChecking = false
         }
     }
 
@@ -972,20 +1208,25 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
                 val apk = AppUpdater.download(r, File(appUpdateDir, r.asset), { appStop }) { done, total ->
                     if (pace.due(done == total)) ui { it.copy(appUpdate = AppUpdateState.Downloading(r.version, done, if (total > 0) total else r.size, notes)) }
                 }
-                // the signed SHA-256 matched; the APK must also be this app at the signed versionCode
-                @Suppress("DEPRECATION")
-                val info = app.packageManager.getPackageArchiveInfo(apk.path, 0)
-                val code = info?.let { if (android.os.Build.VERSION.SDK_INT >= 28) it.longVersionCode else it.versionCode.toLong() }
-                if (info == null || info.packageName != app.packageName || code != r.versionCode) {
-                    apk.delete()
-                    throw DownloadException(DownloadException.Kind.MISMATCH, "the downloaded file is not ByOS Install ${r.version}")
-                }
+                checkApk(apk, r)
                 appApk = apk
                 main.post { handOff(r.version, notes) }
             } catch (e: Exception) {
                 val cancelled = e is DownloadException && e.kind == DownloadException.Kind.CANCELLED
                 ui { it.copy(appUpdate = if (cancelled) AppUpdateState.Available(r.version, r.size, notes) else AppUpdateState.Failed(appError(e))) }
             }
+        }
+    }
+
+    /** The signed SHA-256 matched; the APK must also be this app at the signed versionCode (else it is deleted). */
+    private fun checkApk(apk: File, r: AppRelease) {
+        val app = getApplication<Application>()
+        @Suppress("DEPRECATION")
+        val info = app.packageManager.getPackageArchiveInfo(apk.path, 0)
+        val code = info?.let { if (android.os.Build.VERSION.SDK_INT >= 28) it.longVersionCode else it.versionCode.toLong() }
+        if (info == null || info.packageName != app.packageName || code != r.versionCode) {
+            apk.delete()
+            throw DownloadException(DownloadException.Kind.MISMATCH, "the downloaded file is not ByOS ${r.version}")
         }
     }
 
@@ -1015,6 +1256,8 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
 
     /** The activity is back in front (for example from the "install unknown apps" setting). */
     fun resumed() {
+        connected.autoConnect()
+        quietAppCheck()
         val s = state.appUpdate
         if (s is AppUpdateState.NeedsPermission && host?.canInstallPackages() == true) handOff(s.version, s.notes)
     }
@@ -1024,11 +1267,264 @@ class InstallViewModel(app: Application) : AndroidViewModel(app), Actions {
         state = state.copy(appUpdateAuto = on)
     }
 
+    // ---- Beta Versions and All Versions ---------------------------------------------------------
+
+    private fun versionItems(all: List<AppUpdater.Candidate>, betas: Boolean): List<AppVersionItem> =
+        AppUpdater.visible(all, betas).map { AppVersionItem(it.version, it.tag, it.beta, it.published, it.version == BuildConfig.VERSION_NAME) }
+
+    private fun minSdkOf(r: AppRelease): Int? = r.minOs?.substringBefore('.')?.toIntOrNull()
+
+    /** Changes [AppUpdateState.Available] only when nothing else is going on with the update. */
+    private fun replaceable(u: AppUpdateState) =
+        u is AppUpdateState.Idle || u is AppUpdateState.UpToDate || u is AppUpdateState.Available || u is AppUpdateState.Failed
+
+    override fun setAppBetas(on: Boolean) {
+        // the user's choice is kept from now on, whatever version of the app runs
+        prefs.edit().putBoolean("betas", on).apply()
+        val all = appAll
+        val pick = state.appPick
+        val busy = pick?.phase is AppPickPhase.Downloading || pick?.phase is AppPickPhase.Saving
+        val allByos = byosAll
+        val byosPick = state.byosPick
+        val byosBusy = byosPick?.phase is ByosPickPhase.Reading || byosPick?.phase is ByosPickPhase.Downloading
+        val offer = state.update
+        val offerBeta = offer is UpdateState.Available && BundleUpdater.isBeta(offer.version)
+        if (!on && offerBeta) remote = null
+        state = state.copy(
+            appBetas = on,
+            appVersions = if (all != null) AppVersionsState.Loaded(versionItems(all, on)) else state.appVersions,
+            appPick = if (pick != null && pick.beta && !on && !busy) null else pick,
+            byosVersions = if (allByos != null) ByosVersionsState.Loaded(byosItems(allByos, on)) else state.byosVersions,
+            byosPick = if (byosPick != null && byosPick.beta && !on && !byosBusy) null else byosPick,
+            update = if (!on && offerBeta) UpdateState.Idle else offer,
+        )
+        if (!replaceable(state.appUpdate)) return
+        if (all == null) {
+            // no release list read yet: ask now so a beta app version is offered (and notified) at once
+            appCheck(quiet = true)
+            return
+        }
+        // the app update on offer may change: worked out again from the list already read, without asking GitHub's API again
+        try {
+            appWorker.execute {
+                try {
+                    val r = AppUpdater.newer(all, AppId.ANDROID, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE.toLong(),
+                        cancelled = { appStop }, betas = on)
+                    val fits = r != null && (minSdkOf(r) ?: 0) <= android.os.Build.VERSION.SDK_INT
+                    ui {
+                        when {
+                            it.appBetas != on || !replaceable(it.appUpdate) -> it
+                            r != null && fits -> {
+                                appRelease = r
+                                it.copy(appUpdate = AppUpdateState.Available(r.version, r.size, r.notesFor(lang())))
+                            }
+                            it.appUpdate is AppUpdateState.Available -> it.copy(appUpdate = AppUpdateState.Idle)
+                            else -> it
+                        }
+                    }
+                } catch (e: Exception) {
+                    // quiet: the next check says what is wrong
+                }
+            }
+        } catch (e: java.util.concurrent.RejectedExecutionException) {
+            // the view model is gone
+        }
+    }
+
+    override fun toggleAppVersions() {
+        val open = !state.appVersionsOpen
+        val pick = state.appPick
+        val keep = pick?.phase is AppPickPhase.Downloading || pick?.phase is AppPickPhase.Saving
+        state = state.copy(appVersionsOpen = open, appPick = if (open || keep) pick else null)
+        if (open && appAll == null && state.appVersions !is AppVersionsState.Loading) appCheck(quiet = false)
+    }
+
+    override fun pickAppVersion(version: String) {
+        val cur = state.appPick
+        if (cur?.phase is AppPickPhase.Downloading || cur?.phase is AppPickPhase.Saving) return
+        if (cur?.version == version) {
+            state = state.copy(appPick = null)
+            return
+        }
+        val c = appAll?.firstOrNull { it.version == version } ?: return
+        state = state.copy(appPick = AppPick(version, c.beta))
+        val mine = BuildConfig.VERSION_CODE.toLong()
+        try {
+            appWorker.execute {
+                try {
+                    // exactly this version: signed with the built-in keys, from the tag it was found in
+                    val r = AppUpdater.pick(AppId.ANDROID, c.tag, c.version, cancelled = { appStop })
+                    val code = r.versionCode ?: 0
+                    val kind = when {
+                        code > mine -> AppPickKind.NEWER
+                        code == mine -> AppPickKind.INSTALLED
+                        else -> AppPickKind.OLDER
+                    }
+                    val minSdk = minSdkOf(r)
+                    ui {
+                        val p = it.appPick
+                        if (p == null || p.version != version) return@ui it
+                        val shown = p.copy(kind = kind, size = r.size, notes = r.notesFor(lang()))
+                        if (kind != AppPickKind.INSTALLED && minSdk != null && minSdk > android.os.Build.VERSION.SDK_INT) {
+                            it.copy(appPick = shown.copy(phase = AppPickPhase.Failed(ErrorInfo(R.string.err_appupd_os, "Android API $minSdk", R.string.hint_appupd_os))))
+                        } else {
+                            pickRelease = r
+                            // an older version already downloaded and checked: ready to save at once
+                            val ready = File(appOlderDir, r.asset)
+                            val phase = if (kind == AppPickKind.OLDER && appSaveFile == ready && ready.isFile) AppPickPhase.Checked(r.asset) else AppPickPhase.Shown
+                            it.copy(appPick = shown.copy(phase = phase))
+                        }
+                    }
+                } catch (e: Exception) {
+                    ui {
+                        val p = it.appPick
+                        if (p == null || p.version != version) it else it.copy(appPick = p.copy(phase = AppPickPhase.Failed(appError(e))))
+                    }
+                }
+            }
+        } catch (e: java.util.concurrent.RejectedExecutionException) {
+            // the view model is gone
+        }
+    }
+
+    override fun getAppVersion() {
+        val p = state.appPick ?: return
+        val r = pickRelease?.takeIf { it.version == p.version } ?: return
+        when (p.kind) {
+            // a newer version: the same download, checks and Android installer as an update found by the check
+            AppPickKind.NEWER -> {
+                if (state.appUpdate is AppUpdateState.Downloading) return
+                appRelease = r
+                state = state.copy(appPick = null)
+                downloadAppUpdate()
+            }
+            AppPickKind.OLDER -> if (p.phase is AppPickPhase.Shown || p.phase is AppPickPhase.Failed) downloadOlder(r)
+            else -> {}
+        }
+    }
+
+    /**
+     * An older version: Android refuses to install it over this one, so it is only downloaded,
+     * checked like an update (signed size and SHA-256, package name, versionCode) and then
+     * offered to be saved to Downloads.
+     */
+    private fun downloadOlder(r: AppRelease) {
+        fun at(f: (AppPick) -> AppPick): (UiState) -> UiState = { st ->
+            val p = st.appPick
+            if (p != null && p.version == r.version) st.copy(appPick = f(p)) else st
+        }
+        state = at { it.copy(phase = AppPickPhase.Downloading(0, r.size)) }(state)
+        appWorker.execute {
+            try {
+                appOlderDir.mkdirs()
+                appOlderDir.listFiles()?.forEach { if (!it.name.startsWith(r.asset)) it.delete() }
+                val pace = Pace()
+                val apk = AppUpdater.download(r, File(appOlderDir, r.asset), { appStop }) { done, total ->
+                    if (pace.due(done == total)) ui(at { it.copy(phase = AppPickPhase.Downloading(done, if (total > 0) total else r.size)) })
+                }
+                checkApk(apk, r)
+                appSaveFile = apk
+                ui(at { it.copy(phase = AppPickPhase.Checked(apk.name)) })
+            } catch (e: Exception) {
+                val cancelled = e is DownloadException && e.kind == DownloadException.Kind.CANCELLED
+                ui(at { it.copy(phase = if (cancelled) AppPickPhase.Shown else AppPickPhase.Failed(appError(e))) })
+            }
+        }
+    }
+
+    override fun saveAppVersion() {
+        val p = state.appPick ?: return
+        val ph = p.phase as? AppPickPhase.Checked ?: return
+        val apk = File(appOlderDir, ph.name)
+        if (!apk.isFile) {
+            state = state.copy(appPick = p.copy(phase = AppPickPhase.Shown))
+            return
+        }
+        appSaveFile = apk
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            // MediaStore: Downloads without any storage permission
+            savePicked(p.version) { saveToDownloads(apk) }
+        } else {
+            // Android 8 and 9: the system's "save as", where the user chooses the folder (no permission either)
+            host?.createApkDocument(apk.name)
+        }
+    }
+
+    /** The answer of [Host.createApkDocument]: the checked APK is copied there. */
+    fun appApkSaveTo(uri: Uri) {
+        val apk = appSaveFile ?: return
+        val p = state.appPick ?: return
+        if (p.phase !is AppPickPhase.Checked) return
+        val app = getApplication<Application>()
+        savePicked(p.version) {
+            (app.contentResolver.openOutputStream(uri, "w") ?: throw IOException("the file cannot be written")).use { out ->
+                FileInputStream(apk).use { it.copyTo(out, 1 shl 16) }
+            }
+            null
+        }
+    }
+
+    private fun savePicked(version: String, save: () -> String?) {
+        fun at(phase: AppPickPhase): (UiState) -> UiState = { st ->
+            val p = st.appPick
+            if (p != null && p.version == version) st.copy(appPick = p.copy(phase = phase)) else st
+        }
+        state = at(AppPickPhase.Saving)(state)
+        appWorker.execute {
+            try {
+                val name = save()
+                // the copy is in Downloads now: the app's own copy is not needed any more
+                appSaveFile?.delete()
+                appSaveFile = null
+                val usedNow = used()
+                ui { at(AppPickPhase.Saved(name))(it).copy(storageUsed = usedNow) }
+            } catch (e: Exception) {
+                ui(at(AppPickPhase.Failed(ErrorInfo(R.string.err_appupd_save, nice(e.message) ?: e.javaClass.simpleName, R.string.hint_appupd_save))))
+            }
+        }
+    }
+
+    /** Android 10 and later: the APK into Downloads through MediaStore; returns the name it got there. */
+    @android.annotation.TargetApi(29)
+    private fun saveToDownloads(apk: File): String {
+        val cr = getApplication<Application>().contentResolver
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, apk.name)
+            put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/vnd.android.package-archive")
+            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS)
+            put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = cr.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: throw IOException("Downloads cannot be written")
+        try {
+            (cr.openOutputStream(uri, "w") ?: throw IOException("Downloads cannot be written")).use { out ->
+                FileInputStream(apk).use { it.copyTo(out, 1 shl 16) }
+            }
+            cr.update(uri, android.content.ContentValues().apply { put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+        } catch (e: Exception) {
+            try {
+                cr.delete(uri, null, null)
+            } catch (e2: Exception) {
+                // nothing more to do
+            }
+            throw e
+        }
+        return try {
+            cr.query(uri, arrayOf(android.provider.MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use {
+                if (it.moveToFirst()) it.getString(0) else null
+            }
+        } catch (e: Exception) {
+            null
+        } ?: apk.name
+    }
+
     override fun onCleared() {
         stop = true
         appStop = true
         appWorker.shutdown()
         connected.close()
+        companion.cancel()
+        netWorker.shutdownNow()
         syncWorker.shutdown()
         worker.shutdown()
         host = null

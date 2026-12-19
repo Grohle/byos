@@ -377,14 +377,16 @@ object LibraryBuilder {
                 put(table, list.sortedWith(Comparator<Pair<Agg, Map<String, Any?>>> { x, y -> stockOrder.compare(x.first.value, y.first.value) }.thenBy { it.first.first.id }).map { it.second })
                 put(table.replace("_TABLE", "2_TABLE"), list.sortedBy { it.first.first.id }.map { it.second })
             }
+            // cn = the number of tracks of the value, artists included (HiBy's own database: an artist with 21
+            // songs in one album has cn 21)
             val artists = aggregate { it.artist }
             val albums = aggregate { it.album }
             val genres = aggregate { it.genre }
             val albumArtists = aggregate { it.albumArtist }
-            catalogue("ARTIST_TABLE", "artist", artists, cnTracks = false, mqa = false)
+            catalogue("ARTIST_TABLE", "artist", artists, cnTracks = true, mqa = false)
             catalogue("ALBUM_TABLE", "album", albums, cnTracks = true, mqa = true)
             catalogue("GENRE_TABLE", "genre", genres, cnTracks = true, mqa = false)
-            catalogue("ALBUM_ARTIST_TABLE", "album_artist", albumArtists, cnTracks = false, mqa = true)
+            catalogue("ALBUM_ARTIST_TABLE", "album_artist", albumArtists, cnTracks = true, mqa = true)
             put("COUNT_TABLE", listOf(n, albums.size, artists.size, genres.size, albumArtists.size).map { mapOf("cn" to it.toLong()) })
             put("CTIME_TABLE", tracks.sortedWith(compareBy<Track> { it.ctime }.thenBy { it.id }).map { mapOf("media_id" to it.id) })
             put("MTIME_TABLE", tracks.sortedWith(compareBy<Track> { it.mtime }.thenBy { it.id }).map { mapOf("media_id" to it.id) })

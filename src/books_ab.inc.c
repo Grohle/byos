@@ -84,6 +84,13 @@ static void ab_fmt_dur(int s, char *o, int cap)
     else if (s >= 60) snprintf(o, cap, tr("%d min"), s / 60);
     else snprintf(o, cap, tr("%d s"), s > 0 ? s : 0);
 }
+/* minuto:segundo (o h:mm:ss) de la posicion guardada; en las tarjetas de audiolibros */
+static void ab_fmt_time_ms(int ms, char *o, int cap)
+{
+    int s = ms > 0 ? ms / 1000 : 0;
+    if (s >= 3600) snprintf(o, cap, "%d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60);
+    else snprintf(o, cap, "%d:%02d", s / 60, s % 60);
+}
 static void ab_fmt_size(long long b, char *o, int cap)
 {
     if (b >= (1LL << 30)) snprintf(o, cap, "%.1f GB", b / 1073741824.0);
@@ -348,6 +355,7 @@ struct ab_ds { int alive; char state[16], book[96], dest[600]; long long got, to
 static struct ab_ds ab_ds; static double ab_ds_t;
 /* mini reproductor / progreso */
 static struct np_info ab_np; static int ab_np_ok; static double ab_np_t; static int ab_np_mine = -1;
+static int ab_np_hold = -1; static double ab_np_hold_t;
 static int ab_play_id; static double ab_play_t; static char ab_play_book[96];
 /* OPDS catalogs added by the user (Books app, "Books" segment of Explore). The list lives in
  * BK_DIR/catalogs.tsv; an empty current catalog means Project Gutenberg, which is built in.
@@ -1020,11 +1028,11 @@ static void ab_tab_glyph(uint16_t *d, int t, int cx, int cy, uint16_t col)
 /* Libros: Biblioteca (0), Audiolibros (1) y Explorar (2); Gutenberg: Explorar (2) y Descargas (3) */
 static int ab_tab_id(int i) { return bk_gut ? 2 + i : i; }
 static int ab_ntabs(void) { return bk_gut ? 2 : 3; }
+static uint16_t ab_tabbar_cache[(H - AB_TABY) * W]; static int ab_tabbar_key = -1;
 static void ab_tabbar(uint16_t *d, int tab, int rec)
 {
-    static uint16_t cache[(H - AB_TABY) * W]; static int key = -1;
     int k = tab + (bk_gut << 3) + (ui_lang << 4);
-    if (k != key) {
+    if (k != ab_tabbar_key) {
         ab_fill(d, AB_TABY, H, rgb(20, 20, 22));
         for (int x = 0; x < W; x++) d[AB_TABY * W + x] = rgb(48, 48, 52);
         static const char *tl[4] = { "Biblioteca", "Audiolibros", "Explorar", "Descargas" };
@@ -1035,8 +1043,8 @@ static void ab_tabbar(uint16_t *d, int tab, int rec)
             const char *l = tr(tl[id]); int lw = tw_n(l, 10, -1); if (lw > W / nt - 4) lw = W / nt - 4;
             draw_text(d, cx - lw / 2, AB_TABY + 44, l, 10, col, W / nt - 4, 0, H);
         }
-        memcpy(cache, d + AB_TABY * W, sizeof cache); key = k;
-    } else memcpy(d + AB_TABY * W, cache, sizeof cache);
+        memcpy(ab_tabbar_cache, d + AB_TABY * W, sizeof ab_tabbar_cache); ab_tabbar_key = k;
+    } else memcpy(d + AB_TABY * W, ab_tabbar_cache, sizeof ab_tabbar_cache);
     if (rec) for (int i = 0, nt = ab_ntabs(); i < nt; i++) ab_hit(W * i / nt, AB_TABY, W * (i + 1) / nt, H, H_TAB, ab_tab_id(i), 0, H);
 }
 static int ab_np_ours(void);
@@ -1092,7 +1100,11 @@ static void ab_render_mine(uint16_t *d, float scroll)
         if (m->nq) snprintf(st, sizeof st, tr("%d de %d"), m->ndone, m->ndone + m->nq);
         else if (m->done) snprintf(st, sizeof st, "%s", tr("Terminado"));
         else if (m->opened <= 0) { snprintf(st, sizeof st, "%s", tr("NUEVO")); sc = AB_BLUE; }
-        else snprintf(st, sizeof st, "%d %%", (int)(m->pct * 100 + 0.5f) < 1 ? 1 : (int)(m->pct * 100 + 0.5f));
+        else {
+            char tm[24]; ab_fmt_time_ms(m->pos, tm, sizeof tm);
+            int pc = (int)(m->pct * 100 + 0.5f); if (pc < 1) pc = 1;
+            snprintf(st, sizeof st, "%d %% · %s", pc, tm);
+        }
         draw_text(d, x, y + AB_GW + 37, st, 12, sc, AB_GW - 30, c0, c1);
         for (int k = 0; k < 3; k++) { int cy = y + AB_GW + 33; if (cy > c0 + 3 && cy < c1 - 3) fill_circle(d, x + AB_GW - 16 + k * 6, cy, 1.6f, AB_GRAY, 255); }
         ab_hit(x - 6, y, x + AB_GW + 6, y + AB_GW + 44, H_CELL, i, c0, c1);
@@ -1480,7 +1492,7 @@ static int ab_render_dl(uint16_t *d, int y0, int c0, int c1)
             if (m->nq) snprintf(st, sizeof st, tr("%d de %d"), m->ndone, m->ndone + m->nq);
             else if (m->done) snprintf(st, sizeof st, "%s", tr("Terminado"));
             else if (m->opened <= 0) { snprintf(st, sizeof st, "%s", tr("NUEVO")); sc = AB_BLUE; }
-            else { int pc = (int)(m->pct * 100 + 0.5f); snprintf(st, sizeof st, "%d %%", pc < 1 ? 1 : pc); }
+            else { int pc = (int)(m->pct * 100 + 0.5f); char tm[24]; ab_fmt_time_ms(m->pos, tm, sizeof tm); snprintf(st, sizeof st, "%d %% · %s", pc < 1 ? 1 : pc, tm); }
             draw_text(d, 84, y + 62, st, 12, sc, mw, c0, c1);
             int cy = y + AB_ROW / 2;
             if (m->nq) {
@@ -1735,6 +1747,11 @@ static int ab_np_tick(int force)
     ab_np_t = t;
     struct np_info prev = ab_np; int was = ab_np_ok;
     ab_np_ok = np_get(&ab_np) > 0;
+    if (ab_np_hold >= 0) {
+        if (ab_np.track_id != prev.track_id || t - ab_np_hold_t >= 9000) ab_np_hold = -1;
+        else if (ab_np.playing == ab_np_hold) ab_np_hold = -1;
+        else ab_np.playing = ab_np_hold;
+    }
     if (!ab_np_ok || !ab_np_ours()) { ab_np_mine = -1; return was != ab_np_ok || (was && strcmp(prev.path, ab_np.path)); }
     char dir[400]; snprintf(dir, sizeof dir, "%s", ab_np.path); char *s = strrchr(dir, '/'); if (s) *s = 0;
     ab_np_mine = -1; for (int i = 0; i < ab_nmine; i++) if (!strcmp(ab_mine[i].dir, dir)) ab_np_mine = i;
@@ -2230,7 +2247,7 @@ static void ab_tap(int kind, int idx)
         break;
     case H_CELL: if (idx >= 0 && idx < ab_nmine) ab_push(AP_BOOK, ab_mine[idx].id, 0); break;
     case H_MORE: ab_desc_open = 1; ab_present(); break;
-    case H_MINIPP: pc_toggle(); ab_np.playing = !ab_np.playing; ab_present(); ab_np_t = now_ms() - 600; break;
+    case H_MINIPP: pc_toggle(); ab_np.playing = !ab_np.playing; ab_np_hold = ab_np.playing; ab_np_hold_t = now_ms(); ab_np_t = now_ms() - 900; ab_present(); break;
     case H_MINI: ab_open_player(); ab_present(); break;
     case H_ALL: ab_enqueue(-1); ab_present(); break;
     case H_MAIN:

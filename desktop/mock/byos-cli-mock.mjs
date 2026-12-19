@@ -11,6 +11,7 @@
 //                       offline (firmware download fails) | build_fail | low_battery |
 //                       reinstall_refused (the HiBy's own checks say no) |
 //                       snapshot_io (lib-index: the HiBy cannot share its database, scan instead) |
+//                       remembered_offline (only the paired HiBy, out of reach) |
 //                       sync_partial (sync-apply: three files fail) | card_full (sync-plan: no room)
 //                       and the Sync tab's scenarios of sync-mock.mjs (sync_unavailable, sync_mass_delete,
 //                       sync_locked, sync_pause, sync_usb_pause, sync_db_pending, sync_battery, ask_policy)
@@ -30,6 +31,8 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { coverPng, hibyIndex, localCatalog, playlistItems } from './library-fixture.mjs';
 import { installSync } from './sync-mock.mjs';
+import { installCompanion } from './companion-mock.mjs';
+import { installOrganize } from './organize-mock.mjs';
 
 // The real CLI takes a card path ("Playlists/Road trip.m3u8"), a file name or a bare name; the
 // mock keeps its playlists by bare name (all of them are Playlists/<name>.m3u8).
@@ -194,6 +197,9 @@ function usbDevice(extra = {}) {
 }
 
 function connect() {
+  if (SCENARIO === 'remembered_offline') {
+    throw new Fail('no_device', 'no HiBy found on the Wi-Fi network: turn on Wi-Fi sync in Settings > ByOS Sync');
+  }
   if (SCENARIO === 'no_device') {
     throw new Fail('no_device', 'No HiBy found. Connect it with a USB cable or pair it over Wi-Fi.');
   }
@@ -233,15 +239,33 @@ const STEP_MS = Number(process.env.BYOS_MOCK_STEP_MS || (SCENARIO === 'slow' ? 4
 const STAGES = [['check', 4], ['read', 10], ['apply', 4], ['build', 26], ['verify_rootfs', 26], ['write', 14], ['verify_upt', 16]];
 const CACHE = 'C:\\ByOS\\cli\\cache';
 
-function versionNewer(a, b) {
-  const p = (v) => String(v).split('.').map((x) => Number.parseInt(x, 10) || 0);
-  const x = p(a); const y = p(b);
-  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0);
-  return false;
+function versionParts(v) {
+  const s = String(v ?? '');
+  const m = /^(\d+(?:\.\d+)*)(?:-beta(?:\.(\d+))?)?$/.exec(s);
+  const main = (m ? m[1] : s.split('-')[0]).split('.').map((x) => Number.parseInt(x, 10) || 0);
+  const beta = m ? (m[2] === undefined ? 0 : Number(m[2])) : Number.MAX_SAFE_INTEGER;
+  return { main, beta };
 }
+function compareVersions(a, b) {
+  const x = versionParts(a); const y = versionParts(b);
+  for (let i = 0; i < Math.max(x.main.length, y.main.length); i++) {
+    const d = (x.main[i] ?? 0) - (y.main[i] ?? 0);
+    if (d !== 0) return d > 0 ? 1 : -1;
+  }
+  return x.beta === y.beta ? 0 : x.beta > y.beta ? 1 : -1;
+}
+function versionNewer(a, b) { return compareVersions(a, b) > 0; }
 
-// The ByOS files of the demo's latest release (BYOS_MOCK_BUNDLE_LATEST=0.9.0: none newer).
+// The ByOS files of the demo's releases (BYOS_MOCK_BUNDLE_LATEST=0.9.0: none newer).
+// BYOS_MOCK_BUNDLE_BETA sets the beta the Beta Versions switch also includes.
 const BUNDLE_LATEST = process.env.BYOS_MOCK_BUNDLE_LATEST || '0.9.1';
+const BUNDLE_BETA = process.env.BYOS_MOCK_BUNDLE_BETA || '0.9.2-beta';
+const BUNDLE_VERSIONS = [
+  { version: BUNDLE_BETA, beta: true, published: '2026-12-17' },
+  { version: BUNDLE_LATEST, beta: /-beta/.test(BUNDLE_LATEST), published: '2026-11-12' },
+  { version: '0.9.0', beta: false, published: '2026-10-15' },
+  { version: '0.8.0', beta: false, published: '2026-09-20' },
+].filter((v, i, a) => a.findIndex((x) => x.version === v.version) === i);
 
 function byos(state) {
   state.byos ??= { fwReady: false, built: false, installed: '0.8.0' };
@@ -272,10 +296,18 @@ const commands = {
   async devices() {
     if (SCENARIO === 'no_device') return { count: 0 };
     await tick(80);
+    if (SCENARIO === 'remembered_offline') {
+      // only the HiBy this computer remembers, out of reach (the app keeps showing it)
+      emit('device', {
+        id: 'fedcba9876543210', name: 'HiBy R3 II (bedroom)', transport: 'wifi', address: '192.168.1.40:7340', paired: true,
+        pairing_open: false, reachable: false, last_seen: Math.floor(Date.now() / 1000) - 3 * 86400,
+      });
+      return { count: 1 };
+    }
     emit('device', usbDevice({ reachable: true }));
     emit('device', {
       id: 'fedcba9876543210', name: 'HiBy R3 II (bedroom)', transport: 'wifi',
-      address: '', paired: true, pairing_open: false, reachable: false,
+      address: '192.168.1.40:7340', paired: true, pairing_open: false, reachable: false, last_seen: Math.floor(Date.now() / 1000) - 3 * 86400,
       sd_state: 'unknown', byos_version: '0.8.0', firmware: '0.8.0',
     });
     return { count: 2 };
@@ -449,17 +481,41 @@ const commands = {
     if (SCENARIO === 'offline') throw new Fail('no_device', 'no connection: github.com');
     const current = BUILD.version;
     const size = 5514631;
-    if (!versionNewer(BUNDLE_LATEST, current)) return { current, latest: current, available: false, updated: false };
-    if (opts.check) return { current, latest: BUNDLE_LATEST, available: true, updated: false, size };
+    const visible = BUNDLE_VERSIONS.filter((v) => opts.betas || !v.beta)
+      .sort((a, c) => compareVersions(c.version, a.version));
+    if (opts.list) {
+      return {
+        current, betas: !!opts.betas,
+        versions: visible.map((v) => ({ version: v.version, beta: v.beta, published: v.published,
+          active: v.version === current, included: v.version === '0.9.0' })),
+      };
+    }
+    const picked = typeof opts.pick === 'string' ? opts.pick : null;
+    const target = picked ?? (visible[0]?.version ?? current);
+    if (picked && !BUNDLE_VERSIONS.some((v) => v.version === picked)) {
+      throw new Fail('verify', `ByOS ${picked} is not a published version`);
+    }
+    if (picked) {
+      for (let i = 1; i <= 10; i++) {
+        await tick(STEP_MS);
+        emit('progress', { op: 'download', path: 'hibyos-bundle', done: Math.round((size * i) / 10), total: size, rate: 2400000, unit: 'bytes' });
+      }
+      if (target === '0.9.0') delete b.bundle; else b.bundle = target;
+      b.built = false;
+      save(state);
+      return { current: target, latest: target, available: true, updated: true, picked: true, size };
+    }
+    if (!versionNewer(target, current)) return { current, latest: current, available: false, updated: false };
+    if (opts.check) return { current, latest: target, available: true, updated: false, size, beta: /-beta/.test(target) };
     for (let i = 1; i <= 10; i++) {
       await tick(STEP_MS);
       emit('progress', { op: 'download', path: 'hibyos-bundle', done: Math.round((size * i) / 10), total: size, rate: 2400000, unit: 'bytes' });
     }
     // newer ByOS files: a build of the older ones no longer counts (the firmware stays)
-    b.bundle = BUNDLE_LATEST;
+    b.bundle = target;
     b.built = false;
     save(state);
-    return { current: BUNDLE_LATEST, latest: BUNDLE_LATEST, available: true, updated: true, size };
+    return { current: target, latest: target, available: true, updated: true, size, beta: /-beta/.test(target) };
   },
 
   // "Start over": the build goes, the checked firmware stays (BYOS_CLI.md, build-clean)
@@ -969,7 +1025,9 @@ Object.assign(commands, {
 const VALUE_OPTS = new Set(['--device', '--adb', '--local-port', '--config', '--name', '--timeout', '--wait', '--code', '--max-depth',
   '--from', '--dir', '--out', '--bundle', '--firmware', '--wait-max', '--size', '--max', '--db', '--catalog', '--select', '--dest',
   '--layout', '--covers', '--then', '--root', '--kind', '--card-root', '--player-only', '--label', '--local', '--decisions',
-  '--device-id', '--select', '--exclude']);
+  '--device-id', '--select', '--exclude',
+  '--sections', '--title', '--choices', '--missing-out', '--index', '--port', '--peq', '--eq', '--mseb', '--which', '--format', '--history', '--date',
+  '--items', '--plan', '--threshold', '--pick']);
 // Options that may be given more than once.
 const MULTI_OPTS = { '--select': 'selectList', '--exclude': 'excludeList' };
 const opts = {};
@@ -1009,6 +1067,9 @@ const positional = [];
     },
   });
 }
+
+installCompanion(commands, { opts, emit, Fail, tick, connect, requireSd, SCENARIO, configDir, cachePath });
+installOrganize(commands, { opts, emit, Fail, tick, connect, requireSd, SCENARIO, DEVICE_ID, cachePath });
 
 async function main() {
   const command = positional.shift();

@@ -149,7 +149,7 @@ fun syncTitleRes(screen: Screen): Int = when (screen) {
     Screen.SYNC_LIBRARY -> R.string.sync_library_title
     Screen.SYNC_UPDATE -> R.string.sync_update_title
     Screen.SYNC_INSTALL -> R.string.sync_install_title
-    else -> R.string.sync_title
+    else -> R.string.byos_tab_device
 }
 
 /** "59.5 GB", "12.3 MB", "640 KB", "17 B". */
@@ -170,10 +170,10 @@ internal fun SyncPage(s: UiState, a: Actions, screen: Screen, busy: Boolean, tra
     val prev = remember { s.stack.getOrNull(s.stack.indexOf(screen) - 1) }
     val back = when (prev) {
         null, Screen.HOME -> stringResource(R.string.back)
-        Screen.SYNC -> stringResource(R.string.sync_back)
+        Screen.SYNC -> stringResource(R.string.byos_tab_device)
         else -> stringResource(R.string.back)
     }
-    Page(title = AnnotatedString(stringResource(syncTitleRes(screen))), back = back, onBack = if (busy) null else a::back,
+    Page(title = AnnotatedString(stringResource(syncTitleRes(screen))), back = back, onBack = if (busy || prev == null) null else a::back,
         trailing = trailing, bottom = bottom, content = content)
 }
 
@@ -292,9 +292,35 @@ fun SyncHome(s: UiState, a: Actions) {
                             icon = { IconTile(Glyphs.Layers, C.grey) }, chevron = true) { a.go(Screen.SYNC_UPDATE) }
                     }
                 }
+                DeviceExtras(a)
             }
             else -> {
                 st.error?.let { ErrorSection(it) }
+                // a first-time user installs ByOS before anything else
+                if (st.paired.isEmpty()) InstallEntry(a)
+                // the remembered players first: the app connects to the last one by itself
+                val pairedOnly = st.paired.filter { p -> st.found.none { it.deviceId == p.deviceId } }
+                if (pairedOnly.isNotEmpty()) {
+                    Section(header = stringResource(R.string.sync_paired_h), footer = stringResource(R.string.sync_paired_footer)) {
+                        pairedOnly.forEachIndexed { i, p ->
+                            row(if (i == 0) 16.dp else iconInset) {
+                                // tapping it connects with the stored keys: the player is looked for on
+                                // this Wi-Fi by its id when it is not at its last address
+                                val trying = (link as? Link.Connecting)?.device?.deviceId == p.deviceId
+                                Item(title = p.name, subtitle = when {
+                                        trying -> stringResource(R.string.byos_conn_connecting)
+                                        st.autoMiss == p.name -> stringResource(R.string.byos_conn_missing)
+                                        else -> p.lastHost ?: stringResource(R.string.sync_paired_no_address)
+                                    },
+                                    icon = { IconTile(Glyphs.Player, if (trying) C.green else C.grey) },
+                                    trailing = { if (trying) Spinner() else NavAction(stringResource(R.string.sync_forget)) { x.forget(p.deviceId) } },
+                                    enabled = !st.busy, onClick = {
+                                        x.connectTo(SyncDevice(p.lastHost ?: "", 7340, p.deviceId, p.name, false, true, true))
+                                    })
+                            }
+                        }
+                    }
+                }
                 Section(header = stringResource(R.string.sync_player_h), footer = stringResource(R.string.menu_names_note)) {
                     row { StepText(1, stringResource(R.string.sync_p1)) }
                     row(stepInset) { StepText(2, stringResource(R.string.sync_p2)) }
@@ -330,23 +356,7 @@ fun SyncHome(s: UiState, a: Actions) {
                         }
                     }
                 }
-                val pairedOnly = st.paired.filter { p -> st.found.none { it.deviceId == p.deviceId } }
-                if (pairedOnly.isNotEmpty()) {
-                    Section(header = stringResource(R.string.sync_paired_h), footer = stringResource(R.string.sync_paired_footer)) {
-                        pairedOnly.forEachIndexed { i, p ->
-                            row(if (i == 0) 16.dp else iconInset) {
-                                // tapping it connects with the stored keys: the player is looked for on
-                                // this Wi-Fi by its id when it is not at its last address
-                                Item(title = p.name, subtitle = p.lastHost ?: stringResource(R.string.sync_paired_no_address),
-                                    icon = { IconTile(Glyphs.Player, C.grey) },
-                                    trailing = { NavAction(stringResource(R.string.sync_forget)) { x.forget(p.deviceId) } },
-                                    enabled = !st.busy, onClick = {
-                                        x.connectTo(SyncDevice(p.lastHost ?: "", 7340, p.deviceId, p.name, false, true, true))
-                                    })
-                            }
-                        }
-                    }
-                }
+                if (st.paired.isNotEmpty()) InstallEntry(a)
             }
         }
     }

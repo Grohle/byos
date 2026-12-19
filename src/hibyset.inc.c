@@ -37,6 +37,7 @@
 #define HIBYSET_INC_C
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -59,7 +60,10 @@ static int hs_timeout_for(const char *name)
 struct hs_res { int id, rc, val, ms; char key[24]; char msg[120]; };
 struct hs_kv { char name[16]; int val; };
 
-static int hs_write(const char *op, const char *key, int val, int flags)
+static int hs_write_v(const char *op, const char *key, int val, int flags, const char *vals);
+static int hs_write(const char *op, const char *key, int val, int flags) { return hs_write_v(op, key, val, flags, 0); }
+/* vals: "a,b,c" for op=getv/setv (library v10: eqbands, msebv, peq; see hibymod_disp.c st_vec) */
+static int hs_write_v(const char *op, const char *key, int val, int flags, const char *vals)
 {
     static int seq;
     /* unique across processes too (several CLI runs in the same second) */
@@ -72,6 +76,7 @@ static int hs_write(const char *op, const char *key, int val, int flags)
     if (key) fprintf(f, "key=%s\n", key);
     fprintf(f, "val=%d\n", val);
     if (flags & HS_FORCE) fprintf(f, "force=1\n");
+    if (vals && !strchr(vals, '\n')) fprintf(f, "vals=%s\n", vals);
     if (fclose(f)) { unlink(tmp); return -EIO; }
     unlink(HS_RES);                       /* a stale answer must never match */
     if (rename(tmp, HS_REQ)) { int e = -errno; unlink(tmp); return e; }

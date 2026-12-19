@@ -20,6 +20,9 @@ apps/netsurf-hiby/res/fonts/glyph_data
 apps/harness_vm/out/
 apps/*/*.hpk
 
+# Last.fm API key of the ByOS builds (tools/lastfm_keys.py, from a file outside the repo)
+src/lastfm_keys.h
+
 # Copia original de los digitos de HiBy (referencia local)
 src/digits_hiby_orig.h
 .venv/

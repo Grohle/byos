@@ -17,9 +17,9 @@ import { fileURLToPath } from 'node:url';
 import { buildArgs, cliConfigDir, DESKTOP_DIR, Job, resolveCli, UsageError } from './lib/cli.mjs';
 import { checkPath } from './lib/btp-path.mjs';
 import { AppUpdater, UpdateError } from './lib/app-update.mjs';
-import { DEMO_API, DEMO_DOWNLOADS, demoRelease } from './mock/app-update-mock.mjs';
+import { DEMO_API, DEMO_DOWNLOADS, DEMO_OTHERS, demoRelease } from './mock/app-update-mock.mjs';
 import {
-  cacheFile, DEVICE_ID, defaultIncomingDir, defaultSettingsDir, imageType, incomingTarget, isDir, SESSION, Settings,
+  cacheFile, checkChanges, DEVICE_ID, defaultIncomingDir, defaultSettingsDir, imageType, incomingTarget, isDir, organizeFile, SESSION, Settings,
 } from './lib/media-store.mjs';
 
 const UI_DIR = path.join(DESKTOP_DIR, 'ui');
@@ -43,6 +43,15 @@ const STATIC = {
   // The Sync tab (linked folders) and its rules (shared with the tests).
   '/sync.js': ['sync.js', 'text/javascript; charset=utf-8'],
   '/sync-flow.js': ['../lib/sync-flow.mjs', 'text/javascript; charset=utf-8'],
+  // Settings & Sound and Spotify tabs (companion sync, docs/COMPANION_SYNC.md)
+  '/companion.js': ['companion.js', 'text/javascript; charset=utf-8'],
+  '/backup.js': ['backup.js', 'text/javascript; charset=utf-8'],
+  '/companion.css': ['companion.css', 'text/css; charset=utf-8'],
+  // Library (podcasts, ebooks, videos), Playlists, Organize and Send to HiBy (the ByOS app's hub)
+  '/hub.js': ['hub.js', 'text/javascript; charset=utf-8'],
+  '/hub.css': ['hub.css', 'text/css; charset=utf-8'],
+  // which HiBy the app shows: the remembered one stays when out of reach (shared with the tests)
+  '/device-pick.js': ['../lib/device-pick.mjs', 'text/javascript; charset=utf-8'],
 };
 const MAX_INCOMING = 4 * 1024 ** 3 - 1;
 const MAX_UPLOAD = 4 * 1024 ** 3 - 1; // FAT32 file limit
@@ -51,7 +60,8 @@ const MAX_FIRMWARE = 512 * 1024 ** 2; // HiBy's official firmware is about 47 MB
 // "bundle-update --check" answer at once; the long ones (download, build) share one queue.
 const INSTANT = new Set(['devices', 'build-info']);
 const LOCAL_QUEUE = '#local';
-const LOCAL = new Set(['firmware-fetch', 'build', 'build-clean', 'bundle-update', 'music-scan']);
+const LOCAL = new Set(['firmware-fetch', 'build', 'build-clean', 'bundle-update', 'music-scan',
+  'settings-show', 'autoeq-search', 'spotify-client-id', 'spotify-login', 'spotify-status', 'spotify-logout', 'spotify-playlists']);
 // Link commands with --device-id need no HiBy: they wait behind each other only.
 const LINKS_QUEUE = '#links';
 const LINK_COMMANDS = new Set(['link-ls', 'link-add', 'link-set', 'link-rm']);
@@ -221,6 +231,14 @@ export function createApp(options = {}) {
     // Every job, however it ends (run, cancelled while queued, shut down), is forgotten later.
     job.once('end', () => setTimeout(() => jobs.delete(job.id), options.jobKeepMs ?? JOB_KEEP_MS).unref());
     jobs.set(job.id, job);
+    // Spotify sign-in: the runner opens Spotify's own page in the user's browser (never another
+    // address); the browser comes back to byos-cli's loopback listener.
+    if (command === 'spotify-login') {
+      job.on('event', (ev) => {
+        if (ev.event !== 'open_url' || typeof ev.url !== 'string') return;
+        if (/^https:\/\/accounts\.spotify\.com\/authorize\?/.test(ev.url)) (options.openUrl ?? openWindow)(ev.url);
+      });
+    }
     if (INSTANT.has(command)) {
       job.start();
       return job;
@@ -331,6 +349,20 @@ export function createApp(options = {}) {
             if (typeof body.on !== 'boolean') throw new UsageError('on must be true or false');
             updater.saveSettings({ auto: body.on });
             return send(res, 200, updater.status());
+          case '/api/app-update/betas':
+            if (typeof body.on !== 'boolean') throw new UsageError('on must be true or false');
+            return send(res, 200, updater.setBetas(body.on));
+          // the version list of About (GitHub's list, read once for the check and the list)
+          case '/api/app-update/versions':
+            return send(res, 200, await updater.listVersions());
+          // one listed version, from its signed index (the page names it only by its version)
+          case '/api/app-update/version':
+            if (typeof body.version !== 'string') throw new UsageError('version must be a string');
+            return send(res, 200, await updater.versionInfo(body.version));
+          // install exactly that version (an older one too): checked like an update, then downloaded
+          case '/api/app-update/pick':
+            if (typeof body.version !== 'string') throw new UsageError('version must be a string');
+            return send(res, 202, await updater.pick(body.version));
           case '/api/app-update/install': {
             const r = await updater.apply();
             // the demo has no launcher: the files are written, nothing restarts
@@ -343,6 +375,16 @@ export function createApp(options = {}) {
             return send(res, 404, { error: 'not found' });
         }
       }
+      if (req.method === 'POST' && url.pathname === '/api/companion/upload') return await companionUpload(req, res);
+      // ---- ByOS backups: the folder they are kept in (any folder, Google Drive's too), a file to restore
+      if (req.method === 'GET' && url.pathname === '/api/backup/folder') return send(res, 200, backupFolderInfo());
+      if (req.method === 'POST' && url.pathname === '/api/backup/folder') {
+        const picked = await pickFolder('backup');
+        if (picked) { const v = settings.read(); v.backupFolder = picked; settings.write(v); }
+        return send(res, 200, backupFolderInfo());
+      }
+      if (req.method === 'POST' && url.pathname === '/api/backup/upload') return await backupUpload(req, res);
+      if (req.method === 'GET' && url.pathname === '/api/companion/file') return companionFile(res, url.searchParams.get('kind'), url.searchParams.get('name'));
       if (req.method === 'POST' && url.pathname === '/api/jobs') {
         const body = await readJson(req, MAX_JOB_BODY);
         if (body.command === 'put') throw new UsageError('use /api/upload');
@@ -364,6 +406,20 @@ export function createApp(options = {}) {
         const type = imageType(buf);
         if (!type) return send(res, 404, { error: 'not an image' });
         res.writeHead(200, { 'Content-Type': type, ...SECURITY_HEADERS, 'Cache-Control': 'private, max-age=604800' });
+        return res.end(buf);
+      }
+      // ---- Library (podcasts, audiobooks, ebooks, videos) and Organize: byos-cli's files, by device id
+      const om = url.pathname.match(/^\/api\/(content|organize)\/([0-9a-f]{4,64})(?:\/([a-z-]+)(?:\/([0-9a-f]{16}))?)?$/);
+      if (req.method === 'GET' && om) {
+        const file = organizeFile(cache, om[1], om[2], om[3], om[4]);
+        if (!file) return send(res, 400, { error: 'bad name' });
+        let buf;
+        try { buf = readFileSync(file); } catch { return send(res, 404, { error: 'none yet' }); }
+        if (file.endsWith('.json')) return send(res, 200, buf);
+        if (file.endsWith('.lrc')) { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS }); return res.end(buf); }
+        const type = imageType(buf);
+        if (!type) return send(res, 404, { error: 'not an image' });
+        res.writeHead(200, { 'Content-Type': type, ...SECURITY_HEADERS, 'Cache-Control': 'no-cache' });
         return res.end(buf);
       }
       if (req.method === 'GET' && url.pathname === '/api/sources') return send(res, 200, { sources: settings.sources() });
@@ -562,9 +618,127 @@ export function createApp(options = {}) {
         }
         return out;
       }
+      // ---- companion sync: a backup to restore is named by the token /api/companion/upload gave;
+      // the import's choices are written to the runner's cache.
+      // ---- ByOS backups: pulled into the backup folder; a file to check or send by its upload token
+      case 'backup-create': {
+        if (!rest.pull) return rest;
+        const { pull: _p, ...keep } = rest;
+        return { ...keep, out: backupFolder() };
+      }
+      case 'backup-pull':
+        return { ...rest, out: backupFolder() };
+      case 'backup-show':
+      case 'backup-push': {
+        const { file, ...keep } = rest;
+        const f = typeof file === 'string' ? uploads.get(file) : undefined;
+        if (!f) throw new UsageError('choose the backup file again');
+        return { ...keep, file: f };
+      }
+      case 'settings-show':
+      case 'settings-restore': {
+        const { file, ...keep } = rest;
+        const f = typeof file === 'string' ? uploads.get(file) : undefined;
+        if (!f) throw new UsageError('choose the backup file again');
+        return { ...keep, file: f };
+      }
+      case 'settings-backup': {
+        const dir = path.join(configDir, 'backups');
+        mkdirSync(dir, { recursive: true });
+        const stamp = new Date().toISOString().replace(/:/g, '-').replace(/\..*$/, '');
+        return { ...rest, out: path.join(dir, `HiBy ${stamp}.byos-settings`) };
+      }
+      // ---- Organize: the items to look up and the changes to send are written to the cache
+      case 'org-fetch': {
+        const { keys, ...keep } = rest;
+        if (keys === undefined) return keep;
+        if (!Array.isArray(keys) || keys.length > 500 || keys.some((k) => typeof k !== 'string' || !/^[0-9a-f]{16}$/.test(k))) throw new UsageError('keys: up to 500 item keys');
+        const f = path.join(cache, 'organize', `items-${keep.kind === 'lyrics' ? 'lyrics' : 'covers'}.json`);
+        mkdirSync(path.dirname(f), { recursive: true });
+        writeFileSync(f, JSON.stringify(keys));
+        return { ...keep, items: f };
+      }
+      case 'org-apply': {
+        const { changes, ...keep } = rest;
+        const f = path.join(cache, 'organize', 'plan.json');
+        mkdirSync(path.dirname(f), { recursive: true });
+        writeFileSync(f, JSON.stringify(checkChanges(changes)));
+        return { ...keep, plan: f };
+      }
+      case 'spotify-import': {
+        const { choices, ...keep } = rest;
+        if (choices === undefined || choices === null) return keep;
+        if (typeof choices !== 'object' || Array.isArray(choices)) throw new UsageError('choices: an object');
+        const clean = {};
+        for (const [k, v] of Object.entries(choices)) {
+          if (!/^(pos:\d{1,6}|[A-Za-z0-9]{10,40})$/.test(k) || typeof v !== 'string' || (v !== 'skip' && checkPath(v))) throw new UsageError('choices: bad entry');
+          clean[k] = v;
+        }
+        const f = path.join(cache, 'spotify', 'choices.json');
+        mkdirSync(path.dirname(f), { recursive: true });
+        writeFileSync(f, JSON.stringify(clean));
+        return { ...keep, choices: f };
+      }
       default:
         return rest;
     }
+  }
+
+  // Backups the user picked in this window, by an opaque token (the page never names a file).
+  const uploads = new Map();
+  // ByOS backups: the folder the user chose (remembered in the settings), else config/backups
+  function backupFolder() {
+    const chosen = settings.read().backupFolder;
+    const dir = typeof chosen === 'string' && path.isAbsolute(chosen) && isDir(chosen) ? chosen : path.join(configDir, 'backups');
+    mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+  function backupFolderInfo() {
+    const chosen = settings.read().backupFolder;
+    const ok = typeof chosen === 'string' && path.isAbsolute(chosen) && isDir(chosen);
+    const dir = backupFolder();
+    let files = [];
+    try {
+      files = readdirSync(dir).filter((n) => /^byos-backup.*\.tar$/.test(n)).map((n) => ({ name: n, size: statSync(path.join(dir, n)).size }))
+        .sort((x, y) => (y.name.replace(/^\D+/, '') > x.name.replace(/^\D+/, '') ? 1 : -1)).slice(0, 50);
+    } catch { /* none */ }
+    return { path: dir, chosen: ok, name: path.basename(dir), files };
+  }
+  async function backupUpload(req, res) {
+    const length = Number(req.headers['content-length']);
+    if (!Number.isFinite(length) || length <= 0 || length > 20 * 1024 * 1024) throw new UsageError('a ByOS backup is at most 20 MB');
+    const dir = path.join(os.tmpdir(), `byos-desktop-${process.pid}-companion`);
+    mkdirSync(dir, { recursive: true });
+    const k = randomBytes(12).toString('hex');
+    const name = String(req.headers['x-byos-name'] ?? '');
+    const f = path.join(dir, /^byos-backup(-auto|-before-restore)?-\d{8}-\d{4}(-\d{1,2})?\.tar$/.test(name) ? `${k}-${name}` : `${k}.tar`);
+    await pipeline(req, createWriteStream(f, { flags: 'wx' }));
+    uploads.set(k, f);
+    return send(res, 200, { token: k });
+  }
+  async function companionUpload(req, res) {
+    const length = Number(req.headers['content-length']);
+    if (!Number.isFinite(length) || length <= 0 || length > 512 * 1024) throw new UsageError('a settings backup is at most 512 KB');
+    const dir = path.join(os.tmpdir(), `byos-desktop-${process.pid}-companion`);
+    mkdirSync(dir, { recursive: true });
+    const k = randomBytes(12).toString('hex');
+    const f = path.join(dir, `${k}.byos-settings`);
+    await pipeline(req, createWriteStream(f, { flags: 'wx' }));
+    uploads.set(k, f);
+    return send(res, 200, { token: k });
+  }
+
+  // A file byos-cli made for the user: a backup (config/backups) or a missing-songs list
+  // (cache/spotify), by plain name only, inside those folders.
+  function companionFile(res, kind, name) {
+    const dir = kind === 'backup' ? path.join(configDir, 'backups') : kind === 'missing' ? path.join(cache, 'spotify') : null;
+    if (!dir || typeof name !== 'string' || !/^[^\\/:*?"<>|]{1,200}$/.test(name) || name.startsWith('.')) return send(res, 400, { error: 'bad name' });
+    let body;
+    try { body = readFileSync(path.join(dir, name)); } catch { return send(res, 404, { error: 'not found' }); }
+    const type = kind === 'backup' ? 'text/plain; charset=utf-8' : name.endsWith('.m3u8') ? 'audio/x-mpegurl; charset=utf-8' : 'text/csv; charset=utf-8';
+    res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': type,
+      'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}` });
+    return res.end(body);
   }
 
   // The music and audiobook folders of every HiBy's links (byos-cli's links.json files), for the
@@ -681,6 +855,7 @@ export function createApp(options = {}) {
 
 const FOLDER_KINDS = {
   music: ['Music', 'Choose your music folder for ByOS'],
+  backup: ['ByOS backups', 'Choose where to keep your ByOS backups (for example your Google Drive folder)'],
   audiobooks: ['Audiobooks', 'Choose your audiobooks folder for ByOS'],
   ebooks: ['Books', 'Choose your books folder for ByOS'],
   video: ['Videos', 'Choose your video folder for ByOS'],
@@ -718,11 +893,15 @@ function demoFolder(kind = 'music') {
   return Promise.resolve(d);
 }
 
-// The demo's app update: version 0.9.0 finds a signed 0.9.1 served from memory (no network).
-// BYOS_MOCK_APP_UPDATE=none: the demo app is already the newest.
+// The demo's app update: version 0.9.0 finds a signed 0.9.1 served from memory (no network); the
+// list also has two betas of 0.10.0 (pre-releases) and an older 0.8.0, for the Beta Versions
+// switch and the version list. BYOS_MOCK_APP_UPDATE=none: the demo app is already the newest.
+// BYOS_MOCK_APP_VERSION=0.10.0-beta: the demo app says it is that version (a beta: betas on).
 function demoUpdater() {
   const none = process.env.BYOS_MOCK_APP_UPDATE === 'none';
-  const d = demoRelease({ current: '0.9.0', latest: none ? '0.9.0' : '0.9.1' });
+  const current = /^\d+\.\d+\.\d+(-beta(\.\d+)?)?$/.test(process.env.BYOS_MOCK_APP_VERSION ?? '') ? process.env.BYOS_MOCK_APP_VERSION : '0.9.0';
+  const others = DEMO_OTHERS.filter((v) => v.version !== current);
+  const d = demoRelease({ current, latest: none ? current : '0.9.1', others });
   const home = path.join(os.tmpdir(), 'byos-desktop-mock-home');
   rmSync(path.join(home, 'updates'), { recursive: true, force: true });
   return new AppUpdater({ version: d.current, home, keys: [d.key.pub], api: DEMO_API, downloads: DEMO_DOWNLOADS, fetch: d.fetch });
@@ -783,7 +962,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const base = await app.listen(o.port);
   // The address carries the token once; the page then keeps it in an HttpOnly cookie.
   const url = `${base}?t=${app.token}`;
-  console.log(`ByOS desktop scaffold: ${url}  (byos-cli: ${app.resolved.kind ?? 'missing'})`);
+  console.log(`ByOS: ${url}  (byos-cli: ${app.resolved.kind ?? 'missing'})`);
   console.log('Keep this address private: it gives full access to the connected HiBy.');
   console.log('Press Ctrl+C to stop.');
   if (o.open) openWindow(url);

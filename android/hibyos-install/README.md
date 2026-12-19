@@ -1,7 +1,15 @@
-# ByOS Install (Android)
+# ByOS (Android)
 
 An Android app that puts [ByOS](https://github.com/Grohle/hibyos) on a **HiBy R3 II (2025)**
-without a computer.
+without a computer, and manages the player from the phone.
+
+> **ByOS 1.3.0 beta.** The app is now called simply **ByOS**. Besides installing ByOS it has a
+> **Library** of what is on the HiBy (music, podcasts, audiobooks, e-books, videos),
+> **Playlists**, **Organize** (artist names, covers, lyrics, sent to the HiBy with its library
+> database regenerated), **Backups** (keep the HiBy's backups on the phone or Google Drive,
+> and restore them) and a remembered HiBy. It is published as the pre-release
+> **[ByOS 1.3.0 beta (Android)](https://github.com/Grohle/hibyos/releases/tag/install-v1.3.0-beta)**.
+> The steps below describe the installer, which works the same in it.
 
 > **Before anything else: your HiBy R3 II (2025) must already be running the official firmware v1.3.**
 > The app starts from *your own* copy of HiBy's official v1.3 firmware. It does not contain any
@@ -48,12 +56,14 @@ If it shows something else, update the player to the official v1.3 first:
   **System › Firmware update › Via SD-card**.
 
 If the player is on, or offers, a version newer than v1.3, this version of the app does not
-support it: look for a newer ByOS Install.
+support it: look for a newer ByOS.
 
 ## Install the app
 
-1. Download `hibyos-install-1.0.0.apk` from its release, **ByOS Install 1.0.0 (Android)**, on the project's
-   [releases page](https://github.com/Grohle/hibyos/releases). It carries ByOS 0.8.0.
+1. Download `hibyos-install-1.3.0-beta.apk` from the pre-release **ByOS 1.3.0 beta (Android)**
+   on the project's [releases page](https://github.com/Grohle/hibyos/releases). It carries
+   ByOS 1.2.1. It installs over ByOS Install 1.2.0 (same signature); the stable 1.2.0 release
+   stays available there too.
 2. Check it (see "Check the APK" below).
 3. Open the file on the phone. Android asks you to allow installing apps from that source: allow
    it, then tap **Install**.
@@ -123,14 +133,14 @@ level of the card.
 
 ## Check the APK
 
-**SHA-256 of `hibyos-install-1.0.0.apk`:**
+**SHA-256 of `hibyos-install-1.3.0-beta.apk`:**
 
 ```
-2988c2836c632093794f2a2aecf788d8e682a729af3b2937275b905490845722
+92d1686b1eb6894696a51d1b57badb818ab91d391846240c3aa8bdf809f5581e
 ```
 
-- Windows (PowerShell): `Get-FileHash hibyos-install-1.0.0.apk -Algorithm SHA256`
-- macOS / Linux: `shasum -a 256 hibyos-install-1.0.0.apk`
+- Windows (PowerShell): `Get-FileHash hibyos-install-1.3.0-beta.apk -Algorithm SHA256`
+- macOS / Linux: `shasum -a 256 hibyos-install-1.3.0-beta.apk`
 
 **SHA-256 fingerprint of the signing certificate** (`CN=HiByOS Install, O=HiByOS`: the project's former name; the certificate cannot change without breaking updates):
 
@@ -138,7 +148,7 @@ level of the card.
 2526c1b0e7a578d626888b0b9da789808980177dd46d534477e3980c0c93eef9
 ```
 
-With the Android SDK build tools: `apksigner verify --print-certs hibyos-install-1.0.0.apk`
+With the Android SDK build tools: `apksigner verify --print-certs hibyos-install-1.3.0-beta.apk`
 and compare the line "Signer #1 certificate SHA-256 digest". Every later version of the app is
 signed with the same certificate, so Android refuses an update signed by anyone else.
 
@@ -159,11 +169,15 @@ signed with the same certificate, so Android refuses an update signed by anyone 
 
 ## Updating the app
 
-Open **About › Check for App Updates**. When a newer ByOS Install exists you see its version and
+Open **About › Check for App Updates**. When a newer ByOS exists you see its version and
 what is new; **Download and Install** downloads it, checks it, and opens Android's installer. The
-first time Android asks you to allow "install unknown apps" for ByOS Install: turn it on and come
-back. The app also checks by itself once a day when it starts (switch in About); it only says
-something when there is a new version. Details and the release steps:
+first time Android asks you to allow "install unknown apps" for ByOS: turn it on and come
+back. **Beta Versions** (also in About) is on by default in a beta build and brings the next
+betas of the app and of the ByOS files; **All Versions** lists every published app version.
+**ByOS versions** (under Check for a newer ByOS) lists every published ByOS version, betas with
+the switch on, to download and use for building or reinstalling. The app also checks by itself once a
+day when it starts or comes back to the front (switch in About); when there is a new version of the
+app, a banner above the tab bar on every screen says so and opens About. Details and the release steps:
 [docs/APP_UPDATES.md](../../docs/APP_UPDATES.md).
 
 ## Troubleshooting

@@ -19,7 +19,7 @@
 #define DOTS_Y (DOCK_Y - 13)
 
 enum { ACT_TAP, ACT_PLANE, ACT_STREAM, ACT_FILES, ACT_SETTINGS, ACT_STORE, ACT_EXT, ACT_MUSIC, ACT_BOOKS, ACT_FREEMUSIC, ACT_BUDS,
-       ACT_WIRELESS, ACT_RADIO, ACT_SOON };
+       ACT_WIRELESS, ACT_RADIO, ACT_SOON, ACT_DAC, ACT_PODCASTS, ACT_YTMUSIC };
 struct hpk_info;
 /* definidas en launcher_touch.inc.c (definiciones provisionales de C, mismo objeto) */
 static double toast_until;
@@ -33,10 +33,10 @@ struct lapp {
 };
 static struct lapp apps[40] = {
     { "music",      "Música",        ACT_MUSIC,  116, 425 },   /* app propia; (ax, ay) = la de fabrica */
-    /* Ajustes lo tiene TODO (Wi-Fi, Bluetooth, USB/DAC y la personalizacion son paginas suyas).
-     * Los antiguos iconos "Inalambrico", "Personalizar" y "DAC USB" ya no existen ("wireless" y
-     * "dac" valen como alias de "settings": ver app_by_id). El codigo de Inalambrico sigue: es la
-     * pagina Wi-Fi/Bluetooth de Ajustes (wireless_sub). */
+    /* Ajustes lo tiene TODO (Wi-Fi, Bluetooth, USB y la personalizacion son paginas suyas).
+     * Los antiguos iconos "Inalambrico" y "Personalizar" ya no existen ("wireless" vale como alias
+     * de "settings": ver app_by_id). El codigo de Inalambrico sigue: es la pagina Wi-Fi/Bluetooth
+     * de Ajustes (wireless_sub). "dac" vuelve a ser una app (15-12): dacamp.inc.c. */
     { "settings",   "Ajustes",       ACT_SETTINGS, 202, 425 },
     { "radio",      "Radio",         ACT_RADIO,    0,   0 },   /* emisoras por internet (Radio Browser + propias) */
     { "books",      "Libros",        ACT_BOOKS,  117,  74 },   /* lector propio (TXT/EPUB) */
@@ -48,8 +48,11 @@ static struct lapp apps[40] = {
     { "freemusic",  "Vinyl",         ACT_FREEMUSIC, 0,  0 },   /* Vinyl: musica libre (Internet Archive, Jamendo, repositorios) */
     { "headphones", "Auriculares",   ACT_BUDS,     0,   0 },   /* AirPods, Galaxy Buds, Nothing... */
     { "gutenberg",  "Gutenberg",     ACT_BOOKS,    1,   0 },   /* Libros abierto en su tienda (audiolibros + libros) */
+    { "dac",        "DAC",           ACT_DAC,      0,   0 },   /* dac app (15-12): el modo DAC USB como un ampli de valvulas (dacamp.inc.c) */
+    { "podcasts",   "Podcasts",      ACT_PODCASTS, 0,   0 },   /* Podcasts (15-12): directorio, suscripciones, descargas y escucha (podcast.inc.c) */
+    { "ytmusic",    "YT Music",      ACT_YTMUSIC,  0,   0 },   /* YouTube Music: cliente del relay hibytube (ytmusic.inc.c) */
 };
-static int napps = 12;              /* internas + instaladas (register_installed_apps) */
+static int napps = 15;              /* internas + instaladas (register_installed_apps) */
 #define NAPPS napps
 static const char *app_label(int a) { int l = lang3(); return apps[a].names3[l] && apps[a].names3[l][0] ? apps[a].names3[l] : tr(apps[a].label); }
 
@@ -74,12 +77,12 @@ static int sz_idx(void) { return L.icon <= 48 ? 0 : L.icon >= 64 ? 2 : 1; }
 static int app_find(const char *id) { for (int i = 0; i < NAPPS; i++) if (!strcmp(apps[i].id, id)) return i; return -1; }
 static int app_by_id(const char *id)
 {
-    if (!strcmp(id, "dac") || !strcmp(id, "wireless")) id = "settings";
+    if (!strcmp(id, "wireless")) id = "settings";
     return app_find(id);
 }
 /* Apps incluidas que NO son del sistema base: vienen instaladas, pero se pueden desinstalar (salen
  * del inicio) y volver a instalar desde Apps, como las que se bajan de un repositorio. */
-static const char *const sys_removable[] = { "gutenberg", "freemusic", "headphones" };
+static const char *const sys_removable[] = { "gutenberg", "freemusic", "headphones", "dac", "podcasts", "ytmusic" };
 #define NSYSREM ((int)(sizeof sys_removable / sizeof *sys_removable))
 static unsigned char app_removed[40];        /* por indice de apps[] (solo internas: indices fijos) */
 static int app_sys_removable(int a)
@@ -132,7 +135,7 @@ static void lconf_default(void)
     L.labels = L.dots = L.dockbg = 1; L.dim = 0;
     /* ORDEN OFICIAL de una instalacion nueva (LCONF_ORDER lo aplica una vez a las ya instaladas) */
     static const char *const p0[] = { "settings", "files", "radio", "appstore",
-                                      "tidal", "qobuz", "gutenberg", "freemusic" };
+                                      "tidal", "qobuz", "gutenberg", "freemusic", "dac", "podcasts", "ytmusic" };
     static const char *const d0[] = { "books", "headphones", "nowplaying", "music" };
     for (unsigned i = 0; i < sizeof p0 / sizeof *p0; i++) { int a = app_find(p0[i]); if (a >= 0) L.page[0][L.pn[0]++] = a; }
     for (unsigned i = 0; i < sizeof d0 / sizeof *d0; i++) { int a = app_find(d0[i]); if (a >= 0) L.dock[L.dn++] = a; }
@@ -705,7 +708,9 @@ static const uint16_t *sb_source(void)
 static void compose_statusbar_on(uint16_t *dst, const uint16_t *bg)
 {
     if (bg != dst) memcpy(dst, bg, 30 * W * 2);
-    const uint16_t *src = sb_source();
+    static uint16_t sb_tmp[30 * W];                     /* the bar + the headphone battery (buds.inc.c) */
+    memcpy(sb_tmp, sb_source(), sizeof sb_tmp); buds_sb_draw(sb_tmp);
+    const uint16_t *src = sb_tmp;
     for (int y = 0; y < 30; y++) {
         uint16_t *d = dst + y * W; const uint16_t *s = src + y * W;
         int k = 22 + y * 10 / 30;
@@ -870,7 +875,7 @@ static void launcher_enter_ex(int instant)
     memcpy(fr0, fr0_shm, HM_FRAME_BYTES);        /* la imagen congelada (inicio de fabrica) */
     launcher_on = 1;
     V.scroll = cur_page * W; V.pressed_app = -1; V.drag_app = -1; V.edit = 0;
-    if (instant) { launcher_present(); lg("launcher activo (directo)"); return; }
+    if (instant) { launcher_present(); lg("launcher activo (directo)"); mem_trim("inicio directo"); return; }
     /* fundido corto desde el inicio de fabrica */
     uint16_t *from = img_under, *to = img_sheet;          /* reutilizados: no hay hoja abierta */
     have_under = 0;
@@ -886,6 +891,7 @@ static void launcher_enter_ex(int instant)
     }
     launcher_present();
     lg("launcher activo");
+    mem_trim("vuelta al inicio");               /* fundido y zoom: sus lienzos ya no hacen falta */
 }
 
 /* imagen del launcher para la libreria (sustituye al inicio de fabrica al volver):
@@ -938,6 +944,7 @@ static void mirror_save(void)
         uint16_t p = img_sheet[30 * W + i];
         rgbb[i * 3] = (uint8_t)((p >> 11) * 255 / 31); rgbb[i * 3 + 1] = (uint8_t)(((p >> 5) & 63) * 255 / 63); rgbb[i * 3 + 2] = (uint8_t)((p & 31) * 255 / 31);
     }
+    drop_pages(img_sheet, sizeof img_sheet);   /* solo era el fotograma del espejo */
     stbi_write_png_compression_level = 3;
     int len = 0;
     unsigned char *png = stbi_write_png_to_mem(rgbb, W * 3, W, H - 30, 3, &len);

@@ -129,6 +129,9 @@ class LibraryBuilderTest {
             assertEquals(r.table("ALBUM2_TABLE").map { it.values[0] as Long }, r.table("ALBUM2_TABLE").map { it.values[0] as Long }.sorted())
             assertEquals(setOf("Band\u0000", "Other Band\u0000", "Unknown\u0000"), r.table("ARTIST_TABLE").map { text(it.values[1]) }.toSet())
             assertEquals(setOf("Band\u0000"), r.table("ALBUM_ARTIST_TABLE").map { text(it.values[1]) }.toSet())
+            // cn of an artist = its tracks (HiBy's own database), not its albums
+            val artistTracks = media.groupBy { text(it.values[c("artist")]).lowercase() }.mapValues { it.value.size.toLong() }
+            r.table("ARTIST_TABLE").forEach { row -> val n = text(row.values[1]); assertEquals("cn of $n", artistTracks[n.lowercase()], row.values[3]) }
             assertEquals(listOf(9L, 5L, 3L, 4L, 1L), r.table("COUNT_TABLE").map { it.values[0] })
             assertEquals(setOf("FLAC", "MQA", "MP3", "M4A", "OGG"), r.table("FORMAT_TABLE").map { text(it.values[1]) }.toSet())
             assertEquals(9, r.table("CTIME_TABLE").size)

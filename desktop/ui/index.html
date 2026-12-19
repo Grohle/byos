@@ -11,6 +11,8 @@
   <link rel="apple-touch-icon" href="/icon-192.png">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/companion.css">
+  <link rel="stylesheet" href="/hub.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -33,7 +35,24 @@
 
     <aside class="sidebar" aria-label="Sidebar">
       <nav>
-        <h2 data-i18n="library"></h2>
+        <h2 data-i18n="hbSideLibrary"></h2>
+        <ul class="side-list" id="hub-side">
+          <li><button class="side-item side-hub" data-hub="music"><span class="ico ico-note"></span><span data-i18n="hbMusic"></span></button></li>
+          <li><button class="side-item side-hub" data-hub="podcasts"><span class="ico ico-podcast"></span><span data-i18n="hbPodcasts"></span></button></li>
+          <li><button class="side-item side-hub" data-hub="audiobooks"><span class="ico ico-headphones"></span><span data-i18n="hbAudiobooks"></span></button></li>
+          <li><button class="side-item side-hub" data-hub="ebooks"><span class="ico ico-book"></span><span data-i18n="hbEbooks"></span></button></li>
+          <li><button class="side-item side-hub" data-hub="videos"><span class="ico ico-video"></span><span data-i18n="hbVideos"></span></button></li>
+        </ul>
+        <h2 data-i18n="hbSidePlaylists"></h2>
+        <ul class="side-list">
+          <li><button class="side-item side-hub" data-hub="playlists"><span class="ico ico-list"></span><span data-i18n="hbPlaylists"></span></button></li>
+        </ul>
+        <h2 data-i18n="hbSideTools"></h2>
+        <ul class="side-list">
+          <li><button class="side-item side-hub" data-hub="organize"><span class="ico ico-wand"></span><span data-i18n="hbOrganize"></span><span class="side-count" id="hub-org-count" hidden></span></button></li>
+          <li><button class="side-item side-hub" data-hub="send"><span class="ico ico-send"></span><span data-i18n="hbSend"></span></button></li>
+        </ul>
+        <h2 data-i18n="hbSideComputer"></h2>
         <ul class="side-list">
           <li><button class="side-item side-lib" data-libview="recent"><span class="ico ico-clock"></span><span data-i18n="recentlyAdded"></span></button></li>
           <li><button class="side-item side-lib" data-libview="artists"><span class="ico ico-mic"></span><span data-i18n="artists"></span></button></li>
@@ -58,6 +77,10 @@
     </aside>
 
     <main class="content" id="content">
+      <div class="banner app-banner" id="app-banner" hidden>
+        <span id="app-banner-text"></span>
+        <button class="btn" id="app-banner-action"></button>
+      </div>
       <section class="empty-state" id="empty-state">
         <div class="hero-device" aria-hidden="true"></div>
         <h1 data-i18n="connectTitle"></h1>
@@ -76,6 +99,22 @@
         <div class="tab-panel pc-panel" id="pc-slot"></div>
       </section>
 
+      <section class="hub-view" id="hub-view" hidden>
+        <div class="device-header hub-header">
+          <div class="hub-thumb" id="hub-thumb" aria-hidden="true"></div>
+          <div class="device-title">
+            <h1 id="hub-title"></h1>
+            <p class="muted" id="hub-sub"></p>
+          </div>
+          <div class="hub-actions" id="hub-actions"></div>
+        </div>
+        <div class="banner" id="hub-banner" hidden>
+          <span id="hub-banner-text"></span>
+          <button class="btn" id="hub-banner-action" hidden></button>
+        </div>
+        <div class="hub-body" id="hub-body"></div>
+      </section>
+
       <section class="device-view" id="device-view" hidden>
         <div class="device-header">
           <div class="device-thumb" aria-hidden="true"></div>
@@ -88,6 +127,8 @@
             <button role="tab" data-tab="sync" data-i18n="tabSync"></button>
             <button role="tab" data-tab="files" data-i18n="tabFiles"></button>
             <button role="tab" data-tab="library" data-i18n="tabLibrary"></button>
+            <button role="tab" data-tab="spotify" data-i18n="tabSpotify"></button>
+            <button role="tab" data-tab="companion" data-i18n="tabCompanion"></button>
             <button role="tab" data-tab="updates" data-i18n="tabUpdates"></button>
             <button role="tab" data-tab="settings" data-i18n="tabSettings"></button>
           </div>
@@ -146,6 +187,12 @@
         <div class="tab-panel" data-panel="sync" hidden>
           <div class="sync-body" id="sync-body"></div>
         </div>
+        <div class="tab-panel comp-panel" data-panel="companion" hidden>
+          <div id="comp-body"></div>
+        </div>
+        <div class="tab-panel comp-panel" data-panel="spotify" hidden>
+          <div id="spot-body"></div>
+        </div>
         <div class="tab-panel" data-panel="library" hidden>
           <!-- one library panel: here for the HiBy's library, moved into #pc-slot for the computer's -->
           <div id="lib-root">
@@ -190,6 +237,25 @@
             </div>
             <button class="btn" id="btn-bc-check" data-i18n="bcCheck"></button>
             <button class="btn primary" id="btn-bc-get" hidden></button>
+          </div>
+          <div class="card bc-versions" id="bc-versions-card">
+            <div class="au-settings">
+              <label class="au-row"><span><strong data-i18n="bcBetas"></strong></span>
+                <span class="switch"><input type="checkbox" role="switch" id="bc-betas" aria-describedby="bc-betas-help"><span class="switch-track"></span></span></label>
+            </div>
+            <p class="au-help" id="bc-betas-help" data-i18n="bcBetasHelp"></p>
+            <details class="au-versions" id="bc-versions">
+              <summary data-i18n="bcVersions"></summary>
+              <p class="au-vstatus" id="bv-status" role="status"></p>
+              <div class="au-vlist" id="bv-list" role="listbox" aria-labelledby="bc-versions"></div>
+              <div class="au-vdetail" id="bv-detail" hidden>
+                <h3 id="bv-title"></h3>
+                <p class="au-vnotes" id="bv-notes"></p>
+                <div class="step-bar" id="bv-bar" hidden><span id="bv-fill"></span></div>
+                <p class="au-vhint" id="bv-hint"></p>
+                <div class="au-vbuttons"><button class="btn" id="bv-cancel" hidden data-i18n="cancel"></button><button class="btn primary" id="bv-use"></button></div>
+              </div>
+            </details>
           </div>
           <div class="card upd-card">
             <div class="upd-head">
@@ -240,7 +306,7 @@
 
   <dialog class="sheet preview" id="sync-preview" aria-label="Sync preview"></dialog>
 
-  <!-- About ByOS Desktop: its version and its own updates (lib/app-update.mjs) -->
+  <!-- About ByOS: its version and its own updates (lib/app-update.mjs) -->
   <dialog class="sheet about" id="about" aria-labelledby="au-title">
     <div class="about-body">
       <div class="about-head">
@@ -256,7 +322,25 @@
         <h3 data-i18n="auNotes"></h3>
         <p id="au-notes-text"></p>
       </div>
-      <label class="au-auto"><input type="checkbox" id="au-auto"> <span data-i18n="auAuto"></span></label>
+      <div class="au-settings">
+        <label class="au-row"><span data-i18n="auAuto"></span>
+          <span class="switch"><input type="checkbox" role="switch" id="au-auto"><span class="switch-track"></span></span></label>
+        <label class="au-row"><span data-i18n="auBetas"></span>
+          <span class="switch"><input type="checkbox" role="switch" id="au-betas" aria-describedby="au-betas-help"><span class="switch-track"></span></span></label>
+        <p class="au-help" id="au-betas-help" data-i18n="auBetasHelp"></p>
+      </div>
+      <!-- every published version (betas with the switch on): its notes, and installing exactly it -->
+      <details class="au-versions" id="au-versions">
+        <summary data-i18n="auAllVersions"></summary>
+        <p class="au-vstatus" id="au-vstatus" role="status"></p>
+        <div class="au-vlist" id="au-vlist" role="listbox" aria-labelledby="au-versions"></div>
+        <div class="au-vdetail" id="au-vdetail" hidden>
+          <h3 id="au-vtitle"></h3>
+          <p class="au-vnotes" id="au-vnotes"></p>
+          <p class="au-vhint" id="au-vhint"></p>
+          <div class="au-vbuttons"><button class="btn" id="au-vdrop" hidden data-i18n="cancel"></button><button class="btn" id="au-vinstall"></button></div>
+        </div>
+      </details>
       <p class="muted small-text" data-i18n="auFoot"></p>
       <div class="sheet-buttons">
         <button class="btn" id="au-close" data-i18n="auClose"></button>

@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- a hand-written feed with the usual podcast extensions -->
+<!DOCTYPE rss [ <!ENTITY test "x"> ]>
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:media="http://search.yahoo.com/mrss/" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>Historias &amp; Ciencia</title>
+    <link>https://example.org/historias</link>
+    <language>es</language>
+    <atom:link href="https://example.org/feed.xml" rel="self" type="application/rss+xml"/>
+    <description><![CDATA[<p>Un programa <b>semanal</b> sobre ciencia &amp; historia.</p>]]></description>
+    <itunes:author>Radio Ejemplo</itunes:author>
+    <itunes:owner><itunes:name>Owner Name</itunes:name><itunes:email>owner@example.org</itunes:email></itunes:owner>
+    <itunes:image href="covers/show.jpg"/>
+    <image><url>https://example.org/other.png</url><title>Not the show title</title><link>https://example.org</link></image>
+    <item>
+      <title>Episodio 3: El átomo — “cuántico”</title>
+      <guid isPermaLink="false">hc-003</guid>
+      <pubDate>Wed, 02 Oct 2024 13:00:00 +0200</pubDate>
+      <itunes:duration>1:02:03</itunes:duration>
+      <description><![CDATA[<p>Notas del episodio con <a href="https://x">enlace</a> y &lt;texto&gt;.</p>]]></description>
+      <enclosure url="https://cdn.example.org/hc/003.mp3?ref=rss" length="59571200" type="audio/mpeg"/>
+    </item>
+    <item>
+      <title>Episodio 2 (vídeo)</title>
+      <guid>hc-002v</guid>
+      <pubDate>Tue, 24 Sep 2024 08:00:00 GMT</pubDate>
+      <enclosure url="https://cdn.example.org/hc/002.mp4" length="200000000" type="video/mp4"/>
+    </item>
+    <item>
+      <title>Episodio 2</title>
+      <guid>hc-002</guid>
+      <pubDate>24 Sep 2024 08:00 PDT</pubDate>
+      <itunes:duration>2723</itunes:duration>
+      <itunes:summary>Resumen corto.</itunes:summary>
+      <content:encoded><![CDATA[<div>Contenido largo</div>]]></content:encoded>
+      <media:content url="https://cdn.example.org/hc/002.m4a" type="audio/mp4" fileSize="30000000" duration="2723"/>
+    </item>
+    <item>
+      <title>Episodio 1</title>
+      <pubDate>Mon, 16 Sep 2024 08:00:00 EST</pubDate>
+      <itunes:duration>45:10</itunes:duration>
+      <enclosure url="/hc/001.mp3" length="0" type="audio/mpeg"/>
+    </item>
+    <item>
+      <title>Solo texto, sin audio</title>
+      <pubDate>Sun, 15 Sep 2024 08:00:00 GMT</pubDate>
+    </item>
+  </channel>
+</rss>

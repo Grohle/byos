@@ -49,6 +49,18 @@ class TranslationsTest {
         check("strings_update.xml", 35)
     }
 
+    /** The ByOS app's tabs: Library, Playlists, Organize and Device (sound). */
+    @Test
+    fun frenchAndSpanishHaveEveryTabText() {
+        check("strings_byos.xml", 150)
+    }
+
+    /** Device › Backups. */
+    @Test
+    fun frenchAndSpanishHaveEveryBackupText() {
+        check("strings_backup.xml", 40)
+    }
+
     private fun check(file: String, atLeast: Int) {
         val dir = res()
         val en = read(File(dir, "values/$file"))

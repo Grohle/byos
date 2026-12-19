@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Text between ** and ** is shown in bold (menu names of the player, file names). -->
 <resources>
-    <string name="app_name">ByOS Install</string>
+    <string name="app_name">ByOS</string>
     <string name="back">Back</string>
     <string name="cancel">Cancel</string>
     <string name="go_on">Continue</string>
@@ -50,7 +50,7 @@
     <string name="check_other_1">Put a micro SD card in the player and connect the player to Wi-Fi.</string>
     <string name="check_other_2">On the home screen, open **System › Firmware update** and choose **Via OTA**. Install the official v%1$s.</string>
     <string name="check_other_3">Or get the official v%1$s file from HiBy\'s page, copy **%2$s** to the top level of the SD card and choose **Via SD-card** in the same menu.</string>
-    <string name="check_other_footer">If the player is on, or offers, a version newer than v%1$s, this version of the app does not support it: look for a newer ByOS Install.</string>
+    <string name="check_other_footer">If the player is on, or offers, a version newer than v%1$s, this version of the app does not support it: look for a newer ByOS.</string>
     <string name="check_page">Open HiBy\'s firmware page</string>
     <string name="check_card_h">The SD card</string>
     <string name="check_card">ByOS keeps its apps and files in a **ByOS** folder on the card. Use a card the player already reads, with at least 100 MB free, and leave it in the player.</string>
@@ -241,7 +241,7 @@
     <string name="err_patch_damaged">The firmware file is damaged</string>
     <string name="hint_patch_damaged">Get the firmware again in step 1.</string>
     <string name="err_patch_bundle">The ByOS files cannot be used</string>
-    <string name="hint_patch_bundle">Update ByOS Install to its latest version.</string>
+    <string name="hint_patch_bundle">Update ByOS to its latest version.</string>
     <string name="err_patch_toobig">ByOS does not fit in the player</string>
     <string name="err_patch_verify">The result did not pass its check</string>
     <string name="hint_patch_verify">Nothing was produced. Try again; if it happens again, please report it on the project page.</string>

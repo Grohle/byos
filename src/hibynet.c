@@ -9,6 +9,7 @@
  *       -> source \t url \t artist \t album \t year
  *   hibynet cover-get URL OUT.jpg [SIZE]      (+ OUT.thumb.raw RGB565 LE 96x96)
  *   hibynet get URL OUT                    (HIBYNET_RESUME=1: continua OUT.part con Range)
+ *   hibynet req GET|POST URL OUT [BODYFILE] [CTYPE]   (scrobbling: Last.fm, ListenBrainz)
  *   hibynet radio URL DIR NAME [LEAD_S] [CAP_MB] [STATEDIR]   (emisora o HLS -> fichero en la SD; hibynet_radio.inc.c)
  *
  * stdout: resultados (UTF-8, uno por linea, separados por TAB). stderr: progreso/errores.
@@ -18,7 +19,9 @@
  *            HIBYNET_NOBOM=1 (LRC sin BOM UTF-8), HIBYNET_VERBOSE=1,
  *            HIBYNET_STATS=1 (imprime VmHWM = pico de RSS al terminar),
  *            HIBYNET_TIMEOUT=s (plazo por llamada de red; por defecto 15 s),
- *            HIBYNET_RESUME=1 (get: continuar OUT.part con Range).
+ *            HIBYNET_RESUME=1 (get: continuar OUT.part con Range),
+ *            HIBYNET_PART=ruta (get: el fichero a medias va ahi y no en OUT.part; = OUT para que el
+ *            reproductor lo abra mientras crece: podcasts).
  */
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -416,6 +419,10 @@ static void urlenc(const char *s, char *out, size_t cap) {
 typedef int (*sink_fn)(void *ctx, const unsigned char *d, int n);
 typedef struct { long long total, got; char ctype[96]; int status; } http_info;
 static long long g_range;   /* > 0: pedir "Range: bytes=N-" (reanudar una descarga) */
+static long long g_range_to = -1;   /* >= g_range: "Range: bytes=N-M" (hibynet yt: descarga por trozos) */
+static int g_range_forced;  /* 1: usar Range aunque g_range sea 0 */
+/* req (scrobbling): cuerpo de la peticion y cabeceras extra (Content-Type, Authorization) */
+static const char *g_body; static size_t g_body_len; static const char *g_ctype, *g_auth;
 
 /* method "GET"/"HEAD". follow: seguir redirecciones. Devuelve status HTTP o -1. */
 static int http_req(const char *method, const char *url0, int follow, sink_fn sink, void *ctx,
@@ -431,15 +438,21 @@ static int http_req(const char *method, const char *url0, int follow, sink_fn si
         conn_t *c = calloc(1, sizeof *c);
         if (!c) return -1;
         if (conn_open(c, u.host, u.port, u.tls)) { free(c); return -1; }
-        char req[3072], rng[48] = "";
-        if (g_range > 0) snprintf(rng, sizeof rng, "Range: bytes=%lld-\r\n", g_range);
+        char req[3072], rng[48] = "", extra[700] = "";
+        if (g_range_forced || g_range > 0) {
+            if (g_range_to >= g_range) snprintf(rng, sizeof rng, "Range: bytes=%lld-%lld\r\n", g_range, g_range_to);
+            else snprintf(rng, sizeof rng, "Range: bytes=%lld-\r\n", g_range);
+        }
+        if (g_body) snprintf(extra, sizeof extra, "Content-Type: %s\r\nContent-Length: %zu\r\n", g_ctype ? g_ctype : "application/x-www-form-urlencoded", g_body_len);
+        if (g_auth) { size_t k = strlen(extra); snprintf(extra + k, sizeof extra - k, "Authorization: %s\r\n", g_auth); }
         int defp = u.tls ? 443 : 80;
         char hostHdr[300];
         if (u.port == defp) snprintf(hostHdr, sizeof hostHdr, "%s", u.host); else snprintf(hostHdr, sizeof hostHdr, "%s:%d", u.host, u.port);
         int rl = snprintf(req, sizeof req,
             "%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\nAccept: */*\r\n"
-            "Accept-Encoding: identity\r\n%sConnection: close\r\n\r\n", method, u.path, hostHdr, g_ua, rng);
+            "Accept-Encoding: identity\r\n%s%sConnection: close\r\n\r\n", method, u.path, hostHdr, g_ua, rng, extra);
         if (rl >= (int)sizeof req || conn_write(c, req, rl)) { conn_close(c); free(c); return -1; }
+        if (g_body && g_body_len && conn_write(c, g_body, (int)g_body_len)) { conn_close(c); free(c); return -1; }
         char line[2048];
         if (conn_line(c, line, sizeof line) < 0) { logf_("sin respuesta de %s", u.host); conn_close(c); free(c); return -1; }
         int status = 0;
@@ -553,6 +566,10 @@ static int get_mem(const char *url, mbuf *m) {
  * completo. Si la red falla, OUT.part se conserva para la proxima vez. Sin la variable, como antes. */
 static int get_file(const char *url, const char *out, long long *bytes, long long cap) {
     char part[4096]; snprintf(part, sizeof part, "%s.part", out);
+    /* HIBYNET_PART=path (get): write there instead of OUT.part. Podcasts sets it to OUT itself, so
+     * the player can open a file that is still growing under its final name (an MP3 named
+     * "x.mp3.part" would not play); the app keeps its own "complete" mark. */
+    { const char *pp = getenv("HIBYNET_PART"); if (pp && *pp && strlen(pp) < sizeof part) snprintf(part, sizeof part, "%s", pp); }
     int resume = getenv("HIBYNET_RESUME") != NULL;
     struct stat ps; long long off = 0;
     if (resume && !stat(part, &ps) && S_ISREG(ps.st_mode)) off = ps.st_size;
@@ -570,7 +587,7 @@ static int get_file(const char *url, const char *out, long long *bytes, long lon
         if (!resume || st > 0) unlink(part);
         return st < 0 ? -1 : st;
     }
-    if (rename(part, out)) { logf_("rename: %s", strerror(errno)); unlink(part); return -2; }
+    if (strcmp(part, out) && rename(part, out)) { logf_("rename: %s", strerror(errno)); unlink(part); return -2; }
     if (bytes) *bytes = s.off + info.got;
     return st;
 }
@@ -1232,8 +1249,44 @@ static int cmd_get(int argc, char **argv) {
     return E_OK;
 }
 
+/* ================================================================= req (scrobbling)
+ * hibynet req METHOD URL OUT [BODYFILE] [CONTENT_TYPE]
+ *   Una peticion HTTP(S) cualquiera (GET/POST), sin seguir redirecciones. La cabecera
+ *   Authorization sale de la variable HIBYNET_AUTH (en la linea de ordenes se veria con ps).
+ *   Guarda el cuerpo de la respuesta (hasta 256 KB) en OUT e imprime "STATUS\tBYTES".
+ *   Sale con 0 si el servidor respondio (cualquier estado HTTP: quien llama lo mira), 2 si no. */
+static int cmd_req(int argc, char **argv) {
+    if (argc < 3) return E_USAGE;
+    const char *method = argv[0], *url = argv[1], *out = argv[2];
+    if (strcmp(method, "GET") && strcmp(method, "POST")) return E_USAGE;
+    char *body = 0; size_t bl = 0;
+    if (argc > 3 && argv[3][0]) {
+        FILE *f = fopen(argv[3], "rb");
+        if (!f) return E_IO;
+        body = malloc(256 * 1024 + 1);
+        if (!body) { fclose(f); return E_IO; }
+        bl = fread(body, 1, 256 * 1024, f); fclose(f);
+        g_body = body; g_body_len = bl;
+        g_ctype = argc > 4 && argv[4][0] ? argv[4] : "application/x-www-form-urlencoded";
+    }
+    const char *au = getenv("HIBYNET_AUTH");
+    if (au && au[0] && strlen(au) < 300 && !strpbrk(au, "\r\n")) g_auth = au;
+    mbuf m; memset(&m, 0, sizeof m); m.max = 256 * 1024;
+    http_info info;
+    int st = http_req(method, url, 0, sink_mem, &m, &info, NULL, 0);
+    free(body);
+    if (st < 0) { free(m.p); return E_NET; }
+    if (write_atomic(out, m.p ? m.p : "", m.n)) { free(m.p); return E_IO; }
+    printf("%d\t%zu\n", st, m.n);
+    free(m.p);
+    return E_OK;
+}
+
 /* ================================================================= radio */
 #include "hibynet_radio.inc.c"
+
+/* ================================================================= yt (direct YouTube Music) */
+#include "hibynet_yt.inc.c"
 
 /* ================================================================== main */
 static void usage(void) {
@@ -1243,7 +1296,12 @@ static void usage(void) {
           "  hibynet covers ARTIST ALBUM\n"
           "  hibynet cover-get URL OUT.jpg [SIZE]\n"
           "  hibynet get URL OUT\n"
-          "  hibynet radio URL DIR NAME [LEAD_S] [CAP_MB] [STATEDIR]\n", stderr);
+          "  hibynet req GET|POST URL OUT [BODYFILE] [CONTENT_TYPE]   (HIBYNET_AUTH = cabecera Authorization)\n"
+          "  hibynet radio URL DIR NAME [LEAD_S] [CAP_MB] [STATEDIR]\n"
+          "  hibynet yt search songs|albums|artists|playlists LANG QUERY OUT.tsv\n"
+          "  hibynet yt home LANG OUT.tsv\n"
+          "  hibynet yt album|playlist|artist LANG ID OUT.tsv\n"
+          "  hibynet yt play LANG VIDEOID OUT.aac [TITLE ARTIST ALBUM]\n", stderr);
 }
 
 int main(int argc, char **argv) {
@@ -1263,13 +1321,15 @@ int main(int argc, char **argv) {
     if (argc < 2) { usage(); return E_USAGE; }
     const char *c = argv[1];
     int rc;
-    if (strcmp(c, "get") && strcmp(c, "radio")) alarm(90);             /* red de seguridad global (DNS colgado, etc.) */
+    if (strcmp(c, "get") && strcmp(c, "radio") && strcmp(c, "yt")) alarm(90);   /* red de seguridad global (DNS colgado, etc.) */
     if (!strcmp(c, "lyrics")) rc = cmd_lyrics(argc - 2, argv + 2);
     else if (!strcmp(c, "lyrics-get")) rc = cmd_lyrics_get(argc - 2, argv + 2);
     else if (!strcmp(c, "covers")) rc = cmd_covers(argc - 2, argv + 2);
     else if (!strcmp(c, "cover-get")) rc = cmd_cover_get(argc - 2, argv + 2);
     else if (!strcmp(c, "get")) rc = cmd_get(argc - 2, argv + 2);
+    else if (!strcmp(c, "req")) rc = cmd_req(argc - 2, argv + 2);
     else if (!strcmp(c, "radio")) rc = cmd_radio(argc - 2, argv + 2);
+    else if (!strcmp(c, "yt")) rc = cmd_yt(argc - 2, argv + 2);
     else rc = E_USAGE;
     if (rc == E_USAGE) usage();
     fflush(stdout);

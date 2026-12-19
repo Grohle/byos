@@ -1,16 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="appupd_h">App ByOS Install</string>
+    <string name="appupd_h">App ByOS</string>
     <string name="appupd_check">Buscar actualizaciones de la app</string>
     <string name="appupd_checking">Buscando actualizaciones de la app</string>
-    <string name="appupd_uptodate">ByOS Install %1$s es la última versión.</string>
-    <string name="appupd_available">ByOS Install %1$s está disponible</string>
+    <string name="appupd_uptodate">ByOS %1$s es la última versión.</string>
+    <string name="appupd_available">ByOS %1$s está disponible</string>
     <string name="appupd_available_sub">Tienes la %1$s. Toca para ver las novedades.</string>
     <string name="appupd_download">Descargar e instalar · %1$s</string>
-    <string name="appupd_downloading">Descargando ByOS Install %1$s</string>
-    <string name="appupd_install">Instalar ByOS Install %1$s</string>
+    <string name="appupd_downloading">Descargando ByOS %1$s</string>
+    <string name="appupd_install">Instalar ByOS %1$s</string>
     <string name="appupd_ready_sub">Descargada y comprobada. Android te pide que confirmes la actualización.</string>
-    <string name="appupd_permission">Permitir que ByOS Install instale actualizaciones</string>
+    <string name="appupd_permission">Permitir que ByOS instale actualizaciones</string>
     <string name="appupd_permission_sub">Android lo pide una sola vez: activa «Permitir de esta fuente» y vuelve a esta pantalla.</string>
     <string name="appupd_auto">Buscar una vez al día</string>
     <string name="appupd_footer">Las actualizaciones de la app vienen de las versiones publicadas del proyecto en GitHub. Solo se instala una si su descripción está firmada con la clave de publicación del proyecto y el archivo coincide con su tamaño y su SHA-256. Después Android comprueba que viene del mismo desarrollador.</string>
@@ -22,9 +22,30 @@
     <string name="err_appupd_limit">GitHub pide esperar antes de volver a buscar</string>
     <string name="hint_appupd_limit">Vuelve a intentarlo más tarde.</string>
     <string name="err_appupd_os">Esta actualización necesita una versión más reciente de Android</string>
-    <string name="hint_appupd_os">ByOS Install sigue funcionando con la versión que tienes.</string>
+    <string name="hint_appupd_os">ByOS sigue funcionando con la versión que tienes.</string>
     <string name="err_appupd_open">No se pudo abrir el instalador</string>
     <string name="hint_appupd_open">Vuelve a intentarlo. Si sigue fallando, descarga la app desde la página del proyecto.</string>
+    <string name="appupd_betas">Versiones beta</string>
+    <string name="appupd_betas_sub">Las beta son versiones de prueba de la app y de los archivos de ByOS. Desact?valo para quedarte en las versiones estables; la pr?xima versi?n estable te llegar? como siempre.</string>
+    <string name="appupd_versions">Todas las versiones</string>
+    <string name="appupd_versions_loading">Cargando las versiones</string>
+    <string name="appupd_versions_failed">No se pudo cargar la lista de versiones.</string>
+    <string name="appupd_versions_none">Todavía no hay versiones publicadas.</string>
+    <string name="appupd_badge_beta">Beta</string>
+    <string name="appupd_badge_installed">Instalada</string>
+    <string name="appupd_pick_reading">Comprobando ByOS %1$s</string>
+    <string name="appupd_pick_installed">Es la versión que tienes.</string>
+    <string name="appupd_pick_install">Descargar e instalar %1$s</string>
+    <string name="appupd_pick_download">Descargar %1$s</string>
+    <string name="appupd_pick_older">La %1$s es anterior a la versión que tienes, y Android no instala una versión anterior encima de una más reciente. Para usarla, guárdala, desinstala ByOS y abre el archivo guardado. Al desinstalar se borra lo que la app guarda en este teléfono (emparejamientos, ajustes, descargas). Tu HiBy conserva su música, sus ajustes y sus copias de seguridad: están en el reproductor y no necesitan copia.</string>
+    <string name="appupd_pick_checked">Descargada y comprobada.</string>
+    <string name="appupd_pick_save">Guardar en Descargas</string>
+    <string name="appupd_pick_save_as">Guardar el archivo</string>
+    <string name="appupd_pick_saving">Guardando</string>
+    <string name="appupd_pick_saved">Guardada en Descargas como %1$s. Desinstala ByOS y abre el archivo desde Archivos para instalarla.</string>
+    <string name="appupd_pick_saved_any">Guardada. Desinstala ByOS y abre el archivo desde Archivos para instalarla.</string>
+    <string name="err_appupd_save">No se pudo guardar el archivo</string>
+    <string name="hint_appupd_save">Comprueba el espacio libre del teléfono y vuelve a intentarlo.</string>
 
     <string name="bcheck_h">Versión de ByOS</string>
     <string name="bcheck_check">Buscar un ByOS más reciente</string>
@@ -42,4 +63,21 @@
     <string name="startover_sub">Borra esta compilación y lo que quedara de una anterior. El firmware oficial v%1$s se conserva, así que no hay que volver a descargarlo.</string>
     <string name="startover_done">Se borró la compilación. El firmware oficial se conserva.</string>
     <string name="build_discarded">Una compilación anterior se hizo con otros archivos de ByOS, con otra versión de la app o se quedó a medias. Se ha borrado; vuelve a crearla.</string>
+    <!-- ByOS files betas and versions -->
+    <string name="byos_betas">Versiones beta de ByOS</string>
+    <string name="byos_betas_sub">Las beta son versiones de prueba de los archivos de ByOS que crea esta app. Desact?valo para quedarte en las versiones estables; la pr?xima versi?n estable te llegar? como siempre.</string>
+    <string name="byos_versions">Versiones de ByOS</string>
+    <string name="byos_versions_loading">Cargando las versiones de ByOS</string>
+    <string name="byos_versions_failed">No se pudo cargar la lista de versiones de ByOS.</string>
+    <string name="byos_versions_none">Todav?a no hay versiones de ByOS publicadas.</string>
+    <string name="byos_badge_active">En uso</string>
+    <string name="byos_pick_reading">Comprobando ByOS %1$s</string>
+    <string name="byos_pick_active">Es la versi?n de ByOS en uso.</string>
+    <string name="byos_pick_use">Descargar y usar ByOS %1$s</string>
+    <string name="byos_pick_use_app">Usar ByOS %1$s incluido en la app</string>
+    <string name="byos_pick_downloading">Descargando ByOS %1$s</string>
+    <string name="appupd_banner">Hay una versión nueva de la app: ByOS %1$s</string>
+    <string name="appupd_banner_ready">Actualización de la app lista: ByOS %1$s</string>
+    <string name="appupd_banner_downloading">Descargando la actualización de la app ByOS %1$s</string>
+    <string name="appupd_banner_sub">Toca para abrir Acerca de y actualizar.</string>
 </resources>

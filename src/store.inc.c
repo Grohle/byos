@@ -83,6 +83,19 @@ static void player_pause(void)
 /* apps que el shell no abre aunque esten instaladas (en pruebas: pueden bloquear el aparato) */
 static const char *const app_blocked_ids[] = { "org.hibymod.navegador", 0 };
 static int app_blocked(const char *id) { for (int k = 0; app_blocked_ids[k]; k++) if (!strcmp(id, app_blocked_ids[k])) return 1; return 0; }
+/* app externa en primer plano: hereda la reserva del shell (oom_score_adj -800). Antes quedaba
+ * en 0, por debajo del reproductor y de todo lo del sistema: la primera victima del OOM era la
+ * app que el usuario tenia abierta. Al salir el valor muere con el proceso (no hay nada que
+ * restaurar). */
+static void ext_app_protect(int pid)
+{
+    char p[48], b[16]; snprintf(p, sizeof p, "/proc/%d/oom_score_adj", (int)pid);
+    snprintf(b, sizeof b, "%d", -800);
+    int f = open(p, O_WRONLY | O_CLOEXEC);
+    if (f < 0) { lg("app externa: sin oom_score_adj (%s)", strerror(errno)); return; }
+    if (write(f, b, 4) != 4) lg("app externa: oom_score_adj no se pudo escribir");
+    close(f);
+}
 static void run_ext_app(int a, int ix, int iy)
 {
     struct hpk_info *pk = apps[a].ext;
@@ -128,6 +141,7 @@ static void run_ext_app(int a, int ix, int iy)
     lcd_boost();
     lg("abrir app externa %s", pk->id);
     if (posix_spawn(&pid, exe, 0, 0, argv, envp)) { lg("no se pudo lanzar %s", exe); toast(tr("No se pudo abrir")); pid = -1; }
+    else ext_app_protect(pid);
     /* reenviar la tactil a la app; la barra de inicio la cierra */
     struct pkt p; double term_t = 0; int stt = 0;
     while (pid > 0) {
@@ -189,6 +203,7 @@ static void run_ext_app(int a, int ix, int iy)
     /* 99 = la app se cerro sola por falta de memoria (vigilante del Navegador) */
     if (pid > 0 && !term_t && WIFEXITED(stt) && WEXITSTATUS(stt) == 99) toast(tr("La app se cerró por falta de memoria"));
     launcher_present();
+    app_exit_release();                       /* lo que la app usaba vuelve al sistema (syspop.inc.c) */
 }
 
 /* ------------------------------------------------------------------ paquetes de la tarjeta SD */
@@ -315,6 +330,9 @@ static void app_backup(const struct hpk_info *in)
  * (ruta real). Asi el launcher y la lista de instaladas no cambian; run_ext_app() lanza desde la
  * ruta real. Sus datos (appdata/<id>) siguen en /usr/data. Ver docs/STORE.md. */
 #define SD_APPROOT SD_ROOT "/ByOS"
+/* espacio que conviene dejar siempre libre: ver st_pick_where */
+#define ST_KEEP_INT (6LL << 20)
+#define ST_KEEP_SD (256LL << 20)
 static int sd_present(void)
 {
     struct stat a, b;
@@ -430,6 +448,12 @@ static int app_move(const struct hpk_info *in, int to_sd)
     if (!on_sd) snprintf(src, sizeof src, "%s", in->path);
     long long need = hpk_du(src);
     if (free_bytes(to_sd ? SD_ROOT : "/usr/data") < need + HPK_SPACE_MARGIN) { toast(hpk_msg("err.space", ui_lang)); return -1; }
+    if (!to_sd && free_bytes("/usr/data") - need < ST_KEEP_INT) {     /* al HiBy dejando menos del minimo recomendado */
+        char lf[24], kp[24], m[320]; long long left = free_bytes("/usr/data") - need;
+        fmt_bytes(left < 0 ? 0 : left, lf, sizeof lf); fmt_bytes(ST_KEEP_INT, kp, sizeof kp);
+        snprintf(m, sizeof m, tr("Quedarían %s libres en el HiBy. Deja siempre al menos %s para que el reproductor pueda guardar la biblioteca, las listas y los ajustes."), lf, kp);
+        if (!confirm(m, tr("Mover igualmente"))) return -1;
+    }
     progress_card(0, 0, -1); move_progress(tr("Moviendo…"), 0.2);
     int r;
     if (to_sd) {
@@ -454,6 +478,54 @@ static int app_move(const struct hpk_info *in, int to_sd)
     sync();
     toast(r ? tr("No se pudo mover la app") : to_sd ? tr("Movida a la tarjeta SD") : tr("Movida al HiBy"));
     return r;
+}
+/* Espacio que conviene dejar SIEMPRE libre (owner 15-12). En /usr/data el reproductor guarda su
+ * biblioteca (crece con la musica), las listas y los ajustes, y ByOS sus caches: sin sitio, HiBy
+ * deja de guardar. Es una recomendacion (se puede instalar igualmente, avisado); el limite duro
+ * sigue siendo HPK_SPACE_MARGIN. */
+/* donde instalar una app que ocupa size bytes instalada y necesita need libres para instalarse.
+ * cur_sd: -1 app nueva (se pregunta si hay SD); 0/1 actualizacion (se queda donde esta).
+ * Devuelve 0 HiBy, 1 tarjeta SD, -1 cancelado o sin sitio (con aviso). */
+static int st_pick_where(const char *name, long long size, long long need, int cur_sd)
+{
+    int sd = sd_present(), to_sd;
+    if (size < 0) size = 0;
+    char fi[24], fs[24], sz[24], keep[24];
+    long long li = free_bytes("/usr/data"), ls = sd ? free_bytes(SD_ROOT) : -1;
+    fmt_bytes(li, fi, sizeof fi); fmt_bytes(ls, fs, sizeof fs); fmt_bytes(size, sz, sizeof sz);
+    if (cur_sd >= 0) {
+        to_sd = cur_sd;
+        if (to_sd && !sd) { toast(tr("No hay tarjeta SD")); return -1; }
+    } else if (sd) {
+        /* las dos opciones con el espacio libre; la del HiBy avisa si dejaria menos del minimo */
+        char o1[120], o2[96], t[200];
+        snprintf(o2, sizeof o2, tr("En la tarjeta SD (%s libres)"), fs);
+        if (li - size < ST_KEEP_INT) snprintf(o1, sizeof o1, tr("En el HiBy (%s libres, poco espacio)"), fi);
+        else snprintf(o1, sizeof o1, tr("En el HiBy (%s libres)"), fi);
+        snprintf(t, sizeof t, tr("¿Dónde instalar %s (%s)?"), name, sz);
+        const char *o[2] = { o2, o1 };                 /* la SD primero: la memoria interna es escasa */
+        int k = action_sheet(t, o, 2, -1);
+        if (k < 0 || k > 1) return -1;
+        to_sd = k == 0;
+    } else to_sd = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        long long fr = to_sd ? ls : li, left = fr - size, min = to_sd ? ST_KEEP_SD : ST_KEEP_INT;
+        if (need > 0 && fr >= 0 && fr < need) { toast(hpk_msg(hpk_errkey(HPK_E_SPACE), ui_lang)); return -1; }
+        if (fr < 0 || left >= min) return to_sd;
+        char lf[24], m[320]; fmt_bytes(left < 0 ? 0 : left, lf, sizeof lf); fmt_bytes(min, keep, sizeof keep);
+        if (to_sd) {
+            snprintf(m, sizeof m, tr("Quedarían %s libres en la tarjeta SD. Conviene dejar al menos %s."), lf, keep);
+            return confirm(m, tr("Instalar igualmente")) ? 1 : -1;
+        }
+        snprintf(m, sizeof m, tr("Quedarían %s libres en el HiBy. Deja siempre al menos %s para que el reproductor pueda guardar la biblioteca, las listas y los ajustes."), lf, keep);
+        if (!sd || cur_sd == 0) return confirm(m, tr("Instalar igualmente")) ? 0 : -1;
+        const char *o[2] = { tr("Instalar en la tarjeta SD"), tr("Instalar igualmente") };
+        int k = action_sheet(m, o, 2, 1);
+        if (k == 1) return 0;
+        if (k != 0) return -1;
+        to_sd = 1;                                     /* a la SD: se comprueba su espacio */
+    }
+    return to_sd;
 }
 /* restos de operaciones cortadas en la SD */
 static void sd_recover(void)
@@ -1099,7 +1171,7 @@ static void st_start_download(int i, int to_sd)
 #define ST_PTR_GAP 52       /* hueco que queda bajo la cabecera mientras se actualiza */
 #define ST_UPD_MIN_MS 700   /* el indicador gira al menos esto, aunque la red conteste antes */
 enum { T_TODAY, T_APPS, T_SEARCH, T_INST, T_N };
-enum { HT_APP = 1, HT_PILL, HT_SD, HT_INST, HT_INSTPILL, HT_REPO, HT_ADDREPO, HT_SEARCH, HT_BACK, HT_TAB, HT_REFRESH, HT_SYS, HT_SYSPILL };
+enum { HT_APP = 1, HT_PILL, HT_SD, HT_INST, HT_INSTPILL, HT_REPO, HT_ADDREPO, HT_SEARCH, HT_BACK, HT_TAB, HT_REFRESH, HT_SYS, HT_SYSPILL, HT_OSUPD };
 struct st_hit { short x0, y0, x1, y1; int kind, idx; };
 static struct st_hit st_hits[96]; static int st_nhit, st_rec;
 static int st_tab = T_TODAY, st_detail = -1, st_press_kind, st_press_idx = -1;
@@ -1394,6 +1466,41 @@ static int st_render_today(uint16_t *d, int y0)
     if (!shown) y += st_status_msg(d, y);
     return y - y0 + 10;
 }
+/* las apps incluidas con ByOS se actualizan con ByOS: hay version nueva si el OTA (estable o beta,
+ * Ajustes > General > Actualizacion) la tiene. ACTUALIZAR abre esa pagina */
+static int st_open_ota;
+static int st_os_upd(void) { return ota_st.have_info && (ota_st.state == OS_AVAILABLE || ota_st.state == OS_PAUSED); }
+static int st_ota_seen = -1;
+static void st_ota_poll(int *dirty)
+{
+    static double next;
+    int k = st_os_upd() ? 1 : 0;
+    if (k != st_ota_seen) { st_ota_seen = k; *dirty = 1; }
+    double tn = now_ms(); if (tn < next) return; next = tn + 3000;
+    /* buscar en silencio si hace mas de 6 h (la carga inicial ya termino) */
+    if (!ota_st.busy && (long long)time(0) - ota_st.last_check > 6 * 3600 && ota_wifi_up() && ota_sd_ok()) {
+        ota_st.quiet = 1; ota_start(OTA_OP_CHECK);
+    }
+}
+/* fila "ByOS x.y.z" (pestana de instaladas) cuando hay actualizacion del sistema */
+static int st_os_row(uint16_t *d, int y)
+{
+    if (!st_os_upd()) return 0;
+    int y0 = y;
+    st_section(d, y + 14, tr("ACTUALIZACIONES")); y += 22;
+    if (y + ST_ROW >= ST_TOP && y <= ST_TABY) {
+        if (st_press_kind == HT_OSUPD) fill_rrect(d, 0, y, W, ST_ROW, 0, rgb(44, 44, 46), 255);
+        int a = app_by_id("settings");
+        st_icon_box(d, a >= 0 ? &apps[a].icon[0] : 0, 16, y + 8, 48);
+        int pw = st_pill(d, W - 16, y + 18, S_UPDATE, 0, 0, st_press_kind == HT_OSUPD);
+        char t[48]; snprintf(t, sizeof t, "ByOS %s", ota_st.info.version);
+        draw_text(d, 76, y + 28, t, 15, 0xFFFF, W - 76 - pw - 26, ST_TOP, ST_TABY);
+        draw_text(d, 76, y + 46, tr("Incluye las apps de ByOS"), 12, rgb(142, 142, 147), W - 76 - pw - 26, ST_TOP, ST_TABY);
+        st_hit_add(0, y, W, y + ST_ROW, HT_OSUPD, 0);
+    }
+    y += ST_ROW + 8;
+    return y - y0;
+}
 /* apps incluidas con ByOS que se pueden desinstalar (inst_only: solo las que siguen instaladas) */
 static int st_sys_rows(uint16_t *d, int y, int inst_only)
 {
@@ -1407,9 +1514,9 @@ static int st_sys_rows(uint16_t *d, int y, int inst_only)
         if (y + ST_ROW >= ST_TOP && y <= ST_TABY) {
             if (st_press_kind == HT_SYS && st_press_idx == k) fill_rrect(d, 0, y, W, ST_ROW, 0, rgb(44, 44, 46), 255);
             st_icon_box(d, &apps[a].icon[0], 16, y + 8, 48);
-            int pw = st_pill(d, W - 16, y + 18, app_removed[a] ? S_GET : S_OPEN, 0, 0, st_press_kind == HT_SYSPILL && st_press_idx == k);
+            int pw = st_pill(d, W - 16, y + 18, app_removed[a] ? S_GET : st_os_upd() ? S_UPDATE : S_OPEN, 0, 0, st_press_kind == HT_SYSPILL && st_press_idx == k);
             draw_text(d, 76, y + 28, app_label(a), 15, 0xFFFF, W - 76 - pw - 26, ST_TOP, ST_TABY);
-            draw_text(d, 76, y + 46, tr("Incluida con ByOS"), 12, rgb(142, 142, 147), W - 76 - pw - 26, ST_TOP, ST_TABY);
+            draw_text(d, 76, y + 46, st_os_upd() && !app_removed[a] ? tr("Se actualiza con ByOS") : tr("Incluida con ByOS"), 12, rgb(142, 142, 147), W - 76 - pw - 26, ST_TOP, ST_TABY);
             st_hit_add(0, y, W - 16 - pw - 6, y + ST_ROW, HT_SYS, k);
             st_hit_add(W - 16 - pw - 6, y, W, y + ST_ROW, HT_SYSPILL, k);
             if (m < n) st_hline(d, 76, W, y + ST_ROW - 1, rgb(38, 38, 40));
@@ -1423,6 +1530,7 @@ static void st_sys_tap(int k, int pill, int *quit)
 {
     int a = k >= 0 && k < NSYSREM ? app_find(sys_removable[k]) : -1; if (a < 0) return;
     if (app_removed[a]) { sys_app_install(a); return; }
+    if (pill && st_os_upd()) { st_open_ota = 1; *quit = 1; return; }
     if (pill) { st_open_after = a; *quit = 1; return; }
     const char *o[2] = { tr("Abrir"), tr("Desinstalar") };
     int r = action_sheet(app_label(a), o, 2, 1);
@@ -1480,6 +1588,7 @@ static int st_render_search(uint16_t *d, int y0)
 static int st_render_inst(uint16_t *d, int y0)
 {
     int y = y0 + 8;
+    y += st_os_row(d, y);
     st_section(d, y + 14, tr("INSTALADAS")); y += 22;
     if (!ninst) { draw_text(d, 16, y + 24, tr("Ninguna app instalada"), 14, rgb(142, 142, 147), 0, ST_TOP, ST_TABY); y += 44; }
     for (int i = 0; i < ninst; i++, y += ST_ROW) {
@@ -1765,25 +1874,14 @@ static void st_action_pill(int i, int *quit)
         int ai = app_by_id(xid); if (ai >= 0) { st_open_after = ai; *quit = 1; }
         return;
     }
-    int to_sd = 0;
     long long need = st_apps[i].size > 0 ? st_apps[i].size * 2 + HPK_SPACE_MARGIN : 0;
+    int cur = -1;
     if (s == S_UPDATE && in) {                       /* la actualizacion se queda donde esta la app */
-        to_sd = app_sd_path(in, 0, 0);
-        if (to_sd && app_sd_missing(in)) { toast(tr("No hay tarjeta SD")); return; }
-    } else if (sd_present()) {
-        /* elegir donde instalar, con el espacio libre de cada sitio */
-        char fi[24], fs[24], o1[96], o2[96], t[160];
-        fmt_bytes(free_bytes("/usr/data"), fi, sizeof fi); fmt_bytes(free_bytes(SD_ROOT), fs, sizeof fs);
-        snprintf(o1, sizeof o1, tr("En el HiBy (%s libres)"), fi);
-        snprintf(o2, sizeof o2, tr("En la tarjeta SD (%s libres)"), fs);
-        char sz[24]; fmt_bytes(st_apps[i].size, sz, sizeof sz);
-        snprintf(t, sizeof t, tr("¿Dónde instalar %s (%s)?"), st_apps[i].name, sz);
-        const char *o[2] = { o2, o1 };                 /* la SD primero: la memoria interna es escasa */
-        int k = action_sheet(t, o, 2, -1);
-        if (k < 0 || k > 1) return;
-        to_sd = k == 0;
+        cur = app_sd_path(in, 0, 0);
+        if (cur && app_sd_missing(in)) { toast(tr("No hay tarjeta SD")); return; }
     }
-    if (need && free_bytes(to_sd ? SD_ROOT : "/usr/data") < need) { toast(hpk_msg(hpk_errkey(HPK_E_SPACE), ui_lang)); return; }
+    int to_sd = st_pick_where(st_apps[i].name, st_apps[i].size, need, cur);
+    if (to_sd < 0) return;
     st_start_download(i, to_sd);
 }
 static void st_add_repo(void)
@@ -1835,10 +1933,18 @@ static void store_detail(int i, int *quit)
         int ai = app_by_id(xid); if (ai >= 0) { st_open_after = ai; *quit = 1; }
     } else if (a == 0) {
         char err[160] = "";
+        /* tambien aqui se elige HiBy o tarjeta SD (antes iba siempre a la memoria interna) */
+        const struct hpk_info *in = st_installed(p->id);
+        int cur = in ? app_sd_path(in, 0, 0) : -1;
+        if (cur > 0 && app_sd_missing(in)) { toast(tr("No hay tarjeta SD")); return; }
+        long long sz = (long long)p->size;
+        int to_sd = st_pick_where(pkg_name(p), sz, sz > 0 ? sz + HPK_SPACE_MARGIN : 0, cur);
+        if (to_sd < 0) return;
         progress_card(0, 0, -1); progress_card(tr("Instalando…"), 0, 0);
         double t0 = now_ms();
-        int r = hpk_install(p->path, install_progress, 0, err, sizeof err);
-        lg("tienda: instalar %s desde la SD: %d en %.0f ms", p->id, r, now_ms() - t0);
+        char pid[HPK_ID_MAX + 1]; snprintf(pid, sizeof pid, "%s", p->id);
+        int r = to_sd ? hpk_install_sd(p->path, install_progress, err, sizeof err, pid) : hpk_install(p->path, install_progress, 0, err, sizeof err);
+        lg("tienda: instalar %s desde la SD (%s): %d en %.0f ms", p->id, to_sd ? "en la SD" : "en el HiBy", r, now_ms() - t0);
         if (r) toast(hpk_msg(hpk_errkey(r), ui_lang));
         else { char id[HPK_ID_MAX + 1]; snprintf(id, sizeof id, "%s", p->id); toast(tr("Instalada")); register_installed_apps(); load_icons(); relabel_apps(); st_place_on_home(id); }
     } else if (a == 1) {
@@ -1929,7 +2035,8 @@ static void store_app_ui(int ix, int iy)
     double ti = now_ms();
     store_scan_ex(0);
     st_inst_gen_seen = -1; st_inst_sync();     /* la tarjeta pudo cambiar desde la ultima vez */
-    st_detail = -1; st_press_kind = 0; st_press_idx = -1; st_open_after = -1; st_gone = 0;
+    st_detail = -1; st_press_kind = 0; st_press_idx = -1; st_open_after = -1; st_gone = 0; st_open_ota = 0; st_ota_seen = -1;
+    ota_init();                                                 /* lo ultimo que se supo del OTA; st_ota_poll busca si toca */
     st_ptr_tab = -1; st_upd_on = 0; st_vel = 0; st_tabbar_key = -1; st_totop = 0;
     for (int k = 0; k <= T_N; k++) if (st_pos[k] < 0) st_pos[k] = 0;
     st_pos[T_N] = 0;
@@ -1956,6 +2063,7 @@ static void store_app_ui(int ix, int iy)
         if (st_jobs_poll()) dirty = 1;
         if (st_icons_pending && st_icons_step(1)) dirty = 1;
         if (st_inst_gen_seen != inst_gen) { st_inst_sync(); dirty = 1; }
+        st_ota_poll(&dirty);
         double tn = now_ms();
         if (st_upd_on && !st_updating() && tn - st_upd_t0 > ST_UPD_MIN_MS) {
             int err = 0, ok = 0; for (int r = 0; r < st_nrepo; r++) { if (st_repos[r].err) err++; else ok++; }
@@ -2073,6 +2181,7 @@ static void store_app_ui(int ix, int iy)
                 case HT_SD: store_detail(i, &quit); break;
                 case HT_INST: installed_detail(i); if (st_open_after >= 0) quit = 1; st_inst_sync(); break;
                 case HT_SYS: case HT_SYSPILL: st_sys_tap(i, k == HT_SYSPILL, &quit); break;
+                case HT_OSUPD: st_open_ota = 1; quit = 1; break;
                 case HT_REPO: st_repo_menu(i); break;
                 case HT_ADDREPO: st_add_repo(); break;
                 case HT_REFRESH: if (!st_upd_on) { st_refresh(); st_upd_start("boton"); } break;
@@ -2100,6 +2209,11 @@ static void store_app_ui(int ix, int iy)
     for (int k = 0; k <= T_N; k++) if (st_pos[k] < 0) st_pos[k] = 0;
     sprite_free(&st_big); st_big_for[0] = 0;
     have_under = 0;
+    if (st_open_ota) {                                            /* ACTUALIZAR una incluida: Ajustes > Actualizacion */
+        st_open_ota = 0; st_detail = -1;
+        settings_run(W / 2 - L.icon / 2, H / 2 - L.icon / 2, 7);
+        return;
+    }
     if (st_open_after >= 0) {                                     /* ABRIR: la app sale del centro */
         st_detail = -1;
         if (apps[st_open_after].act == ACT_EXT) run_ext_app(st_open_after, W / 2 - L.icon / 2, H / 2 - L.icon / 2);

@@ -11,6 +11,9 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -30,6 +33,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.stringResource
@@ -38,8 +46,18 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import org.hibyos.install.Actions
+import org.hibyos.install.AppPick
+import org.hibyos.install.AppPickKind
+import org.hibyos.install.AppPickPhase
 import org.hibyos.install.AppUpdateState
+import org.hibyos.install.AppVersionItem
+import org.hibyos.install.AppVersionsState
+import org.hibyos.install.ErrorInfo
 import org.hibyos.install.BundleInfo
+import org.hibyos.install.ByosPick
+import org.hibyos.install.ByosPickPhase
+import org.hibyos.install.ByosVersionItem
+import org.hibyos.install.ByosVersionsState
 import org.hibyos.install.FirmwareState
 import org.hibyos.install.ManualState
 import org.hibyos.install.PatchState
@@ -57,6 +75,16 @@ const val PROJECT_URL = "https://github.com/Grohle/hibyos"
 /** The whole app: the screen on top of the stack, sliding like the screens of ByOS do. */
 @Composable
 fun App(state: UiState, actions: Actions) {
+    Column(Modifier.fillMaxSize().background(C.bg)) {
+        // the tab bar keeps the system navigation bar's space below it: the pages above do not pad for it again
+        Box(Modifier.weight(1f).fillMaxWidth().consumeWindowInsets(WindowInsets.navigationBars)) { Screens(state, actions) }
+        AppUpdateBanner(state, actions)
+        TabBar(state.tab) { actions.tab(it) }
+    }
+}
+
+@Composable
+private fun Screens(state: UiState, actions: Actions) {
     AnimatedContent(
         targetState = state.stack.size to state.screen,
         modifier = Modifier.fillMaxSize().background(C.bg),
@@ -93,6 +121,15 @@ fun ScreenContent(screen: Screen, s: UiState, a: Actions) {
         Screen.SYNC_LIBRARY -> SyncLibrary(s, a)
         Screen.SYNC_UPDATE -> SyncUpdate(s, a)
         Screen.SYNC_INSTALL -> SyncInstall(s, a)
+        Screen.LIBRARY -> LibraryHome(s, a)
+        Screen.MEDIA -> MediaScreen(s, a)
+        Screen.PLAYLISTS -> PlaylistsHome(s, a)
+        Screen.MIXES -> MixesScreen(s, a)
+        Screen.SPOTIFY -> SpotifyScreen(s, a)
+        Screen.SPOTIFY_PLAYLIST -> SpotifyPlaylistScreen(s, a)
+        Screen.ORGANIZE -> OrganizeHome(s, a)
+        Screen.SOUND -> SoundScreen(s, a)
+        Screen.BACKUP -> BackupScreen(s, a)
     }
 }
 
@@ -110,6 +147,8 @@ private fun titleRes(screen: Screen): Int = when (screen) {
     Screen.LICENSE_TEXT -> R.string.licenses_title
     Screen.SYNC, Screen.SYNC_SEND, Screen.SYNC_FILES, Screen.SYNC_LIBRARY, Screen.SYNC_UPDATE,
     Screen.SYNC_INSTALL -> syncTitleRes(screen)
+    Screen.LIBRARY, Screen.MEDIA, Screen.PLAYLISTS, Screen.MIXES, Screen.SPOTIFY, Screen.SPOTIFY_PLAYLIST, Screen.ORGANIZE,
+    Screen.SOUND, Screen.BACKUP -> companionTitle(screen)
 }
 
 private fun stepScreen(n: Int): Screen = when (n) {
@@ -161,7 +200,9 @@ private fun Home(s: UiState, a: Actions) {
     val bottom = if (b == null) null else buttons {
         PrimaryButton(stringResource(if (next == 1) R.string.home_start else R.string.go_on)) { a.go(stepScreen(next)) }
     }
-    Page(title = wordmark(), trailing = { NavAction(stringResource(R.string.about_open)) { a.go(Screen.ABOUT) } }, bottom = bottom) {
+    val first = s.stack.firstOrNull() == Screen.HOME
+    Page(title = wordmark(), back = if (first) null else stringResource(R.string.byos_tab_device), onBack = if (first || s.busy) null else a::back,
+        trailing = { NavAction(stringResource(R.string.about_open)) { a.go(Screen.ABOUT) } }, bottom = bottom) {
         if (b != null) {
             Txt(stringResource(R.string.home_subtitle, b.hibyosVersion), T.lead, Modifier.padding(start = 20.dp, end = 20.dp, bottom = 22.dp))
         } else if (s.startError != null) {
@@ -713,8 +754,105 @@ private fun ByosCheckSection(s: UiState, a: Actions) {
                 if (u is UpdateState.Installed) row(iconInset) { TextRow(stringResource(R.string.bcheck_done, u.version), T.sub.copy(color = C.green)) }
             }
         }
+        row {
+            Item(title = stringResource(R.string.byos_betas), subtitle = stringResource(R.string.byos_betas_sub), trailing = {
+                Toggle(s.appBetas, label = stringResource(R.string.byos_betas)) { a.setAppBetas(it) }
+            })
+        }
+        byosBetaRows(s, a)
     }
     if (u is UpdateState.Failed) ErrorSection(u.error)
+}
+
+/** The published ByOS versions list, shared by the ByOS check sections. */
+private fun Rows.byosBetaRows(s: UiState, a: Actions) {
+    row {
+        Item(title = stringResource(R.string.byos_versions), trailing = {
+            Glyph(Glyphs.Chevron, C.tertiary, 14.dp, Modifier.rotate(if (s.byosVersionsOpen) 90f else 0f))
+        }) { a.toggleByosVersions() }
+    }
+    if (s.byosVersionsOpen) byosVersionRows(s, a)
+}
+
+private fun Rows.byosVersionRows(s: UiState, a: Actions) {
+    when (val vs = s.byosVersions) {
+        is ByosVersionsState.Loaded -> {
+            if (vs.items.isEmpty()) row { TextRow(stringResource(R.string.byos_versions_none), T.sub) }
+            for (v in vs.items) {
+                val active = s.bundle?.hibyosVersion == v.version
+                val picked = s.byosPick?.takeIf { it.version == v.version }
+                row { ByosVersionRow(v, active, picked != null) { a.pickByosVersion(v.version) } }
+                if (picked != null) pickByosRows(picked, active, a)
+            }
+        }
+        ByosVersionsState.Failed -> row { TextRow(stringResource(R.string.byos_versions_failed), T.sub) }
+        else -> row { Item(title = stringResource(R.string.byos_versions_loading), titleColor = C.secondary, trailing = { Spinner() }) }
+    }
+}
+
+/** One published ByOS version: its number, a "Beta" badge, the day, "In use" on the current one. */
+@Composable
+private fun ByosVersionRow(v: ByosVersionItem, active: Boolean, selected: Boolean, onClick: () -> Unit) {
+    val (click, pressed) = pressable(onClick)
+    Row(Modifier.fillMaxWidth().background(if (pressed) C.pressed else Color.Transparent).then(click).heightIn(min = 44.dp)
+        .padding(horizontal = 16.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Txt(v.version, T.body)
+                if (v.beta) Pill(stringResource(R.string.appupd_badge_beta), C.orange, Modifier.padding(start = 8.dp))
+            }
+            val day = day(v.published)
+            if (day != null) Txt(day, T.sub, Modifier.padding(top = 1.dp))
+        }
+        if (active) Txt(stringResource(R.string.byos_badge_active), T.value, Modifier.padding(start = 12.dp))
+        Glyph(Glyphs.Chevron, C.tertiary, 14.dp, Modifier.padding(start = 8.dp).rotate(if (selected) 90f else 0f))
+    }
+}
+
+/** The ByOS version picked in the list: its signed size and the action to use/reinstall it. */
+private fun Rows.pickByosRows(p: ByosPick, active: Boolean, a: Actions) {
+    val ph = p.phase
+    if (ph is ByosPickPhase.Reading) {
+        row { Item(title = stringResource(R.string.byos_pick_reading, p.version), titleColor = C.secondary, trailing = { Spinner() }) }
+        return
+    }
+    if (ph is ByosPickPhase.Failed) row { InlineError(ph.error) }
+    if (ph is ByosPickPhase.Done) {
+        row { TextRow(stringResource(R.string.bcheck_done, p.version), T.sub.copy(color = C.green)) }
+        return
+    }
+    if (ph is ByosPickPhase.Downloading) {
+        row { ProgressRow(stringResource(R.string.byos_pick_downloading, p.version), ph.done, ph.total) }
+        return
+    }
+    if (active) {
+        row { TextRow(stringResource(R.string.byos_pick_active), T.sub) }
+        return
+    }
+    row {
+        val label = if (p.included) stringResource(R.string.byos_pick_use_app, p.version) else stringResource(R.string.byos_pick_use, p.version)
+        Item(title = label, subtitle = if (!p.included && p.size > 0) mb(p.size) else null, titleColor = C.blue,
+            icon = { IconTile(Glyphs.Download, C.green) }) { a.getByosVersion() }
+    }
+}
+
+/** A banner above the tab bar on every screen (except Home and About, which show their own): a newer app version. */
+@Composable
+private fun AppUpdateBanner(s: UiState, a: Actions) {
+    if (s.screen == Screen.HOME || s.screen == Screen.ABOUT) return
+    val title = when (val u = s.appUpdate) {
+        is AppUpdateState.Available -> stringResource(R.string.appupd_banner, u.version)
+        is AppUpdateState.Downloading -> stringResource(R.string.appupd_banner_downloading, u.version)
+        is AppUpdateState.Ready -> stringResource(R.string.appupd_banner_ready, u.version)
+        is AppUpdateState.NeedsPermission -> stringResource(R.string.appupd_banner_ready, u.version)
+        else -> return
+    }
+    Box(Modifier.fillMaxWidth().background(C.bg).padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 4.dp)) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(C.card)) {
+            Item(title = title, subtitle = stringResource(R.string.appupd_banner_sub), icon = { IconTile(Glyphs.Download, C.green) },
+                chevron = true) { a.go(Screen.ABOUT) }
+        }
+    }
 }
 
 /** A newer version of this app was found (by the daily check or by hand): a row that leads to About. */
@@ -768,6 +906,17 @@ private fun AppUpdateSection(s: UiState, a: Actions) {
                 Toggle(s.appUpdateAuto, label = stringResource(R.string.appupd_auto)) { a.setAppUpdateAuto(it) }
             })
         }
+        row {
+            Item(title = stringResource(R.string.appupd_betas), subtitle = stringResource(R.string.appupd_betas_sub), trailing = {
+                Toggle(s.appBetas, label = stringResource(R.string.appupd_betas)) { a.setAppBetas(it) }
+            })
+        }
+        row {
+            Item(title = stringResource(R.string.appupd_versions), trailing = {
+                Glyph(Glyphs.Chevron, C.tertiary, 14.dp, Modifier.rotate(if (s.appVersionsOpen) 90f else 0f))
+            }) { a.toggleAppVersions() }
+        }
+        if (s.appVersionsOpen) versionRows(s, a)
     }
     val notes = when (u) {
         is AppUpdateState.Available -> u.version to u.notes
@@ -782,6 +931,127 @@ private fun AppUpdateSection(s: UiState, a: Actions) {
         }
     }
     if (u is AppUpdateState.Failed) ErrorSection(u.error)
+}
+
+/** About › All Versions, open: the published versions (betas with the switch on), newest first, and the one picked. */
+private fun Rows.versionRows(s: UiState, a: Actions) {
+    when (val vs = s.appVersions) {
+        is AppVersionsState.Loaded -> {
+            if (vs.items.isEmpty()) row { TextRow(stringResource(R.string.appupd_versions_none), T.sub) }
+            for (v in vs.items) {
+                val picked = s.appPick?.takeIf { it.version == v.version }
+                row { VersionRow(v, picked != null) { a.pickAppVersion(v.version) } }
+                if (picked != null) pickRows(picked, a)
+            }
+        }
+        AppVersionsState.Failed -> row { TextRow(stringResource(R.string.appupd_versions_failed), T.sub) }
+        else -> row { Item(title = stringResource(R.string.appupd_versions_loading), titleColor = C.secondary, trailing = { Spinner() }) }
+    }
+}
+
+/** The version picked in the list: its signed notes and exactly one thing to do with it. */
+private fun Rows.pickRows(p: AppPick, a: Actions) {
+    val ph = p.phase
+    if (ph == AppPickPhase.Reading) {
+        row { Item(title = stringResource(R.string.appupd_pick_reading, p.version), titleColor = C.secondary, trailing = { Spinner() }) }
+        return
+    }
+    if (p.notes.isNotBlank()) row { TextRow(p.notes, T.sub.copy(fontSize = T.callout.fontSize, lineHeight = T.callout.lineHeight)) }
+    if (ph is AppPickPhase.Failed) {
+        row { InlineError(ph.error) }
+        return
+    }
+    when (p.kind) {
+        AppPickKind.INSTALLED -> row { TextRow(stringResource(R.string.appupd_pick_installed), T.sub) }
+        AppPickKind.NEWER -> row {
+            Item(title = stringResource(R.string.appupd_pick_install, p.version), subtitle = mb(p.size), titleColor = C.blue,
+                icon = { IconTile(Glyphs.Download, C.green) }) { a.getAppVersion() }
+        }
+        AppPickKind.OLDER -> {
+            // Android installs an older version only after the app is uninstalled: say so before anything is downloaded
+            row { NoteRow(stringResource(R.string.appupd_pick_older, p.version)) }
+            when (ph) {
+                is AppPickPhase.Downloading -> row { ProgressRow(stringResource(R.string.appupd_downloading, p.version), ph.done, ph.total) }
+                is AppPickPhase.Checked -> row {
+                    Item(title = stringResource(if (android.os.Build.VERSION.SDK_INT >= 29) R.string.appupd_pick_save else R.string.appupd_pick_save_as),
+                        subtitle = stringResource(R.string.appupd_pick_checked), titleColor = C.blue,
+                        icon = { IconTile(Glyphs.Download, C.green) }) { a.saveAppVersion() }
+                }
+                AppPickPhase.Saving -> row { Item(title = stringResource(R.string.appupd_pick_saving), titleColor = C.secondary, trailing = { Spinner() }) }
+                is AppPickPhase.Saved -> row {
+                    TextRow(if (ph.name != null) stringResource(R.string.appupd_pick_saved, ph.name) else stringResource(R.string.appupd_pick_saved_any),
+                        T.sub.copy(color = C.green))
+                }
+                else -> row {
+                    Item(title = stringResource(R.string.appupd_pick_download, p.version), subtitle = mb(p.size), titleColor = C.blue,
+                        icon = { IconTile(Glyphs.Download, C.grey) }) { a.getAppVersion() }
+                }
+            }
+        }
+        null -> {}
+    }
+}
+
+/** One published version: its number, a "Beta" badge, the day it came out, "Installed" on the running one. */
+@Composable
+private fun VersionRow(v: AppVersionItem, selected: Boolean, onClick: () -> Unit) {
+    val (click, pressed) = pressable(onClick)
+    Row(Modifier.fillMaxWidth().background(if (pressed) C.pressed else Color.Transparent).then(click).heightIn(min = 44.dp)
+        .padding(horizontal = 16.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Txt(v.version, T.body)
+                if (v.beta) Pill(stringResource(R.string.appupd_badge_beta), C.orange, Modifier.padding(start = 8.dp))
+            }
+            val day = day(v.published)
+            if (day != null) Txt(day, T.sub, Modifier.padding(top = 1.dp))
+        }
+        if (v.installed) Txt(stringResource(R.string.appupd_badge_installed), T.value, Modifier.padding(start = 12.dp))
+        Glyph(Glyphs.Chevron, C.tertiary, 14.dp, Modifier.padding(start = 8.dp).rotate(if (selected) 90f else 0f))
+    }
+}
+
+/** A small coloured label ("Beta"). */
+@Composable
+private fun Pill(text: String, color: Color, modifier: Modifier = Modifier) {
+    Box(modifier.clip(RoundedCornerShape(5.dp)).background(color.copy(alpha = 0.18f)).padding(horizontal = 6.dp, vertical = 1.dp)) {
+        Txt(text, T.caption.copy(color = color, fontWeight = FontWeight.SemiBold))
+    }
+}
+
+/** "2026-12-10" in the phone's language ("10 dic 2026"); the text itself when it is not a date. */
+@Composable
+private fun day(iso: String?): String? {
+    if (iso == null) return null
+    val locale = LocalConfiguration.current.locales[0]
+    return try {
+        java.time.LocalDate.parse(iso).format(java.time.format.DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.MEDIUM).withLocale(locale))
+    } catch (e: Exception) {
+        iso
+    }
+}
+
+/** A warning inside a card: an orange sign and the text. */
+@Composable
+private fun NoteRow(text: String) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp)) {
+        IconTile(Glyphs.Alert, C.orange)
+        Txt(rich(text), T.sub.copy(color = Color(0xFFD1D1D6)), Modifier.padding(start = 12.dp).weight(1f))
+    }
+}
+
+/** An error inside a card (the picked version could not be read, downloaded or saved). */
+@Composable
+private fun InlineError(e: ErrorInfo) {
+    val advice = hint(e)
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp)) {
+        IconTile(Glyphs.Alert, C.red)
+        Column(Modifier.padding(start = 12.dp).weight(1f)) {
+            Txt(stringResource(e.title), T.body)
+            if (advice != null) Txt(advice, T.sub, Modifier.padding(top = 3.dp))
+            if (e.detail != null) Txt(e.detail, T.caption, Modifier.padding(top = 5.dp), maxLines = 4, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
+    }
 }
 
 /** "Start Over" on the build screen: the build goes, the checked official firmware stays. */
@@ -841,6 +1111,7 @@ private fun About(s: UiState, a: Actions) {
                         if (u is UpdateState.Installed) row(iconInset) { TextRow(stringResource(R.string.update_installed, u.version), T.sub.copy(color = C.green)) }
                     }
                 }
+                byosBetaRows(s, a)
             }
             if (u is UpdateState.Failed) ErrorSection(u.error)
         }

@@ -1,0 +1,12 @@
+[package]
+name = "vbench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+# Ogg Vorbis decode benchmark with symphonia, the decoder librespot 0.8 uses (docs/research_spotify_client.md)
+
+[dependencies]
+symphonia = { version = "0.5", default-features = false, features = ["ogg", "vorbis"] }
+
+[profile.release]
+opt-level = 3

@@ -1,5 +1,10 @@
 # ByOS installer (SD payload)
 
+> **Install-time caveat:** before a fresh install, set the player's HiBy theme to **Dark**
+> (Theme color off). Installing from scratch in the light theme can fail to boot into ByOS
+> and leave the original HiBy menu on screen; switching to Dark and restarting restores it.
+> This is a known issue until fixed.
+
 The rootfs has barely any room (~0.5 MB free), so the shell, its binaries, the display
 library and the theme live on the data partition (`/usr/data/hibymod`, UBIFS, survives
 flashing). A public release is distributed in two pieces:

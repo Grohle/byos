@@ -3,6 +3,7 @@ package org.hibyos.cli
 import org.hibyos.install.core.Bundle
 import org.hibyos.install.core.BundleException
 import org.hibyos.install.core.BundleStore
+import org.hibyos.install.core.BundleUpdater
 import org.hibyos.install.core.ByosBuild
 import org.hibyos.install.core.FirmwareCache
 import org.hibyos.install.core.DownloadException
@@ -83,7 +84,7 @@ class Cli(
     private val stdin: InputStream = System.`in`,
     stdout: PrintStream = System.out,
     stderr: PrintStream = System.err,
-    private val env: Map<String, String> = System.getenv(),
+    internal val env: Map<String, String> = System.getenv(),
     private val runner: ProcessRunner = ProcessRunner.SYSTEM,
     private val updateKeys: List<String> = UpdatePackage.RELEASE_KEYS,
     /** Delays before the 3 upload reconnects (2, 4, 8 s by default). */
@@ -106,6 +107,9 @@ class Cli(
     private var timeoutMs = 15000
     private val lib by lazy { LibraryCommands(this) }
     private val sync by lazy { SyncCommands(this) }
+    private val comp by lazy { CompanionCommands(this) }
+    private val backup by lazy { BackupCommands(this) }
+    private val organize by lazy { OrganizeCommands(this) }
 
     /** Starts hibysync over adb without --start (build-send waiting for the HiBy after its restart). */
     private var forceStart = false
@@ -118,6 +122,8 @@ class Cli(
         const val PARKED = "ByOS/firmware/parked"
         /** The OTA installer's own battery rule (docs/OTA.md): at least 30 %, or charging. */
         const val MIN_BATTERY = 30
+        /** The HELLO to a remembered HiBy's last address in `devices` (not announced over UDP). */
+        const val STORED_PROBE_MS = 900
 
         private val GLOBAL_VALUES = setOf("--device", "--adb", "--local-port", "--config", "--name", "--timeout", "--discovery")
         private val GLOBAL_FLAGS = setOf("--human", "--verbose", "--start")
@@ -127,7 +133,7 @@ class Cli(
         /** Options that may be given more than once. */
         private val MULTI = setOf("--select", "--exclude")
         private val COMMANDS: Map<String, Pair<Set<String>, Set<String>>> = mapOf(
-            "devices" to (setOf("--usb-only", "--wifi-only") to setOf("--wait")),
+            "devices" to (setOf("--usb-only", "--wifi-only", "--no-start") to setOf("--wait")),
             "connect" to (setOf("--pair", "--forget") to setOf("--code")),
             "ls" to (setOf("--all", "--recursive") to setOf("--max-depth")),
             "put" to (setOf("--overwrite", "--skip-identical", "--recursive", "--mkdir", "--preserve-mtime", "--no-mtime") to emptySet()),
@@ -140,7 +146,7 @@ class Cli(
             "db-build" to (emptySet<String>() to setOf("--base", "--music", "--out", "--sd-root", "--covers", "--lyrics", "--sort", "--report")),
             "db-push" to (setOf("--force") to setOf("--base-sha256")),
             "build-info" to (emptySet<String>() to setOf("--bundle", "--dir")),
-            "bundle-update" to (setOf("--check") to emptySet()),
+            "bundle-update" to (setOf("--check", "--betas", "--list") to setOf("--pick")),
             "firmware-fetch" to (emptySet<String>() to setOf("--bundle", "--out", "--from")),
             "build" to (setOf("--force") to setOf("--bundle", "--firmware", "--out")),
             "build-clean" to (emptySet<String>() to setOf("--dir")),
@@ -171,6 +177,36 @@ class Cli(
             "link-rm" to (emptySet<String>() to setOf("--device-id")),
             "cover-cache-reset" to (emptySet<String>() to emptySet()),
             "art-fix" to (setOf("--dry-run") to setOf("--root")),
+            // companion sync (CompanionCommands.kt, docs/COMPANION_SYNC.md)
+            "settings-backup" to (emptySet<String>() to setOf("--out", "--sections", "--wait-max")),
+            "settings-show" to (emptySet<String>() to emptySet()),
+            "settings-restore" to (setOf("--no-wait") to setOf("--sections", "--wait-max")),
+            "audio-send" to (setOf("--no-wait") to setOf("--peq", "--eq", "--mseb", "--title", "--wait-max")),
+            "autoeq-search" to (setOf("--refresh") to setOf("--max")),
+            "autoeq-get" to (setOf("--send", "--refresh", "--no-wait") to setOf("--out", "--title", "--wait-max")),
+            "spotify-client-id" to (setOf("--clear") to emptySet()),
+            "spotify-login" to (emptySet<String>() to setOf("--port", "--wait-max")),
+            "spotify-status" to (setOf("--check") to emptySet()),
+            "spotify-logout" to (emptySet<String>() to emptySet()),
+            "spotify-playlists" to (emptySet<String>() to emptySet()),
+            "spotify-match" to (emptySet<String>() to setOf("--index", "--device-id")),
+            "spotify-import" to (emptySet<String>() to setOf("--title", "--choices", "--missing-out", "--device-id", "--index")),
+            "spotify-send-token" to (setOf("--yes", "--no-wait") to setOf("--wait-max")),
+            "spotify-export" to (setOf("--to-hiby") to setOf("--which", "--format", "--choices", "--out", "--title", "--device-id", "--index")),
+            "recs-build" to (setOf("--push") to setOf("--index", "--history", "--device-id", "--date")),
+            // the ByOS app's Library and Organize pages (OrganizeCommands.kt)
+            "media-ls" to (emptySet<String>() to emptySet()),
+            "org-scan" to (emptySet<String>() to setOf("--index", "--device-id", "--threshold")),
+            "org-fetch" to (emptySet<String>() to setOf("--kind", "--items", "--device-id", "--max")),
+            "org-apply" to (setOf("--no-rebuild") to setOf("--plan", "--device-id")),
+            // ByOS backups of the whole set-up (BackupCommands.kt, docs/COMPANION_SYNC.md "Backups")
+            "backup-list" to (emptySet<String>() to emptySet()),
+            "backup-create" to (setOf("--pull", "--overwrite") to setOf("--out", "--wait-max")),
+            "backup-pull" to (setOf("--overwrite") to setOf("--out")),
+            "backup-show" to (emptySet<String>() to emptySet()),
+            "backup-push" to (setOf("--restore", "--no-wait") to setOf("--wait-max")),
+            "backup-restore" to (setOf("--no-wait") to setOf("--wait-max")),
+            "backup-delete" to (emptySet<String>() to emptySet()),
         )
 
         val USAGE = """
@@ -275,6 +311,33 @@ class Cli(
                 "link-rm" -> sync.linkRm()
                 "cover-cache-reset" -> lib.coverCacheReset()
                 "art-fix" -> lib.artFix()
+                "settings-backup" -> comp.settingsBackup()
+                "settings-show" -> comp.settingsShow()
+                "settings-restore" -> comp.settingsRestore()
+                "audio-send" -> comp.audioSend()
+                "autoeq-search" -> comp.autoEqSearch()
+                "autoeq-get" -> comp.autoEqGet()
+                "spotify-client-id" -> comp.spotifyClientId()
+                "spotify-login" -> comp.spotifyLogin()
+                "spotify-status" -> comp.spotifyStatus()
+                "spotify-logout" -> comp.spotifyLogout()
+                "spotify-playlists" -> comp.spotifyPlaylists()
+                "spotify-match" -> comp.spotifyMatch()
+                "spotify-import" -> comp.spotifyImport()
+                "spotify-send-token" -> comp.spotifySendToken()
+                "spotify-export" -> comp.spotifyExport()
+                "recs-build" -> comp.recsBuild()
+                "media-ls" -> organize.mediaLs()
+                "org-scan" -> organize.scan()
+                "org-fetch" -> organize.fetch()
+                "org-apply" -> organize.apply()
+                "backup-list" -> backup.list()
+                "backup-create" -> backup.create()
+                "backup-pull" -> backup.pull()
+                "backup-show" -> backup.show()
+                "backup-push" -> backup.push()
+                "backup-restore" -> backup.restore()
+                "backup-delete" -> backup.delete()
                 else -> throw CliError("usage", "unknown command")
             }
             out.event("result", linkedMapOf<String, Any?>("ok" to true).apply { putAll(result) })
@@ -575,8 +638,45 @@ class Cli(
                 }
             }
         }
-        target ?: throw CliError("no_device", "no HiBy found on the Wi-Fi network: turn on Wi-Fi sync in Settings > ByOS Sync")
-        return tcpConnect(target.first, target.second, "wifi", null, allowUnauth, null, expected)
+        val want = expected
+        if (target == null) {
+            // a remembered HiBy that did not answer the probe and has no address yet: look for it
+            if (want != null) sweepFor(want, null)?.let { return tcpConnect(it.address, it.port, "wifi", null, allowUnauth, null, want) }
+            throw CliError("no_device", "no HiBy found on the Wi-Fi network: turn on Wi-Fi sync in Settings > ByOS Sync")
+        }
+        return try {
+            tcpConnect(target.first, target.second, "wifi", null, allowUnauth, null, expected)
+        } catch (e: BtpConnectionException) {
+            // the remembered address is stale (the router gave the HiBy another address) and the
+            // UDP probe got no answer (broadcasts dropped, or a firewall): look for the HiBy by its
+            // id on the neighbouring addresses; the record then keeps the new address
+            if (want == null) throw e
+            val f = sweepFor(want, target.first) ?: throw e
+            tcpConnect(f.address, f.port, "wifi", null, allowUnauth, null, want)
+        }
+    }
+
+    /** The TCP sweep (BtpDiscovery.sweep) of the /24 around [near] and of this computer's own networks, for [rec]. */
+    private fun sweepFor(rec: DeviceRecord, near: String?): Found? {
+        if (a.opt("--discovery") != null) return null // tests and explicit discovery targets: no sweep
+        val prefixes = LinkedHashSet<String>()
+        near?.let { h -> Regex("^(\\d+\\.\\d+\\.\\d+)\\.\\d+$").find(h)?.let { prefixes += it.groupValues[1] } }
+        try {
+            for (ni in java.net.NetworkInterface.getNetworkInterfaces()?.toList() ?: emptyList()) {
+                if (!ni.isUp || ni.isLoopback || ni.isVirtual) continue
+                for (ia in ni.interfaceAddresses) {
+                    val ad = ia.address as? java.net.Inet4Address ?: continue
+                    if (!BtpDiscovery.isPrivate(ad) || ad.isLoopbackAddress || ia.networkPrefixLength < 16) continue
+                    prefixes += ad.hostAddress.substringBeforeLast('.')
+                }
+            }
+        } catch (e: IOException) { }
+        val hosts = prefixes.take(3).flatMap { p -> (1..254).map { "$p.$it" } }.filter { it != near }
+        if (hosts.isEmpty()) return null
+        out.progress("search", null, 0, 0, unit = "none")
+        val port = rec.lastAddress?.let { hostPort(it).second } ?: Btp.PORT
+        return BtpDiscovery.sweep(hosts, hello(), port, connectTimeoutMs = 600, helloTimeoutMs = 2500, threads = 48,
+            cancelled = { cancelled.get() }, stopWhen = { it.deviceIdHex == rec.id }).firstOrNull { it.deviceIdHex == rec.id }
     }
 
     // ------------------------------------------------------------------ helpers
@@ -653,6 +753,7 @@ class Cli(
                             } finally { adb.removeForward(d.serial, port) }
                         } catch (e: Exception) {
                             m["state"] = "sync_not_running"
+                            usbNotRunning(adb, d.serial, m, paired, seen)
                         }
                     } else m["state"] = d.state
                     out.event("device", m); count++
@@ -670,12 +771,72 @@ class Cli(
             }
             for (p in paired) {
                 if (p.id in seen) continue
-                out.event("device", linkedMapOf("id" to p.id, "name" to p.name, "transport" to "wifi", "address" to p.lastAddress,
-                    "reachable" to false, "paired" to true, "pairing_open" to false))
+                // not announced (broadcasts lost, or a firewall that drops the UDP answers): the
+                // remembered HiBy may still be at its last address, checked with a short HELLO
+                val alive = p.lastAddress?.let { probeStored(it, p.id) }
+                val m = linkedMapOf<String, Any?>("id" to p.id, "name" to (alive?.name ?: p.name), "transport" to "wifi",
+                    "address" to p.lastAddress, "reachable" to (alive != null), "paired" to true,
+                    "pairing_open" to (alive?.pairingOpen ?: false), "last_seen" to p.lastSeen)
+                if (alive != null) {
+                    m["sd_state"] = alive.sdState; m["byos_version"] = alive.byosVersion; m["firmware"] = alive.firmware
+                }
+                out.event("device", m)
                 count++
             }
         }
         return linkedMapOf("count" to count)
+    }
+
+    private class Alive(val name: String?, val pairingOpen: Boolean, val sdState: String, val byosVersion: String?, val firmware: String?)
+
+    /** A short HELLO to a remembered HiBy's last address: its facts when the same device answers. */
+    private fun probeStored(address: String, id: String): Alive? = try {
+        val (host, port) = hostPort(address)
+        BtpSession.connect(host, port, hello(), STORED_PROBE_MS).use { s ->
+            if (s.device.deviceId?.let(Config::hexOf) != id || s.deviceSaysLocal) null
+            else Alive(s.device.name, s.pairingOpen, if (s.sdMounted) "mounted" else "unavailable", s.device.byosVersion, s.device.firmware)
+        }
+    } catch (e: Exception) {
+        out.debug("remembered $id not at $address: ${e.message}")
+        null
+    }
+
+    /**
+     * A HiBy on USB whose ByOS Sync is not running: before, it was listed without its id, so the
+     * desktop app could not tell it was the HiBy it remembers, showed it as a second, unusable
+     * entry next to the remembered one ("not connected") and never offered to start ByOS Sync.
+     * Its id comes from `hibysync id` over adb. A remembered (paired) HiBy gets ByOS Sync started
+     * over adb (as `--start` does), unless `--no-start`.
+     */
+    private fun usbNotRunning(adb: Adb, serial: String, m: LinkedHashMap<String, Any?>, paired: List<DeviceRecord>, seen: HashSet<String>) {
+        val id = try {
+            val (code, text) = adb.shell(serial, "d=/usr/data/hibymod; for b in \$d/shell/hibysync \$d/bin/hibysync; do [ -x \$b ] && exec \$b id; done; echo no-hibysync")
+            text.lines().map { it.trim() }.firstOrNull { it.matches(Regex("[0-9a-f]{16}")) }?.takeIf { code == 0 }
+        } catch (e: CliError) { null }
+        if (id == null) return // not ByOS, or adb shell refused: listed as before
+        val rec = paired.firstOrNull { it.id == id }
+        m["id"] = id; m["paired"] = rec != null; m["reachable"] = true
+        rec?.let { m["name"] = it.name }
+        seen += id
+        if (rec == null || a.has("--no-start")) return
+        adb.shell(serial, "d=/usr/data/hibymod; for b in \$d/shell/hibysync \$d/bin/hibysync; do [ -x \$b ] && exec \$b serve --idle-exit 300 --detach; done; echo no-hibysync")
+        val deadline = System.currentTimeMillis() + 4000
+        while (System.currentTimeMillis() < deadline) {
+            try {
+                val port = adb.forward(serial, 0, Btp.PORT)
+                try {
+                    BtpSession.connect("127.0.0.1", port, hello(), 1500).use { s ->
+                        m.remove("state")
+                        m["name"] = s.device.name; m["pairing_open"] = s.pairingOpen
+                        m["sd_state"] = if (s.sdMounted) "mounted" else "unavailable"
+                        m["byos_version"] = s.device.byosVersion; m["firmware"] = s.device.firmware; m["started"] = true
+                    }
+                    return
+                } finally { adb.removeForward(serial, port) }
+            } catch (e: Exception) {
+                Thread.sleep(400)
+            }
+        }
     }
 
     private fun cmdConnect(): Map<String, Any?> {
@@ -1186,18 +1347,63 @@ class Cli(
     private fun cmdBundleUpdate(): Map<String, Any?> {
         val store = bundleStore()
         val base = builtinBundle(store) ?: throw CliError("usage", "this byos-cli has no built-in ByOS files to update")
-        val cur = store.current(base).bundle
-        val remote = try { store.check(base, cur, { cancelled.get() }) } catch (e: DownloadException) {
-            throw downloadError(e, null)
-        } catch (e: BundleException) { throw CliError("usage", e.message ?: "no update index") }
-        if (remote == null) return linkedMapOf("current" to cur.hibyosVersion, "latest" to cur.hibyosVersion, "available" to false, "updated" to false)
-        if (a.has("--check")) return linkedMapOf("current" to cur.hibyosVersion, "latest" to remote.version, "available" to true,
-            "updated" to false, "size" to remote.size)
-        val t0 = System.currentTimeMillis()
-        val b = try {
-            store.install(remote, { cancelled.get() }, { d, t -> out.progress("download", "hibyos-bundle", d, t, rate(d, t0)) })
-        } catch (e: DownloadException) { throw downloadError(e, null) }
-        return linkedMapOf("current" to b.hibyosVersion, "latest" to remote.version, "available" to true, "updated" to true, "size" to remote.size)
+        val curState = store.current(base)
+        val cur = curState.bundle
+        var closed = false
+        fun closeCur() {
+            if (!closed && !curState.builtIn && cur !== base) {
+                closed = true
+                try { cur.close() } catch (e: Exception) { }
+            }
+        }
+        try {
+            val betas = a.has("--betas")
+            if (a.has("--list")) {
+                val all = try { store.releases(base, cancelled = { cancelled.get() }) } catch (e: DownloadException) { throw downloadError(e, null) }
+                val visible = BundleUpdater.visible(all, betas)
+                return linkedMapOf("current" to cur.hibyosVersion, "betas" to betas,
+                    "versions" to visible.map {
+                        linkedMapOf("version" to it.version, "beta" to it.beta, "published" to it.published,
+                            "active" to (it.version == cur.hibyosVersion), "included" to (it.version == base.hibyosVersion))
+                    })
+            }
+            val pick = a.opt("--pick")
+            if (pick != null) {
+                val t0 = System.currentTimeMillis()
+                val b = try {
+                    store.pick(base, pick, cancelled = { cancelled.get() },
+                        progress = { d, t -> out.progress("download", "hibyos-bundle", d, t, rate(d, t0)) },
+                        beforeReplace = { closeCur() })
+                } catch (e: DownloadException) {
+                    throw downloadError(e, null)
+                } catch (e: BundleException) {
+                    throw CliError("usage", e.message ?: "bad ByOS version")
+                }
+                return linkedMapOf("current" to b.hibyosVersion, "latest" to pick, "available" to true, "updated" to true,
+                    "picked" to true, "size" to b.file.length())
+            }
+            val remote = try {
+                store.check(base, cur, { cancelled.get() }, betas = betas)
+            } catch (e: DownloadException) {
+                throw downloadError(e, null)
+            } catch (e: BundleException) {
+                throw CliError("usage", e.message ?: "no update index")
+            }
+            if (remote == null) return linkedMapOf("current" to cur.hibyosVersion, "latest" to cur.hibyosVersion, "available" to false, "updated" to false)
+            if (a.has("--check")) return linkedMapOf("current" to cur.hibyosVersion, "latest" to remote.version, "available" to true,
+                "updated" to false, "size" to remote.size, "beta" to BundleUpdater.isBeta(remote.version))
+            val t0 = System.currentTimeMillis()
+            val b = try {
+                store.install(remote, { cancelled.get() }, { d, t -> out.progress("download", "hibyos-bundle", d, t, rate(d, t0)) },
+                    beforeReplace = { closeCur() })
+            } catch (e: DownloadException) {
+                throw downloadError(e, null)
+            }
+            return linkedMapOf("current" to b.hibyosVersion, "latest" to remote.version, "available" to true, "updated" to true,
+                "size" to remote.size, "beta" to BundleUpdater.isBeta(remote.version))
+        } finally {
+            closeCur()
+        }
     }
 
     private fun cmdFirmwareFetch(): Map<String, Any?> {

@@ -282,6 +282,7 @@ def main():
         # where newer bundles are announced, and the release keys that may sign that announcement
         "updates": {"index": RELEASES + "/latest/download/" + INDEX_NAME,
                     "prefix": RELEASES + "/download/",
+                    "api": "https://api.github.com/repos/Grohle/hibyos/releases?per_page=100",
                     "keys": release_keys(repo)},
     }
 

@@ -86,12 +86,12 @@ BINS = {  # payload/bin/<name>: source
 }
 # sources of each binary (only to warn when the binary is older than its code)
 SRCS = {
-    "hibyshell": ["src/hibyshell.c", "src/*.inc.c", "src/hm_shared.h", "src/digits.h", "src/hibytag.c"],
+    "hibyshell": ["src/hibyshell.c", "src/*.inc.c", "src/lang/*.inc.c", "src/hm_shared.h", "src/digits.h", "src/hibytag.c"],
     "hibywall": ["src/hibywall.c"],
     "hibymix": ["src/hibymix.c"],
     "hibytag": ["src/hibytag.c", "src/hibytag.h"],
     "hibymod_disp.so": ["src/hibymod_disp.c", "src/hm_shared.h"],
-    "hibynet": ["src/hibynet.c"],
+    "hibynet": ["src/hibynet.c", "src/hibynet_yt.inc.c", "src/yt_inner.inc.c", "src/hibynet_radio.inc.c", "src/radio_stream.inc.c"],
     "hibybudsd": ["src/hibybudsd.c"],
     "hibyguard": ["src/hibyguard.c", "src/hm_shared.h"],
     "hibysync": ["src/hibysync.c", "src/btp.h", "src/btp_*.inc.c", "src/ota_net.inc.c"],
@@ -307,6 +307,8 @@ def main():
     ap.add_argument("--expect", help="for tests: also write here the full files that the player will "
                                      "build from derive/ (they contain HiBy's text: never publish them)")
     ap.add_argument("--edits", help=argparse.SUPPRESS)       # another vendor_edits.json (tests)
+    ap.add_argument("--channel", choices=("stable", "beta"), default="stable",
+                    help="update channel the player follows until the user changes it (shell/channel)")
     a = ap.parse_args()
 
     if not os.path.isdir(STOCK):
@@ -339,6 +341,9 @@ def main():
             warn.append(f"{rel} is older than its source code (rebuild?)")
         copy(src, os.path.join(pl, "bin", name))
 
+    if not os.path.isfile(os.path.join(ROOT, "src", "lastfm_keys.h")):
+        warn.append("no src/lastfm_keys.h: this build has no Last.fm scrobbling (tools/lastfm_keys.py, docs/SCROBBLING.md)")
+
     # ---- shell layers (no previews, working PNGs or device state)
     sh = os.path.join(ROOT, "shell")
     for f in sorted(os.listdir(sh)):
@@ -347,6 +352,17 @@ def main():
     for f in sorted(os.listdir(os.path.join(sh, "icons"))):
         if f.endswith(".ov"):
             copy(os.path.join(sh, "icons", f), os.path.join(pl, "shell", "icons", f))
+    aeq = os.path.join(sh, "autoeq")                 # AutoEq profiles that ship inside ByOS (tools/autoeq_bundle.py)
+    if os.path.isdir(aeq):
+        for f in sorted(os.listdir(aeq)):
+            copy(os.path.join(aeq, f), os.path.join(pl, "shell", "autoeq", f))
+    if a.channel == "beta":                          # ota.conf without a "beta" line follows this (src/ota_net.inc.c)
+        os.makedirs(os.path.join(pl, "shell"), exist_ok=True)
+        with open(os.path.join(pl, "shell", "channel"), "w", newline="\n") as f:
+            f.write("beta\n")
+    pod = os.path.join(sh, "podcasts")               # the podcast catalog that ships inside ByOS (tools/podcast_catalog.py)
+    if os.path.isfile(os.path.join(pod, "catalog.tsv")):
+        copy(os.path.join(pod, "catalog.tsv"), os.path.join(pl, "shell", "podcasts", "catalog.tsv"))
     for f in ("wall.raw", "home.sig", "home_btn.ov", "hibyos_logo.ov"):
         if not os.path.isfile(os.path.join(pl, "shell", f)):
             sys.exit(f"ERROR: shell/{f} is missing (python tools/shell_assets.py)")

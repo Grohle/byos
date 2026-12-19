@@ -51,7 +51,7 @@ class Config(val dir: File) {
     }
 
     /** Makes a file readable by the current user only (POSIX 0600, or an owner-only ACL on Windows). */
-    private fun restrict(f: File) {
+    internal fun restrict(f: File) {
         val p = f.toPath()
         try {
             val posix = Files.getFileAttributeView(p, java.nio.file.attribute.PosixFileAttributeView::class.java)

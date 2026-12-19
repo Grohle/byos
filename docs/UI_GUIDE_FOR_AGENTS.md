@@ -48,4 +48,5 @@ Every animation or screen goes through this loop **until it is impressive**, not
 - Every HiBy menu redesigned in the house style.
 - Tag editor with autocomplete and multi-edit with progress.
 - Configurable keyboard (height, number row, ES/EN/FR).
-- Radio from a song, visible mixes, wallpapers in `/Pictures`, YouTube Music (relay).
+- Radio from a song, visible mixes, wallpapers in `/Pictures`. (YouTube Music: done, see
+  `docs/YT_MUSIC.md`; the Local tab works without the relay.)

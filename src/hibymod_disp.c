@@ -579,6 +579,7 @@ static void comp_log(const char *fmt, ...)
     r_close(f);
 }
 static uint32_t comp_now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint32_t)(t.tv_sec * 1000000u + t.tv_nsec / 1000u); }
+static uint32_t dlg_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint32_t)(t.tv_sec * 1000u + t.tv_nsec / 1000000u); }   /* dlg_pend_ms */
 
 /* Primer FBIOGET_*SCREENINFO del reproductor (hgl_fb los pide al abrir fb0): se decide una vez. */
 static void comp_decide(int fd)
@@ -714,6 +715,7 @@ static void comp_take_player(const unsigned char *b)
     if (d == pl_priv) pl_priv_used = 1;
 }
 
+static void comp_cmd(char c);
 /* FBIOPAN_DISPLAY del reproductor con el compositor activo */
 static int comp_player_pan(const struct fb_var_screeninfo *pv)
 {
@@ -733,6 +735,17 @@ static int comp_player_pan(const struct fb_var_screeninfo *pv)
         int r = r_ioctl(fb_fd, FBIOPAN_DISPLAY, (void *)pv);   /* sin memoria del fb: como de fabrica */
         pthread_mutex_unlock(&mu);
         return r;
+    }
+    if (st->dlg_pend_ms) {
+        /* the player just opened a dialog ByOS draws itself (note_view): freeze the panel on what
+         * it shows now, before this frame (the dialog's first) reaches it; the shell takes it from
+         * here (its sheet, or 'R' to let HiBy's through). Only with the shell connected. */
+        uint32_t age = dlg_ms() - st->dlg_pend_ms;
+        st->dlg_pend_ms = 0;
+        if (age < 1000 && !st->capture && st->input_mode == 2 && st->shell_pid) {
+            comp_cmd('C');
+            if (st->capture) st->dlg_holds++;
+        }
     }
     comp_frames();
     comp_take_player(buf_at(pv->yoffset));
@@ -1143,6 +1156,10 @@ static void note_view(const char *path)
         snprintf(st->vlog[s % HM_VLOG], sizeof st->vlog[0], "%s", b);
         __sync_synchronize();
         st->vlog_seq = s + 1;
+        if (st->dlg_watch[0] && st->input_mode == 2) {     /* a dialog the shell draws itself */
+            char k[48]; snprintf(k, sizeof k, "|%s|", b);
+            if (strstr((const char *)st->dlg_watch, k)) st->dlg_pend_ms = dlg_ms() | 1;
+        }
     }
 }
 
@@ -1171,6 +1188,31 @@ static int is_audio(const char *p)
 static void np_begin(void) { pthread_mutex_lock(&np_mu); st->np_seq++; __sync_synchronize(); }
 static void np_end(void) { __sync_synchronize(); st->np_seq++; pthread_mutex_unlock(&np_mu); }
 
+/* posicion inicial pedida en la orden 'L' (pos=): el reproductor abre el fichero en esa
+ * posicion sin hacer lseek, asi que se anota aqui para que el contador de tramas parta de
+ * ahi (si no, Reproduciendo y el estado de Podcasts/Audiolibros volvian a 0 al reanudar) */
+static char np_start_path[1024];
+static volatile int np_start_ms;
+static volatile uint32_t np_start_until;
+static int np_same_path(const char *a, const char *b)
+{
+    if (!a || !b) return 0;
+    const char *ma = strstr(a, "/mnt/"), *mb = strstr(b, "/mnt/");
+    if (ma && mb) return !strcmp(ma, mb);
+    return !strcmp(a, b);
+}
+static void np_start_note(const char *path, int ms)
+{
+    if (path && ms > 0) {
+        snprintf(np_start_path, sizeof np_start_path, "%s", path);
+        np_start_ms = ms;
+        __sync_synchronize();
+        np_start_until = np_now() + 15000;
+    } else {
+        np_start_ms = 0;
+        np_start_until = 0;
+    }
+}
 static void note_audio_open(const char *path, int fd)
 {
     np_begin();
@@ -1190,6 +1232,8 @@ static void note_audio_open(const char *path, int fd)
     e->fd = fd; e->tid = (uint32_t)syscall(SYS_gettid);
     e->open_ms = now; e->close_ms = 0; e->frames_at_open = st->pcm_frames;
     e->nseeks = 0; e->seek_ms = 0; e->seek_frames = 0; e->seek_lo = 0; e->seek_hi = 0;
+    e->start_ms = 0;
+    if (np_start_ms > 0 && now < np_start_until && np_same_path(np_start_path, path)) e->start_ms = (uint32_t)np_start_ms;
     e->gen = ++st->np_gen;
     np_end();
 }
@@ -1221,6 +1265,26 @@ static void note_seek(int fd, long long off)
         e->seek_ms = np_now(); e->seek_frames = st->pcm_frames; e->nseeks++;
     }
     np_end();
+}
+/* un salto pedido con la orden 'Q' (no pasa por lseek): la pista sigue en el mismo fd o lo
+ * reabre; se anota la posicion nueva para que el contador de tramas parta de ahi */
+static void np_mark_seek(int ms)
+{
+    char path[400] = "";
+    np_begin();
+    int best = -1;
+    for (int i = 0; i < HM_NP_SLOTS; i++)
+        if (st->np_open[i].gen && st->np_open[i].fd >= 0 && (best < 0 || st->np_open[i].gen > st->np_open[best].gen)) best = i;
+    if (best >= 0) {
+        struct hm_np_open *e = &st->np_open[best];
+        snprintf(path, sizeof path, "%s", e->path);
+        e->start_ms = (uint32_t)(ms > 0 ? ms : 0);
+        e->frames_at_open = st->pcm_frames;
+        e->gen = ++st->np_gen;
+        e->nseeks = 0; e->seek_ms = 0; e->seek_frames = 0; e->seek_lo = 0; e->seek_hi = 0;
+    }
+    np_end();
+    if (path[0]) np_start_note(path, ms);
 }
 
 /* Proteccion del audio: el hilo que escribe al PCM (en este firmware "HiBy_Main_Thread",
@@ -1273,17 +1337,86 @@ static void pcm_wrote(long n)
     st->pcm_paused = 0;
 }
 
+/* dac app (15-12): pico de lo escrito al PCM para los VU de la app DAC. Solo si el shell lo
+ * pidio hace < 3 s (vu_req_ms); lee 1 de cada 4 tramas de lo ya escrito (unos 0,1 ms por
+ * escritura de 4096 tramas). Formatos: S16_LE, S24_LE (en 32 bits), S24_3LE, S32_LE; DSD_* y
+ * DoP se marcan (vu_dsd) y no dan nivel. */
+static void pcm_peak(const void *buf, long n)
+{
+    uint32_t now = np_now();
+    if (!buf || n <= 0 || now - st->vu_req_ms > 3000) return;
+    int ch = (int)st->pcm_channels, fmt = (int)st->pcm_fmt - 1;
+    if (ch < 1 || ch > 8) ch = 2;
+    if (fmt >= SNDRV_PCM_FORMAT_DSD_U8 && fmt <= SNDRV_PCM_FORMAT_DSD_U32_BE) { st->vu_l = st->vu_r = 0; st->vu_dsd = 1; st->vu_ms = now; return; }
+    int step = n > 256 ? 4 : 1, dop = 0, cnt = 0; uint32_t pl = 0, pr = 0;
+    for (long i = 0; i < n; i += step) {
+        int32_t s[2];
+        for (int c = 0; c < 2; c++) {
+            long k = i * ch + (c < ch ? c : 0);
+            int32_t v;
+            if (fmt == SNDRV_PCM_FORMAT_S16_LE) v = ((const int16_t *)buf)[k];
+            else if (fmt == SNDRV_PCM_FORMAT_S24_LE) { int32_t q = ((const int32_t *)buf)[k]; int mk = (q >> 16) & 0xFF; dop += mk == 0x05 || mk == 0xFA; v = (int32_t)((uint32_t)q << 8) >> 16; }
+            else if (fmt == SNDRV_PCM_FORMAT_S24_3LE) { const uint8_t *b = (const uint8_t *)buf + k * 3; int mk = b[2]; dop += mk == 0x05 || mk == 0xFA; v = (int16_t)(b[1] | b[2] << 8); }
+            else if (fmt == SNDRV_PCM_FORMAT_S32_LE) { int32_t q = ((const int32_t *)buf)[k]; int mk = (uint32_t)q >> 24; dop += mk == 0x05 || mk == 0xFA; v = q >> 16; }
+            else return;                                   /* formato desconocido: sin nivel */
+            s[c] = v < 0 ? -v : v;
+            cnt++;
+        }
+        if ((uint32_t)s[0] > pl) pl = (uint32_t)s[0];
+        if ((uint32_t)s[1] > pr) pr = (uint32_t)s[1];
+    }
+    int is_dop = cnt > 16 && dop * 10 > cnt * 9;
+    st->vu_l = is_dop ? 0 : pl > 32767 ? 32767 : pl; st->vu_r = is_dop ? 0 : pr > 32767 ? 32767 : pr;
+    st->vu_dsd = is_dop ? 2 : 0; st->vu_ms = now;
+}
+
+/* which way the player writes its PCM (once per way, to disp.log): in USB DAC mode the level was
+ * missing (15-12), so every way is measured and named */
+static void pcm_note_path(int k, const char *name)
+{
+    static int seen[8]; if (k < 0 || k >= 8 || seen[k]) return; seen[k] = 1;
+    int f = r_open("/usr/data/hibymod/disp.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (f >= 0) { char l[96]; int n = snprintf(l, sizeof l, "pcm: el reproductor escribe por %s (formato %u, %u canales)\n", name, st->pcm_fmt, st->pcm_channels); if (write(f, l, n) < 0) {} r_close(f); }
+}
+/* non-interleaved writes (one buffer per channel): same formats as pcm_peak */
+static void pcm_peak_n(void **bufs, long n)
+{
+    uint32_t now = np_now();
+    if (!bufs || n <= 0 || now - st->vu_req_ms > 3000) return;
+    int ch = (int)st->pcm_channels, fmt = (int)st->pcm_fmt - 1;
+    if (ch < 1 || ch > 8) ch = 2;
+    if (fmt >= SNDRV_PCM_FORMAT_DSD_U8 && fmt <= SNDRV_PCM_FORMAT_DSD_U32_BE) { st->vu_l = st->vu_r = 0; st->vu_dsd = 1; st->vu_ms = now; return; }
+    uint32_t pk[2] = { 0, 0 }; int step = n > 256 ? 4 : 1;
+    for (int c = 0; c < 2; c++) {
+        const void *buf = bufs[c < ch ? c : 0]; if (!buf) continue;
+        for (long i = 0; i < n; i += step) {
+            int32_t v;
+            if (fmt == SNDRV_PCM_FORMAT_S16_LE) v = ((const int16_t *)buf)[i];
+            else if (fmt == SNDRV_PCM_FORMAT_S24_LE) v = (int32_t)((uint32_t)((const int32_t *)buf)[i] << 8) >> 16;
+            else if (fmt == SNDRV_PCM_FORMAT_S24_3LE) { const uint8_t *b = (const uint8_t *)buf + i * 3; v = (int16_t)(b[1] | b[2] << 8); }
+            else if (fmt == SNDRV_PCM_FORMAT_S32_LE) v = ((const int32_t *)buf)[i] >> 16;
+            else return;
+            uint32_t a = (uint32_t)(v < 0 ? -v : v); if (a > pk[c]) pk[c] = a;
+        }
+    }
+    st->vu_l = pk[0] > 32767 ? 32767 : pk[0]; st->vu_r = pk[1] > 32767 ? 32767 : pk[1];
+    st->vu_dsd = 0; st->vu_ms = now;
+}
+
 /* ioctl de tinyalsa sobre el PCM (despues de la llamada real) */
 static void pcm_ioctl(unsigned long req, void *arg, int r)
 {
     if (r < 0 || in_alsa) return;
-    if (req == SNDRV_PCM_IOCTL_WRITEI_FRAMES && arg) pcm_wrote(((struct snd_xferi *)arg)->result);
-    else if (req == SNDRV_PCM_IOCTL_WRITEN_FRAMES && arg) pcm_wrote(((struct snd_xfern *)arg)->result);
+    if (req == SNDRV_PCM_IOCTL_WRITEI_FRAMES && arg) { pcm_note_path(0, "ioctl WRITEI"); pcm_wrote(((struct snd_xferi *)arg)->result); pcm_peak(((struct snd_xferi *)arg)->buf, ((struct snd_xferi *)arg)->result); }
+    else if (req == SNDRV_PCM_IOCTL_WRITEN_FRAMES && arg) { pcm_note_path(1, "ioctl WRITEN"); pcm_wrote(((struct snd_xfern *)arg)->result); pcm_peak_n(((struct snd_xfern *)arg)->bufs, ((struct snd_xfern *)arg)->result); }
     else if (req == SNDRV_PCM_IOCTL_HW_PARAMS && arg) {
         struct snd_pcm_hw_params *p = arg;
         st->pcm_rate = p->intervals[SNDRV_PCM_HW_PARAM_RATE - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL].min;
         st->pcm_bits = p->intervals[SNDRV_PCM_HW_PARAM_SAMPLE_BITS - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL].min;
         st->pcm_channels = p->intervals[SNDRV_PCM_HW_PARAM_CHANNELS - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL].min;
+        const struct snd_mask *m = &p->masks[SNDRV_PCM_HW_PARAM_FORMAT - SNDRV_PCM_HW_PARAM_FIRST_MASK];
+        st->pcm_fmt = 0;
+        for (int i = 0; i < 64; i++) if (m->bits[i >> 5] >> (i & 31) & 1) { st->pcm_fmt = (uint32_t)i + 1; break; }   /* dac app (15-12) */
     }
     else if (req == SNDRV_PCM_IOCTL_DROP) { st->pcm_drops++; st->pcm_drop_ms = np_now(); }
     else if (req == SNDRV_PCM_IOCTL_PREPARE) st->pcm_prepares++;
@@ -1490,6 +1623,97 @@ off64_t lseek64(int fd, off64_t off, int wh)
     return r;
 }
 
+/* El fichero de estado dice vsize= con el tamano virtual de esta sesion (max(512 MiB, tope +
+ * 16 MiB): con topes > 512 MB el reproductor no debe creer terminada la pista antes); si no
+ * esta o no se lee, 512 MiB como siempre. Para los ficheros de /ByOS/cache/radio/ se responde
+ * ese tamano en la lectura tras un SEEK_END; el ayudante escribe el flujo de verdad hasta el
+ * tope de la sesion, donde lo corta en un final de trama (EOF normal) y el reproductor
+ * sigue creciendo hasta ahi sin toparse con un final virtual a mitad de trama. Las
+ * lecturas y los demas ftello64 siguen siendo reales. */
+#define HM_RADIO_VSIZE (512LL << 20)
+#define HM_RADIO_STATE "/tmp/hibyradio/state"
+static long long hm_radio_vsize(void)
+{
+    int f = r_open ? r_open(HM_RADIO_STATE, O_RDONLY | O_CLOEXEC) : -1;
+    if (f < 0) return HM_RADIO_VSIZE;
+    char b[512]; ssize_t n = read(f, b, sizeof b - 1); r_close(f);
+    if (n <= 0) return HM_RADIO_VSIZE;
+    b[n] = 0; long long v = 0;
+    for (char *l = b; l && *l; ) {
+        char *e = strchr(l, '\n'); if (e) *e = 0;
+        if (!strncmp(l, "vsize=", 6)) { v = atoll(l + 6); break; }
+        l = e ? e + 1 : 0;
+    }
+    if (v < HM_RADIO_VSIZE) v = HM_RADIO_VSIZE;
+    if (v > (4100LL << 20)) v = 4100LL << 20;
+    comp_log("radio: tamano virtual al reproductor %lld", v);
+    return v;
+}
+static int hm_radio_file_name(const char *p)
+{
+    if (!p) return 0;
+    int pod = strstr(p, "/Podcasts/.stream/") != 0;
+    if (!pod && !strstr(p, "/cache/radio/")) return 0;
+    const char *b = strrchr(p, '/'); if (!b) return 0;
+    const char *d = strrchr(b, '.'); if (!d) return 0;
+    if (strcasecmp(d, ".aac") && strcasecmp(d, ".mp3")) return 0;
+    if (pod) {
+        /* solo mientras crece: con <key>.ok el fichero esta completo y su tamano real vale */
+        const char *k = strchr(b + 1, '.'); if (!k) return 0;
+        char ok[600];
+        int n = snprintf(ok, sizeof ok, "%.*s%.*s.ok", (int)(b - p + 1), p, (int)(k - b - 1), b + 1);
+        struct stat st;
+        if (n > 0 && n < (int)sizeof ok && stat(ok, &st) == 0) return 0;
+    }
+    return 1;
+}
+static int hm_radio_file(FILE *f)
+{
+    char l[40], b[512]; int fd = f ? fileno(f) : -1;
+    if (fd < 0 || !r_open) return 0;
+    snprintf(l, sizeof l, "/proc/self/fd/%d", fd);
+    ssize_t k = readlink(l, b, sizeof b - 1);
+    if (k <= 0) return 0;
+    b[k] = 0;
+    return hm_radio_file_name(b);
+}
+static struct { FILE *f; int endq; } hm_rsz[6];
+static int hm_rsz_slot(FILE *f, int add)
+{
+    for (int i = 0; i < 6; i++) if (hm_rsz[i].f == f) return i;
+    if (!add) return -1;
+    for (int i = 0; i < 6; i++) if (!hm_rsz[i].f) { hm_rsz[i].f = f; hm_rsz[i].endq = 0; return i; }
+    memmove(&hm_rsz[1], &hm_rsz[0], 5 * sizeof hm_rsz[0]);
+    hm_rsz[0].f = f; hm_rsz[0].endq = 0;
+    return 0;
+}
+int fseeko64(FILE *f, off64_t off, int wh)
+{
+    static int (*real)(FILE *, off64_t, int);
+    if (!real) real = dlsym(RTLD_NEXT, "fseeko64");
+    int r = real ? real(f, off, wh) : -1;
+    if (r == 0 && off == 0 && wh == SEEK_END && hm_radio_file(f)) {
+        int s = hm_rsz_slot(f, 1);
+        if (s >= 0) hm_rsz[s].endq = 1;
+    }
+    return r;
+}
+off64_t ftello64(FILE *f)
+{
+    static off64_t (*real)(FILE *);
+    if (!real) real = dlsym(RTLD_NEXT, "ftello64");
+    off64_t r = real ? real(f) : -1;
+    if (r >= 0) {
+        int s = hm_rsz_slot(f, 0);
+        if (s >= 0 && hm_rsz[s].endq) {
+            hm_rsz[s].endq = 0;
+            long long vs = hm_radio_vsize();
+            if (r < vs) r = vs;
+        }
+    }
+    return r;
+}
+
 /* libasound (Bluetooth por bluealsa, DAC USB). El reproductor la enlaza, asi que estas
  * definiciones tapan las suyas; se llama a la real con dlsym(RTLD_NEXT). */
 long snd_pcm_writei(void *pcm, const void *buf, unsigned long n)
@@ -1502,7 +1726,41 @@ long snd_pcm_writei(void *pcm, const void *buf, unsigned long n)
     long k = r(pcm, buf, n);
     if (active && !sv) rt_leave();
     in_alsa = sv;
-    if (active && !sv) pcm_wrote(k);
+    if (active && !sv) { pcm_note_path(2, "snd_pcm_writei"); pcm_wrote(k); pcm_peak(buf, k); }
+    return k;
+}
+
+/* the other libasound write calls, same treatment (USB DAC mode: which one the player uses is
+ * logged once by pcm_note_path) */
+long snd_pcm_mmap_writei(void *pcm, const void *buf, unsigned long n)
+{
+    static long (*r)(void *, const void *, unsigned long);
+    if (!r) r = dlsym(RTLD_NEXT, "snd_pcm_mmap_writei");
+    if (!r) return -38;
+    int sv = in_alsa; in_alsa = 1;
+    long k = r(pcm, buf, n);
+    in_alsa = sv;
+    if (active && !sv) { pcm_note_path(3, "snd_pcm_mmap_writei"); pcm_wrote(k); pcm_peak(buf, k); }
+    return k;
+}
+long snd_pcm_writen(void *pcm, void **bufs, unsigned long n)
+{
+    static long (*r)(void *, void **, unsigned long);
+    if (!r) r = dlsym(RTLD_NEXT, "snd_pcm_writen");
+    if (!r) return -38;
+    int sv = in_alsa; in_alsa = 1;
+    long k = r(pcm, bufs, n);
+    in_alsa = sv;
+    if (active && !sv) { pcm_note_path(4, "snd_pcm_writen"); pcm_wrote(k); pcm_peak_n(bufs, k); }
+    return k;
+}
+long snd_pcm_mmap_commit(void *pcm, unsigned long off, unsigned long n)
+{
+    static long (*r)(void *, unsigned long, unsigned long);
+    if (!r) r = dlsym(RTLD_NEXT, "snd_pcm_mmap_commit");
+    if (!r) return -38;
+    long k = r(pcm, off, n);
+    if (active && !in_alsa) pcm_note_path(5, "snd_pcm_mmap_commit (sin nivel)");
     return k;
 }
 
@@ -1511,7 +1769,9 @@ int snd_pcm_hw_params(void *pcm, void *params)
     static int (*r)(void *, void *);
     static int (*get_rate)(const void *, unsigned *, int *);
     static int (*get_ch)(const void *, unsigned *);
+    static int (*get_fmt)(const void *, int *);
     if (!r) {
+        get_fmt = dlsym(RTLD_NEXT, "snd_pcm_hw_params_get_format");
         get_rate = dlsym(RTLD_NEXT, "snd_pcm_hw_params_get_rate");
         get_ch = dlsym(RTLD_NEXT, "snd_pcm_hw_params_get_channels");
         r = dlsym(RTLD_NEXT, "snd_pcm_hw_params");
@@ -1524,6 +1784,7 @@ int snd_pcm_hw_params(void *pcm, void *params)
         unsigned v = 0; int d = 0;
         if (get_rate && get_rate(params, &v, &d) >= 0) st->pcm_rate = v;
         if (get_ch && get_ch(params, &v) >= 0) st->pcm_channels = v;
+        { int fm = -1; st->pcm_fmt = get_fmt && get_fmt(params, &fm) >= 0 && fm >= 0 ? (uint32_t)fm + 1 : 0; }   /* dac app (15-12) */
         st->pcm_bits = 0;
         st->pcm_open = 1;
     }
@@ -1804,6 +2065,7 @@ static void *pl_thread(void *arg)
             e[n++].path = p;
         }
     }
+    int req_idx = idx;
     if (check) {                          /* solo comprobar: firmas ok + estado actual, sin tocar nada */
         static hw16 cur[0x104]; char cu[0x104];
         memset(cur, 0, sizeof cur);
@@ -1864,6 +2126,9 @@ static void *pl_thread(void *arg)
     int curi = 0;
     PLF(1, pl_getp_t)(0x0b, &curi, 0);
     PLF(0, pl_setp_t)(0x10, (const void *)(intptr_t)curi, 0);
+    const char *tpath = (req_idx >= 0 && req_idx < n) ? e[req_idx].path : "";
+    if (pos > 0 && tpath[0]) np_start_note(tpath, pos);
+    else np_start_note(0, 0);
     rc = PLF(2, pl_play_t)(idx, pos >= 0 ? pos : -1, 0x10002);
     msg = rc ? "play_index fallo" : "ok";
 out:
@@ -1941,6 +2206,8 @@ enum {
     SF_POST   = 64,    /* tras setting_set, mensaje msg_on/msg_off a la cola de la interfaz (como el CC) */
     SF_OPT    = 128,   /* v8: se comprueba por separado; si su caso no casa, solo esa opcion falta */
     SF_INV    = 256,   /* v9: setting_set guarda !v (lockvol): se le pasa !v para que quede v */
+    SF_EQAPPLY= 512,   /* v10: tras guardar el estilo, aplicar su curva (setting_set(0x18) solo guarda) */
+    SF_PEQ    = 1024,  /* v10: secuencia del interruptor del editor PEQ de fabrica (0x4fd3c0) */
 };
 static const struct st_opt {
     const char *name; int id, lo, hi, flags, msg_on, msg_off;
@@ -1977,7 +2244,7 @@ static const struct st_opt {
      * Todas SF_OPT (si su caso de la tabla no casa, solo esa falta). lo/hi se comprueban aqui:
      * replaygain/albumskip no tienen control de rango dentro del reproductor. */
     { "eq",        0x39,   0,   1, SF_OPT,      0,     0,     0x42a824, 0x42c474 },
-    { "eqpreset",  0x18,   0,   9, SF_OPT,      0,     0,     0x42a91c, 0x42c034 },
+    { "eqpreset",  0x18,   0,   9, SF_OPT | SF_EQAPPLY, 0, 0, 0x42a91c, 0x42c034 },
     { "resume",    0x1e,   0,   2, SF_OPT,      0,     0,     0x42a8fc, 0x42c294 },
     { "replaygain",0x30,   0,   2, SF_OPT,      0,     0,     0x42a86c, 0x42c400 },
     { "folderskip",0x22,   0,   1, SF_OPT,      0,     0,     0x42a8dc, 0x42c280 },
@@ -1990,6 +2257,16 @@ static const struct st_opt {
     { "led",       0x44,   0,   1, SF_OPT,      0,     0,     0x42a758, 0x42bda4 },
     { "mqadetect", 0x6e,   0,   1, SF_OPT,      0,     0,     0x42a650, 0x42bfd4 },
     { "clock24",   0x7c,   0,   1, SF_OPT,      0,     0,     0x42a5d0, 0x42bbfc },   /* reloj de la barra de estado (lo dibuja HiBy) */
+    /* v10 (editores de sonido propios, docs/research_settings_api.md §10): margen de MSEB (solo
+     * 40/80/200; otro valor lo guarda como 200) e interruptor del PEQ (setting_set(0x8d) solo
+     * guarda: SF_PEQ hace lo que su editor, activar el modulo y cargarle las bandas) */
+    { "msebrange", 0x40,  40, 200, SF_OPT,      0,     0,     0x42a7ec, 0x42bdd4 },
+    { "peqon",     0x8d,   0,   1, SF_OPT | SF_PEQ, 0,  0,     0x42a548, 0x42c62c },
+    /* v11: aviso de volumen alto de la UE armado (0x77, user.ini 0x758). El reproductor lo arma al
+     * arrancar y, armado, su rueda (0x44a460 -> 0x535de0) rechaza cualquier volumen por encima del
+     * umbral de la salida y abre volume_long_time_high.dlg, que queda debajo de las pantallas de
+     * ByOS: la rueda "no hacia nada". ByOS tiene su propio limite (vollimit.inc.c): lo desarma */
+    { "volwarn",   0x77,   0,   1, SF_OPT,      0,     0,     0x42a608, 0x42bfdc },
 };
 #define ST_NOPT ((int)(sizeof st_opt / sizeof st_opt[0]))
 #define ST_ID_LINEOUT 0x2d
@@ -2031,6 +2308,128 @@ static const struct st_opt *st_find(const char *k)
 
 static int st_get(int id) { return (int)STF(0, st_get_t)(id); }
 
+/* ---- v10: editores de sonido propios (ecualizador de 10 bandas, ajuste fino de MSEB, PEQ).
+ * Funciones del reproductor que usan sus editores de fabrica, comprobadas aparte: si alguna no
+ * casa, solo esa parte responde -ENOEXEC. Evidencia: docs/research_settings_api.md §10.
+ *   eq_apply(p) 0x503620: si el ecualizador esta activo (y la pista es de <= 48 kHz) pasa la curva
+ *     del estilo p (tabla float[10][10] en 0x93bb6c, [0] = personalizado) al motor
+ *     (geq_band_gain); si no, lo apaga. Es lo que llama setting_set(0x39) al encenderlo.
+ *   eq_save() 0x503a80: escribe la tabla en /data/eq.ini (fabrica: solo al apagar, 0x42a4c0).
+ *   mseb_apply(v) 0x4811a0: los 10 controles (0..margen, centro = margen/2) a los parametros del
+ *     modulo MSEB (master_temp, bass0, bass1, thickness, vocal, female, male_vocal,
+ *     female_vocal, instruments, air). v = setting_get(0x41) = ajustes+0x428 (se guardan con
+ *     ellos). Lo llama su editor tras mover un control (0x54fc54).
+ *   settings_save() 0x42a2a0: reescribe user.ini (lo hace setting_set al final de cada caso).
+ *   peq_apply(s) 0x4faf80 / peq_enable(v) 0x485220 / peq_read(nombre, s) 0x4fae80: las bandas
+ *     del PEQ (0x2d4 bytes: preamp, 10 x {fc, q, ganancia, tipo, activa}, nombre UTF-16) al
+ *     modulo "PEQ Combined"; /data/peq/none.peq es lo que su editor deja activo (se carga al
+ *     arrancar si el PEQ esta activo, 0x4fb120). */
+static const struct { uint32_t addr, w[4]; } st_sig10[] = {
+    { 0x503620, { 0x27bdff30, 0x2c82000a, 0xafb000c4, 0xafbf00cc } },   /* 0 eq_apply(estilo) */
+    { 0x5036b0, { 0x3c030094, 0x00108140, 0x2463bb6c, 0x00908021 } },   /* 1 ... su tabla de curvas en 0x93bb6c */
+    { 0x503a80, { 0x3c05007f, 0x3c040082, 0x27bdffd8, 0x24a50614 } },   /* 2 eq_save() */
+    { 0x4811a0, { 0x27bdffb8, 0xafb00040, 0x00808025, 0x24040040 } },   /* 3 mseb_apply(int v[10]) */
+    { 0x42a2a0, { 0x27bdffd8, 0x3c05007f, 0xafb10020, 0x3c11007f } },   /* 4 settings_save() */
+    { 0x4faf80, { 0x1080001c, 0x00000000, 0x27bdffd0, 0xafb20028 } },   /* 5 peq_apply(s) */
+    { 0x485220, { 0x3c020097, 0x8c42cc38, 0x14400004, 0x3c020097 } },   /* 6 peq_enable(v) */
+    { 0x4fae80, { 0x10800033, 0x00000000, 0x10a00031, 0x24060104 } },   /* 7 peq_read(nombre, s) */
+};
+#define HP_EQTAB 0x93bb6cu
+#define HP_PEQ_SZ 0x2d4
+#define STF10(i, t) ((t)(uintptr_t)st_sig10[i].addr)
+typedef void (*st_v0_t)(void);
+typedef int (*st_i2p_t)(const char *, void *);
+typedef void (*st_vp_t)(void *);
+static int st_ok10(int i) { return pl_mapped(st_sig10[i].addr, 16, 1) && !memcmp((const void *)(uintptr_t)st_sig10[i].addr, st_sig10[i].w, 16); }
+static int st_case_ok(int id, uint32_t get_case, uint32_t set_case)
+{
+    const uint32_t *gt = (const uint32_t *)(uintptr_t)HP_SGET_TBL, *ss = (const uint32_t *)(uintptr_t)HP_SSET_TBL;
+    return (!get_case || gt[id] == get_case) && (!set_case || ss[id] == set_case);
+}
+static int st_peq_on(int v)                       /* = interruptor del editor PEQ (0x4fd3c0), sin la interfaz */
+{
+    if (!st_ok10(6) || !st_ok10(7) || !st_ok10(5)) return -ENOEXEC;
+    STF10(6, st_v1_t)(v);
+    if (v == 1) {
+        static uint32_t s[(HP_PEQ_SZ + 64) / 4];
+        memset(s, 0, sizeof s);
+        if (STF10(7, st_i2p_t)("none", s) != -1) STF10(5, st_vp_t)(s);   /* sin fichero: el modulo sigue como estaba */
+    }
+    return 0;
+}
+static int st_ints(const char *t, int *v, int max)   /* "1,-2,3" -> numero de valores */
+{
+    int n = 0;
+    while (t && *t && n < max) {
+        char *e; long x = strtol(t, &e, 10);
+        if (e == t) return -EINVAL;
+        v[n++] = (int)x; t = e;
+        while (*t == ',' || *t == ' ') t++;
+    }
+    return n;
+}
+/* op=getv / setv key=eqbands|msebv|peq vals=a,b,c: devuelve rc; getv deja "vals=..." en extra */
+static int st_vec(int set, const char *key, const char *vals, char *extra, size_t en, int *cnt, const char **msg)
+{
+    int v[64], n = set ? st_ints(vals, v, 64) : 0;
+    if (n < 0) { *msg = "vals mal formado"; return -EINVAL; }
+    *cnt = n;
+    if (!strcmp(key, "eqbands")) {                     /* decimas de dB; set: las 10 del personalizado */
+        if (!st_ok10(0) || !st_ok10(1) || !st_ok10(2) || !pl_mapped(HP_EQTAB, 400, 0) || !st_case_ok(0x18, 0x42a91c, 0)) { *msg = "ecualizador: firmas"; return -ENOEXEC; }
+        float *tab = (float *)(uintptr_t)HP_EQTAB;
+        if (!set) {
+            size_t k = (size_t)snprintf(extra, en, "vals=");
+            for (int i = 0; i < 100 && k + 8 < en; i++) k += (size_t)snprintf(extra + k, en - k, "%s%d", i ? "," : "", (int)(tab[i] * 10 + (tab[i] >= 0 ? .5f : -.5f)));
+            if (k + 2 < en) { extra[k++] = '\n'; extra[k] = 0; }
+            *cnt = 100; *msg = "ok"; return 0;
+        }
+        if (n != 10) { *msg = "eqbands: 10 valores"; return -EINVAL; }
+        for (int i = 0; i < 10; i++) if (v[i] < -120 || v[i] > 120) { *msg = "eqbands: -120..120"; return -ERANGE; }
+        for (int i = 0; i < 10; i++) tab[i] = v[i] / 10.f;
+        if (st_get(0x18) == 0) STF10(0, st_i1_t)(0);   /* suena el personalizado: aplicarlo ya */
+        STF10(2, st_v0_t)();
+        *msg = "ok"; return 0;
+    }
+    if (!strcmp(key, "msebv")) {                       /* 0..margen (centro = margen/2) */
+        if (!st_ok10(3) || !st_ok10(4) || !st_case_ok(0x41, 0x42a7e4, 0) || !st_case_ok(0x40, 0x42a7ec, 0) || !st_case_ok(0x42, 0x42a7dc, 0x42bdcc)) { *msg = "mseb: firmas"; return -ENOEXEC; }
+        int *mv = (int *)(uintptr_t)STF(0, st_get_t)(0x41);
+        if (!mv || !pl_mapped((uint32_t)(uintptr_t)mv, 40, 0)) { *msg = "mseb: sin ajustes"; return -EAGAIN; }
+        int range = st_get(0x40);
+        if (!set) {
+            size_t k = (size_t)snprintf(extra, en, "vals=");
+            for (int i = 0; i < 10 && k + 8 < en; i++) k += (size_t)snprintf(extra + k, en - k, "%s%d", i ? "," : "", mv[i]);
+            if (k + 24 < en) k += (size_t)snprintf(extra + k, en - k, "\nrange=%d\npreset=%d\n", range, st_get(0x42));
+            *cnt = 10; *msg = "ok"; return 0;
+        }
+        if (n != 10) { *msg = "msebv: 10 valores"; return -EINVAL; }
+        for (int i = 0; i < 10; i++) if (v[i] < 0 || v[i] > range) { *msg = "msebv: 0..margen"; return -ERANGE; }
+        if (st_get(0x42) != 0) STF(1, st_set_t)(0x42, 0);   /* fuera del preajuste: ajuste a mano (como su editor) */
+        memcpy(mv, v, 40);
+        STF10(3, st_vp_t)(mv);
+        STF10(4, st_v0_t)();
+        *msg = "ok"; return 0;
+    }
+    if (!strcmp(key, "peq")) {                         /* preamp(0,1 dB), 10 x {fc(0,1 Hz), q(0,01), ganancia(0,1 dB), tipo, activa} */
+        if (!st_ok10(5) || !st_case_ok(0x8d, 0x42a548, 0)) { *msg = "peq: firmas"; return -ENOEXEC; }
+        if (!set) { *msg = "peq: leer /data/peq/none.peq"; return -EINVAL; }
+        if (n != 51) { *msg = "peq: 51 valores"; return -EINVAL; }
+        if (v[0] < -90 || v[0] > 20) { *msg = "peq: preamp"; return -ERANGE; }
+        static uint32_t s[(HP_PEQ_SZ + 64) / 4];
+        memset(s, 0, sizeof s);
+        float *f = (float *)s; f[0] = v[0] / 10.f;
+        for (int b = 0; b < 10; b++) {
+            const int *q = v + 1 + b * 5; uint32_t *o = s + 1 + b * 5;
+            if (q[0] < 300 || q[0] > 200000 || q[1] < 20 || q[1] > 2000 || q[2] < -90 || q[2] > 90 || q[3] < 0 || q[3] > 2 || q[4] < 0 || q[4] > 1) { *msg = "peq: banda fuera de rango"; return -ERANGE; }
+            ((float *)o)[0] = q[0] / 10.f; ((float *)o)[1] = q[1] / 100.f; ((float *)o)[2] = q[2] / 10.f; o[3] = (uint32_t)q[3]; o[4] = (uint32_t)q[4];
+        }
+        static const uint16_t nm[] = { 'n', 'o', 'n', 'e', 0 };
+        memcpy((char *)s + 4 + 200, nm, sizeof nm);
+        if (st_get(0x8d) == 1) STF10(5, st_vp_t)(s);     /* apagado: se cargara al activarlo (peqon) */
+        *msg = "ok"; return 0;
+    }
+    *msg = "clave de valores desconocida"; return -ENOENT;
+}
+
 /* aplica v con la secuencia de la interfaz de fabrica; devuelve 0 o <0 y deja el valor en *now */
 static int st_set(const struct st_opt *o, int v, int force, int *now, const char **msg)
 {
@@ -2042,6 +2441,7 @@ static int st_set(const struct st_opt *o, int v, int force, int *now, const char
         if (v > st_get(ST_ID_VOLMAX)) { *msg = "mayor que volmax"; return -ERANGE; }
         if (st_get(ST_ID_LINEOUT) == 1) { *msg = "line out activo: volumen fijo"; return -EPERM; }
     }
+    if (o->id == 0x40 && v != 40 && v != 80 && v != 200) { *msg = "margen: 40, 80 o 200"; return -ERANGE; }
     if (cur == v) { *msg = "sin cambios"; return 0; }
     if ((o->flags & SF_LOCK) && STF(4, st_i1_t)(o->id)) { *msg = "bloqueado por la salida actual (gris en la interfaz)"; return -EPERM; }
     if (((o->flags & SF_CONFX) || ((o->flags & SF_CONF1) && v == 1)) && !force) { *msg = "requiere force=1 (la interfaz pide confirmacion)"; return -EACCES; }
@@ -2055,6 +2455,8 @@ static int st_set(const struct st_opt *o, int v, int force, int *now, const char
     } else {
         STF(1, st_set_t)(o->id, (o->flags & SF_INV) ? !v : v);   /* guarda + aplica + escribe el fichero */
         if (o->flags & SF_POST) STF(3, st_v1_t)(v ? o->msg_on : o->msg_off);   /* como el CC */
+        if ((o->flags & SF_EQAPPLY) && st_ok10(0)) STF10(0, st_i1_t)(v);      /* como su lista de estilos */
+        if ((o->flags & SF_PEQ) && st_peq_on(v)) { *now = st_get(o->id); *msg = "peq: firmas"; return -ENOEXEC; }
     }
     *now = st_get(o->id);
     if (*now != v) { *msg = "no aplicado (ocupado o rechazado por el reproductor)"; return -EAGAIN; }
@@ -2078,6 +2480,8 @@ static void st_serve(void)
     uint32_t t0 = np_now();
     int id = -1, rc = 0, val = 0, force = 0, now = 0;
     char buf[1024], op[16] = "", key[24] = "";
+    static char vals[1024];
+    vals[0] = 0;
     static char extra[2048];
     const char *msg = "";
     extra[0] = 0;
@@ -2097,6 +2501,7 @@ static void st_serve(void)
         else if (!strncmp(l, "key=", 4)) snprintf(key, sizeof key, "%s", l + 4);
         else if (!strncmp(l, "val=", 4)) val = atoi(l + 4);
         else if (!strcmp(l, "force=1")) force = 1;
+        else if (!strncmp(l, "vals=", 5)) snprintf(vals, sizeof vals, "%s", l + 5);
     }
     /* ya atendida (otra 'S' sin peticion nueva): el cliente escribe cada una con rename, asi que
      * una peticion nueva es siempre otro inodo */
@@ -2111,6 +2516,7 @@ static void st_serve(void)
             if (st_opt_ok(&st_opt[i])) k += (size_t)snprintf(extra + k, sizeof extra - k, "%s=%d\n", st_opt[i].name, st_get(st_opt[i].id));
         val = ST_NOPT; msg = "ok"; goto out;
     }
+    if (!strcmp(op, "getv") || !strcmp(op, "setv")) { rc = st_vec(op[0] == 's', key, vals, extra, sizeof extra, &val, &msg); goto out; }
     const struct st_opt *o = st_find(key);
     if (!o) { rc = -ENOENT; msg = "opcion desconocida"; goto out; }
     if (!strcmp(op, "get")) { val = st_get(o->id); msg = "ok"; goto out; }
@@ -2293,6 +2699,7 @@ static int qc_seek(int ms, struct qc_out *o, const char **msg)
     *msg = "ok";
     if (ms > lim) { ms = lim; *msg = "ok (recortado al ultimo segundo)"; }
     QCF(0, qc_seek_t)(beg + ms);             /* = 0x4376a0 bajo el cerrojo del reproductor */
+    np_mark_seek(ms);
     qc_fill(o);
     return 0;
 }

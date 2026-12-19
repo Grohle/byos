@@ -17,6 +17,7 @@ Evidence tags: **[V]** verified (rootfs, our tests against the documented layout
 | `src/buds_nothing.inc.c` | Nothing / CMF module (RFCOMM, CRC-16/MODBUS) |
 | `src/buds_sony.inc.c` | Sony MDR V1/V2 module, **read-only** unless `HIBYBUDS_SONY_WRITES=1` |
 | `src/buds_soundcore.inc.c`, `src/buds_huawei.inc.c`, `src/buds_oppo.inc.c` | Anker Soundcore, Huawei / Honor, OPPO / realme modules (section 10) |
+| `src/buds_bose.inc.c` | Bose module (BMAP over RFCOMM, section 11) |
 | `src/buds_fastpair.inc.c` | generic fallback: Google Fast Pair Message Stream (battery, model id, firmware) |
 | `src/buds_all.inc.c` | brand registry (priority order) + model catalog + matrix generator (single source of truth) |
 | `src/buds_sim.inc.c` | simulated headphones (Apple, Samsung, Nothing) for `--fake` and the tests |
@@ -132,7 +133,8 @@ From `docs/research_headphones_nothing_sony_jbl.md` (our clean-room spec). JBL: 
 | `buds_popup_draw(d, progress)` | draws the card sliding from the bottom over `d` (dims the screen behind slightly) |
 | `buds_popup_hit(x, y, progress)` | 1 close button, 2 card (open the app), 0 outside |
 | `buds_popup_ack()` / `buds_popup_dismiss()` | shown / closed |
-| `buds_wg_items(...)`, `buds_glyph(...)` | Batteries widget items and the per-family glyph |
+| `buds_wg_items(...)` / `buds_wg_items_n(..., name, ...)`, `buds_glyph(...)` | Batteries widget items (with the device names) and the per-family glyph |
+| `buds_sb_draw(bar)` | the headphone battery in the player's status bar (rows 0-29, black bar): `statusbar_tint` (ByOS apps) and `compose_statusbar_on` (Home, widgets) call it |
 | `buds_draw_product(d, cx, cy, scale, family, color)` | product drawing (AirPods, Pro, Max, Beats buds / ear-hook / headphones, Galaxy round / Live / stem, generic buds / headphones) |
 
 The launcher icon and the CC card are the coordinator's (needs the forward declaration `static void buds_app_at(int, int);` before `launcher_touch.inc.c`, an `apps[]` entry `"headphones"`, and the daemon binary installed as `ASSETS/hibybudsd`).
@@ -143,6 +145,10 @@ List (connected first, battery line, spinner while connecting) › device page: 
 ### 6.3 Changes in `src/widgets.inc.c` (Batteries widget)
 - `struct wdata` gained `hp[3]`/`nhp` (L / R / case of the first connected headphones, medium widget) and `hps[2]`/`nhps` (one merged item per device, small widget), filled in `wg_snap()` from the app's snapshot (`buds_wg_items`, no I/O).
 - `WG_BATT` rendering: when headphones are connected, small = HiBy + headphones (2 rings), medium = HiBy + L / R / case (4 rings), with the per-family glyph (`buds_glyph`) inside the ring; colours / bolt as before. With no headphones the old behaviour (BlueZ `Battery1` devices) is unchanged.
+- 15-12-2026: everything is centred on the card's exact centre (no pixel truncation); the medium size spreads only the devices it has (the HiBy alone = ring + name, % and state; 2-3 devices evenly spaced, no empty rings); the large rows are centred in height and the L / R / case rows carry the headphones' name; the player glyph is the R3 II (slab with the screen, the volume knob and the three buttons on its right edge).
+
+### 6.4 Status bar
+`buds_sb_draw()` puts the headphones' battery (a headphones glyph and an iOS 16 battery: white fill, green while charging, red at 20 % or less, the number knocked out) in the Bluetooth codec slot of the player's bar (x 90..126, theme/topbar.py), on Home, the widgets page and ByOS's apps. Only for headphones the app talks to (vendor channel ready); refreshed at most once a second. HiBy's own screens keep HiBy's bar (no indicator). Render: `tests/buds_render.sh` → `es_31_statusbar*.png`.
 - `wg_sig()` hashes the new items, so the sprite is rebuilt only when a value changes; the app's reader thread sets `wg_fresh` only when a battery-relevant value changes (no redraw churn).
 - Forward declarations of `buds_wg_items` / `buds_glyph` at the top (the widgets file is included before `buds.inc.c`).
 
@@ -216,23 +222,40 @@ The same tables drive the daemon, the app's "Supported Devices" page and this ma
 | Sony | Sony LinkBuds S | L/R/case | off/ANC/ambient | yes | - | - | - | read-only until captured; bass |
 | Sony | Sony LinkBuds | L/R/case | - | yes | - | - | - | read-only until captured; bass |
 | Anker Soundcore | Soundcore Liberty 4 Pro | L/R | off/ANC/ambient + level | - | - | - | - | read-only until captured |
-| Anker Soundcore | Soundcore Liberty 4 NC | L/R | off/ANC/ambient + level | - | - | - | - | read-only until captured |
-| Anker Soundcore | Soundcore Liberty 4 | L/R | off/ANC/ambient + level | - | - | - | - | read-only until captured |
-| Anker Soundcore | Soundcore Liberty 5 | L/R | off/ANC/ambient + level | - | - | - | - | read-only until captured |
-| Anker Soundcore | Soundcore Liberty 3 Pro | L/R | off/ANC/ambient + level | - | - | - | - | read-only until captured |
-| Anker Soundcore | Soundcore Liberty Air 2 Pro | L/R | off/ANC/ambient + level | - | - | - | - | read-only until captured |
-| Anker Soundcore | Soundcore Liberty 2 Pro+ | L/R | off/ANC/ambient + level | - | - | - | - |  |
+| Anker Soundcore | Soundcore Liberty 4 NC | L/R | off/ANC/ambient + level | yes | - | - | - | read-only until captured |
+| Anker Soundcore | Soundcore Liberty 4 | L/R | off/ANC/ambient + level | yes | - | - | - | read-only until captured |
+| Anker Soundcore | Soundcore Liberty 5 | L/R/case | off/ANC/ambient + level | yes | - | - | - | read-only until captured |
+| Anker Soundcore | Soundcore Liberty 3 Pro | L/R | off/ANC/ambient + level | yes | - | - | - | read-only until captured |
+| Anker Soundcore | Soundcore Liberty Air 2 Pro | L/R | off/ANC/ambient + level | yes | - | - | - | read-only until captured |
+| Anker Soundcore | Soundcore Liberty 2 Pro+ | L/R | off/ambient | yes | - | - | - | EQ read-only until captured |
 | Anker Soundcore | Soundcore Liberty 2 Pro | L/R | - | - | - | - | - |  |
-| Anker Soundcore | Soundcore Space A40 | L/R | off/ANC/ambient + level | - | - | - | - |  |
-| Anker Soundcore | Soundcore Life P3 | L/R | off/ANC/ambient + level | - | - | - | - | read-only until captured |
-| Anker Soundcore | Soundcore Life Note 3 | L/R | off/ANC/ambient + level | - | - | - | - |  |
-| Anker Soundcore | Soundcore Life Dot 2 NC | L/R | off/ANC/ambient + level | - | - | - | - |  |
-| Anker Soundcore | Soundcore Space Q45 | single | off/ANC/ambient + level | - | - | - | - |  |
-| Anker Soundcore | Soundcore Space One Pro | single | off/ANC/ambient + level | - | - | - | - |  |
-| Anker Soundcore | Soundcore Space One | single | off/ANC/ambient + level | - | - | - | - |  |
-| Anker Soundcore | Soundcore Life Q35 | single | off/ANC/ambient + level | - | - | - | - |  |
-| Anker Soundcore | Soundcore Life Q30 | single | off/ANC/ambient + level | - | - | - | - |  |
-| Anker Soundcore | Soundcore Q20i | single | off/ANC/ambient + level | - | - | - | - |  |
+| Anker Soundcore | Soundcore Space A40 | L/R | off/ANC/ambient + level | yes | - | - | - | EQ read-only until captured |
+| Anker Soundcore | Soundcore Life P3 | L/R | off/ANC/ambient + level | yes | - | - | - | EQ read-only until captured |
+| Anker Soundcore | Soundcore Life Note 3S | L/R | - | yes | - | - | - | EQ read-only until captured |
+| Anker Soundcore | Soundcore Life Note 3 | L/R | off/ANC/ambient + level | yes | - | - | - | EQ read-only until captured |
+| Anker Soundcore | Soundcore Life A2 NC | L/R | off/ANC/ambient + level | yes | - | - | - | EQ read-only until captured |
+| Anker Soundcore | Soundcore Life Dot 2 NC | L/R | off/ANC/ambient + level | yes | - | - | - | EQ read-only until captured |
+| Anker Soundcore | Soundcore Life Dot 2S | L/R | off/ANC/ambient + level | yes | - | - | - | read-only until captured |
+| Anker Soundcore | Soundcore Life P2 Mini | L/R | - | yes | - | - | - | EQ read-only until captured |
+| Anker Soundcore | Soundcore P40i | L/R/case | off/ANC/ambient + level | yes | - | - | - | read-only until captured |
+| Anker Soundcore | Soundcore P30i / R50i NC | L/R | off/ANC/ambient + level | yes | - | - | - | read-only until captured |
+| Anker Soundcore | Soundcore P20i / P25i / R50i | L/R | - | yes | - | - | - | EQ read-only until captured |
+| Anker Soundcore | Soundcore A20i | L/R | - | yes | - | - | - | EQ read-only until captured |
+| Anker Soundcore | Soundcore Sport X20 | L/R/case | off/ANC/ambient + level | yes | - | - | - | read-only until captured |
+| Anker Soundcore | Soundcore V20i | L/R | - | yes | - | - | - | EQ read-only until captured |
+| Anker Soundcore | Soundcore C30i | L/R/case | - | - | - | - | - |  |
+| Anker Soundcore | Soundcore AeroClip | L/R/case | - | - | - | - | - |  |
+| Anker Soundcore | Soundcore Vortex | L/R | off/ANC/ambient + level | yes | - | - | - | read-only until captured |
+| Anker Soundcore | Soundcore Space Q45 | single | off/ANC/ambient + level | yes | - | - | - | EQ read-only until captured |
+| Anker Soundcore | Soundcore Space One Pro | single | off/ANC/ambient + level | yes | - | - | - | EQ read-only until captured |
+| Anker Soundcore | Soundcore Space One | single | off/ANC/ambient + level | yes | - | - | - | EQ read-only until captured |
+| Anker Soundcore | Soundcore Life Q35 | single | off/ANC/ambient + level | yes | - | - | - |  |
+| Anker Soundcore | Soundcore Life Tune Pro | single | off/ANC/ambient + level | yes | - | - | - |  |
+| Anker Soundcore | Soundcore Life Tune | single | off/ANC/ambient + level | yes | - | - | - |  |
+| Anker Soundcore | Soundcore Life Q30 | single | off/ANC/ambient + level | yes | - | - | - |  |
+| Anker Soundcore | Soundcore Life 2 Neo | single | - | yes | - | - | - |  |
+| Anker Soundcore | Soundcore Q20i | single | off/ANC/ambient | yes | - | - | - | EQ read-only until captured |
+| Anker Soundcore | Soundcore Q11i | single | - | yes | - | - | - | EQ read-only until captured |
 | Huawei / Honor | HUAWEI FreeBuds Pro 4 | L/R/case | off/ANC/ambient/adaptive + level | - | - | yes | - |  |
 | Huawei / Honor | HUAWEI FreeBuds Pro 3 | L/R/case | off/ANC/ambient/adaptive + level | - | - | yes | - |  |
 | Huawei / Honor | HUAWEI FreeBuds Pro 2 | L/R/case | off/ANC/ambient + level | - | - | yes | - |  |
@@ -252,6 +275,19 @@ The same tables drive the daemon, the app's "Supported Devices" page and this ma
 | OPPO / realme | OPPO Enco Air2 | L/R/case | - | - | yes | - | yes |  |
 | OPPO / realme | OPPO Enco Air | L/R/case | - | - | yes | - | yes |  |
 | OPPO / realme | realme Buds T110 | L/R/case | - | - | yes | - | yes |  |
+| Bose | Bose QC Ultra Headphones 2 | single | ANC/ambient/adaptive | - | - | - | - | adaptive = Immersion |
+| Bose | Bose QC Headphones 2 | single | ANC/ambient/adaptive | - | - | - | - | adaptive = Immersion |
+| Bose | Bose QC Ultra Headphones | single | ANC/ambient/adaptive | - | - | - | - | read-only until captured; adaptive = Immersion |
+| Bose | Bose QC Headphones | single | ANC/ambient | - | - | - | - |  |
+| Bose | Bose QuietComfort 45 | single | ANC/ambient | - | - | - | - |  |
+| Bose | Bose NC Headphones 700 | single | ANC/ambient + level | - | - | - | - |  |
+| Bose | Bose QuietComfort 35 II | single | off/ANC + level | - | - | - | - |  |
+| Bose | Bose QuietComfort 35 | single | off/ANC + level | - | - | - | - |  |
+| Bose | Bose QC Ultra Earbuds 2 | L/R/case | ANC/ambient/adaptive | - | - | - | - | adaptive = Immersion |
+| Bose | Bose QC Ultra Earbuds | L/R/case | ANC/ambient/adaptive | - | - | - | - | read-only until captured; adaptive = Immersion |
+| Bose | Bose QC Earbuds II | L/R/case | ANC/ambient | - | - | - | - | read-only until captured |
+| Bose | Bose QuietComfort Earbuds | L/R/case | ANC/ambient + level | - | - | - | - |  |
+| Bose | Bose Ultra Open Earbuds | L/R/case | - | - | - | - | - |  |
 | Google | Google Pixel Buds Pro 2 | L/R/case | - | - | - | - | - |  |
 | Google | Google Pixel Buds Pro | L/R/case | - | - | - | - | - |  |
 | Google | Google Pixel Buds A-Series | L/R/case | - | - | - | - | - |  |
@@ -294,14 +330,32 @@ Install `out/agent_buds/hibybudsd` as `/usr/data/hibymod/shell/hibybudsd`. All s
 Clean room as for the other brands: the projects below were read for **facts** (byte layouts, command numbers, enum values, model lists); no code was copied; all test vectors in `tests/buds_test.c` (`t_soundcore`, `t_huawei`, `t_oppo`, `t_google`) are **synthetic**, built from the documented layouts with checksums recomputed by hand. Writes are enabled only where the source documents them consistently across models; otherwise the model is read-only (`BC_RO`, like Sony). The matrix in section 7 includes these models (same tables).
 
 ### 10.1 Anker Soundcore — `src/buds_soundcore.inc.c`
-Source: OpenSCQ30, https://github.com/Oppzippy/OpenSCQ30 (GPL-3.0).
+Source: OpenSCQ30, https://github.com/Oppzippy/OpenSCQ30 (GPL-3.0; our code is under the ByOS licence, so **facts only**: model numbers and names, byte offsets, enum values, preset gains; no code). Re-read for the 15-12-2026 update (38 models, per-model state layouts, EQ).
 - RFCOMM, vendor UUID of the family `0cf12d31-fac3-4553-bd80-d6832e7xxxxx` (low 20 bits per model). The module picks the one BlueZ lists (`pick_uuid` hook), then SDP as usual.
 - Host frame `08 EE 00 00 00 | cmd(2) | total length LE16 | body | sum8`; buds frame `09 FF 00 00 01 | …`. The total length includes the checksum byte; the checksum is the 8-bit sum of all previous bytes. Example: request state = `08 EE 00 00 00 01 01 0A 00 02` (0x102 → 02).
-- Read at connect: `01 01` state (layout differs per model: logged for captures), `01 03` battery (one byte, or L R; 0–5 steps → ×20 %), `01 04` charging, `01 05` firmware + serial.
+- Read at connect: `01 01` state, `01 03` battery (one byte, or L R), `01 04` charging, `01 05` firmware + serial (`NN.NN` twice, then 16 characters).
+- **Model from the serial number**: it starts with the 4 model digits (`3951…` = A3951). A device BlueZ only shows with the Soundcore UUID and a custom name gets its model, glyph and capabilities from it.
+- **Battery scale per model**: levels are steps 0..max, shown as `(level + add) × 100 / max`: max 5 on most models, 10 on P30i / Q11i / Space One Pro / AeroClip / V20i / Liberty 5 (Liberty 5, Space One Pro, Q11i, AeroClip, V20i add 1), 100 on Liberty 4 Pro.
+- **State `01 01` per model** (`SC_LAYOUTS`; offsets in the body):
+
+| Layout | Models | Battery | Case | EQ (preset LE16 + gains) |
+|---|---|---|---|---|
+| single `{level, charging}` | Q20i, Life Q30 / Q35, Life Tune / Tune Pro, Life 2 Neo, Q11i, Space One Pro | 0 | - | 2 (Q11i, Space One Pro: 23, after firmware and serial) |
+| level `{level}` | Space One, Space Q45 | 0 | - | 22 |
+| TWS `{host, linked, L, R, chgL, chgR}` | Vortex, Liberty 2 Pro / 2 Pro+, Life Dot 2S / 2 NC, Life A2 NC, Liberty Air 2 Pro | 2 | - | 6 |
+| TWS + dual firmware 10 + serial 16 | Life Note 3 / 3S, Life P3, Space A40, Life P2 Mini, Liberty 4 / 4 NC / 3 Pro, A20i, P20i, P30i | 2 | (later, variable: pending) | 32 |
+| … + case level | P40i, Liberty 5, Sport X20 | 2 | 32 | 33 |
+| TWS levels only + firmware + serial | C30i, AeroClip, V20i | 2 (levels; charging from `01 04`) | 30 | V20i: 30 |
+
+  Liberty 4 Pro: battery only (its case block sits behind its own firmware and serial).
 - Sound modes `06 01` (notify) / `06 81` (set): {ambient: 0 ANC, 1 transparency, 2 normal; ANC mode: 0 transport, 1 outdoor, 2 indoor, 3 custom; transparency: 0 full, 1 vocal; custom level}. Our ANC level 0/1/2 = indoor / outdoor / transport.
-- **Writes enabled** (common sound-mode block in OpenSCQ30) on: Life Q30, Life Q35, Q20i, Space One, Space One Pro, Space Q45, Space A40, Life Note 3, Life Dot 2 NC, Liberty 2 Pro+.
-- **Read-only** (different or unconfirmed sound-mode handling): Liberty 4 / 4 NC / 4 Pro / 5, Liberty 3 Pro, Liberty Air 2 Pro, Life P3.
-- Not implemented: EQ presets and custom 8/10-band EQ (`02 81`: preset id LE16 + 8 bytes per channel, value = 120 + tenths of dB), HearID (read-only in the source too), button actions, per-model state parsing (case battery, wear). All are pending captures.
+- **EQ presets** (`02 81`: preset id LE16, then per channel the gains as `120 + tenths of dB`, 8 bands 100 Hz … 12.8 kHz): 0 Soundcore Signature, 1 Acoustic, 2 Bass Booster, 3 Bass Reducer, 4 Classical, 5 Podcast, 6 Dance, 7 Deep, 8 Electronic, 9 Flat, 10 Hip-Hop, 11 Jazz, 12 Latin, 13 Lounge, 14 Piano, 15 Pop, 16 R&B, 17 Rock, 18 Small Speakers, 19 Spoken Word, 20 Treble Booster, 21 Treble Reducer; `FE FE` = custom. The app shows the current preset and its curve on every model whose state has the EQ at a fixed offset.
+- **Writes enabled**:
+  - sound modes (common block) on Life Q30, Life Q35, Life Tune, Life Tune Pro, Q20i, Space One, Space One Pro, Space Q45, Space A40, Life Note 3, Life P3, Life Dot 2 NC, Life A2 NC, Liberty 2 Pro+;
+  - EQ presets on the models with the documented 1-channel 8-band packet: Life Q30, Life Q35, Life Tune, Life Tune Pro, Life 2 Neo (`BC_EQ`); elsewhere the EQ page is read-only (`BC_EQ_RO`, 2-channel / 10-band variants not confirmed).
+- **Read-only** (`BC_RO`; different or unconfirmed sound-mode handling): Liberty 4 / 4 NC / 4 Pro / 5, Liberty 3 Pro, Liberty Air 2 Pro, Life Dot 2S, Vortex, P40i, P30i, Sport X20, Q11i.
+- Simulated in `hibybudsd --fake` (`src/buds_sim.inc.c`: the headphone side answers in each model's layout) as a Life Q30 and a P40i; `tests/buds_test.sh` drives both end to end.
+- Not implemented: custom 8/10-band EQ editing, HearID, button actions, wear detection, the case battery of the variable layouts. All are pending captures.
 
 ### 10.2 Huawei FreeBuds / FreeLace / FreeClip, Honor Earbuds — `src/buds_huawei.inc.c`
 Source: OpenFreebuds, https://github.com/melianmiko/OpenFreebuds (GPL-3.0); FreeBuddy (Android, GPL-3.0) uses the same protocol.
@@ -334,7 +388,7 @@ Source: pbpctrl, https://github.com/qzed/pbpctrl (MIT / Apache-2.0).
 | Brand | Public documentation | Transport / framing | Status |
 |---|---|---|---|
 | Xiaomi / Redmi Buds | Gadgetbridge (Redmi Buds 5 Pro) | RFCOMM, Xiaomi framing | partial: capture needed, not implemented |
-| Bose (QC35, NC700, QC Earbuds…) | based-connect (BMAP), GPL | RFCOMM, BMAP `function block / function / operator / length` | documented for older models; not implemented (no owner hardware) |
+| Bose (QC35, NC 700, QC45, QC Earbuds, QC Ultra…) | bosectl (MIT), based-connect (GPL) | RFCOMM, BMAP `function block / function / operator / length` | **implemented**: section 11 |
 | Sennheiser Momentum | none found | — | capture needed |
 | Marshall | none found (some use Airoha) | — | capture needed |
 | Beyerdynamic | none found (some Airoha) | — | capture needed; never use Airoha RACE (factory interface, CVEs) |
@@ -345,6 +399,58 @@ Source: pbpctrl, https://github.com/qzed/pbpctrl (MIT / Apache-2.0).
 
 ### 10.6 Device test plan additions
 Use the same steps as section 8.2 (`hibybudsd --list`, then `--probe MAC -v`).
-- **Soundcore:** send us the `01 01` state hex and the battery/sound-mode lines. On a read-only model, switch modes with the buds' own button and send the `06 01` lines; that confirms the block, and its writes can then be enabled.
+- **Soundcore:** send us the `01 01` state hex and the battery/sound-mode lines. On a read-only model, switch modes with the buds' own button and send the `06 01` lines; that confirms the block, and its writes can then be enabled. For the EQ: pick a preset in the official app and send the next `01 01` (the preset id must sit at the table's offset).
 - **Huawei:** if the probe cannot connect, the channel table entry is wrong; send `sdptool browse MAC`.
 - **OPPO / OnePlus:** confirm the UUID with `sdptool browse MAC`.
+
+## 11. Bose (BMAP) — `src/buds_bose.inc.c`
+
+Sources, read for **facts** (packet layouts, function blocks, value tables, product IDs, RFCOMM channels):
+- **bosectl** by aaronsb and contributors, https://github.com/aaronsb/bosectl (**MIT**): device catalog (Bose product IDs and codenames), `NOTES.md`, per-model configurations and the hardware reports of QC35, NC 700, QC45 (`docs/quietcomfort-45-duran.md`), QuietComfort Headphones (`docs/quietcomfort-headphones-prince.md`), QC Earbuds, QC Ultra Headphones (2nd Gen) and QC Ultra Earbuds (2nd Gen). The battery vector of `t_bose` is its real capture `fixtures/packets/qc-ultra2-earbuds/battery-status.hex`.
+- **based-connect** by Denton-L, https://github.com/Denton-L/based-connect (**GPL-3.0**: facts only, no code): the QC35 packets (init, product id, ANR, battery, firmware, serial).
+
+Our C code is written from those facts; nothing was copied.
+
+**Protocol.** RFCOMM. Packet `[function block, function, flags, payload length, payload]`, flags low nibble = operator: 0 SET, 1 GET, 2 SETGET, 3 STATUS, 4 ERROR, 5 START, 6 RESULT, 7 PROCESSING. No checksum, no escaping; replies may arrive back to back. One request in flight, the next after its STATUS / RESULT / ERROR / PROCESSING (or 1.5 s and one retry). **SET needs Bose's cloud-mediated ECDH authentication and is never used**; GET (all blocks), SETGET on the Settings block and START on AudioModes `[31.3]` work without it (bosectl, on hardware). The NC 700 also sends a status beacon `ff 55 02 00 ee 10`, skipped.
+
+| What | Packet (host → headphones) | Reply payload |
+|---|---|---|
+| init (QC35, QC45) | `00 01 01 00` | BMAP version (5 bytes) |
+| product id | `00 03 01 00` | `[pid hi, pid lo, variant]` (refines a model found only by name or UUID) |
+| firmware / serial | `00 05 01 00` / `00 07 01 00` | ASCII |
+| battery | `02 02 01 00` | one byte, or 4-byte records `[level, ff, ff, id]`: 0 device, 1 right, 2 left, 3 case, 4 both buds |
+| QC35 noise (ANR) | GET `01 06 01 00`, SETGET `01 06 02 01 v` | `[v, caps]`: 0 off, 1 high, 2 wind, 3 low |
+| CNC (700, QC Earbuds) | GET `01 05 01 00`, SETGET `01 05 02 02 step 01` | `[steps, step, flags]`, 11 steps, step 0 = most cancelling, flags bit 0 = on |
+| listening mode | GET `1f 03 01 00`, START `1f 03 05 02 idx 00` | `[idx]`: 0 Quiet, 1 Aware, 2 Immersion (QC Ultra), others = the user's modes |
+| NC 700 notifications | SETGET `09 02 02 05 01 00 05 02 37` on connect | `00 05 02 37`; without it the 700 applies a SETGET but never answers it |
+
+**Our mapping.** Quiet = `BN_ANC` ("Silencio"), Aware = `BN_AMBIENT` ("Consciente"), Immersion = `BN_ADAPTIVE` ("Inmersión", QC Ultra family only). QC35: off / noise cancelling, level slider 0 = low, 1 = high (wind is shown as noise cancelling without a level). NC 700 and QC Earbuds: level 0..10 = `10 − step` (10 = most cancelling); on the 700 step 10 is shown as Aware. Battery: headphones `batt[0]`; earbuds left / right / case by component id. Charging is not reported over BMAP (bosectl found no reliable charging flag), so no bolt is drawn.
+
+**Identification.** BlueZ `Modalias` with the Bose vendor id (Bluetooth `0x009E`, USB `0x05A7`) and the product id; otherwise the name (aliases per model, longer names first), otherwise the BMAP UUID `00000000-deca-fade-deca-deafdecacaff` (generic Bose, read-only, refined by `[0.3]` on connect). Bose speakers (SoundLink, S1 Pro…) are never claimed.
+
+| Model | Product id | RFCOMM | Reads | Writes | Status |
+|---|---|---|---|---|---|
+| QuietComfort 35 | 0x400C | 8 | battery, firmware, serial, ANR | ANR off / high / low | confirmed (bosectl, based-connect) |
+| QuietComfort 35 II | 0x4020 | 8 | same | same | confirmed |
+| Noise Cancelling Headphones 700 | 0x4024 | 8 (not the BMAP-UUID record: that one only sends the beacon) | battery, firmware, CNC | CNC level, Aware (step 10) | confirmed (CNC write on hardware) |
+| QuietComfort 45 | 0x4039 | 8 | battery, firmware, serial, mode | Quiet / Aware | confirmed (switch heard on hardware) |
+| QuietComfort Headphones (2023) | 0x4075 | 8 (one unit answered on 9) | same | Quiet / Aware (acked with PROCESSING) | confirmed reads; switch per bosectl config |
+| QC Ultra Headphones (2nd Gen) | 0x4082 | 2 | battery, firmware, serial, mode | Quiet / Aware / Immersion | confirmed |
+| QuietComfort Headphones (2nd Gen) | 0x4083 | 2 | same | same | layout confirmed by a device report, codename not |
+| QC Ultra Earbuds (2nd Gen) | 0x4062 | 2 | L / R / case battery, mode | Quiet / Aware / Immersion | confirmed |
+| QuietComfort Earbuds | 0x402F | 8 | battery (format unconfirmed: one value is shown on both buds), mode, CNC | Quiet / Aware, CNC level | confirmed (bosectl, fw 2.0.7) |
+| Ultra Open Earbuds | 0x4068 | 2 | battery, firmware | — (open-ear, no noise control) | confirmed reads |
+| QC Ultra Headphones (1st Gen) | 0x4066 | SDP | battery, firmware, mode | read-only | **unconfirmed** |
+| QC Ultra Earbuds (1st Gen) | 0x4072 | SDP | same | read-only | **unconfirmed** |
+| QC Earbuds II | 0x4064 | SDP | same | read-only | **unconfirmed** |
+
+Not implemented (all documented by bosectl for some models): EQ (3 bands `[1.7]`), button remapping `[1.9]`, multipoint `[1.10]`, sidetone `[1.11]`, voice prompts `[1.3]`, custom mode editing `[31.6]` / `[31.10]`, spatial audio and wind block. They need a write checked per model first.
+
+Simulated in `hibybudsd --fake` as a **QC35 II** (`F0:5C:77:B0:40:20`) and a **QC Ultra Earbuds (2nd Gen)** (`F0:5C:77:B0:40:62`): the headphone side answers every request above; `tests/buds_test.sh` drives both end to end and `t_bose` checks every packet, the channel per model, identification, the beacon resync, ERROR handling and the queue's retry.
+
+**Device test (owner):** pair the Bose, then `hibybudsd --list` (it must say the model) and `hibybudsd --probe MAC -v` for 15 s. Send us the `<` lines (hex). What they confirm:
+- the RFCOMM channel opened (`bose channel open`); if it fails on 8 or 2, send `sdptool browse MAC`;
+- `00 03 03 03 ..`: the product id (models found by name);
+- `02 02 03 ..`: the battery layout (on QC Earbuds 1st gen, whether it sends L / R records);
+- `01 06 03 ..` (QC35), `01 05 03 ..` (700, QC Earbuds) or `1f 03 03 ..` (others): the noise state;
+- on a read-only model (QC Ultra 1st gen, QC Earbuds II), change the mode with the headphones' button during the probe and send the `1f 03 03 ..` lines: the mode block is then confirmed and its writes can be enabled.

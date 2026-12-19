@@ -536,6 +536,34 @@ static void wl_bt_refresh(void)
     }
 }
 
+/* BlueZ adapter's real Powered property: 1 = known (and *powered set), 0 = unknown/unavailable */
+static int wl_bt_powered_now(int *powered)
+{
+    char out[512];
+    if (wl_bt_call(out, sizeof out, 4000, "/org/bluez/hci0",
+                   "org.freedesktop.DBus.Properties.Get", "string:org.bluez.Adapter1", "string:Powered", 0)) return 0;
+    const char *b = strstr(out, "boolean"); if (!b) return 0;
+    b += 7; while (*b == ' ' || *b == '\t') b++;
+    if (!strncmp(b, "true", 4)) { *powered = 1; return 1; }
+    if (!strncmp(b, "false", 5)) { *powered = 0; return 1; }
+    return 0;
+}
+/* Change the player's 'bt' setting. After boot the stored setting can say on while bluetoothd
+ * came up with the adapter off: st_set sees cur == v and answers "sin cambios", so nothing
+ * happens and the switch stays wrong. If the adapter is really in the other state, toggle the
+ * setting the other way once so the player's own sequence applies. Used by Wireless, Control
+ * Center Bluetooth and Airplane mode; worker threads only (blocks on D-Bus and the player). */
+static int wl_bt_apply(int v)
+{
+    int p = -1, cur = -1;
+    if (!hs_get("bt", &cur) && cur == v && wl_bt_powered_now(&p) && p != v) {
+        lg("bt: ajuste bt=%d con el adaptador %s; transicion forzada", v, p ? "encendido" : "apagado");
+        if (wl_hs_set("bt", !v) < 0) lg("bt: transicion forzada a %d fallo", !v);
+        msleep(300);
+    }
+    return wl_hs_set("bt", v);
+}
+
 /* busqueda: un bluetoothctl con "scan on" mientras haga falta */
 static pid_t wl_disc_pid; static int wl_disc_fd = -1; static double wl_disc_t0;
 static void wl_disc_start(void)
@@ -605,7 +633,7 @@ static void *wl_bt_thread(void *arg)
             case J_BTOGGLE: {
                 pthread_mutex_lock(&wl_mu); WS.bpend = j.iv + 1; WS.gen++; pthread_mutex_unlock(&wl_mu);
                 if (!j.iv) wl_disc_stop();
-                if (wl_hs_set("bt", j.iv) < 0) wl_msg("No se pudo cambiar el ajuste", 0);
+                if (wl_bt_apply(j.iv) < 0) wl_msg("No se pudo cambiar el ajuste", 0);
                 else {
                     pthread_mutex_lock(&wl_mu); WS.bset = j.iv; pthread_mutex_unlock(&wl_mu);
                     for (double t0 = now_ms(); now_ms() - t0 < 30000; ) {     /* bt_resume ~8 s; con poca memoria >20 s (medido) */

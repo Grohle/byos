@@ -30,6 +30,7 @@ static inline uint16_t mix565(uint16_t c, uint16_t d, unsigned a)
 }
 static double ease_out(double t) { return 1 - (1 - t) * (1 - t) * (1 - t); }
 static uint16_t fb0[W * H], fb1[W * H], *fr0 = fb0, *fr1 = fb1;
+static void fr1_copy(uint16_t *d, int y0, int y1) { memcpy(d + (size_t)y0 * W, fr1 + (size_t)y0 * W, (size_t)(y1 - y0) * W * 2); }
 static void draw_toast(uint16_t *d) { (void)d; }
 static void kb_draw(uint16_t *d, int pressed) { (void)d; (void)pressed; }
 #include "i18n.inc.c"

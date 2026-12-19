@@ -357,6 +357,9 @@ static struct {
 } ra_pl = { .mu = PTHREAD_MUTEX_INITIALIZER };
 /* copia para dibujar (hilo de la interfaz) */
 static struct { int state, pct, br, have, ver; char err[24], title[256], codec[8]; struct ra_station cur; } ra_np;
+/* la sesion actual ya no crece: 1 = tope de sesion, 2 = fin de la emision (lo usa dlgpop:
+ * el aviso "no se puede reproducir" de HiBy al llegar al EOF no se ensena como hoja) */
+static volatile int ra_end_kind;
 
 static void ra_pub(int state, int pct, const struct ra_hstate *h, const char *err)
 {
@@ -408,7 +411,7 @@ static void *ra_ctl(void *arg)
         int cmd = ra_pl.cmd; ra_pl.cmd = 0;
         if (cmd == 1) { nst = ra_pl.want; lead = ra_pl.lead; cap = ra_pl.cap; }
         pthread_mutex_unlock(&ra_pl.mu);
-        if (cmd) { ra_kill(&pid); ra_sweep(); }
+        if (cmd) { ra_end_kind = 0; ra_kill(&pid); ra_sweep(); }
         if (cmd == 2) { lg("radio: parada"); ra_pub(RY_IDLE, 0, 0, ""); continue; }
         if (cmd == 1) {
             st = nst; gen_sent = 0; t_sent = 0; resend = 0;
@@ -427,6 +430,9 @@ static void *ra_ctl(void *arg)
         struct ra_hstate h; char *t = fm_slurp(RA_STDIR "/state", 4000, 0); int ok = t && ra_state_parse(t, &h); free(t);
         if (w != 0) {                                /* el ayudante termino (o alguien lo recogio) */
             pid = 0;
+            if (ok && !strcmp(h.err, "cap")) ra_end_kind = 1;
+            else if (ok && !strcmp(h.err, "end")) ra_end_kind = 2;
+            else ra_end_kind = 0;
             lg("radio: ayudante fuera, st=%s err=%s", ok ? h.st : "?", ok ? h.err : "");
             if (ok && !strcmp(h.st, "error")) ra_pub(RY_ERROR, 0, 0, h.err[0] ? h.err : "io");
             else if (ok && (!strcmp(h.err, "cap") || !strcmp(h.err, "end"))) ra_pub(RY_ERROR, 0, 0, h.err);   /* fin claro (gris) */
@@ -436,6 +442,7 @@ static void *ra_ctl(void *arg)
             continue;
         }
         if (!ok) continue;
+        if (h.ending[0]) ra_end_kind = !strcmp(h.ending, "cap") ? 1 : 2;
         if (!strcmp(h.st, "connecting")) ra_pub(RY_CONNECTING, 0, &h, "");
         else if (!strcmp(h.st, "buffering")) ra_pub(RY_BUFFERING, h.pct, &h, "");
         else if (!strcmp(h.st, "ready")) {
@@ -487,6 +494,7 @@ static void ra_play(const struct ra_station *s0)
 {
     struct ra_station s = *s0;                       /* puede apuntar a la lista de recientes, que se reordena */
     if (!ra_ctl_start()) { toast(tr("No se pudo reproducir")); return; }
+    ra_end_kind = 0;
     pc_pause();                                      /* la musica calla ya, no cuando llegue el flujo */
     pthread_mutex_lock(&ra_pl.mu);
     ra_pl.want = s; ra_pl.cmd = 1; ra_pl.lead = ra_cf.lead_s; ra_pl.cap = ra_cf.cap_mb;
@@ -501,6 +509,7 @@ static void ra_play(const struct ra_station *s0)
 static void ra_stop(void)
 {
     if (!ra_pl.on) return;
+    ra_end_kind = 0;
     pc_pause();                                      /* antes de quitarle el fichero */
     pthread_mutex_lock(&ra_pl.mu);
     ra_pl.cmd = 2; ra_pl.state = RY_IDLE; ra_pl.pct = 0; ra_pl.err[0] = 0; ra_pl.ver++;

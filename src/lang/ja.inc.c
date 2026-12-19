@@ -504,5 +504,19 @@ static const struct trp TR_JA[] = {
     { "SYNC_PEERS_HELP", "Wi-Fiで接続できる電話です。タップすると登録を解除します。" },
     { "SYNC_USB_HELP", "USBケーブルでHiByをコンピュータに接続し、ByOSデスクトップアプリを開いてください。このページを開いている間（および離れてから10分間）自動的に接続されます。USBではペアリングは不要です。" },
     { "SYNC_PAIR_HELP", "電話（同じWi-Fiネットワーク）でByOSアプリを開き、このHiByを選択します。両方の画面に6桁のコードが表示されます。一致していれば「許可」をタップしてください。このページは開いたままにしてください。5分間待機します。" },
+    /* dialogs (15-12) */
+    { "Apagado por inactividad", "自動電源オフ" },
+    { "El HiBy lleva un rato sin usarse y se apagará para ahorrar batería.", "HiBy はしばらく使われていないため、バッテリーを節約するために電源が切れます。" },
+    { "Apagar", "電源を切る" },
+    { "No apagar", "オンのまま" },
+    { "¿Usar la salida de línea?", "ライン出力を使いますか？" },
+    { "La salida de línea da el volumen al máximo. Quita los auriculares y conecta un amplificador antes de seguir.", "ライン出力は最大音量になります。続ける前にヘッドホンを外し、アンプを接続してください。" },
+    { "Continuar", "続ける" },
+    { "No se puede reproducir", "再生できません" },
+    { "El formato no es compatible o el archivo está dañado.", "形式に対応していないか、ファイルが壊れています。" },
+    { "Batería baja", "バッテリー残量低下" },
+    { "Queda un %d %% de batería. Conecta el cargador.", "バッテリー残量は %d %% です。充電器を接続してください。" },
+    { "Batería agotada", "バッテリー切れ" },
+    { "El HiBy se va a apagar. Conéctalo para cargarlo.", "HiBy の電源が切れます。充電するには接続してください。" },
     { 0, 0 }
 };
