@@ -20,6 +20,9 @@
 #include <linux/input.h>
 #define W 320
 #define H 480
+/* layouts that follow the screen height (hibyshell.c, since the R1 port); at H = 480 both are y */
+#define YB(y) ((y) + (H - 480))
+#define YM(y) ((y) + (H - 480) / 2)
 #define ASSETS "/tmp/kb_render_assets"
 struct sprite { int w, h; uint16_t *rgb; uint8_t *a; };
 #include "hm_shared.h"

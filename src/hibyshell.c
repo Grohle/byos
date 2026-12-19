@@ -2374,20 +2374,56 @@ static int hiby_modal_tick(void)
  * mode with the cable in, after the Windows app sent a new ByOS): the boot script only installs
  * from the card at boot, so it waited forever. When the card comes back, install it now (the
  * installer exits at once when the card's ByOS/payload is not newer) and restart. */
+/* heal_tries: repairs from the card's installer (self-repair below and verify), at most 2 per player */
+static int heal_tries_take(void)
+{
+    int tries = 0;
+    FILE *f = fopen("/usr/data/hibymod/heal_tries", "r");
+    if (f) { if (fscanf(f, "%d", &tries) != 1) tries = 0; fclose(f); }
+    if (tries >= 2) return 0;
+    if ((f = fopen("/usr/data/hibymod/heal_tries", "w"))) { fprintf(f, "%d\n", tries + 1); fclose(f); }
+    return 1;
+}
+/* the card's installer (its newer revision, HIBYOS_SELF=sys: no hand-over to another copy) */
+static pid_t card_installer(const char *mode)
+{
+    pid_t p = 0;
+    char *argv[] = { "/bin/sh", FS_SD "/ByOS/payload/sys/hibyos_install.sh", (char *)mode, 0 };
+    char *envp[] = { "HIBYOS_SELF=sys", "PATH=/usr/bin:/bin:/usr/sbin:/sbin", 0 };
+    if (posix_spawn(&p, argv[0], 0, 0, argv, envp)) p = 0;
+    return p;
+}
 static void sd_return_tick(void)
 {
-    static double next; static int prev = -1, seen; static pid_t child;
+    enum { CK_LATE, CK_REPAIR, CK_VERIFY };
+    static double next; static int prev = -1, seen, kind; static pid_t child;
+    static char vver[32];
     double t = now_ms(); if (t < next) return; next = t + 2000;
     if (child > 0) {
         int stt; pid_t r = waitpid(child, &stt, WNOHANG);
         if (r == 0) return;
         child = 0;
-        if (r > 0 && WIFEXITED(stt) && WEXITSTATUS(stt) == 0) {
-            lg("sd: ByOS installed from the card after USB storage; restarting");
+        int rc = r > 0 && WIFEXITED(stt) ? WEXITSTATUS(stt) : -1;
+        if (kind == CK_VERIFY) {
+            if (rc == 0) {
+                FILE *f = fopen("/usr/data/hibymod/verified", "w");
+                if (f) { fprintf(f, "%s\n", vver); fclose(f); }
+                lg("sd: ByOS %s checked against the card: every installed file is right", vver);
+            } else if (rc == 1 && heal_tries_take() && (child = card_installer("install")) > 0) {
+                kind = CK_REPAIR;
+                lg("sd: ByOS %s does not match the card (install.log names the files); reinstalling it from the card once", vver);
+            } else if (rc == 1) {
+                lg("sd: ByOS %s does not match the card, but the repair limit is reached (Settings: reinstall from the card)", vver);
+            } else lg("sd: could not check ByOS %s against the card now (verify exit %d); at the next start", vver, rc);
+            return;
+        }
+        if (rc == 0) {
+            lg(kind == CK_REPAIR ? "sd: ByOS reinstalled from the card; restarting"
+                                 : "sd: ByOS installed from the card after USB storage; restarting");
             ota_st.restart = OTA_RS_REBOOT;
             progress_card(tr("Reiniciando para actualizar…"), 0, 1);
             act_ota_restart();
-        } else lg("sd: card back, nothing newer to install");
+        } else lg(kind == CK_REPAIR ? "sd: the reinstall from the card failed (see install.log)" : "sd: card back, nothing newer to install");
         return;
     }
     int m = sd_mounted();
@@ -2406,17 +2442,41 @@ static void sd_return_tick(void)
             if (f) { if (fgets(fv, sizeof fv, f) && fgets(fr, sizeof fr, f)) sscanf(fr, "rev %d", &frev); fclose(f); }
             f = fopen(FS_SD "/ByOS/payload/VERSION", "r");
             if (f) { if (!fgets(sv, sizeof sv, f)) sv[0] = 0; fclose(f); }
+            int has_verify = 0;
             f = fopen(FS_SD "/ByOS/payload/sys/hibyos_install.sh", "r");
-            if (f) { while (fgets(sl, sizeof sl, f)) if (sscanf(sl, "# HIBYOS_SYS_REV=%d", &srev) == 1) break; fclose(f); }
+            if (f) {
+                while (fgets(sl, sizeof sl, f)) {
+                    if (srev < 0) sscanf(sl, "# HIBYOS_SYS_REV=%d", &srev);
+                    if (!strncmp(sl, "  verify)", 9)) has_verify = 1;
+                }
+                fclose(f);
+            }
             f = fopen("/usr/data/hibymod/heal_tries", "r");
             if (f) { if (fscanf(f, "%d", &tries) != 1) tries = 0; fclose(f); }
             fv[strcspn(fv, "\r\n")] = 0; sv[strcspn(sv, "\r\n")] = 0;
-            if (fv[0] && !strcmp(fv, sv) && frev >= 0 && srev > frev && tries < 2) {
-                if ((f = fopen("/usr/data/hibymod/heal_tries", "w"))) { fprintf(f, "%d\n", tries + 1); fclose(f); }
-                char *argv[] = { "/bin/sh", FS_SD "/ByOS/payload/sys/hibyos_install.sh", "install", 0 };
-                char *envp[] = { "HIBYOS_SELF=sys", "PATH=/usr/bin:/bin:/usr/sbin:/sbin", 0 };
-                if (posix_spawn(&child, argv[0], 0, 0, argv, envp)) child = 0;
-                else lg("sd: ByOS %s did not finish installing (installer rev %d); retrying once with the card's rev %d", fv, frev, srev);
+            if (fv[0] && !strcmp(fv, sv) && frev >= 0 && srev > frev && tries < 2 && heal_tries_take()) {
+                if ((child = card_installer("install")) > 0) {
+                    kind = CK_REPAIR;
+                    lg("sd: ByOS %s did not finish installing (installer rev %d); retrying once with the card's rev %d", fv, frev, srev);
+                }
+                return;
+            }
+            /* The update finished, but before rev 4 two installers could run at once and leave a
+             * wrong file that no later check notices (VM 18-12: 1.2.3 -> 1.2.4 from the card put the
+             * About layout in the status bar's topbar.view; the status bar vanished and ByOS never
+             * recognised HiBy's home again). Once per version, on the first start that has the same
+             * version on the card: the card's installer compares every installed file with the
+             * payload; if one differs it reinstalls (same limit as above) and the shell restarts. */
+            char iv[32] = "", done[32] = "";
+            if ((f = fopen("/usr/data/hibymod/payload_version", "r"))) { if (!fgets(iv, sizeof iv, f)) iv[0] = 0; fclose(f); }
+            if ((f = fopen("/usr/data/hibymod/verified", "r"))) { if (!fgets(done, sizeof done, f)) done[0] = 0; fclose(f); }
+            iv[strcspn(iv, "\r\n")] = 0; done[strcspn(done, "\r\n")] = 0;
+            if (iv[0] && !strcmp(iv, sv) && strcmp(done, iv) && has_verify) {
+                snprintf(vver, sizeof vver, "%s", iv);
+                if ((child = card_installer("verify")) > 0) {
+                    kind = CK_VERIFY;
+                    lg("sd: first start of ByOS %s: checking every installed file against the card", iv);
+                }
                 return;
             }
         }
@@ -2427,7 +2487,7 @@ static void sd_return_tick(void)
     if (seen && prev == 0 && m == 1 && !access("/usr/bin/hibyos_install.sh", X_OK) && access("/data/.hibymod_noinstall", F_OK)) {
         char *argv[] = { "/usr/bin/hibyos_install.sh", "late", 0 };
         if (posix_spawn(&child, argv[0], 0, 0, argv, environ)) child = 0;
-        else lg("sd: card back, checking for a ByOS update on it");
+        else { kind = CK_LATE; lg("sd: card back, checking for a ByOS update on it"); }
     }
     if (m == 1) seen = 1;
     prev = m;

@@ -22,6 +22,9 @@
 #include <unistd.h>
 #define W 320
 #define H 480
+/* layouts that follow the screen height (hibyshell.c, since the R1 port); at H = 480 both are y */
+#define YB(y) ((y) + (H - 480))
+#define YM(y) ((y) + (H - 480) / 2)
 struct sprite { int w, h; uint16_t *rgb; uint8_t *a; };
 static double fake_ms = 1000;
 static double now_ms(void) { return fake_ms; }

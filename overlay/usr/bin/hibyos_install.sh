@@ -11,6 +11,8 @@
 #                               instalado (el que llama reinicia), 1 si no habia nada que hacer.
 #   hibyos_install.sh install   a mano (ADB): instala aunque la version sea la misma.
 #   hibyos_install.sh status    versiones instalada y de la SD
+#   hibyos_install.sh verify    compara lo instalado con el payload de la SD (no cambia nada):
+#                               0 todo coincide, 1 hay ficheros distintos, 2 no se puede comprobar
 #   hibyos_install.sh sysok NOMBRE  0 si /usr/data/hibymod/sys/NOMBRE es un sustituto valido
 #                               de ese script del rootfs (ver "sustitutos" abajo, docs/OTA.md)
 #
@@ -332,7 +334,14 @@ install_lock()
 {
     mkdir -p $TMPD 2>/dev/null
     if ! mkdir $TMPD/install.lock 2>/dev/null; then
-        op=$(cat $TMPD/install.lock/pid 2>/dev/null)
+        # the owner writes its pid right after mkdir: an empty pid is a lock being taken now, not a
+        # stale one (two copies started in the same second both installed: VM 19-12). Stale only
+        # if still empty after a few seconds or its process is gone.
+        op=; i=0
+        while [ $i -lt 5 ]; do
+            op=$(cat $TMPD/install.lock/pid 2>/dev/null); [ -n "$op" ] && break
+            sleep 1; i=$((i + 1))
+        done
         if [ -n "$op" ] && kill -0 "$op" 2>/dev/null; then
             log "otra instalacion en curso (pid $op): esta no hace nada"
             return 1
@@ -455,6 +464,99 @@ do_install_locked()
     echo "$NEWV" > $HM/payload_version
     sync
     log "ByOS $NEWV instalado ($(du -sk $HM/shell $HM/preload $TH 2>/dev/null | awk '{s+=$1} END{print s}') KB)"
+    return 0
+}
+
+# Is what is installed exactly what the card's payload installs? Changes nothing (only logs).
+# Before rev 4 two installers could run at once (the boot script and the shell, both "late") and
+# leave a wrong file behind that no hash noticed afterwards: an update 1.2.3 -> 1.2.4 from the
+# card installed the About layout as the status bar's topbar.view, the status bar disappeared and
+# the shell never recognised HiBy's home again (VM 18-12). The 1.2.4 shell runs this once on the
+# first start of a version and reinstalls when it fails.
+#   payload files: md5 of the installed copy against MANIFEST.md5 (one md5sum run);
+#   derived files: sha256 of the installed copy against the result derive/INDEX states.
+# Theme files that the mirror home replaced (mirror_on) are compared with the mirror's copy.
+# "opt" derived files the installer skipped (not in payload_files) are the firmware's own: not
+# checked. Files the shell edits on purpose (SHELL_EDITED) are rebuilt here (derive_one) and
+# compared without those edits. Exit 0 = everything matches, 1 = some file differs (the first
+# ones are logged), 2 = cannot check now (no payload, other version on the card, an installation
+# is running).
+# volume.dlg: Settings > Sound > Volume Indicator (vol_ui_apply in hibyshell.c) adds or removes its
+# "visible":"hide", lines
+SHELL_EDITED=" theme/layout/theme3/dialog/volume.dlg "
+nohide() { grep -v '^[[:space:]]*"visible":"hide",[[:space:]]*$' "$1"; }
+do_verify()
+{
+    [ -f $PL/MANIFEST.md5 ] && [ -n "$(sd_ver)" ] || { log "verify: no hay payload en la SD"; return 2; }
+    [ "$(sd_ver)" = "$(installed_ver)" ] || { log "verify: la SD tiene $(sd_ver) y esta instalada $(installed_ver): no se compara"; return 2; }
+    op=$(cat $TMPD/install.lock/pid 2>/dev/null)
+    if [ -n "$op" ] && kill -0 "$op" 2>/dev/null; then log "verify: instalacion en curso (pid $op)"; return 2; fi
+    mkdir -p $TMPD || return 2
+    mir=0; [ -f $HM/mirror_on ] && mir=1
+    # 1. payload files -> "md5  path under $HM" (dest_of in awk: one pass, no process per file)
+    awk -v mir=$mir '
+        NF >= 2 && $2 !~ /\.\./ {
+            f = $2; d = ""
+            if (f == "bin/hibymod_disp.so") d = "preload/hibymod_disp.so"
+            else if (f ~ /^bin\//) d = "shell/" substr(f, 5)
+            else if (f ~ /^(shell|theme|sys)\//) d = f
+            else if (f ~ /^mirror\//) { d = "payload_mirror/" substr(f, 8); mm[substr(f, 8)] = $1 }
+            if (d == "") next
+            n++; dd[n] = d; s[n] = $1
+        }
+        END {
+            for (i = 1; i <= n; i++) {
+                x = s[i]
+                if (mir && dd[i] ~ /^theme\// && (substr(dd[i], 7) in mm)) x = mm[substr(dd[i], 7)]
+                print x "  " dd[i]
+            }
+        }' $PL/MANIFEST.md5 > $TMPD/verify.md5 || return 2
+    nf=$(wc -l < $TMPD/verify.md5)
+    (cd $HM && md5sum -c $TMPD/verify.md5 2>&1) | grep -v ': OK$' | grep -v '^md5sum:' | sed 's/: [^:]*$//' > $TMPD/verify.bad
+    # 2. derived files
+    if [ -f $PL/derive/INDEX ]; then
+        : > $TMPD/verify.seen
+        DRV=$TMPD/verify_derive; rm -rf $DRV; mkdir -p $DRV || return 2
+        while read -r kind dest want base bsum strip id rest; do
+            case "$kind" in req|opt) ;; *) continue ;; esac
+            case "$dest $base $id" in *..*) continue ;; esac
+            d=$(dest_of "$dest"); [ -n "$d" ] || continue
+            grep -qxF "$dest" $TMPD/verify.seen && continue
+            case "$d" in
+                payload_mirror/*) [ -f "$HM/$d" ] || continue ;;    # not built for this firmware
+                *) grep -qxF "$d" $HM/payload_files 2>/dev/null || continue ;;
+            esac
+            case "$SHELL_EDITED" in
+                *" $dest "*)
+                    # the expected file itself (first recipe whose firmware base matches), without
+                    # the lines the shell may have changed
+                    [ -n "$STOCK" ] || stock_open || { echo "$dest" >> $TMPD/verify.seen; continue; }
+                    b=$(drv_base "$base")
+                    [ -n "$b" ] && [ -f "$b" ] && [ "$(sha_of "$b")" = "$bsum" ] && derive_one "$b" "$strip" "$id" "$want" || continue
+                    echo "$dest" >> $TMPD/verify.seen; nf=$((nf + 1))
+                    nohide $DRV/out.tmp > $DRV/a.tmp; nohide "$HM/$d" > $DRV/b.tmp 2>/dev/null
+                    cmp -s $DRV/a.tmp $DRV/b.tmp || echo "$d" >> $TMPD/verify.bad
+                    continue ;;
+            esac
+            echo "$dest" >> $TMPD/verify.seen
+            exp=$want
+            if [ $mir = 1 ]; then
+                case "$d" in theme/*) [ -f "$HM/payload_mirror/${d#theme/}" ] && exp=$(sha_of "$HM/payload_mirror/${d#theme/}") ;; esac
+            fi
+            nf=$((nf + 1))
+            [ "$(sha_of "$HM/$d")" = "$exp" ] || echo "$d" >> $TMPD/verify.bad
+        done < $PL/derive/INDEX
+        [ -z "$STOCK" ] || stock_close
+        rm -rf $DRV $TMPD/verify.seen
+    fi
+    nb=$(wc -l < $TMPD/verify.bad)
+    if [ "$nb" -gt 0 ]; then
+        log "verify: ByOS $(sd_ver): $nb de $nf ficheros no coinciden con la SD: $(head -n 5 $TMPD/verify.bad | tr '\n' ' ')"
+        rm -f $TMPD/verify.md5 $TMPD/verify.bad
+        return 1
+    fi
+    log "verify: ByOS $(sd_ver): los $nf ficheros coinciden con la SD"
+    rm -f $TMPD/verify.md5 $TMPD/verify.bad
     return 0
 }
 
@@ -581,6 +683,11 @@ case "$1" in
     ;;
   sysok)
     sys_ok "$2"
+    exit $?
+    ;;
+  verify)
+    sd_ok || { log "verify: SD no montada"; exit 2; }
+    do_verify
     exit $?
     ;;
   status)
