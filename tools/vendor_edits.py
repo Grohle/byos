@@ -45,8 +45,10 @@ is no longer on such a player).
 Players: "models" lists the players (ids of tools/models.json) whose firmware the entry is for.
 Without it the entry is for the HiBy R3 II (2025) only ("r3ii_2025"), the player every entry was
 written for. An entry is listed for another player only after its official file was checked to be
-byte-identical there (same `stock` size and SHA-256): today etc/init.d/S11jpeg_display_shell and
-usr/bin/hiby_player.sh, which are the same on the R3 II v1.3 and the R1 V2.0. The list is explicit
+byte-identical there (same `stock` size and SHA-256): today etc/init.d/S11jpeg_display_shell, which
+is the same on the R3 II v1.3 and the R1 V2.0. usr/bin/hiby_player.sh is the same official file on
+both too, but it has one entry per player: the R1's mirror home fallback names theme2 (its dark
+theme), the R3 II's theme3 (change one, change the other: export/update --model r1). The list is explicit
 on purpose (not "any firmware whose file has the stock SHA-256"): the screen layouts were drawn for
 the R3 II, and a layout file of another player that happened to match must not get them silently.
 load(model=...) returns the entries of one player; the same path may appear in two entries only

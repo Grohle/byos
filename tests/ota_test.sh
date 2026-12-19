@@ -32,12 +32,19 @@ gcc -O1 -g -Wall -Wextra -Wno-unused-function -Wno-sign-compare -Wno-unused-para
     -fno-sanitize-recover=undefined -DOTA_PUBKEY_HEX="\"$PUB\"" -I$R/src -o $T/ota_test $R/tests/ota_test.c -lpthread \
     || { echo "build failed"; exit 1; }
 $T/ota_test unit $FIX || fails=$((fails + 1))
-# the shell's own build flags on the core (no warnings with -Wall -Wextra)
-gcc -fsyntax-only -Wall -Wextra -Wno-unused-function -DOTA_CORE_ONLY -I$R/src -x c - <<'EOF' 2>&1 | grep -v '^$' && bad "warnings in the core" || ok "core compiles without warnings (-Wall -Wextra)"
+# the HiBy R1 build of the same code (-DHM_MODEL_R1: format 2 + "model": "r1", payload-r1/)
+gcc -O1 -g -Wall -Wextra -Wno-unused-function -Wno-sign-compare -Wno-unused-parameter -fsanitize=address,undefined \
+    -fno-sanitize-recover=undefined -DHM_MODEL_R1 -DOTA_PUBKEY_HEX="\"$PUB\"" -I$R/src -o $T/ota_test_r1 $R/tests/ota_test.c -lpthread \
+    || { echo "build (R1) failed"; exit 1; }
+$T/ota_test_r1 unit $FIX || fails=$((fails + 1))
+# the shell's own build flags on the core (no warnings with -Wall -Wextra), both players
+for M in "" -DHM_MODEL_R1; do
+gcc -fsyntax-only -Wall -Wextra -Wno-unused-function -DOTA_CORE_ONLY $M -I$R/src -x c - <<'EOF' 2>&1 | grep -v '^$' && bad "warnings in the core ${M:-R3 II}" || ok "core compiles without warnings (-Wall -Wextra ${M:-R3 II})"
 static void lg(const char *f, ...) { (void)f; }
 #include "ota_net.inc.c"
 int main(void) { return 0; }
 EOF
+done
 
 echo; echo "=== 2. tools"
 KEYDIR=$T/keys; mkdir -p $KEYDIR
@@ -262,6 +269,9 @@ chk "the verified copy on the SD is kept" "grep -q 'Faster scrolling' $SIM/sd/By
 $PY $R/tests/ota_mkpayload.py $P/0.9.9 0.9.9 --shell 9 && release 0.9.9 $P/0.9.9 "" $FIX/test2.key
 r=$(op check); echo "     $r"
 chk "signed with another key: SIG error" "[ \"$(field "$r" err)\" = SIG ]"
+cp $T/rel/r1/hibyos-update-r1.json $SRV/hibyos-update.json        # validly signed, but for the R1 (format 2)
+r=$(op check); echo "     $r"
+chk "an R1 release served under the R3 II name: FORMAT error, nothing changed" "[ \"$(field "$r" state)\" = ERROR ] && [ \"$(field "$r" err)\" = FORMAT ] && [ \"\$(cat $H/payload_version)\" = 0.9.2 ] && grep -q 'Faster scrolling' $SIM/sd/ByOS/ota/hibyos-update.json"
 rm -f $SRV/hibyos-update.json
 r=$(op check); echo "     $r"
 chk "server without the file (404): NET error" "[ \"$(field "$r" err)\" = NET ]"
@@ -297,6 +307,113 @@ $PY $R/tools/ota_release.py --key $FIX/test1.key --changelog $T/cl.json --versio
 r=$(op check); r=$(op install); echo "     $r"
 chk "installed older than min_version: refused (MINVER)" "[ \"$(field "$r" err)\" = MINVER ]"
 
-echo; echo "worker log: $T/worker.log, server log: $T/http.log"
+echo; echo "=== 4. HiBy R1 flow (the R1 build of the worker: hibyos-update-r1.json, format 2, payload-r1/)"
+S1=$T/dev1; H1=$S1/data/hibymod
+mkdir -p $S1/sd $S1/data/hibymod $S1/tmp $S1/flags
+for d in layout/theme2/launcher litegui/theme2/launcher; do mkdir -p $S1/res/$d; done   # the R1 has theme2 only
+printf 'stock r1 view' > $S1/res/layout/theme2/launcher/hiby_launcher_apps.view
+printf 'PNG r1 stock' > $S1/res/litegui/theme2/launcher/music.png
+mkdir -p $S1/proot$S1; cp -a $S1/res $S1/proot$S1/res
+echo R1 > $S1/webhost                                                   # the installer's player: R1
+echo "/dev/mmcblk0 $S1/sd exfat rw 0 0" > $S1/mounts
+echo 80 > $S1/batt; echo 0 > $S1/usb; cp $SIM/hibymod_cli $S1/hibymod_cli
+export HIBYOS_HM=$H1 HIBYOS_DATA=$S1/data HIBYOS_SD=$S1/sd HIBYOS_SD_RE=" $S1/sd " HIBYOS_RES=$S1/res HIBYOS_MOUNTS=$S1/mounts \
+    HIBYOS_ROOTFS=$S1/proot HIBYOS_TMP=$S1/tmp HIBYOS_FLAGS=$S1/flags HIBYOS_WEBHOST=$S1/webhost
+export OTA_SD=$S1/sd OTA_HM=$H1 OTA_MOUNTS=$S1/mounts OTA_BATT=$S1/batt OTA_USB=$S1/usb OTA_CLI=$S1/hibymod_cli
+export OTA_URL=http://127.0.0.1:$PORT/latest/download/hibyos-update-r1.json
+op1() { $T/ota_test_r1 op "$@" 2>>$T/worker_r1.log | tail -1; }
+sdver1() { head -1 $S1/sd/ByOS/payload-r1/VERSION 2>/dev/null; }
+prevver1() { head -1 $S1/sd/ByOS/ota/previous/payload-r1/VERSION 2>/dev/null; }
+release1() {   # version payload_dir [prev]: an R1 release (format 2) on the local server
+    local prev=""; [ -n "${3:-}" ] && prev="--prev-payload $3"
+    $PY $R/tools/ota_release.py --model r1 --key $FIX/test1.key --changelog $T/cl.json --version $1 --payload $2 $prev \
+        --url-base http://127.0.0.1:$PORT/dl/ --out $T/rel1/$1 --allow-key-mismatch >$T/rel1_$1.txt || { cat $T/rel1_$1.txt; return 1; }
+    cp $T/rel1/$1/hibyos-payload-r1-$1.tar $T/rel1/$1/hibyos-update-r1.json $SRV/
+}
+forge1() {   # version payload_dir tar_top: re-tars the R1 release of that version (entries under tar_top/) and signs it
+    $PY - "$R/tools" "$2" "$3" "$SRV/hibyos-update-r1.json" "$SRV/hibyos-payload-r1-$1.tar" "$FIX/test1.key" <<'EOF'
+import hashlib, json, os, sys
+sys.path.insert(0, sys.argv[1])
+import ota_release, ota_sign
+pl, top, jp, tp, key = sys.argv[2:7]
+ota_release.build_tar(pl, tp, top)
+d = json.load(open(jp, encoding="utf-8"))
+d["payload"]["size"] = os.path.getsize(tp)
+d["payload"]["sha256"] = hashlib.sha256(open(tp, "rb").read()).hexdigest()
+d["signature"] = "ed25519:" + "0" * 128
+open(jp, "wb").write(ota_sign.sign_bytes((json.dumps(d, ensure_ascii=False, indent=1) + "\n").encode(), ota_sign.load_seed(key)))
+EOF
+}
+P1=$T/payloads_r1; mkdir -p $P1
+$PY $R/tests/ota_mkpayload.py $P1/0.9.0 0.9.0 --model r1 --shell 0 --override
+$PY $R/tests/ota_mkpayload.py $P1/0.9.1 0.9.1 --model r1 --shell 1 --override
+$PY $R/tests/ota_mkpayload.py $P1/0.9.2 0.9.2 --model r1 --shell 1 --disp 2 --override
+$PY $R/tests/ota_mkpayload.py $P1/0.9.3 0.9.3 --model r1 --shell 3 --override
+$PY $R/tests/ota_mkpayload.py $P1/0.9.3x 0.9.3 --model r1 --shell 3 --override --model-file r3ii_2025
+$PY $R/tests/ota_mkpayload.py $P1/0.9.3n 0.9.3 --model r1 --shell 3 --override --model-file ""
+mkdir -p $S1/sd/ByOS; cp -a $P1/0.9.0 $S1/sd/ByOS/payload-r1
+cp -a $P/0.9.1 $S1/sd/ByOS/payload                                     # an R3 II payload on the same card: never touched
+dash $R/overlay/usr/bin/hibyos_install.sh install >/dev/null
+chk "R1: 0.9.0 installed by the installer from ByOS/payload-r1" "[ \"\$(cat $H1/payload_version)\" = 0.9.0 ] && cmp -s $P1/0.9.0/bin/hibyshell $H1/shell/hibyshell"
+printf 'lang en\n' > $H1/shell/launcher.conf; printf 'mine' > $H1/power.conf
+r3card() { [ "$(head -1 $S1/sd/ByOS/payload/VERSION)" = 0.9.1 ] && cmp -s $P/0.9.1/bin/hibyshell $S1/sd/ByOS/payload/bin/hibyshell && [ ! -e $S1/sd/ByOS/ota/previous/payload ]; }
+userstate1() { grep -q 'lang en' $H1/shell/launcher.conf && [ "$(cat $H1/power.conf)" = mine ]; }
+
+release1 0.9.1 $P1/0.9.1 $P1/0.9.0 || bad "ota_release --model r1 0.9.1"
+r=$(op1 check); echo "     $r"
+chk "R1 check: 0.9.1 available from hibyos-update-r1.json" "[ \"$(field "$r" state)\" = AVAILABLE ] && [ \"$(field "$r" installed)\" = 0.9.0 ]"
+chk "R1 check went through /latest/download/hibyos-update-r1.json" "grep -q '^GET /latest/download/hibyos-update-r1.json - 302' $T/http.log && grep -q '^GET /dl/hibyos-update-r1.json - 200' $T/http.log"
+chk "the verified R1 document is kept as ota/hibyos-update.json (same file as hibysync stages)" "grep -q '\"model\": \"r1\"' $S1/sd/ByOS/ota/hibyos-update.json"
+SIZE1=$(stat -c %s $SRV/hibyos-payload-r1-0.9.1.tar)
+echo $((SIZE1 / 2)) > $SRV/.cut
+r=$(op1 install); echo "     $r"
+chk "R1: dropped download paused with hibyos-payload-r1-0.9.1.tar.part" "[ \"$(field "$r" state)\" = PAUSED ] && [ -s $S1/sd/ByOS/ota/hibyos-payload-r1-0.9.1.tar.part ]"
+r=$(op1 install); echo "     $r"
+chk "R1: resumed with Range" "grep -q \"^GET /dl/hibyos-payload-r1-0.9.1.tar bytes=$((SIZE1 / 2))- 206\" $T/http.log"
+chk "R1: 0.9.1 installed, interface restart only (MODEL restarts nothing)" "[ \"$(field "$r" state)\" = DONE ] && [ \"$(field "$r" restart)\" = 1 ] && [ \"\$(cat $H1/payload_version)\" = 0.9.1 ] && cmp -s $P1/0.9.1/bin/hibyshell $H1/shell/hibyshell"
+chk "R1: SD payload-r1 = 0.9.1, ota/previous/payload-r1 = 0.9.0, stage and download removed" "[ \"\$(sdver1)\" = 0.9.1 ] && [ \"\$(prevver1)\" = 0.9.0 ] && [ \"$(field "$r" prev)\" = 0.9.0 ] && [ ! -e $S1/sd/ByOS/ota/stage ] && [ ! -e $S1/sd/ByOS/ota/hibyos-payload-r1-0.9.1.tar ]"
+chk "R1: the R3 II payload on the card untouched, no ota/previous/payload" "r3card"
+chk "R1: user state untouched" "userstate1"
+r=$(op1 check); echo "     $r"
+chk "R1: check again: up to date" "[ \"$(field "$r" state)\" = UPTODATE ]"
+r=$(op1 rollback); echo "     $r"
+chk "R1 restore previous: 0.9.0 back, payload-r1 and previous/payload-r1 swapped" "[ \"$(field "$r" state)\" = DONE ] && [ \"\$(cat $H1/payload_version)\" = 0.9.0 ] && [ \"\$(sdver1)\" = 0.9.0 ] && [ \"\$(prevver1)\" = 0.9.1 ] && cmp -s $P1/0.9.0/bin/hibyshell $H1/shell/hibyshell"
+r=$(op1 rollback); echo "     $r"
+chk "R1: and forward again to 0.9.1" "[ \"$(field "$r" state)\" = DONE ] && [ \"\$(cat $H1/payload_version)\" = 0.9.1 ] && [ \"\$(prevver1)\" = 0.9.0 ] && r3card"
+
+echo "  -- R1: documents and payloads of the other player"
+cp $SRV/hibyos-update-r1.json $T/u1.json
+release 0.9.2 $P/0.9.2 $P/0.9.1 && cp $SRV/hibyos-update.json $SRV/hibyos-update-r1.json     # a signed R3 II document (format 1)
+r=$(op1 check); echo "     $r"
+chk "R3 II release (format 1, signed) at the R1 URL: FORMAT, logged as another player's" "[ \"$(field "$r" state)\" = ERROR ] && [ \"$(field "$r" err)\" = FORMAT ] && grep -q 'signed update for another player, not for r1' $T/worker_r1.log"
+chk "the R1's verified copy on the SD is kept" "grep -q '\"model\": \"r1\"' $S1/sd/ByOS/ota/hibyos-update.json && [ ! -e $S1/sd/ByOS/ota/hibyos-update.json.new ]"
+$PY - $T/u1.json $SRV/hibyos-update-r1.json $FIX/test1.key "$R/tools" <<'EOF'
+import json, sys
+sys.path.insert(0, sys.argv[4])
+import ota_sign
+d = json.load(open(sys.argv[1], encoding="utf-8")); d["model"] = "r3ii_2025"; d["signature"] = "ed25519:" + "0" * 128
+open(sys.argv[2], "wb").write(ota_sign.sign_bytes((json.dumps(d, ensure_ascii=False, indent=1) + "\n").encode(), ota_sign.load_seed(sys.argv[3])))
+EOF
+r=$(op1 check); echo "     $r"
+chk "format 2 signed for model r3ii_2025: FORMAT" "[ \"$(field "$r" err)\" = FORMAT ]"
+sed 's/"model": "r1"/"model": "r3"/' $T/u1.json > $SRV/hibyos-update-r1.json
+r=$(op1 check); echo "     $r"
+chk "model changed after signing: SIG" "[ \"$(field "$r" err)\" = SIG ]"
+release1 0.9.3 $P1/0.9.3 $P1/0.9.1 && forge1 0.9.3 $P1/0.9.3x payload-r1
+r=$(op1 check); echo "     $r"
+r=$(op1 install); echo "     $r"
+chk "signed R1 release whose payload's MODEL says r3ii_2025: TAR error, nothing swapped" "[ \"$(field "$r" err)\" = TAR ] && grep -q \"the payload is for 'r3ii_2025', not for r1\" $T/worker_r1.log && [ \"\$(cat $H1/payload_version)\" = 0.9.1 ] && [ \"\$(sdver1)\" = 0.9.1 ] && [ \"\$(prevver1)\" = 0.9.0 ] && [ ! -e $S1/sd/ByOS/ota/stage ]"
+forge1 0.9.3 $P1/0.9.3n payload-r1
+r=$(op1 check); r=$(op1 install); echo "     $r"
+chk "signed R1 release whose payload has no MODEL (= r3ii_2025): TAR error" "[ \"$(field "$r" err)\" = TAR ] && [ \"\$(cat $H1/payload_version)\" = 0.9.1 ]"
+forge1 0.9.3 $P1/0.9.3 payload
+r=$(op1 check); r=$(op1 install); echo "     $r"
+chk "signed R1 release whose tar is under payload/ (R3 II layout): TAR error, nothing extracted" "[ \"$(field "$r" err)\" = TAR ] && [ \"\$(cat $H1/payload_version)\" = 0.9.1 ] && [ \"\$(sdver1)\" = 0.9.1 ] && r3card"
+release1 0.9.3 $P1/0.9.3 $P1/0.9.1
+r=$(op1 check); r=$(op1 install); echo "     $r"
+chk "the genuine R1 0.9.3: installed" "[ \"$(field "$r" state)\" = DONE ] && [ \"\$(cat $H1/payload_version)\" = 0.9.3 ] && [ \"\$(prevver1)\" = 0.9.1 ] && r3card && userstate1"
+release1 0.9.4 $P1/0.9.2 2>/dev/null; chk "ota_release --model r1 refuses a payload of another version" "[ ! -e $T/rel1/0.9.4/hibyos-update-r1.json ]"
+
+echo; echo "worker log: $T/worker.log ($T/worker_r1.log), server log: $T/http.log"
 [ $fails = 0 ] && echo "ALL OK" || echo "$fails FAILURES"
 exit $fails

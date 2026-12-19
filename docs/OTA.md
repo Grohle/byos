@@ -175,8 +175,10 @@ signed or verified, so a document cannot be moved to the other player without fa
    (test: `r1_payload.tar`), nothing is swapped in;
 3. the installer (revision 5) refuses a payload whose `MODEL` is not the player's.
 
-What the shell (`src/ota_net.inc.c`, not changed yet) must do for the R1 build, and for the
-R3 II from the version that learns about players:
+What the shell (`src/ota_net.inc.c`) does for the R1 build (implemented, `OTA_MODEL`/`OTA_PL`;
+tested by `tests/ota_test.sh`, sections 1 and 4, with the client built a second time with
+`-DHM_MODEL_R1`), and must do for the R3 II from the version that learns about players (the R3 II
+build is still byte for byte the client of before the R1 port: format 1 only, `model` ignored):
 
 - the model of the build: `r1` with `HM_MODEL_R1`, else `r3ii_2025`;
 - URLs: the R1 reads `.../releases/latest/download/hibyos-update-r1.json` and, for the beta
@@ -186,8 +188,11 @@ R3 II from the version that learns about players:
   (a new error, or `OE_FORMAT`). The check runs after the signature, on the signed text;
 - the SD folder and the tar prefix of its model: `payload-r1` / `"payload-r1/"` on the R1
   (`ota_path(..., "payload-r1")`, `ota/stage/payload-r1`, `ota/previous/payload-r1`), the
-  rest of the flow unchanged; `MODEL` restarts nothing (`ota_path_restart()`: like `VERSION`);
-- before installing, compare the extracted `MODEL` (none = r3ii_2025) with the build's;
+  rest of the flow unchanged (the verified document is still kept as `ota/hibyos-update.json`,
+  the name `hibysync` stages); `MODEL` restarts nothing (`ota_path_restart()`: like `VERSION`);
+- before installing, compare the extracted `MODEL` (none = r3ii_2025) with the build's (a
+  mismatch is `OE_TAR`: nothing is swapped in); a signed document of another player is
+  `OE_FORMAT` ("isn't valid") and logged as such;
 - `hibyshell.c` also reads `ByOS/payload/VERSION` and runs `ByOS/payload/sys/hibyos_install.sh`
   (`card_installer`, `sd_return_tick`): on the R1 these must be `ByOS/payload-r1/...`.
 

@@ -1,5 +1,7 @@
 // Genera iconos PNG con transparencia a tamano exacto, dibujados por Chromium desde SVG.
 // Uso: node icons.js <salida_dir>   (necesita playwright-core y el Chromium de ms-playwright)
+// ICON_SIZE (default 56); ICON_SET=r1: the HiBy R1 home (theme/build_theme_r1.py): its six tiles
+// (games instead of dac) and a stroke that grows with the icon (2 px at 56, as on the R3 II).
 const { chromium } = require(process.env.PWCORE || 'playwright-core');
 const fs = require('fs'), path = require('path');
 
@@ -20,7 +22,9 @@ const G = {
   book: 'M4.5 5.5A2 2 0 016.5 3.5h13v15h-13a2 2 0 00-2 2zM4.5 20.5v-15M8.5 7.5h7',
   dac: 'M5 3.5h14v17H5zM9 7.5h6M12 11.5a3 3 0 100 6 3 3 0 000-6z',
   globe: 'M12 3.5a8.5 8.5 0 100 17 8.5 8.5 0 000-17zM3.5 12h17M12 3.5c3 3.3 3 13.7 0 17M12 3.5c-3 3.3-3 13.7 0 17',
+  pad: 'M7.5 7.5h9a4.5 4.5 0 014.5 4.5v1a3.5 3.5 0 01-6.2 2.2l-.9-1.2h-3.8l-.9 1.2A3.5 3.5 0 013 13v-1a4.5 4.5 0 014.5-4.5zM8 10v3.5M6.25 11.75h3.5M15.5 10.75v.01M17.5 12.75v.01',
 };
+const R1 = process.env.ICON_SET === 'r1';
 const APPS = {
   music:        ['note',  '#ff6b81', '#fa1e45'],
   sys_set:      ['gear',  '#c7c7cc', '#6e6e73'],
@@ -29,10 +33,11 @@ const APPS = {
   dac:          ['dac',   '#a5a5ad', '#55555c'],
   stream_media: ['globe', '#5ac8fa', '#0a60ff'],
 };
+if (R1) { delete APPS.dac; APPS.games = ['pad', '#d07cff', '#8e2de2']; }
 
 function iconSvg(size, glyph, c1, c2, pressed) {
   const r = size * 0.2237;               // radio de esquina de iOS
-  const g = size * 0.5, o = (size - g) / 2, sw = 2.0 * 24 / g;   // trazo ~2px reales
+  const g = size * 0.5, o = (size - g) / 2, sw = (R1 ? 2.0 * size / 56 : 2.0) * 24 / g;   // trazo ~2px reales (R1: 2 px por cada 56)
   const dark = pressed ? '<rect width="100%" height="100%" rx="' + r + '" fill="rgba(0,0,0,.28)"/>' : '';
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
   <defs><linearGradient id="g" x1="0" y1="0" x2="0.35" y2="1"><stop offset="0" stop-color="${c1}"/><stop offset="1" stop-color="${c2}"/></linearGradient>

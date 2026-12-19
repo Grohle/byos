@@ -7,7 +7,8 @@
  *     plus the RFC 8032 check S < L (no malleable signatures);
  *   - a tiny bounded JSON reader for hibyos-update.json;
  *   - version comparison (1.2.10 > 1.2.9, 1.0.0-beta < 1.0.0);
- *   - a strict ustar extractor (regular files and folders under "payload/" only: no links,
+ *   - a strict ustar extractor (regular files and folders under "payload/" ("payload-r1/" on
+ *     the HiBy R1, see OTA_PL) only: no links,
  *     no "..", no absolute paths, size limits);
  *   - MANIFEST.md5 diff -> restart needed (none / interface / reboot).
  * Worker (#ifndef OTA_CORE_ONLY): one background thread runs a whole operation (check,
@@ -44,10 +45,23 @@
 #define OTA_PUBKEY2_HEX "" /* OTA_PUBKEY2 */
 #endif
 
+/* Player of this build (docs/OTA.md, "Players"): its update document, payload folder on the card
+ * (SD/ByOS/<OTA_PL>, also ota/stage/<OTA_PL> and ota/previous/<OTA_PL>) and tar prefix "<OTA_PL>/".
+ * R3 II (2025): format 1, hibyos-update.json, payload/. HiBy R1 (-DHM_MODEL_R1): format 2 with
+ * "model": "r1", hibyos-update-r1.json, payload-r1/ (an R3 II client never reads either). */
+#ifdef HM_MODEL_R1
+#define OTA_MODEL "r1"
+#define OTA_PL "payload-r1"
+#define OTA_URL_LATEST "https://github.com/Grohle/hibyos/releases/latest/download/hibyos-update-r1.json"
+#define OTA_URL_BETA "https://github.com/Grohle/hibyos/releases/download/ota-beta/hibyos-update-r1.json"
+#else
+#define OTA_MODEL "r3ii_2025"
+#define OTA_PL "payload"
 #define OTA_URL_LATEST "https://github.com/Grohle/hibyos/releases/latest/download/hibyos-update.json"
 /* beta channel: a fixed release whose hibyos-update.json is replaced by every beta AND every stable
  * release, so a player on it always gets the newest of both (docs/OTA.md, "Channels") */
 #define OTA_URL_BETA "https://github.com/Grohle/hibyos/releases/download/ota-beta/hibyos-update.json"
+#endif
 #define OTA_JSON_MAX (64 * 1024)
 #define OTA_PAYLOAD_MAX (64LL * 1024 * 1024)
 #define OTA_TAR_FILES_MAX 8192
@@ -524,18 +538,31 @@ static int ota_name_ok(const char *n)
     for (const char *p = n; *p; p++) if (!isalnum((unsigned char)*p) && *p != '.' && *p != '_' && *p != '-') return 0;
     return !strcmp(n + l - 4, ".tar");
 }
-/* 0 = ok; -1 = not a valid ByOS update description (assumes the signature was checked) */
+/* 0 = ok; -1 = not a valid ByOS update description (assumes the signature was checked).
+ * HiBy R1 build: -2 = a valid description for another player. Format 1 is the R3 II (2025) (a
+ * "model" field, if any, must say so), format 2 names its player in "model" (required); only the
+ * build's own player (OTA_MODEL) is accepted. The caller checks the signature first, so this runs
+ * on the signed text. (The R3 II build still reads format 1 only, as before the R1 port.) */
+#ifdef HM_MODEL_R1
+#define OTA_PARSE_OTHER_MODEL (-2)
+#endif
 static int ota_parse(const char *js, struct ota_info *o)
 {
     memset(o, 0, sizeof *o);
-#ifdef HM_MODEL_R1
-    (void)js; return -1;    /* R1: no online update until the per-model format (docs/OTA.md, format 2) is in this client; card updates work */
-#endif
     if (!oj_valid(js)) return -1;
     char tmp[32]; long long n; const char *v, *pl;
     if (oj_str(oj_get(js, "product"), tmp, sizeof tmp) < 0 || strcmp(tmp, "hibyos")) return -1;
+#ifdef HM_MODEL_R1
+    char model[24] = "r3ii_2025";
+    if (oj_ll(oj_get(js, "format"), &n) || (n != 1 && n != 2)) return -1;
+    if ((v = oj_get(js, "model"))) { if (oj_str(v, model, sizeof model) <= 0) return -1; }
+    else if (n == 2) return -1;
+    if (n == 1 && strcmp(model, "r3ii_2025")) return -1;
+    o->format = (int)n;
+#else
     if (oj_ll(oj_get(js, "format"), &n) || n != 1) return -1;
     o->format = 1;
+#endif
     if (oj_str(oj_get(js, "version"), o->version, sizeof o->version) < 0 || !ota_ver_ok(o->version)) return -1;
     if ((v = oj_get(js, "min_version")) && (oj_str(v, o->min_version, sizeof o->min_version) < 0 || !ota_ver_ok(o->min_version))) return -1;
     if ((v = oj_get(js, "min_firmware")) && (oj_str(v, o->min_firmware, sizeof o->min_firmware) < 0 || !ota_ver_ok(o->min_firmware))) return -1;
@@ -554,6 +581,9 @@ static int ota_parse(const char *js, struct ota_info *o)
     for (int i = 0; i < 64; i++) if (!isxdigit((unsigned char)o->sha256[i])) return -1; else o->sha256[i] = (char)tolower((unsigned char)o->sha256[i]);
     if (oj_ll(oj_get(pl, "size"), &o->size) || o->size <= 0 || o->size > OTA_PAYLOAD_MAX) return -1;
     if ((v = oj_get(pl, "compression")) && (oj_str(v, tmp, sizeof tmp) < 0 || strcmp(tmp, "none"))) return -1;   /* only plain tar */
+#ifdef HM_MODEL_R1
+    if (strcmp(model, OTA_MODEL)) return OTA_PARSE_OTHER_MODEL;   /* last: a broken document is -1 whatever its player */
+#endif
     return 0;
 }
 /* changelog in language lang ("es", "zh-Hans"...): then "en", then "es", then the first one.
@@ -768,6 +798,9 @@ static int ota_tar_extract(const char *tar, const char *dest, const char *prefix
 static int ota_path_restart(const char *p)
 {
     if (!strcmp(p, "VERSION") || !strcmp(p, "MANIFEST.md5") || !strncmp(p, "Pictures/", 9)) return OTA_RS_NONE;
+#ifdef HM_MODEL_R1
+    if (!strcmp(p, "MODEL")) return OTA_RS_NONE;   /* the payload's player (R1 payloads; R3 II ones have none) */
+#endif
     if (!strcmp(p, "sys/hibyos_install.sh") || !strcmp(p, "sys/MANIFEST.sha256")) return OTA_RS_NONE;
     if (!strcmp(p, "bin/hibymod_disp.so")) return OTA_RS_REBOOT;
     if (!strncmp(p, "bin/", 4) || !strncmp(p, "shell/", 6)) return OTA_RS_SHELL;
@@ -904,7 +937,7 @@ static void ota_versions_refresh(void)
     char b[256];
     snprintf(b, sizeof b, "%s/payload_version", OP.hm); ota_first_line(b, ota_st.installed, sizeof ota_st.installed);
     ota_firmware_version(ota_st.firmware, sizeof ota_st.firmware);
-    ota_path(b, sizeof b, "ota/previous/payload/VERSION"); ota_first_line(b, ota_st.prev, sizeof ota_st.prev);
+    ota_path(b, sizeof b, "ota/previous/" OTA_PL "/VERSION"); ota_first_line(b, ota_st.prev, sizeof ota_st.prev);
     if (!ota_ver_ok(ota_st.prev)) ota_st.prev[0] = 0;
 }
 /* ota.conf: "auto 0|1", "last_check <epoch>", "beta 0|1". Without a "beta" line the channel is the
@@ -1018,7 +1051,13 @@ static int ota_adopt_json(const char *path, int *err)
     int sg = ota_sig_check(b, n);
     if (sg) { *err = sg == OTA_SIG_NOKEY ? OE_NOKEY : OE_SIG; free(b); return -1; }
     struct ota_info in;
+#ifdef HM_MODEL_R1
+    int pr = ota_parse(b, &in);
+    if (pr == OTA_PARSE_OTHER_MODEL) lg("ota: %s is a signed update for another player, not for " OTA_MODEL, path);
+    if (pr) { *err = OE_FORMAT; free(b); return -1; }
+#else
     if (ota_parse(b, &in)) { *err = OE_FORMAT; free(b); return -1; }
+#endif
     pthread_mutex_lock(&ota_st.mu);
     free(ota_st.json); ota_st.json = b; ota_st.info = in; ota_st.have_info = 1;
     pthread_mutex_unlock(&ota_st.mu);
@@ -1085,10 +1124,10 @@ static void op_check(void)
     }
     ota_set(s, OE_NONE);
 }
-/* SD/ByOS/payload <-> ota/previous/payload and the staged one */
+/* SD/ByOS/<OTA_PL> <-> ota/previous/<OTA_PL> and the staged one */
 static int ota_swap_in(const char *stage_pl, const char *pl, const char *prevdir)
 {
-    char prev_pl[320]; snprintf(prev_pl, sizeof prev_pl, "%s/payload", prevdir);
+    char prev_pl[320]; snprintf(prev_pl, sizeof prev_pl, "%s/" OTA_PL, prevdir);
     if (ota_mkdirs(prevdir) || ota_rm_rf(prev_pl)) return -1;
     if (ota_exists(pl) && rename(pl, prev_pl)) return -1;
     if (rename(stage_pl, pl)) { if (ota_exists(prev_pl)) rename(prev_pl, pl); return -1; }
@@ -1097,7 +1136,7 @@ static int ota_swap_in(const char *stage_pl, const char *pl, const char *prevdir
 }
 static int ota_swap_back(const char *pl, const char *prevdir, const char *stage_dir)
 {
-    char prev_pl[320], st_pl[320]; snprintf(prev_pl, sizeof prev_pl, "%s/payload", prevdir); snprintf(st_pl, sizeof st_pl, "%s/payload", stage_dir);
+    char prev_pl[320], st_pl[320]; snprintf(prev_pl, sizeof prev_pl, "%s/" OTA_PL, prevdir); snprintf(st_pl, sizeof st_pl, "%s/" OTA_PL, stage_dir);
     if (!ota_exists(prev_pl)) return -1;
     if (ota_rm_rf(stage_dir) || ota_mkdirs(stage_dir)) return -1;
     if (ota_exists(pl) && rename(pl, st_pl)) return -1;
@@ -1139,8 +1178,8 @@ static void op_install(void)
     if (in.min_version[0] && ota_st.installed[0] && ota_vercmp(ota_st.installed, in.min_version) < 0) { ota_set(OS_ERROR, OE_MINVER); return; }
     if (ota_st.installed[0] && ota_vercmp(in.version, ota_st.installed) <= 0 && !ota_st.allow_down) { ota_set(OS_ERROR, OE_DOWNGRADE); return; }
     if (!ota_power_ok()) { ota_set(OS_ERROR, OE_BATT); return; }
-    ota_path(d, sizeof d, "ota"); ota_path(pl, sizeof pl, "payload");
-    snprintf(stage, sizeof stage, "%s/stage", d); snprintf(stage_pl, sizeof stage_pl, "%s/payload", stage);
+    ota_path(d, sizeof d, "ota"); ota_path(pl, sizeof pl, OTA_PL);
+    snprintf(stage, sizeof stage, "%s/stage", d); snprintf(stage_pl, sizeof stage_pl, "%s/" OTA_PL, stage);
     snprintf(prevdir, sizeof prevdir, "%s/previous", d);
     if (ota_mkdirs(d)) { ota_set(OS_ERROR, OE_IO); return; }
     ota_tar_paths(tar, sizeof tar); snprintf(part, sizeof part, "%s.part", tar);
@@ -1167,13 +1206,19 @@ static void op_install(void)
     int hr = ota_file_sha256(tar, hex, &sz, &ota_st.frac, &ota_st.cancel);
     if (hr == -2) { ota_set(OS_PAUSED, OE_NONE); return; }
     if (hr || sz != in.size || strcmp(hex, in.sha256)) { lg("ota: sha256 %s (want %s) %lld bytes", hex, in.sha256, sz); unlink(tar); ota_set(OS_ERROR, OE_SHA); return; }
-    /* 3. extract to ota/stage/payload */
+    /* 3. extract to ota/stage/<OTA_PL> */
     if (!ota_sd_ok()) { ota_set(OS_ERROR, OE_NOSD); return; }
     if (!ota_power_ok()) { ota_set(OS_ERROR, OE_BATT); return; }
     ota_st.frac = 0; ota_set(OS_EXTRACTING, OE_NONE);
     if (ota_mkdirs(stage)) { ota_set(OS_ERROR, OE_IO); return; }
-    int xr = ota_tar_extract(tar, stage, "payload/", &ota_st.frac, 0);
+    int xr = ota_tar_extract(tar, stage, OTA_PL "/", &ota_st.frac, 0);
     char v[32]; snprintf(b, sizeof b, "%s/VERSION", stage_pl); ota_first_line(b, v, sizeof v);
+#ifdef HM_MODEL_R1
+    /* the payload's player (MODEL; none = r3ii_2025) must be this one: nothing is swapped in otherwise
+     * (the installer checks it again before touching anything) */
+    char mdl[32]; snprintf(b, sizeof b, "%s/MODEL", stage_pl); ota_first_line(b, mdl, sizeof mdl);
+    if (!xr && strcmp(mdl[0] ? mdl : "r3ii_2025", OTA_MODEL)) { lg("ota: the payload is for '%s', not for " OTA_MODEL, mdl[0] ? mdl : "r3ii_2025"); xr = -1; }
+#endif
     snprintf(b, sizeof b, "%s/MANIFEST.md5", stage_pl);
     if (xr || strcmp(v, in.version) || !ota_exists(b)) {
         lg("ota: extraction rc=%d version '%s'", xr, v); ota_rm_rf(stage);
@@ -1217,9 +1262,9 @@ static void op_rollback(void)
     if (!ota_sd_ok()) { ota_set(OS_ERROR, OE_NOSD); return; }
     if (!ota_st.prev[0]) { ota_set(OS_ERROR, OE_NOPREV); return; }
     if (!ota_power_ok()) { ota_set(OS_ERROR, OE_BATT); return; }
-    ota_path(d, sizeof d, "ota"); ota_path(pl, sizeof pl, "payload");
+    ota_path(d, sizeof d, "ota"); ota_path(pl, sizeof pl, OTA_PL);
     snprintf(prevdir, sizeof prevdir, "%s/previous", d); snprintf(stage, sizeof stage, "%s/stage", d);
-    snprintf(a, sizeof a, "%s/MANIFEST.md5", pl); snprintf(b2, sizeof b2, "%s/payload/MANIFEST.md5", prevdir);
+    snprintf(a, sizeof a, "%s/MANIFEST.md5", pl); snprintf(b2, sizeof b2, "%s/" OTA_PL "/MANIFEST.md5", prevdir);
     int rk = ota_restart_kind(a, b2);
     ota_set(OS_RESTORING, OE_NONE);
     if (ota_swap_back(pl, prevdir, stage)) { ota_set(OS_ERROR, OE_IO); return; }

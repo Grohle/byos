@@ -148,7 +148,20 @@ static void lconf_default(void)
 #define STB_IMAGE_WRITE_STATIC
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
-#define MIRROR_PNG "/usr/data/hibymod/theme/litegui/theme3/launcher/mirror.png"
+/* HiBy R1 (-DHM_MODEL_R1): its dark theme is theme2, and its stock UI is 480x800 with the home view
+ * under a 50-row status bar. mirror.png is therefore the launcher at PANEL size, panel rows 50-799
+ * (480x750), scaled from the shell's 320x533 frame exactly as the display library scales it
+ * (hm_up_line): read back at 1/1.5 (hm_down_line) the stock home gives the launcher's own pixels,
+ * so mirror.sig (logical points, mirror_sig_sample) matches it. R3 II: the frame's rows 30-479. */
+#ifdef HM_MODEL_R1
+#define MIRROR_DIR "/usr/data/hibymod/theme/litegui/theme2/launcher"
+#define MIRROR_W HM_PW
+#define MIRROR_Y0 50
+#define MIRROR_H (HM_PH - MIRROR_Y0)
+#else
+#define MIRROR_DIR "/usr/data/hibymod/theme/litegui/theme3/launcher"
+#endif
+#define MIRROR_PNG MIRROR_DIR "/mirror.png"
 static void render_launcher(uint16_t *dst, double t);
 static int mirror_dirty;
 static void mirror_save(void);
@@ -940,24 +953,46 @@ static void launcher_leave(void)
 
 static void mirror_save(void)
 {
-    if (access("/usr/data/hibymod/theme/litegui/theme3/launcher", F_OK)) return;
+    if (access(MIRROR_DIR, F_OK)) return;
     float s = V.scroll; int e = V.edit, pa = V.pressed_app, da = V.drag_app, mo = music_on, ha = hud_active;
     V.scroll = 0; V.edit = 0; V.pressed_app = -1; V.drag_app = -1; music_on = 0; hud_active = 0;
     render_launcher(img_sheet, now_ms());
     V.scroll = s; V.edit = e; V.pressed_app = pa; V.drag_app = da; music_on = mo; hud_active = ha;
     have_under = 0;                                    /* img_sheet reutilizado */
+#ifdef HM_MODEL_R1
+    /* panel rows MIRROR_Y0..HM_PH of the frame scaled like the library does (see MIRROR_DIR) */
+    unsigned char *rgbb = malloc((size_t)MIRROR_W * MIRROR_H * 3);
+    if (!rgbb) return;
+    {
+        uint32_t row32[HM_PW / 2]; uint16_t row[HM_PW];      /* hm_up_line stores 32-bit words */
+        for (int Y = MIRROR_Y0; Y < HM_PH; Y++) {
+            hm_up_line((uint16_t *)row32, img_sheet, Y);
+            memcpy(row, row32, sizeof row);
+            unsigned char *o = rgbb + (size_t)(Y - MIRROR_Y0) * MIRROR_W * 3;
+            for (int x = 0; x < MIRROR_W; x++) {
+                uint16_t p = row[x];
+                o[x * 3] = (uint8_t)((p >> 11) * 255 / 31); o[x * 3 + 1] = (uint8_t)(((p >> 5) & 63) * 255 / 63); o[x * 3 + 2] = (uint8_t)((p & 31) * 255 / 31);
+            }
+        }
+    }
+#else
     unsigned char *rgbb = malloc(W * (H - 30) * 3);
     if (!rgbb) return;
     for (int i = 0; i < W * (H - 30); i++) {
         uint16_t p = img_sheet[30 * W + i];
         rgbb[i * 3] = (uint8_t)((p >> 11) * 255 / 31); rgbb[i * 3 + 1] = (uint8_t)(((p >> 5) & 63) * 255 / 63); rgbb[i * 3 + 2] = (uint8_t)((p & 31) * 255 / 31);
     }
+#endif
     /* sample the signature BEFORE the frame goes: drop_pages() really zeroes it since 5dae822 */
     int sig_pts[8][2]; uint16_t sig_px[8]; int sig_n = mirror_sig_sample(img_sheet, sig_pts, sig_px);
     drop_pages(img_sheet, sizeof img_sheet);   /* solo era el fotograma del espejo */
     stbi_write_png_compression_level = 3;
     int len = 0;
+#ifdef HM_MODEL_R1
+    unsigned char *png = stbi_write_png_to_mem(rgbb, MIRROR_W * 3, MIRROR_W, MIRROR_H, 3, &len);
+#else
     unsigned char *png = stbi_write_png_to_mem(rgbb, W * 3, W, H - 30, 3, &len);
+#endif
     free(rgbb);
     mirror_dirty = 0;
     if (!png) return;

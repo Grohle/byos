@@ -12,6 +12,25 @@
  * Desactivar: /usr/data/hibymod/no_hibykb. */
 
 #define HK_BG 0x18E4                 /* fondo del teclado de HiBy */
+/* Rows of its keys (centres), the merged Enter key and the first row of the keyboard. The R1
+ * V2.0 T9 (measured in the VM: "Create new playlist" and the Qobuz login) has the R3 II's layout
+ * and colour, 4 rows of 63 px from y 277 (panel 415-800), 2-px black gaps at x 63-64, 127-128,
+ * 191-192, 255-256; the R3 II's from y 225. Columns are the same (32, 96, 160, 224, 288). */
+#ifdef HM_MODEL_R1
+#define HK_R0 308
+#define HK_R1 372
+#define HK_R2 436
+#define HK_R3 501
+#define HK_ENTER_Y 469
+#define HK_TOP 277
+#else
+#define HK_R0 258
+#define HK_R1 322
+#define HK_R2 386
+#define HK_R3 448
+#define HK_ENTER_Y 418
+#define HK_TOP 225
+#endif
 static int hk_near(uint16_t p, uint16_t q)
 {
     return abs((p >> 11) - (q >> 11)) <= 1 && abs(((p >> 5) & 63) - ((q >> 5) & 63)) <= 1 && abs((p & 31) - (q & 31)) <= 1;
@@ -25,7 +44,13 @@ static int hk_rowm(const uint16_t *img, int y) { int n = 0; for (int x = 0; x < 
 static int is_hiby_kb(const uint16_t *img)
 {
 #ifdef HM_MODEL_R1
-    (void)img; return 0;     /* R1 V2.0 keyboard not measured yet: HiBy shows its own */
+    /* key rows above their labels (310 of 320 pixels each: 5 keys of 62), the black gaps between
+     * the keys (the item menu's sheet, also near 0x18E4, has none) and nothing above y 277 */
+    static const int gap[] = { 63, 128, 191, 256 };
+    for (int i = 0; i < 4; i++) if (lum(img[282 * W + gap[i]]) > 8 || lum(img[346 * W + gap[i]]) > 8) return 0;
+    if (hk_rowm(img, 282) >= W / 2 && hk_rowm(img, 346) >= W / 2 && hk_rowm(img, 410) >= W / 2 && hk_rowm(img, 272) < W / 10) return 1;
+    return hk_row(img, 282) >= W * 95 / 100 && hk_row(img, 346) >= W * 95 / 100 && hk_row(img, 410) >= W * 95 / 100 &&
+           hk_row(img, 525) >= W * 80 / 100 && hk_row(img, 272) < W / 2;
 #endif
     if (hk_rowm(img, 258) >= W / 2 && hk_rowm(img, 322) >= W / 2 && hk_rowm(img, 386) >= W / 2 && hk_rowm(img, 215) < W / 10) return 1;
     return hk_row(img, 231) >= W * 95 / 100 && hk_row(img, 290) >= W * 95 / 100 && hk_row(img, 353) >= W * 95 / 100 &&
@@ -34,6 +59,22 @@ static int is_hiby_kb(const uint16_t *img)
 enum { HM_LOWER, HM_UPPER, HM_DIGIT, HM_SYM, HM_UNKNOWN };
 static int hk_mode_of(const uint16_t *img)
 {
+#ifdef HM_MODEL_R1
+    /* R1: at its scale "ABC" and "()[]" light the same (top 46 / 40, total 153 / 128), so the Shift
+     * key tells letters (176 lit pixels in x 262-315, y 360-383) from "." (digits, 2) and "'\"`~"
+     * (symbols, 33); then the centre key: digits "2" total 56 vs symbols 128, "ABC" vs "abc" by its
+     * upper rows (y 296-303: 46 vs 8). Measured on the four modes in the VM. */
+    int sh = 0, ct = 0, cu = 0;
+    for (int y = 360; y < 384; y++) for (int x = 262; x < 316; x++) {
+        uint16_t p = img[y * W + x]; sh += (p >> 11) * 8 + ((p >> 5) & 63) * 4 + (p & 31) * 8 > 400;
+    }
+    for (int y = 296; y < 320; y++) for (int x = 140; x < 180; x++) {
+        uint16_t p = img[y * W + x]; int b = (p >> 11) * 8 + ((p >> 5) & 63) * 4 + (p & 31) * 8 > 400;
+        ct += b; if (y < 304) cu += b;
+    }
+    if (sh >= 100) return cu >= 25 ? HM_UPPER : HM_LOWER;
+    return ct < 90 ? HM_DIGIT : HM_SYM;
+#endif
     int top = 0, tot = 0;
     for (int y = 258 - 12; y < 258 + 12; y++) for (int x = 140; x < 180; x++) {
         uint16_t p = img[y * W + x]; int b = (p >> 11) * 8 + ((p >> 5) & 63) * 4 + (p & 31) * 8 > 400;
@@ -42,15 +83,15 @@ static int hk_mode_of(const uint16_t *img)
     return tot < 90 ? HM_DIGIT : top >= 65 ? HM_UPPER : top >= 42 ? HM_SYM : HM_LOWER;
 }
 struct hk_key { short x, y; const char *chars; };
-static const struct hk_key HK_LET[] = { {160, 258, "abc"}, {224, 258, "def"}, {96, 322, "ghi"}, {160, 322, "jkl"}, {224, 322, "mno"},
-                                        {96, 386, "pqrs"}, {160, 386, "tuv"}, {224, 386, "wxyz"}, {96, 258, "._@/#"}, {192, 448, " "} };
-static const struct hk_key HK_DIG[] = { {96, 258, "1"}, {160, 258, "2"}, {224, 258, "3"}, {96, 322, "4"}, {160, 322, "5"}, {224, 322, "6"},
-                                        {96, 386, "7"}, {160, 386, "8"}, {224, 386, "9"}, {160, 448, "0"} };
+static const struct hk_key HK_LET[] = { {160, HK_R0, "abc"}, {224, HK_R0, "def"}, {96, HK_R1, "ghi"}, {160, HK_R1, "jkl"}, {224, HK_R1, "mno"},
+                                        {96, HK_R2, "pqrs"}, {160, HK_R2, "tuv"}, {224, HK_R2, "wxyz"}, {96, HK_R0, "._@/#"}, {192, HK_R3, " "} };
+static const struct hk_key HK_DIG[] = { {96, HK_R0, "1"}, {160, HK_R0, "2"}, {224, HK_R0, "3"}, {96, HK_R1, "4"}, {160, HK_R1, "5"}, {224, HK_R1, "6"},
+                                        {96, HK_R2, "7"}, {160, HK_R2, "8"}, {224, HK_R2, "9"}, {160, HK_R3, "0"} };
 /* (el "." y el "-" del modo numerico son el punto decimal y el signo negativo: solo valen una vez
  * / al principio de un numero (medido: "-5-" salia "-5"). Se escriben desde letras o simbolos.) */
-static const struct hk_key HK_SYM[] = { {96, 258, "!?"}, {160, 258, "()[]"}, {224, 258, "/\\|"}, {96, 322, "$%"}, {160, 322, "@#&"},
-                                        {224, 322, "+-*^"}, {288, 322, "'\"`~"}, {96, 386, "_{}"}, {160, 386, ":;"}, {224, 386, "<=>"},
-                                        {160, 448, ".,"}, {224, 448, " "} };
+static const struct hk_key HK_SYM[] = { {96, HK_R0, "!?"}, {160, HK_R0, "()[]"}, {224, HK_R0, "/\\|"}, {96, HK_R1, "$%"}, {160, HK_R1, "@#&"},
+                                        {224, HK_R1, "+-*^"}, {288, HK_R1, "'\"`~"}, {96, HK_R2, "_{}"}, {160, HK_R2, ":;"}, {224, HK_R2, "<=>"},
+                                        {160, HK_R3, ".,"}, {224, HK_R3, " "} };
 /* donde esta c en el modo m: tecla y numero de toques (0 = no esta) */
 static int hk_find(int m, char c, int *x, int *y)
 {
@@ -81,13 +122,13 @@ static void hk_tap(int x, int y) { inj_tap(x, y); hk_lt = now_ms(); }
 static void hk_set_mode(int m)
 {
     if (hk_mode == m) return;
-    if (m == HM_DIGIT) hk_tap(32, 258);
-    else if (m == HM_SYM) hk_tap(32, 386);
-    else { hk_tap(32, 322); msleep(120); if (m == HM_UPPER) { hk_tap(288, 322); } }
+    if (m == HM_DIGIT) hk_tap(32, HK_R0);
+    else if (m == HM_SYM) hk_tap(32, HK_R2);
+    else { hk_tap(32, HK_R1); msleep(120); if (m == HM_UPPER) { hk_tap(288, HK_R1); } }
     msleep(140);
     int seen = hk_mode_of(fr1);                    /* comprobar en su fotograma */
-    if (m == HM_UPPER && seen == HM_LOWER) { hk_tap(288, 322); msleep(140); }
-    if (m == HM_LOWER && seen == HM_UPPER) { hk_tap(288, 322); msleep(140); }
+    if (m == HM_UPPER && seen == HM_LOWER) { hk_tap(288, HK_R1); msleep(140); }
+    if (m == HM_LOWER && seen == HM_UPPER) { hk_tap(288, HK_R1); msleep(140); }
     hk_mode = m; hk_lx = -1;
 }
 /* letras sin tilde: el T9 de HiBy no las tiene */
@@ -135,8 +176,8 @@ static void *hk_thread(void *a)
         int kind = hk_q[hk_qh].kind; char c = hk_q[hk_qh].c; hk_qh = (hk_qh + 1) % 512; hk_busy = 1;
         pthread_mutex_unlock(&hk_mu);
         if (kind == HK_RESET) { hk_mode = HM_UNKNOWN; hk_set_mode(HM_LOWER); }
-        else if (kind == HK_BACK) { if (hk_lx >= 0) { double w = 780 - (now_ms() - hk_lt); if (w > 0) msleep((int)w); } hk_tap(288, 258); msleep(60); hk_lx = -1; }
-        else if (kind == HK_ENTER) { if (hk_lx >= 0) { double w = 780 - (now_ms() - hk_lt); if (w > 0) msleep((int)w); } hk_tap(288, 418); hk_lx = -1; }
+        else if (kind == HK_BACK) { if (hk_lx >= 0) { double w = 780 - (now_ms() - hk_lt); if (w > 0) msleep((int)w); } hk_tap(288, HK_R0); msleep(60); hk_lx = -1; }
+        else if (kind == HK_ENTER) { if (hk_lx >= 0) { double w = 780 - (now_ms() - hk_lt); if (w > 0) msleep((int)w); } hk_tap(288, HK_ENTER_Y); hk_lx = -1; }
         else hk_type(c);
     }
     hk_busy = 0;
@@ -163,7 +204,7 @@ static void hk_diff(const char *o, int ol, const char *n, int nl)
 static void hk_redraw(uint16_t *dst, int pressed)
 {
     int top = KB_Y; if (top > H) top = H; if (top < 0) top = 0;
-    int keep = top < 225 ? top : 225;
+    int keep = top < HK_TOP ? top : HK_TOP;
     fr1_copy(dst, 0, keep);
     for (int i = keep * W; i < top * W; i++) dst[i] = 0;
     kb_draw(dst, pressed);

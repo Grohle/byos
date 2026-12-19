@@ -496,6 +496,8 @@ static int is_home(const uint16_t *img)
 #define SK_BACK_Y 59
 #define SK_PLANE_BACK_X 21
 #define SK_PLANE_BACK_Y 25
+#define SK_LOGIN_CANCEL_X 87       /* "Cancel" of the stock login page (is_stock_login) */
+#define SK_LOGIN_CANCEL_Y 186
 #else
 #define SK_BATT_X0 286
 #define SK_BATT_Y0 8
@@ -510,11 +512,21 @@ static int is_home(const uint16_t *img)
 #define SK_BACK_Y 48
 #define SK_PLANE_BACK_X 22
 #define SK_PLANE_BACK_Y 48
+#define SK_LOGIN_CANCEL_X 80
+#define SK_LOGIN_CANCEL_Y 165
 #endif
 static int has_statusbar(const uint16_t *img)
 {
     int bright = 0;
     for (int y = SK_BATT_Y0; y < SK_BATT_Y1; y++) for (int x = SK_BATT_X0; x < 318; x++) if (lum(img[y * W + x]) > 150) bright++;
+#ifdef HM_MODEL_R1
+    /* R1 V2.0 draws the low battery icon (5 %, VM) as a red frame (luma 77) with a thin white
+     * line: 8 bright pixels, so every stock screen lost its status bar (no back, no dialogs, the
+     * pull-down not seen) below ~10 %. Its red pixels count too (55 in the box at 5 %). */
+    for (int y = SK_BATT_Y0; y < SK_BATT_Y1; y++) for (int x = SK_BATT_X0; x < 318; x++) {
+        uint16_t p = img[y * W + x]; if ((p >> 11) >= 26 && ((p >> 5) & 63) < 20 && (p & 31) < 10) bright++;
+    }
+#endif
     return bright > SK_BATT_MIN;
 }
 /* Now Playing: sin barra de estado y con el boton circular blanco de reproducir/pausa */
@@ -547,7 +559,15 @@ static int is_hiby_modal(const uint16_t *img)
 static int is_cc(const uint16_t *img)
 {
 #ifdef HM_MODEL_R1
-    (void)img; return 0;       /* R1 V2.0's pull-down has no handle: not recognised */
+    /* R1 V2.0's pull-down (hiby_pull_down_menu.view) has no handle: two rounded cards 0x18C3
+     * (logical x 13-305: toggles + brightness y 39-225, music y 242-486) on black, black gap at
+     * y 226-241 and black below 487, its own status bar on top. A swipe up from the bottom edge
+     * closes it (VM), so the bottom gesture stays HiBy's while it is open, as on the R3 II. */
+    static const int card[][2] = { {30, 45}, {30, 130}, {30, 215}, {290, 45}, {290, 130}, {30, 250}, {30, 370}, {30, 478}, {290, 300}, {290, 478} };
+    static const int dark[][2] = { {160, 233}, {160, 505}, {5, 300}, {314, 130} };
+    for (unsigned i = 0; i < sizeof card / sizeof *card; i++) if (!px_near(img[card[i][1] * W + card[i][0]], 0x18C3)) return 0;
+    for (unsigned i = 0; i < sizeof dark / sizeof *dark; i++) if (lum(img[dark[i][1] * W + dark[i][0]]) > 8) return 0;
+    return has_statusbar(img);
 #endif
     int c = 0, s = 0;
     for (int x = 140; x < 180; x++) if (lum(img[460 * W + x]) > 70) c++;
@@ -560,7 +580,18 @@ static int is_cc(const uint16_t *img)
 static int is_stock_login(const uint16_t *img)
 {
 #ifdef HM_MODEL_R1
-    (void)img; return 0;       /* R1: not measured (needs a Qobuz login page) */
+    /* R1 V2.0: Qobuz without a session opens hiby_tidal_login.view (VM, Wi-Fi state faked):
+     * user and password fields 0x2104 (logical x 47-272, y 95-123 / 127-155, black gap at 124),
+     * Cancel / Connect at y 186, its T9 below (keys 0x18E4 from y 277). It has a back arrow, but
+     * Cancel is what leaves it (to Stream media), as on the R3 II. Fields: their right end (no
+     * text); keys: away from the labels (0x0001 = a ByOS theme's invisible key, hibykb.inc.c). */
+    static const int lbox[][2] = { {268, 100}, {268, 150}, {240, 100}, {160, 282}, {8, 350}, {312, 380}, {160, 522} };
+    for (unsigned i = 0; i < sizeof lbox / sizeof *lbox; i++) {
+        uint16_t px = img[lbox[i][1] * W + lbox[i][0]]; int l = lum(px);
+        if (i >= 3 && px == 0x0001) continue;
+        if (l < 15 || l > 40) return 0;
+    }
+    return lum(img[125 * W + 160]) < 8 && lum(img[250 * W + 5]) < 8 && lum(img[240 * W + 240]) < 8 && has_statusbar(img);
 #endif
     static const int box[][2] = { {54, 66}, {262, 66}, {54, 123}, {262, 123}, {262, 87}, {160, 236}, {8, 300}, {312, 340}, {160, 440} };   /* fondo de las casillas (sin texto) y teclas */
     /* los 4 ultimos son teclas de su T9: con el tema de ByOS son invisibles (0x0001 exacto, ver
@@ -760,7 +791,7 @@ static int back_to_home(void)
     for (int i = 0; i < 8; i++) {
         if (is_home(fr1)) return 1;
         uint32_t c = st->cap_frames;
-        if (is_stock_login(fr1)) { lg("nav: inicio de sesion de fabrica -> Cancel"); inj_tap(80, 165); }
+        if (is_stock_login(fr1)) { lg("nav: inicio de sesion de fabrica -> Cancel"); inj_tap(SK_LOGIN_CANCEL_X, SK_LOGIN_CANCEL_Y); }
         else if (still >= 2) { lg("nav: la flecha no responde; deslizamiento de atras de HiBy"); inj_swipe(2, 240, 230, 240, 8, 120); still = 0; }
 #ifdef HM_MODEL_R1
         else if (is_plane(fr1)) inj_tap(SK_PLANE_BACK_X, SK_PLANE_BACK_Y);
@@ -1315,17 +1346,31 @@ static uint16_t *hud_base; static int hud_base_ok;
  * pantallas se ve tal cual y en las de ByOS se copia del fotograma vivo del reproductor (fr1, que
  * sigue en su inicio debajo) mientras ese dialogo esta a la vista. */
 static int vol_ui;
+#ifdef HM_MODEL_R1
+/* R1 V2.0 (theme2/dialog/volume.dlg: volume/bg.png 440x60 at panel x 20, y 50, the same grey
+ * rgb(87,87,91)): logical x 13-306, y 33-72, a capsule of radius 20 (measured in the VM, e_vol /
+ * k_vol). The ByOS theme lives in theme2 on the R1 (hibyos_install.sh); without one (R1 payloads
+ * carry none yet) vol_ui_apply finds no file and HiBy's strip stays visible. */
+#define VS_X 13
+#define VS_Y 33
+#define VS_W 294
+#define VS_H 40
+#define VS_R 20
+#define VS_DLG "/usr/data/hibymod/theme/layout/theme2/dialog/volume.dlg"
+#else
 #define VS_X 10
 #define VS_Y 30
 #define VS_W 300
 #define VS_H 38
+#define VS_R 19
 #define VS_DLG "/usr/data/hibymod/theme/layout/theme3/dialog/volume.dlg"
+#endif
 static uint8_t vs_a[VS_W * VS_H]; static int vs_a_ok;
-static void vs_mask(void)                   /* la forma del fondo del dialogo: capsula de radio 19 */
+static void vs_mask(void)                   /* la forma del fondo del dialogo: capsula de radio VS_R (19; R1 20) */
 {
     for (int y = 0; y < VS_H; y++) for (int x = 0; x < VS_W; x++) {
-        double px = x + 0.5, py = y + 0.5, cx = px < 19 ? 19 : px > VS_W - 19 ? VS_W - 19 : px;
-        double d = sqrt((px - cx) * (px - cx) + (py - 19) * (py - 19)), c = 19 - d + 0.5;
+        double px = x + 0.5, py = y + 0.5, cx = px < VS_R ? VS_R : px > VS_W - VS_R ? VS_W - VS_R : px;
+        double d = sqrt((px - cx) * (px - cx) + (py - VS_R) * (py - VS_R)), c = VS_R - d + 0.5;
         vs_a[y * VS_W + x] = c <= 0 ? 0 : c >= 1 ? 255 : (uint8_t)(c * 255);
     }
     vs_a_ok = 1;
@@ -1710,7 +1755,11 @@ static float ocr_fg(uint16_t p)
     int r = (p >> 11) << 3, g = ((p >> 5) & 63) << 2, b = (p & 31) << 3, m = r > g ? r : g; if (b > m) m = b;
     return m / 255.f;
 }
+#ifdef HM_MODEL_R1
+#include "digits_r1.h"                  /* the R1's stock bar: its own figures and place */
+#else
 #include "digits.h"
+#endif
 /* Plantillas binarias reales de HiBy (digits.h); cada digito de la barra (fondo negro) se
  * compara con desplazamientos de +-1 px y gana el de menos pixeles distintos. */
 static int ocr_on(const uint16_t *img, int x, int y) { return ocr_fg(img[y * W + x]) > 0.55f; }
@@ -1998,9 +2047,8 @@ static void first_setup_tick(void)
     static double next; double t = now_ms();
     if (t < next) return;
     next = t + 3000;
-#ifdef HM_MODEL_R1
-    return;          /* no mirror home on the R1 yet (no R1 theme): nothing to save or activate */
-#endif
+    /* HiBy R1 too (theme2, mirror.png at panel size: see MIRROR_DIR in launcher.inc.c). Without the
+     * ByOS theme installed, mirror_save() does nothing and MIRROR_PNG never appears: no restart. */
     if (mirror_dirty && !launcher_on) mirror_save();
     if (access(MIRROR_PNG, F_OK) || !access("/usr/data/hibymod/mirror_on", F_OK) || !access(FIRST_SETUP_DONE, F_OK)) return;
     if (st->pcm_open && t - st->pcm_last_ms < 2000) return;          /* sonando: esperar */

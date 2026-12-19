@@ -35,8 +35,7 @@
 # installer that predates the R1 port (it only knows ByOS/payload) never meets an R1 payload. A
 # payload names its player in its MODEL file (no MODEL = r3ii_2025, as every payload before the R1
 # port) and one for another player is refused before anything is changed. On the R1 the ByOS
-# theme lives in theme2 (its dark theme; it has no theme3) and, while the R1 payload carries no
-# theme, the theme and home mirror steps have nothing to do. The R3 II path is unchanged.
+# theme and the home mirror live in theme2 (its dark theme; it has no theme3): HOMETH below.
 
 HM=${HIBYOS_HM:-/usr/data/hibymod}
 DATA=${HIBYOS_DATA:-/usr/data}
@@ -56,20 +55,23 @@ MODEL=$HIBYOS_MODEL
 if [ -z "$MODEL" ]; then
     case "$(cat $WEBHOST 2>/dev/null | tr -d '\r\n\t ')" in R1) MODEL=r1 ;; *) MODEL=r3ii_2025 ;; esac
 fi
-# per player: payload folder, theme folders of /usr/resource, the one that must exist, the home
-# mirror (R3 II only) and the value of the dark theme in user.ini (see dark_theme)
+# per player: payload folder, theme folders of /usr/resource, the one that must exist, the theme
+# folder of the home screen and its mirror picture, and the value of the dark theme in user.ini
+# (see dark_theme)
 case "$MODEL" in
   r3ii_2025)
     PL=$SDM/ByOS/payload
     ALLSUBS="layout/theme2 layout/theme3 litegui/theme2 litegui/theme3"
     STOCK_REQ=layout/theme3
+    HOMETH=theme3
     MIRROR_PNG=litegui/theme3/launcher/mirror.png
     DARK=2 ;;
   r1)
     PL=$SDM/ByOS/payload-r1
     ALLSUBS="layout/theme2 litegui/theme2"
     STOCK_REQ=layout/theme2
-    MIRROR_PNG=
+    HOMETH=theme2
+    MIRROR_PNG=litegui/theme2/launcher/mirror.png
     DARK=1 ;;
   *) echo "hibyos_install.sh: unknown player '$MODEL' (r3ii_2025 or r1)" >&2; exit 1 ;;
 esac
@@ -222,7 +224,7 @@ clean_partial()
 # ------------------------------------------------------------------ inicio espejo
 # El inicio de fabrica pasa a ser un espejo del launcher cuando hibyshell ha generado
 # launcher/mirror.png (en el primer arranque aun no existe: se queda el inicio normal).
-# MIRROR_PNG (arriba, por reproductor): vacio = sin inicio espejo (R1).
+# MIRROR_PNG (arriba, por reproductor): vacio = sin inicio espejo.
 mirror_apply()
 {
     [ -n "$MIRROR_PNG" ] && [ -f $TH/$MIRROR_PNG ] && [ -d $HM/payload_mirror ] || return 0
@@ -465,13 +467,13 @@ do_install_locked()
 
     # 3. inicio de fabrica sin launcher (hiby_player.sh lo usa si el launcher no arranca):
     #    iconos y vista normales del tema, tambien cuando el espejo esta activo (solo con
-    #    inicio espejo: el R1 no tiene tema de ByOS todavia)
+    #    inicio espejo; tema del inicio: HOMETH)
     if [ -n "$MIRROR_PNG" ]; then
         rm -rf $HM/mirror_bak; mkdir -p $HM/mirror_bak
-        for f in $PL/theme/litegui/theme3/launcher/*.png; do
+        for f in $PL/theme/litegui/$HOMETH/launcher/*.png; do
             [ -f "$f" ] && { put "$f" $HM/mirror_bak/$(basename "$f") || { fail "mirror_bak"; return 1; }; }
         done
-        put "$(src_of theme/layout/theme3/launcher/hiby_launcher_apps.view)" $HM/launcher_view.bak || { fail "launcher_view.bak"; return 1; }
+        put "$(src_of theme/layout/$HOMETH/launcher/hiby_launcher_apps.view)" $HM/launcher_view.bak || { fail "launcher_view.bak"; return 1; }
     fi
     rm -f $HM/mirror_on
     mirror_apply || { fail "no se pudo aplicar el inicio espejo"; return 1; }
@@ -611,7 +613,7 @@ pending()
     return 0
 }
 
-# ByOS is drawn for the player's dark theme (theme3). After a factory reset the player starts
+# ByOS is drawn for the player's dark theme (theme3; R1 theme2). After a factory reset the player starts
 # with the light one and its menus show over ByOS. user.ini is the player's settings struct as
 # is (docs/research_settings_api.md); the UI theme is the 32-bit value at 0x1c (2 = dark,
 # found by comparing the file before and after changing it in the stock settings). On the R1 the

@@ -2,6 +2,7 @@
  * Built and driven by tests/ota_test.sh (fixtures from tests/ota_fixtures.py).
  *   ota_test unit FIXDIR            hashes, Ed25519, signatures, JSON, versions, tar, manifests,
  *                                   translation table
+ * Built twice: R3 II (2025) (default) and HiBy R1 (-DHM_MODEL_R1: format 2, payload-r1/).
  *   ota_test op load|check|install|install-down|rollback [pause-at BYTES]
  *                                   runs one worker operation (paths from OTA_* variables) and
  *                                   prints "state=... err=... restart=N installed=V prev=P got=G" */
@@ -75,9 +76,12 @@ static void t_json(const char *dir)
     char line[1200]; int n = 0;
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\n")] = 0;
-        char name[100], sg[8], lang[16] = "", cl[800] = ""; int parse;
-        int k = sscanf(line, "%99s %7s %d %15s %799[^\n]", name, sg, &parse, lang, cl);
-        if (k < 3) continue;
+        char name[100], sg[8], lang[16] = "", cl[800] = ""; int parse, parse_r1;
+        int k = sscanf(line, "%99s %7s %d %d %15s %799[^\n]", name, sg, &parse, &parse_r1, lang, cl);
+        if (k < 4) continue;
+#ifdef HM_MODEL_R1
+        parse = parse_r1;                      /* the HiBy R1 build: format 2 + "model": "r1" */
+#endif
         char fp[800]; snprintf(fp, sizeof fp, "%s/json/%s", dir, name);
         size_t len; char *b = ota_read_file(fp, OTA_JSON_MAX, &len); CHECK(b, "read %s", name); if (!b) continue;
         int got = ota_sig_check_keys(b, len, keys, 1);
@@ -93,7 +97,10 @@ static void t_json(const char *dir)
                   "good.json fields: %s %s %lld %d %d", in.version, in.min_version, in.size, in.needs_firmware, in.restart);
             CHECK(!strcmp(in.name, "hibyos-payload-0.9.1.tar") && !strncmp(in.url, "https://github.com/", 19) && strlen(in.sha256) == 64, "good.json payload");
         }
-        if (!strcmp(name, "upper_sha.json") && !pr) CHECK(!strcmp(in.sha256, "abababababababababababababababababababababababababababababababab"), "sha256 lower-cased");
+        if (!strcmp(name, "r1_good.json") && !pr) {
+            CHECK(in.format == 2 && !strcmp(in.version, "0.9.1") && in.size == 123456 && in.restart == OTA_RS_SHELL, "r1_good.json fields: %d %s %lld", in.format, in.version, in.size);
+            CHECK(!strcmp(in.name, "hibyos-payload-r1-0.9.1.tar") && strstr(in.url, "/hibyos-payload-r1-0.9.1.tar"), "r1_good.json payload: %s", in.name);
+        }        if (!strcmp(name, "upper_sha.json") && !pr) CHECK(!strcmp(in.sha256, "abababababababababababababababababababababababababababababababab"), "sha256 lower-cased");
         if (!strcmp(name, "restart_none.json") && !pr) CHECK(in.restart == OTA_RS_NONE, "restart none");
         if (lang[0]) {
             char out[800]; ota_changelog(b, lang, out, sizeof out);
@@ -102,7 +109,7 @@ static void t_json(const char *dir)
         free(b); n++;
     }
     fclose(f);
-    printf("  json: %d documents\n", n);
+    printf("  json: %d documents (player " OTA_MODEL ")\n", n);
     /* truncation is reported, never overflows */
     char small[6]; int r = oj_str("\"abcdefghij\"", small, sizeof small);
     CHECK(r == -2 && !strcmp(small, "abcde"), "oj_str truncation: %d '%s'", r, small);
@@ -177,6 +184,30 @@ static void t_tar(const char *dir)
     snprintf(tp, sizeof tp, "%s/tar/good.tar", dir); snprintf(dest, sizeof dest, "%s/tarwork", dir); ota_mkdirs(dest);
     CHECK(ota_tar_extract(tp, dest, "payload/", 0, &cancel) == -2, "cancel");
     ota_rm_rf(dest);
+    /* the prefix the worker uses (OTA_PL "/"): each player extracts only its own tar */
+    static const struct { const char *name; int r3, r1; } M[] = {
+        { "good.tar", 0, -1 }, { "python_ustar.tar", 0, -1 }, { "r1_payload.tar", -1, 0 },
+        { "r1_traversal.tar", -1, -1 }, { "r1_prefix.tar", -1, -1 }, { "r1_mixed.tar", -1, -1 },
+    };
+    for (unsigned i = 0; i < sizeof M / sizeof M[0]; i++) {
+#ifdef HM_MODEL_R1
+        int want = M[i].r1;
+#else
+        int want = M[i].r3;
+#endif
+        char evil[900];
+        snprintf(tp, sizeof tp, "%s/tar/%s", dir, M[i].name);
+        ota_rm_rf(dest); ota_mkdirs(dest);
+        int rc = ota_tar_extract(tp, dest, OTA_PL "/", 0, 0);
+        CHECK(rc == want, "%s with prefix " OTA_PL "/: rc %d, want %d", M[i].name, rc, want);
+        snprintf(evil, sizeof evil, "%s/payload/x", dest);
+        CHECK(!ota_exists(evil), "%s: payload/x written", M[i].name);
+        if (!strcmp(M[i].name, "r1_payload.tar") && !rc) {
+            char a[900], m[16]; snprintf(a, sizeof a, "%s/payload-r1/MODEL", dest); ota_first_line(a, m, sizeof m);
+            CHECK(!strcmp(m, "r1"), "r1_payload.tar: MODEL '%s'", m);
+        }
+    }
+    ota_rm_rf(dest);
 }
 
 /* ------------------------------------------------------------------ manifests -> restart */
@@ -202,6 +233,14 @@ static void t_restart(const char *dir)
         int k = ota_restart_kind(a, b);
         CHECK(k == C[i].k, "restart (%s): %d, want %d", C[i].what, k, C[i].k);
     }
+    /* MODEL (the payload's player): restarts nothing on the R1; R3 II payloads have none (that build
+     * keeps its rules of before the R1 port: an unknown file asks for a reboot) */
+    wfile(b, "11111111111111111111111111111111  VERSION\n22222222222222222222222222222222  bin/hibyshell\n33333333333333333333333333333333  bin/hibymod_disp.so\n44444444444444444444444444444444  shell/home_btn.ov\n55555555555555555555555555555555  theme/layout/theme3/x.view\n66666666666666666666666666666666  Pictures/A.png\n77777777777777777777777777777777  MODEL\n");
+#ifdef HM_MODEL_R1
+    CHECK(ota_restart_kind(a, b) == OTA_RS_NONE, "restart (MODEL added): %d, want none", ota_restart_kind(a, b));
+#else
+    CHECK(ota_restart_kind(a, b) == OTA_RS_REBOOT, "restart (MODEL added, R3 II rules): %d, want reboot", ota_restart_kind(a, b));
+#endif
     char missing[600]; snprintf(missing, sizeof missing, "%s/m_missing", dir);
     CHECK(ota_restart_kind(missing, b) == OTA_RS_REBOOT, "no old manifest -> reboot");
     unlink(a); unlink(b);
@@ -279,6 +318,17 @@ int main(int argc, char **argv)
     t_i18n();
     uint8_t k[2][32];
     CHECK(ota_keys(k) == 1, "the test build has exactly one compiled key");
+    /* the player's documents (docs/OTA.md, "Players"); the R3 II keeps its URLs of before the R1 port */
+#ifdef HM_MODEL_R1
+    CHECK(!strcmp(OTA_URL_LATEST, "https://github.com/Grohle/hibyos/releases/latest/download/hibyos-update-r1.json") &&
+          !strcmp(OTA_URL_BETA, "https://github.com/Grohle/hibyos/releases/download/ota-beta/hibyos-update-r1.json") &&
+          !strcmp(OTA_MODEL, "r1") && !strcmp(OTA_PL, "payload-r1"), "R1 URLs / model / folder");
+#else
+    CHECK(!strcmp(OTA_URL_LATEST, "https://github.com/Grohle/hibyos/releases/latest/download/hibyos-update.json") &&
+          !strcmp(OTA_URL_BETA, "https://github.com/Grohle/hibyos/releases/download/ota-beta/hibyos-update.json") &&
+          !strcmp(OTA_MODEL, "r3ii_2025") && !strcmp(OTA_PL, "payload"), "R3 II URLs / model / folder");
+#endif
+    printf("  player: " OTA_MODEL "\n");
     printf("%d passed, %d failed\n", passes, fails);
     return fails != 0;
 }

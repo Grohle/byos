@@ -14,9 +14,11 @@
 #              "qemu-mipsel-static -L ROOTFS ROOTFS/bin/busybox": the installer and every tool
 #              it calls (awk, dd, sha256sum, cp...) then run with that busybox, not the PC's
 #   SRC_SD_R1  a ByOS folder with the HiBy R1 payload, payload-r1/ ("make_payload.py --model r1";
-#              default: SRC_SD if it has payload-r1/). Without one the R1 cases (17-21) are skipped.
+#              default: SRC_SD if it has payload-r1/). Without one the R1 cases (18-21) are skipped.
 #   STOCKRES_R1  usr/resource of YOUR unpacked official R1 V2.0 firmware
 #              (default ~/hiby/r1v20/extracted/rootfs/usr/resource)
+#   EXPECT_R1  "make_payload.py --model r1 --expect" folder of that payload (default out/sd_expect_r1)
+#   HISIM_DIR  work folder (default /tmp/hisim; the vendor files go to HISIM_DIR_vendor[_r1])
 # The simulated player is an R3 II (2025) (usr/share/web/hostname "R3II_2025") except in the R1
 # cases, where it says "R1" and has the R1's own theme folders (theme1, theme2; no theme3).
 # The official files that ByOS edits are rebuilt from STOCKRES with tools/vendor_edits.py
@@ -27,8 +29,8 @@ SRC_SD=${SRC_SD:-$R/out/sd/ByOS}
 STOCKRES=${STOCKRES:-$HOME/hiby/rootfs/usr/resource}
 STOCKROOT=$(cd "$STOCKRES/../.." && pwd)
 EXPECT=${EXPECT:-$R/out/sd_expect}
-T=/tmp/hisim
-VEND=/tmp/hisim_vendor
+T=${HISIM_DIR:-/tmp/hisim}          # HISIM_DIR: another work folder, so that two runs can not meet
+VEND=${T}_vendor
 SH=dash
 [ -z "$SIM_BB" ] || SH="$SIM_BB sh"
 fails=0
@@ -43,6 +45,15 @@ python3 $R/tools/vendor_edits.py export --stock $STOCKROOT --out $VEND > $VEND.l
 for f in $INST $R/overlay/etc/init.d/S95hibymod $VEND/usr/bin/hiby_player.sh $VEND/etc/init.d/S11jpeg_display_shell; do
     dash -n $f && bash -n $f || { echo "SINTAXIS MAL: $f"; exit 1; }
 done
+# the R1's own edited files (its hiby_player.sh has its own entry: the mirror fallback in theme2)
+STOCKRES_R1=${STOCKRES_R1:-$HOME/hiby/r1v20/extracted/rootfs/usr/resource}
+VEND_R1=${T}_vendor_r1
+rm -rf $VEND_R1
+if [ -d $STOCKRES_R1 ] && python3 $R/tools/vendor_edits.py export --model r1 --stock $(cd "$STOCKRES_R1/../.." && pwd) --out $VEND_R1 > $VEND_R1.log 2>&1; then
+    for f in $VEND_R1/usr/bin/hiby_player.sh $VEND_R1/etc/init.d/S11jpeg_display_shell; do
+        dash -n $f && bash -n $f || { echo "SINTAXIS MAL: $f"; exit 1; }
+    done
+fi
 echo "sintaxis ok (dash -n, bash -n)"
 
 reset_dev()
@@ -381,8 +392,11 @@ chk "user.ini 0x1c = 2, 0x3e0 = 0" "[ \"\$(od -An -tu1 -j28 -N1 $T/data/user.ini
 SRC_SD_R1=${SRC_SD_R1:-$SRC_SD}
 STOCKRES_R1=${STOCKRES_R1:-$HOME/hiby/r1v20/extracted/rootfs/usr/resource}
 PR1=$SRC_SD_R1/payload-r1
+EXPECT_R1=${EXPECT_R1:-$R/out/sd_expect_r1}
 if [ -f $PR1/VERSION ] && [ -d $STOCKRES_R1/layout/theme2 ]; then
 V1=$(cat $PR1/VERSION)
+# same, for a file of the R1 payload (its derive/INDEX and EXPECT_R1)
+same1() { _pl=$PL; _ex=$EXPECT; PL=$PR1; EXPECT=$EXPECT_R1; same "$@"; _r=$?; PL=$_pl; EXPECT=$_ex; return $_r; }
 put_both() { rm -rf $T/sd/ByOS; mkdir -p $T/sd/ByOS; cp -a $PL $T/sd/ByOS/payload; cp -a ${1:-$PR1} $T/sd/ByOS/payload-r1; }
 
 echo; echo "=== 18. R1: fresh install from ByOS/payload-r1 (the R3 II payload next to it is ignored)"
@@ -392,7 +406,13 @@ run boot; rc=$?
 chk "sale con 0, payload_version = $V1 (the R1 payload)" "[ $rc = 0 ] && [ \"\$(cat $H/payload_version 2>/dev/null)\" = $V1 ]"
 chk "the R1 binaries (hibyshell, hibymod_disp.so) and its shell assets" "cmp -s $PR1/bin/hibyshell $H/shell/hibyshell && cmp -s $PR1/bin/hibymod_disp.so $H/preload/hibymod_disp.so && cmp -s $PR1/shell/wall.raw $H/shell/wall.raw && cmp -s $PR1/shell/home.sig $H/shell/home.sig && [ -f $H/preload_ok ]"
 chk "R1 wall.raw is 320x533" "[ \$(wc -c < $H/shell/wall.raw) = $((320 * 533 * 2)) ]"
-chk "no theme, no mirror, no launcher backups (no ByOS theme for the R1 yet)" "[ ! -e $H/theme ] && [ ! -e $H/payload_mirror ] && [ ! -e $H/mirror_bak ] && [ ! -e $H/launcher_view.bak ] && [ ! -f $H/mirror_on ] && [ -z \"\$(tr -d ' \n' < $H/payload_subs)\" ]"
+n_st1=$(find $STOCKRES_R1/layout/theme2 $STOCKRES_R1/litegui/theme2 -type f | wc -l)
+n_th1=$(find $H/theme/layout/theme2 $H/theme/litegui/theme2 -type f ! -name .hibyos_complete 2>/dev/null | wc -l)
+chk "R1 theme2 complete in /usr/data ($n_th1 files >= $n_st1 stock), no theme3, payload_subs = theme2" "[ $n_th1 -ge $n_st1 ] && [ ! -e $H/theme/layout/theme3 ] && [ ! -e $H/theme/litegui/theme3 ] && [ \"\$(cat $H/payload_subs)\" = 'layout/theme2 litegui/theme2 ' ]"
+chk "R1 home view derived on the player (theme2) and our icons and wallpaper on top" "same1 theme/layout/theme2/launcher/hiby_launcher_apps.view $H/theme/layout/theme2/launcher/hiby_launcher_apps.view && cmp -s $PR1/theme/litegui/theme2/launcher/games.png $H/theme/litegui/theme2/launcher/games.png && cmp -s $PR1/theme/litegui/theme2/launcher/wallpaper.png $H/theme/litegui/theme2/launcher/wallpaper.png"
+chk "the rest of the stock theme2 untouched (hiby_main_category.view)" "cmp -s $STOCKRES_R1/layout/theme2/hiby_main_category.view $H/theme/layout/theme2/hiby_main_category.view"
+chk "R1 mirror not active yet (no mirror.png); mirror_bak (theme2 icons), launcher_view.bak, payload_mirror" "[ ! -f $H/mirror_on ] && [ -f $H/mirror_bak/games.png ] && cmp -s $PR1/theme/litegui/theme2/launcher/music.png $H/mirror_bak/music.png && same1 theme/layout/theme2/launcher/hiby_launcher_apps.view $H/launcher_view.bak && same1 mirror/layout/theme2/launcher/hiby_launcher_apps.view $H/payload_mirror/layout/theme2/launcher/hiby_launcher_apps.view"
+chk "home.sig of the themed R1 home (the payload's, not shell/r1/home.sig)" "cmp -s $PR1/shell/home.sig $H/shell/home.sig && ! cmp -s $R/shell/r1/home.sig $H/shell/home.sig"
 chk "user.ini 0x1c = 1 (R1 dark theme)" "[ \"\$(od -An -tu1 -j28 -N1 $T/data/user.ini | tr -d ' ')\" = 1 ]"
 chk "wallpapers in /Pictures are 533 rows (9)" "[ \$(ls $T/sd/Pictures | wc -l) = 9 ] && cmp -s $PR1/Pictures/Aurora.png $T/sd/Pictures/Aurora.png"
 chk "the R3 II shell was not installed" "! cmp -s $PL/bin/hibyshell $H/shell/hibyshell"
@@ -401,6 +421,37 @@ run verify; rc=$?
 chk "verify: 0 and writes nothing" "[ $rc = 0 ] && [ -z \"\$(snap)\" ]"
 run boot; chk "second boot: nothing to do, no writes" "[ -z \"\$(snap)\" ]"
 grep instalado $T/sd/ByOS/install.log | tail -1 | sed 's/^/       /'
+
+echo; echo "=== 18b. R1: the shell writes theme2 mirror.png -> the next boot turns the mirror home on"
+printf 'PNG' > $H/theme/litegui/theme2/launcher/mirror.png
+run boot
+chk "mirror_on, mirror view in theme2" "[ -f $H/mirror_on ] && same1 mirror/layout/theme2/launcher/hiby_launcher_apps.view $H/theme/layout/theme2/launcher/hiby_launcher_apps.view"
+chk "transparent icons in theme2 (games and music), mirror.png kept" "cmp -s $PR1/mirror/litegui/theme2/launcher/games.png $H/theme/litegui/theme2/launcher/games.png && cmp -s $PR1/mirror/litegui/theme2/launcher/music.png $H/theme/litegui/theme2/launcher/music.png && [ \"\$(cat $H/theme/litegui/theme2/launcher/mirror.png)\" = PNG ]"
+if python3 -c 'import PIL' 2>/dev/null; then
+    chk "the mirror icons are fully transparent, at the stock size (140x140)" "python3 -c \"
+from PIL import Image
+for n in ('music', 'games', 'stream_media_s', 'sys_set', 'wireless', 'book'):
+    im = Image.open('$PR1/mirror/litegui/theme2/launcher/' + n + '.png').convert('RGBA')
+    assert im.size == (140, 140) and im.getextrema()[3] == (0, 0), n
+\""
+fi
+touch $T/stamp; sleep 1; run boot
+chk "next boot: no writes" "[ -z \"\$(snap)\" ]"
+run verify; chk "verify with the R1 mirror home on: 0" "[ \$? = 0 ]"
+# the supervisor (hiby_player.sh of the R1) without the launcher: theme2 icons and view come back
+if [ -f $VEND_R1/usr/bin/hiby_player.sh ]; then
+    blk=$(sed -n '/^MB=\/usr\/data\/hibymod\/mirror_bak/,/^fi$/p' $VEND_R1/usr/bin/hiby_player.sh | sed "s#/usr/data/hibymod#$H#g; s#/data/\.hibymod_safe#$T/data/.hibymod_safe#g")
+    : > $T/mount.log
+    RES=$T/res MODDIR=$T/tmp LD_PRELOAD= PATH=$T/bin:$PCPATH dash -c "$blk"
+    chk "R1 supervisor, launcher off: binds mirror_bak over litegui/theme2 and launcher_view.bak over the theme2 view" "grep -q \"mirror_bak/music.png $T/res/litegui/theme2/launcher/music.png\" $T/mount.log && grep -q \"mirror_bak/games.png $T/res/litegui/theme2/launcher/games.png\" $T/mount.log && grep -q \"launcher_view.bak $T/res/layout/theme2/launcher/hiby_launcher_apps.view\" $T/mount.log && ! grep -q theme3 $T/mount.log"
+fi
+
+echo; echo "=== 18c. R1 whose stock home view is not the known V2.0 one: the install is refused (req)"
+SIM_MODEL=r1; reset_dev; sd_in; put_both
+printf ' ' >> $T/res/layout/theme2/launcher/hiby_launcher_apps.view; cp $T/res/layout/theme2/launcher/hiby_launcher_apps.view $T/proot$T/res/layout/theme2/launcher/
+touch $T/stamp; sleep 1
+run boot; rc=$?
+chk "refused before anything changed (only install_failed), logged" "[ $rc = 0 ] && [ ! -f $H/payload_version ] && [ \"\$(snap)\" = './hibymod/install_failed' ] && grep -q 'derive: theme/layout/theme2/launcher/hiby_launcher_apps.view cannot be built' $T/sd/ByOS/install.log"
 
 echo; echo "=== 19. R1 with only an R3 II payload on the card: nothing installed"
 SIM_MODEL=r1; reset_dev; sd_in; rm -rf $T/sd/ByOS; mkdir -p $T/sd/ByOS; cp -a $PL $T/sd/ByOS/payload
@@ -431,7 +482,8 @@ P7=$T/../hisim_p7; rm -rf $P7; cp -a $PR1 $P7; echo 9.9.13 > $P7/VERSION; printf
 put_both $P7; run late; rc=$?
 chk "late 0, 9.9.13, changed layer, launcher.conf kept" "[ $rc = 0 ] && [ \"\$(cat $H/payload_version)\" = 9.9.13 ] && [ \"\$(cat $H/shell/home_bar.ov)\" = NUEVO ] && grep -q 'wall x' $H/shell/launcher.conf"
 rm -rf $P7
-SIM_MODEL=; reset_dev; sd_in; put_both
+# the R1's resources (its payload derives the R1 home view: "req") but a hostname that says R3 II
+SIM_MODEL=r1; reset_dev; echo R3II_2025 > $T/webhost; sd_in; put_both
 HIBYOS_MODEL=r1 run boot
 chk "HIBYOS_MODEL=r1 on a player that says R3II_2025: the R1 payload" "[ \"\$(cat $H/payload_version 2>/dev/null)\" = $V1 ] && cmp -s $PR1/bin/hibyshell $H/shell/hibyshell"
 HIBYOS_MODEL=r9 run status >/dev/null 2>&1; chk "an unknown HIBYOS_MODEL stops (1)" "[ \$? = 1 ]"

@@ -12,6 +12,10 @@ fake files; the real installer accepts them).
   --bad-manifest one md5 in MANIFEST.md5 is wrong (the installer must refuse the payload)
   --no-launcher-view  consistent payload that the installer gives up on half-way (after
                  copying files): tests the recovery of the previous version
+  --model r1     a HiBy R1 payload (SD folder ByOS/payload-r1): MODEL file "r1", no theme/ or
+                 mirror/ (the R1 payload carries none yet, like make_payload.py --model r1)
+  --model-file S write S into MODEL whatever --model says ("" = no MODEL file): payloads that
+                 name another player, for the refusal tests
 """
 import argparse
 import hashlib
@@ -29,6 +33,8 @@ ap.add_argument("--disp", type=int, default=0)
 ap.add_argument("--override", action="store_true"); ap.add_argument("--bad-manifest", action="store_true")
 ap.add_argument("--no-launcher-view", action="store_true")
 ap.add_argument("--override-rev", type=int, help="HIBYOS_SYS_REV of the override (default: rootfs + 1)")
+ap.add_argument("--model", choices=("r3ii_2025", "r1"), default="r3ii_2025")
+ap.add_argument("--model-file")
 a = ap.parse_args()
 
 if os.path.isdir(a.out):
@@ -48,6 +54,13 @@ F = {
     "mirror/litegui/theme3/launcher/music.png": b"PNG transparent",
     "Pictures/Aurora.png": b"PNG aurora",
 }
+if a.model == "r1":
+    F = {k: v for k, v in F.items() if not k.startswith(("theme/", "mirror/"))}
+    F["MODEL"] = b"r1\n"
+if a.model_file is not None:
+    F.pop("MODEL", None)
+    if a.model_file:
+        F["MODEL"] = a.model_file.encode() + b"\n"
 if a.no_launcher_view:
     del F["theme/layout/theme3/launcher/hiby_launcher_apps.view"]
 if a.override:

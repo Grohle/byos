@@ -22,18 +22,27 @@ model's own folder is replaced; the rest of ByOS/ is left as it is. tools/wsl/zb
 
 The R1 payload differs from the R3 II one in: bin/ built with -DHM_MODEL_R1; shell/wall.raw
 rendered at 320x533 (tools/shell_assets.py default_wall, the shell's logical R1 screen);
-shell/home.sig = shell/r1/home.sig (8 points of the stock R1 home screen in the dark theme:
-python tools/shell_assets.py --r1-home-sig SCREENSHOT.png); Pictures/ at 320x533
-(theme/wallpapers.py, BYOS_SCREEN_H=533); NO theme/, mirror/ or theme files in derive/ (there is
-no ByOS theme for the R1 yet: the installer keeps the player's own). sys/ and its derive/ lines
-are the same as for the R3 II (the R1 V2.0 hiby_player.sh is byte-identical to the R3 II v1.3 one).
+shell/home.sig = 8 points of the R1 home screen WITH this payload's theme (theme/build_theme_r1.py
+home_sig, from the theme files themselves; shell/r1/home.sig is the stock dark home's, python
+tools/shell_assets.py --r1-home-sig SCREENSHOT.png, kept for a payload without theme); Pictures/ at 320x533
+(theme/wallpapers.py, BYOS_SCREEN_H=533); its theme/, mirror/ and derive/ are those of the R1's
+dark theme, theme2 (layout/theme2, litegui/theme2), built for its 480x800 stock UI by
+theme/build_theme_r1.py into theme/out_r1/ (see that script: the stock tiles keep their geometry;
+our icons and wallpaper; HiBy's home view with our changes as a derive/ recipe made from YOUR R1
+V2.0 rootfs, OFFICIAL_R1). Nothing of overlay/usr/resource goes in it (that artwork is the R3 II's)
+and there is no volume.dlg (the R3 II's is hidden for the shell's own volume pill; the R1 shell does
+not edit its own yet). The mirror home is the R3 II one at the R1 size: the shell writes
+litegui/theme2/launcher/mirror.png at 480x750 (src/launcher.inc.c). sys/ is the same as for the
+R3 II (the R1 V2.0 hiby_player.sh is byte-identical to the R3 II v1.3 one, but tools/vendor_edits.json
+has one entry per player for it: the R1's mirror home fallback names theme2; it goes to sys/ only
+once its HIBYOS_SYS_COUNTED marker is in, for both players).
 
 Result (R3 II): out/sd/ByOS/payload/
   VERSION        payload version (default: the one in overlay/usr/bin/hibymod)
   MANIFEST.md5   md5 of every file (the installer verifies it before touching anything)
   bin/           hibyshell hibywall hibymix hibytag hibymod_disp.so ...  (from bin/, built in WSL)
   shell/         .ov layers, icons/*.ov, wall.raw, home.sig             (from shell/, tools/shell_assets.py)
-  theme/         OUR files of layout/theme3 and litegui/theme3 (paths relative to /usr/resource):
+  theme/         OUR files of layout/theme3 and litegui/theme3 (R1: theme2; relative to /usr/resource):
                  our own artwork. Nothing from HiBy: the installer copies the official theme3
                  from the player itself and puts these on top.
   mirror/        "mirror" home screen: transparent icons (ours). Applied once hibyshell has
@@ -100,12 +109,23 @@ import byos_models  # noqa: E402
 
 DEFAULT_MODEL = "r3ii_2025"
 # what differs per player (see the table at the top)
+# "th", the player's ByOS theme: where its files are built (theme/build_theme*.py), whether
+# overlay/usr/resource adds to it, its home theme folder (home screen and mirror), whether HiBy's
+# volume dialog is hidden, the files without which it is incomplete. Its folders, official files,
+# required derived files and mirror icons: MODEL_THEME below.
 MODEL_SPECS = {
     "r3ii_2025": {"folder": "payload", "bins": None, "theme": True, "screen_h": 480, "home_sig": None,
-                  "marker": False, "stock_root": None},
-    "r1": {"folder": "payload-r1", "bins": "bin_r1", "theme": False, "screen_h": 533,
+                  "marker": False, "stock_root": None,
+                  "th": {"out": os.path.join("theme", "out"), "overlay": True, "home": "theme3", "volume_dlg": True,
+                         "needs": ("layout/theme3/launcher/hiby_launcher_apps.view", "litegui/theme3/launcher/wallpaper.png",
+                                   "layout/theme3/topbar/topbar.view"),
+                         "builder": "theme/build_theme.py, theme/topbar.py, theme/hibyos_brand.py"}},
+    "r1": {"folder": "payload-r1", "bins": "bin_r1", "theme": True, "screen_h": 533,
            "home_sig": os.path.join("shell", "r1", "home.sig"), "marker": True,
-           "stock_root": r"//wsl.localhost/Ubuntu/home/alber/hiby/r1v20/extracted/rootfs"},
+           "stock_root": r"//wsl.localhost/Ubuntu/home/alber/hiby/r1v20/extracted/rootfs",
+           "th": {"out": os.path.join("theme", "out_r1"), "overlay": False, "home": "theme2", "volume_dlg": False,
+                  "needs": ("layout/theme2/launcher/hiby_launcher_apps.view", "litegui/theme2/launcher/wallpaper.png"),
+                  "builder": "theme/build_theme_r1.py", "sig": True}},
 }
 
 BINS = {  # payload/bin/<name>: source
@@ -150,6 +170,9 @@ SYS = {
 # official home screen icons that become transparent in mirror mode
 MIRROR_ICONS = ("book", "book_s", "dac", "dac_s", "music", "music_s", "stream_media", "stream_media_s",
                 "sys_set", "sys_set_s", "wireless", "wireless_s")
+# the R1 V2.0 home has a Games tile where the R3 II has the DAC one
+MIRROR_ICONS_R1 = ("book", "book_s", "games", "games_s", "music", "music_s", "stream_media", "stream_media_s",
+                   "sys_set", "sys_set_s", "wireless", "wireless_s")
 # Official files (other than the ones in tools/vendor_edits.json) that this script reads to
 # compute derive/: path in the root filesystem -> (size, sha256) in firmware v1.3.
 OFFICIAL = {
@@ -158,8 +181,19 @@ OFFICIAL = {
     "usr/resource/layout/theme3/dialog/volume.dlg":
         (873, "48f8d119a02b653792c279df8edad4b5b1e7a0266f13692dc5a60bd1b9c0b227"),
 }
+# the same for the HiBy R1 V2.0 (its dark theme, theme2)
+OFFICIAL_R1 = {
+    "usr/resource/layout/theme2/launcher/hiby_launcher_apps.view":
+        (5455, "8dabbc41e3bc9a46341e9ccfd7c30a06303789652a271b16ff8a156254c2a8fc"),
+}
 # derived files without which ByOS must not be installed (the rest are optional)
 REQUIRED = ("layout/theme3/launcher/hiby_launcher_apps.view",)
+REQUIRED_R1 = ("layout/theme2/launcher/hiby_launcher_apps.view",)
+# per player, what main() sets THEME_SUBS, OFFICIAL, REQUIRED and MIRROR_ICONS to
+MODEL_THEME = {
+    "r3ii_2025": (THEME_SUBS, OFFICIAL, REQUIRED, MIRROR_ICONS),
+    "r1": (("layout/theme2", "litegui/theme2"), OFFICIAL_R1, REQUIRED_R1, MIRROR_ICONS_R1),
+}
 STOCK_LABEL = "official firmware v1.3"      # set per player in main()
 IMAGES = (".png", ".jpg", ".jpeg")
 # an alternative base (an older ByOS version of a file) is not used if the bytes we would
@@ -369,7 +403,7 @@ def check_stock_model(spec):
 
 
 def main():
-    global STOCK, STOCK_ROOT, STOCK_LABEL
+    global STOCK, STOCK_ROOT, STOCK_LABEL, THEME_SUBS, OFFICIAL, REQUIRED, MIRROR_ICONS
     ap = argparse.ArgumentParser(description="Build the ByOS/ folder for the SD card.")
     ap.add_argument("--version", default=version_default())
     ap.add_argument("--out", default=os.path.join(ROOT, "out", "sd"))
@@ -382,6 +416,7 @@ def main():
                     help="the player the payload is for (default %(default)s)")
     a = ap.parse_args()
     ms = MODEL_SPECS[a.model]
+    THEME_SUBS, OFFICIAL, REQUIRED, MIRROR_ICONS = MODEL_THEME[a.model]
     try:
         mspec = byos_models.by_id(byos_models.load(), a.model)
     except (OSError, ValueError, byos_models.ModelError) as e:
@@ -464,14 +499,19 @@ def main():
         if not os.path.isfile(os.path.join(pl, "shell", f)):
             sys.exit(f"ERROR: shell/{f} is missing (python tools/shell_assets.py)")
 
-    # ---- theme and mirror: only for a player with a ByOS theme (the R3 II; none for the R1 yet)
+    # ---- theme and mirror: only for a player with a ByOS theme (R3 II theme3, R1 theme2)
     if ms["theme"]:
+        ts = ms["th"]
+        ht = ts["home"]                                      # theme folder of the home screen
         stage = tempfile.mkdtemp(prefix="hibyos_payload_")
         try:
             # ---- theme and mirror home screen, complete, in a private folder: what the player
             #      must end up with. HiBy's layouts with our changes are among them.
             th = os.path.join(stage, "theme")
-            for base in (os.path.join(THEME, "out"), os.path.join(ROOT, "overlay", "usr", "resource")):
+            bases = [os.path.join(ROOT, ts["out"])]
+            if ts["overlay"]:                                # our artwork in overlay/ is the R3 II's
+                bases.append(os.path.join(ROOT, "overlay", "usr", "resource"))
+            for base in bases:
                 for sub in THEME_SUBS:
                     d = os.path.join(base, *sub.split("/"))
                     for dp, _dn, fn in os.walk(d):
@@ -482,26 +522,33 @@ def main():
             for p, e in sorted(entries.items()):        # the layouts that the firmware builders edit
                 if p.startswith("usr/resource/") and p[len("usr/resource/"):].startswith(tuple(s + "/" for s in THEME_SUBS)):
                     write(os.path.join(th, *p[len("usr/resource/"):].split("/")), VE.apply(e, official(p, entries)))
-            official("usr/resource/layout/theme3/dialog/volume.dlg", entries)
-            volume_dlg(os.path.join(th, "layout", "theme3", "dialog", "volume.dlg"))
-            for f in ("layout/theme3/launcher/hiby_launcher_apps.view", "litegui/theme3/launcher/wallpaper.png",
-                      "layout/theme3/topbar/topbar.view"):
+            if ts["volume_dlg"]:
+                official("usr/resource/layout/theme3/dialog/volume.dlg", entries)
+                volume_dlg(os.path.join(th, "layout", "theme3", "dialog", "volume.dlg"))
+            for f in ts["needs"]:
                 if not os.path.isfile(os.path.join(th, *f.split("/"))):
-                    sys.exit(f"ERROR: theme/{f} is missing (theme/build_theme.py, theme/topbar.py, theme/hibyos_brand.py)")
+                    sys.exit(f"ERROR: theme/{f} is missing ({ts['builder']})")
+            # the home view is HiBy's file with our changes: the official one must be the known one
+            official(f"usr/resource/layout/{ht}/launcher/hiby_launcher_apps.view", entries)
 
             mi = os.path.join(stage, "mirror")
-            view = os.path.join(mi, "layout", "theme3", "launcher", "hiby_launcher_apps.view")
+            view = os.path.join(mi, "layout", ht, "launcher", "hiby_launcher_apps.view")
             os.makedirs(os.path.dirname(view))
             subprocess.run([sys.executable, os.path.join(THEME, "mirror_view.py"),
-                            os.path.join(th, "layout", "theme3", "launcher", "hiby_launcher_apps.view"), view],
+                            os.path.join(th, "layout", ht, "launcher", "hiby_launcher_apps.view"), view],
                            check=True, capture_output=True)
-            ldir = os.path.join(mi, "litegui", "theme3", "launcher")
+            ldir = os.path.join(mi, "litegui", ht, "launcher")
             os.makedirs(ldir)
             for n in MIRROR_ICONS:
-                src = os.path.join(th, "litegui", "theme3", "launcher", n + ".png")
+                src = os.path.join(th, "litegui", ht, "launcher", n + ".png")
                 if not os.path.isfile(src):
-                    sys.exit(f"ERROR: the theme icon {n}.png is missing (theme/build_theme.py)")
+                    sys.exit(f"ERROR: the theme icon {n}.png is missing ({ts['builder']})")
                 Image.new("RGBA", Image.open(src).size, (0, 0, 0, 0)).save(os.path.join(ldir, n + ".png"), optimize=True)
+
+            if ts.get("sig"):      # the home the shell has to recognise is the one with this theme
+                import build_theme_r1
+                write(os.path.join(pl, "shell", "home.sig"),
+                      build_theme_r1.home_sig(os.path.join(th, "litegui", ht, "launcher")).encode())
 
             # ---- what goes into the payload: our own files as they are; HiBy's files with our
             #      changes only as a list of operations (derive/). Nothing identical to HiBy's.
