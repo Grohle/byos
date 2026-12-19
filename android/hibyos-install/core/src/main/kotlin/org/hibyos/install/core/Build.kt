@@ -22,13 +22,15 @@ import java.io.InputStream
 
 /**
  * Where the ByOS bundle in use is kept: `builtin.zip` (unpacked from the copy shipped with the
- * program, again whenever that copy changes) and `updated.zip` (a newer signed bundle, used
- * only while it is newer than the built-in one).
+ * program, again whenever that copy changes) and `updated.zip` (a newer or explicitly chosen
+ * signed bundle). `selected.txt` marks a version the user picked in the list: it stays in use
+ * even if it is older than the built-in one, until another version is picked.
  */
 class BundleStore(val dir: File) {
     val builtinFile = File(dir, "builtin.zip")
     private val stampFile = File(dir, "builtin.stamp")
     val updatedFile = File(dir, "updated.zip")
+    internal val chosenFile = File(dir, "selected.txt")
 
     /** The result of [current]: the bundle to use and whether it is the built-in one. */
     class Current(val bundle: Bundle, val builtIn: Boolean)
@@ -49,49 +51,100 @@ class BundleStore(val dir: File) {
         return Bundle.open(builtinFile)
     }
 
+    private fun chosenVersion(): String? = try {
+        if (chosenFile.isFile) chosenFile.readText().trim().takeIf { BundleUpdater.isVersion(it) } else null
+    } catch (e: Exception) { null }
+
     /**
-     * The bundle to build with: the updated one when it opens and is newer than [base], else
-     * [base]. An updated bundle that is not newer (the program itself now ships the same or a
-     * newer version) or that does not open is deleted.
+     * The bundle to build with: the updated one when it opens and is either newer than [base]
+     * or was picked explicitly in the version list; else [base]. An updated bundle that is
+     * neither (the program itself now ships the same or a newer version) or that does not open
+     * is deleted.
      */
     fun current(base: Bundle): Current {
         if (updatedFile.isFile) {
             try {
                 val u = Bundle.open(updatedFile)
-                if (BundleUpdater.isNewer(u.hibyosVersion, base.hibyosVersion)) return Current(u, false)
+                if (chosenVersion() == u.hibyosVersion || BundleUpdater.isNewer(u.hibyosVersion, base.hibyosVersion)) return Current(u, false)
                 u.close()
             } catch (e: BundleException) {
                 // damaged: forget it
             }
             updatedFile.delete()
-        }
+            chosenFile.delete()
+        } else chosenFile.delete()
         return Current(base, true)
     }
 
     /**
-     * Asks the project's releases for a newer bundle than [current]. The index, its link prefix
-     * and the keys always come from [base] (the files shipped with the program), never from a
-     * download. Returns null when [current] is the newest.
+     * Asks the project's releases for a newer bundle than [current]. With [betas] on, beta
+     * releases count too (the newest published ByOS release, beta or stable). The index, its
+     * link prefix and the keys always come from [base] (the files shipped with the program),
+     * never from a download. Returns null when [current] is the newest.
      */
-    fun check(base: Bundle, current: Bundle, cancelled: () -> Boolean = { false }): RemoteBundle? {
+    fun check(base: Bundle, current: Bundle, cancelled: () -> Boolean = { false }, betas: Boolean = false,
+              api: String? = null): RemoteBundle? {
         val index = base.updateIndex ?: throw BundleException("these ByOS files name no place to look for updates")
         val prefix = base.updatePrefix ?: throw BundleException("these ByOS files name no place to look for updates")
         if (base.updateKeys.isEmpty()) throw BundleException("these ByOS files carry no release key")
-        val r = BundleUpdater.check(index, base.updateKeys, prefix, cancelled)
+        if (!betas) {
+            val r = BundleUpdater.check(index, base.updateKeys, prefix, cancelled)
+            return if (BundleUpdater.isNewer(r.version, current.hibyosVersion)) r else null
+        }
+        val newest = BundleUpdater.list(prefix, base.updateKeys, betas = true, api = api, cancelled = cancelled).firstOrNull() ?: return null
+        val r = BundleUpdater.releaseIndex(newest, base.updateKeys, prefix, cancelled)
         return if (BundleUpdater.isNewer(r.version, current.hibyosVersion)) r else null
+    }
+
+    /** Every published release with a signed bundle index (betas included), newest first. */
+    fun releases(base: Bundle, api: String? = null, cancelled: () -> Boolean = { false }): List<BundleRelease> {
+        val prefix = base.updatePrefix ?: throw BundleException("these ByOS files name no place to look for releases")
+        if (base.updateKeys.isEmpty()) throw BundleException("these ByOS files carry no release key")
+        val url = api ?: BundleUpdater.releasesApi(prefix) ?: throw BundleException("these ByOS files name no place to look for releases")
+        return BundleUpdater.fetchReleases(url, cancelled)
+    }
+
+    /** The checked signed index of one published ByOS version (used when it is picked in the list). */
+    fun describe(base: Bundle, version: String, api: String? = null, cancelled: () -> Boolean = { false }): RemoteBundle {
+        if (!BundleUpdater.isVersion(version)) throw BundleException("not a ByOS version: $version")
+        val prefix = base.updatePrefix ?: throw BundleException("these ByOS files name no place to look for releases")
+        if (base.updateKeys.isEmpty()) throw BundleException("these ByOS files carry no release key")
+        val rel = releases(base, api, cancelled).firstOrNull { it.version == version }
+            ?: throw DownloadException(DownloadException.Kind.HTTP, "ByOS $version is not a published version", 404)
+        return BundleUpdater.releaseIndex(rel, base.updateKeys, prefix, cancelled)
     }
 
     /** Downloads [remote] (checked against the signed index) and makes it the updated bundle. */
     fun install(remote: RemoteBundle, cancelled: () -> Boolean = { false }, progress: ((Long, Long) -> Unit)? = null,
-                beforeReplace: () -> Unit = {}): Bundle {
+                chosen: Boolean = false, beforeReplace: () -> Unit = {}): Bundle {
         dir.mkdirs()
         val staged = File(dir, "staged.zip")
         BundleUpdater.download(remote, staged, cancelled, progress)
         beforeReplace() // the caller closes a bundle that still reads the file being replaced
         updatedFile.delete()
         if (!staged.renameTo(updatedFile)) throw IOException("the ByOS files could not be saved")
+        if (chosen) chosenFile.writeText(remote.version) else chosenFile.delete()
         return Bundle.open(updatedFile)
     }
+
+    /**
+     * Makes exactly [version] the ByOS files to build with, an older or beta one included.
+     * Selecting the version shipped with the app goes back to the built-in files. The chosen
+     * bundle is checked online (signed index, size and SHA-256) before it replaces the old one.
+     */
+    fun pick(base: Bundle, version: String, api: String? = null, cancelled: () -> Boolean = { false },
+             progress: ((Long, Long) -> Unit)? = null, beforeReplace: () -> Unit = {}): Bundle {
+        if (!BundleUpdater.isVersion(version)) throw BundleException("not a ByOS version: $version")
+        if (version == base.hibyosVersion) {
+            beforeReplace()
+            updatedFile.delete()
+            chosenFile.delete()
+            return Bundle.open(builtinFile)
+        }
+        val remote = describe(base, version, api, cancelled)
+        return install(remote, cancelled, progress, chosen = true, beforeReplace = beforeReplace)
+    }
+
 }
 
 // ---------------------------------------------------------------------------- 2. the official firmware
@@ -214,9 +267,14 @@ object ByosBuild {
     private val OWN = setOf(RECORD, STAMP, MANIFEST, "ByOS", ".work")
     private val OWN_SUFFIX = listOf(".upt", ".part", ".new", ".tmp")
 
-    /** The stamp of a build of [bundle] made by [app] (for example "android 1.2.0" or "byos-cli 0.1.0"). */
-    fun stamp(bundle: Bundle, app: String): String =
-        "format 1\nbyos ${bundle.hibyosVersion}\nfrom ${bundle.generatedFrom}\nbundle ${fileSha256(bundle.file)}\napp $app\n"
+    /**
+     * The stamp of a build of [bundle] made by [app] (for example "android 1.2.0" or "byos-cli 0.1.0").
+     * [kernelSha256]: the build carries the optional ByOS kernel with that SHA-256 (a build with
+     * HiBy's kernel and one with ours are never taken for each other).
+     */
+    fun stamp(bundle: Bundle, app: String, kernelSha256: String? = null): String =
+        "format 1\nbyos ${bundle.hibyosVersion}\nfrom ${bundle.generatedFrom}\nbundle ${fileSha256(bundle.file)}\napp $app\n" +
+            (kernelSha256?.let { "kernel byos $it\n" } ?: "")
 
     private fun stampOk(outDir: File, stamp: String?): Boolean {
         if (stamp == null) return true

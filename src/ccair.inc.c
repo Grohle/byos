@@ -15,6 +15,7 @@
 
 static int air_on = -1, air_prev_wifi, air_prev_bt;
 static volatile int air_busy;
+static volatile int air_wifi_want = -1;   /* Wi-Fi button: what was asked, until its thread is done */
 
 static void air_load(void)
 {
@@ -40,15 +41,17 @@ static void *air_thread(void *a)
     int v = (int)(intptr_t)a;
     if (v & 4) {
         int bv = v >> 3 & 1;
-        if (wl_hs_set("bt", bv) < 0) { int r = -1; if (!hs_get("bt", &r) && r >= 0) ccbt_on = r; }
+        if (wl_bt_apply(bv) < 0) { int r = -1; if (!hs_get("bt", &r) && r >= 0) ccbt_on = r; }
     }
     if (v & 1) wl_hs_set("wifi", v >> 1 & 1);
     if (wl_started) { wl_push(&wl_qw, J_HSREAD, 0, 0, 0); wl_push(&wl_qw, J_REFRESH, 0, 0, 0); wl_push(&wl_qb, J_REFRESH, 0, 0, 0); }
+    air_wifi_want = -1;
     air_busy = 0;
     return 0;
 }
 static int air_wifi_now(void)
 {
+    if (air_busy && air_wifi_want >= 0) return air_wifi_want;   /* optimista, como iOS */
     int w = 0;
     if (hs_ini_get("wifi", &w)) w = 0;
     if (wl_started) { pthread_mutex_lock(&wl_mu); if (WS.wpend) w = WS.wpend - 1; else if (WS.wset >= 0) w = WS.wset; pthread_mutex_unlock(&wl_mu); }
@@ -83,6 +86,28 @@ static int cc_air_toggle(const char **why)
         }
         pthread_detach(t);
     }
+    return on;
+}
+
+/* Wi-Fi button of the Control Centre (19-12, owner): a tap switches Wi-Fi, like iOS (it opened
+ * Wireless and, inside an app, closed the app); holding it opens Wireless. The same thread and
+ * the same ADB-over-Wi-Fi confirmation as Airplane Mode; switching it on ends Airplane Mode. */
+static int cc_wifi_toggle(const char **why)
+{
+    if (why) *why = 0;
+    if (air_busy || ccbt_busy) { if (why) *why = tr("Espera a que termine la operación"); return -1; }
+    int on = !air_wifi_now();
+    if (!on && wl_adb_wifi() && !confirm(tr("WL_ADB_WARN"), tr("Desactivar Wi-Fi"))) return -1;
+    if (on) cc_air_radio_on();
+    air_wifi_want = on; air_busy = 1;
+    pthread_t t;
+    if (pthread_create(&t, 0, air_thread, (void *)(intptr_t)(1 | (on ? 2 : 0)))) {
+        air_busy = 0; air_wifi_want = -1;
+        if (why) *why = tr("No se pudo cambiar el ajuste");
+        return -1;
+    }
+    pthread_detach(t);
+    lg("cc: Wi-Fi %s", on ? "on" : "off");
     return on;
 }
 
@@ -135,4 +160,108 @@ static int cc_ext_poll(void)
     unsigned g = bu_gen;
     if (g != ccn_gen) { ccn_gen = g; ch = 1; }
     return ch;
+}
+
+/* ---- control de ruido ampliado (mantener pulsado el boton, como en iOS) ----
+ * una tarjeta con los auriculares conectados y SOLO sus modos, con los nombres de su marca
+ * (Bose: Silencio / Consciente / Inmersion; Apple: Transparencia / Adaptativo...). Tocar un
+ * modo lo cambia y la tarjeta sigue abierta mostrando el que confirman los auriculares; fuera
+ * de la tarjeta: cerrar. Devuelve 0 cerrado, 1 abrir la app Auriculares, -1 no hay control de
+ * ruido (el llamador abre la app como antes). */
+#define CNM_ROW 54
+static const int cnm_order[] = { BN_ANC, BN_ADAPTIVE, BN_AMBIENT, BN_OFF };
+static int cnm_modes(const struct buds_st *s, int *m)
+{
+    int n = 0;
+    for (int i = 0; i < 4; i++) if (s->noise_mask & BUDS_MASK(cnm_order[i])) m[n++] = cnm_order[i];
+    return n;
+}
+static void cnm_draw(uint16_t *d, const uint16_t *base, const struct buds_st *s, const int *m, int n, int want,
+                     int press, int cx0, int cy0, int cw, int ch, const char *msg)
+{
+    memcpy(d, base, HM_FRAME_BYTES);
+    cc_rrect(d, cx0, cy0, cw, ch, 22, rgb(44, 44, 48), 245);
+    /* cabecera: los auriculares y su nombre */
+    fill_circle(d, cx0 + 38, cy0 + 34, 21, rgb(72, 72, 78), 255);   /* los auriculares, como en el modulo */
+    buds_glyph(d, cx0 + 38.f, cy0 + 34.f, 0.5f, s->family, 4, cy0, cy0 + 66);
+    draw_text(d, cx0 + 70, cy0 + 30, bu_display_name(s), 16, 0xFFFF, cw - 86, 0, H);
+    draw_text(d, cx0 + 70, cy0 + 49, tr("Control de ruido"), 12, rgb(160, 160, 166), cw - 86, 0, H);
+    int cur = s->noise >= 0 && s->noise < BN_N ? s->noise : -1, sel = want >= 0 ? want : cur;
+    for (int i = 0; i < n; i++) {
+        int y = cy0 + 66 + i * CNM_ROW;
+        for (int x = cx0 + 16; x < cx0 + cw - 16; x++) d[y * W + x] = rgb(64, 64, 70);
+        if (press == i) cc_rrect(d, cx0 + 6, y + 3, cw - 12, CNM_ROW - 6, 12, rgb(70, 70, 76), 255);
+        int on = m[i] == sel;
+        float ix = cx0 + 38, iy = y + CNM_ROW / 2.f;
+        if (on) fill_circle(d, ix, iy, 20, rgb(10, 132, 255), 255);
+        else fill_circle(d, ix, iy, 20, rgb(255, 255, 255), 40);
+        uint16_t bg = d[(int)iy * W + (int)ix + 17];
+        bu_mode_icon(d, ix, iy + 1, m[i], 0xFFFF, bg);
+        draw_text(d, cx0 + 70, y + CNM_ROW / 2 + 6, bu_mode_name(s, m[i]), 15, 0xFFFF, cw - 110, 0, H);
+        if (on && want >= 0 && want != cur) {                    /* pedido, aun sin confirmar: tres puntos */
+            int k = (int)(now_ms() / 250) % 3;
+            for (int j = 0; j < 3; j++) fill_circle(d, cx0 + cw - 40 + j * 8, iy, 2.2f, rgb(160, 160, 166), j == k ? 255 : 110);
+        } else if (on) {                                         /* el activo: marca */
+            float kx = cx0 + cw - 32, ky = iy;
+            bu_line(d, kx - 6, ky, kx - 2, ky + 4, 2, rgb(10, 132, 255)); bu_line(d, kx - 2, ky + 4, kx + 6, ky - 5, 2, rgb(10, 132, 255));
+        }
+    }
+    int fy = cy0 + 66 + n * CNM_ROW;
+    for (int x = cx0 + 16; x < cx0 + cw - 16; x++) d[fy * W + x] = rgb(64, 64, 70);
+    if (press == 100) cc_rrect(d, cx0 + 6, fy + 3, cw - 12, 38, 12, rgb(70, 70, 76), 255);
+    const char *f = msg ? msg : tr("Ajustes de los auriculares");
+    int tw = tw_n(f, 14, -1); if (tw > cw - 24) tw = cw - 24;
+    draw_text(d, cx0 + (cw - tw) / 2, fy + 27, f, 14, msg ? rgb(255, 159, 10) : rgb(10, 132, 255), cw - 24, 0, H);
+}
+static int cc_noise_menu(const uint16_t *panel)
+{
+    struct buds_st s; if (ccn_state(&s) != CN_OK) return -1;
+    int m[4], n = cnm_modes(&s, m); if (n < 2) return -1;
+    uint16_t *base = malloc(HM_FRAME_BYTES); if (!base) return -1;
+    for (int i = 0; i < W * H; i++) base[i] = dim565(panel[i], 12);
+    int cw = W - 56, ch = 66 + n * CNM_ROW + 44, cx0 = 28, cy0 = (H - ch) / 2;
+    int want = -1, press = -1, ret = 0; unsigned errn = bu_err_n, gen = bu_gen; double tw0 = 0, msg_t = 0; const char *msg = 0;
+    lg("cc: control de ruido ampliado (%s, %d modos)", bu_display_name(&s), n);
+    for (double t0 = now_ms();;) {                               /* aparece */
+        double t = (now_ms() - t0) / 160.0; if (t > 1) t = 1;
+        cnm_draw(img_app, base, &s, m, n, want, -1, cx0, cy0, cw, ch, 0);
+        cc_mix(panel, img_app, ease_out(t)); dirty_y0 = dirty_y1 = 0; present(); if (t >= 1) break;
+    }
+    for (;;) {
+        struct buds_st s2;
+        if (bu_gen != gen) { gen = bu_gen; if (ccn_state(&s2) == CN_OK) { s = s2; n = cnm_modes(&s, m); } else break; }   /* se desconectaron: cerrar */
+        if (want >= 0 && (s.noise == want || now_ms() - tw0 > 6000)) want = -1;
+        if (bu_err_n != errn) { errn = bu_err_n; want = -1; msg = bu_err_text(bu_err_code); msg_t = now_ms(); }
+        if (msg && now_ms() - msg_t > 2500) msg = 0;
+        cnm_draw(fr0, base, &s, m, n, want, press, cx0, cy0, cw, ch, msg); present();
+        struct pkt p;
+        if (!read_pkt(&p, want >= 0 ? 80 : 250) || !p.down) continue;
+        int sx = p.x, sy = p.y, hit = -2;
+        if (sx >= cx0 && sx < cx0 + cw && sy >= cy0 && sy < cy0 + ch) {
+            hit = -1;
+            if (sy >= cy0 + 66 && sy < cy0 + 66 + n * CNM_ROW) hit = (sy - cy0 - 66) / CNM_ROW;
+            else if (sy >= cy0 + 66 + n * CNM_ROW) hit = 100;
+        }
+        press = hit >= 0 ? hit : -1;
+        if (press >= 0) { cnm_draw(fr0, base, &s, m, n, want, press, cx0, cy0, cw, ch, msg); present(); }
+        int moved = 0; while (cur_down && read_pkt(&p, 3000)) if (abs(cur_x - sx) > 12 || abs(cur_y - sy) > 12) moved = 1;
+        press = -1;
+        if (moved) continue;
+        if (hit == -2) break;                                     /* fuera: cerrar */
+        if (hit == 100) { ret = 1; break; }
+        if (hit >= 0 && hit < n) {
+            int cur = s.noise >= 0 && s.noise < BN_N ? s.noise : -1;
+            if (m[hit] == cur && want < 0) continue;
+            errn = bu_err_n;
+            if (buds_set_mode(m[hit]) < 0) { msg = bu_err_text(BE_IO); msg_t = now_ms(); continue; }
+            want = m[hit]; tw0 = now_ms(); msg = 0;
+            lg("cc: ruido -> %s", bu_mode_name(&s, want));
+        }
+    }
+    if (!ret) {                                                  /* desaparece */
+        memcpy(img_app, fr0, HM_FRAME_BYTES);
+        for (double t0 = now_ms();;) { double t = (now_ms() - t0) / 140.0; if (t > 1) t = 1; cc_mix(img_app, panel, ease_out(t)); dirty_y0 = dirty_y1 = 0; present(); if (t >= 1) break; }
+    }
+    free(base);
+    return ret;
 }

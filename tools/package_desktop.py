@@ -24,7 +24,7 @@ Inputs, as used for 0.9.0:
               (Eclipse Temurin 21; byos-cli needs java.base and java.desktop, jdeps --print-module-deps)
   --platform-tools  an unpacked SDK Platform-Tools for Windows (37.0.1)
 """
-import argparse, hashlib, io, os, struct, sys, zipfile
+import argparse, hashlib, io, os, re, struct, sys, zipfile
 
 REPO = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(REPO)
@@ -57,6 +57,9 @@ def main():
     ap.add_argument("--platform-tools", default=os.path.join(os.environ.get("LOCALAPPDATA", ""), "platform-tools"))
     ap.add_argument("--out", default=os.path.join(REPO, "out", "release"))
     a = ap.parse_args()
+    # the versions the app accepts (desktop/lib/app-update.mjs, tools/app_release.py): 0.9.0, 0.10.0-beta, 0.10.0-beta.2
+    if not re.match(r"^\d{1,4}\.\d{1,4}\.\d{1,4}(-beta(\.\d{1,4})?)?$", a.version):
+        sys.exit("not a version like 0.9.0 or 0.10.0-beta(.N): %s" % a.version)
     for p, what in [(a.launcher, "launcher (tools/wsl/zbuild_desktop_exe.sh)"), (a.jar, "byos-cli.jar (gradlew :cli:fatJar)"),
                     (a.node_zip, "Node.js zip"), (os.path.join(a.jre, "bin", "java.exe"), "Java runtime (jlink)")] + \
                    [(os.path.join(a.platform_tools, f), "platform-tools") for f in ADB_FILES + ["NOTICE.txt"]]:
@@ -88,6 +91,9 @@ def main():
     os.makedirs(a.out, exist_ok=True)
     out = os.path.join(a.out, "ByOS.exe")   # an app name, not a file name with a version (the version is in its properties)
     launcher = open(a.launcher, "rb").read()
+    # the launcher must be built for this version (its BYOS_VERSION, a wide string ending in NUL)
+    if (a.version + "\0").encode("utf-16-le") not in launcher:
+        sys.exit("the launcher was not built for %s: bash tools/wsl/zbuild_desktop_exe.sh %s" % (a.version, a.version))
     with open(out, "wb") as f:
         f.write(launcher)
         f.write(payload)

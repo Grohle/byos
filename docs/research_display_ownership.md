@@ -227,12 +227,70 @@ HiBy's, and the replacement plan:
 | Still HiBy's | Where | Plan |
 |---|---|---|
 | Tidal, Qobuz (and HiBy's keyboard there) | launcher `ACT_STREAM` | Keep (no public API); restyle is done. Long term: own clients only if APIs allow |
-| MSEB, 10-band EQ, PEQ editors | Settings → Sound (`ss_open_hiby_editor`) | Own editors over the `'S'` settings API (MSEB is already there; EQ/PEQ bands need new entries, `research_settings_api.md`) |
+| ~~MSEB, 10-band EQ, PEQ editors~~ | Settings → Sound | **Done (15-12, pending device test)**: own editors, library v10 (`research_settings_api.md` §10); HiBy's only as fallback with an older library |
 | "HiBy library" browser | Music | Retire once Music covers folders/genres fully |
 | USB connection screen, USB DAC page | HiBy pages on plug-in | Own sheet; drive `usbmode` through `sys_server` |
-| Remaining dialogs (`output_select`, `headset_insert`, `power_save_shutdown_timer`, `confirm`, low battery, shutdown) | HiBy `.dlg` (`panel_inventory.md`) | Detect by view name (`vlog`) and draw ByOS sheets, as with `music_update.dlg` (syspop) |
+| Remaining dialogs | HiBy `.dlg` (`panel_inventory.md`) | **Mostly done** (2026-12-15, `src/dlgpop.inc.c`, needs device verification): see §6.1 |
 | Factory-reset light theme until reboot | HiBy theme | Re-apply ByOS theme files without reboot |
 | HiBy's status bar inside HiBy pages | theme `.view` | Compositor can draw ByOS's own bar on every HiBy frame |
 
 Longer term (separate track, `research_mpd_player.md`): a native audio engine. That would free
 `hiby_player`'s ~12–14 MB and its UI thread entirely; it is gated by that document's Phase 0 criteria.
+
+### 6.1 HiBy's dialogs (2026-12-15)
+
+**How** (`src/dlgpop.inc.c`, presented by `syspop.inc.c` as its kind 4):
+
+- *Which dialog*: the library already logs every `.dlg` the player opens (`st->vlog`, `note_view`).
+  A watched name is then confirmed in HiBy's frame (`fr1`) by its own pixels (the black page with
+  grey Cancel / blue OK of `is_hiby_modal`, or its grey `0x1C1C1E` box at its layout position).
+  Without that confirmation within 1.5 s nothing changes (HiBy's dialog, `hiby_modal_tick`). The
+  confirm family (same page and buttons) is told apart by the file name only.
+- *Never a stock frame*: over ByOS screens the shell already owns the panel, so HiBy's dialog stays
+  underneath. Over HiBy's own screens the library freezes the panel when the player **opens** a
+  watched file, at its next frame (the dialog's first): `st->dlg_watch` (names written by the
+  shell) → `dlg_pend_ms` → `comp_cmd('C')` in `comp_player_pan`, counted in `dlg_holds`
+  (`hm_shared.h`, fields appended; an old shell leaves `dlg_watch` empty, an old library never
+  holds). The sheet goes over the frozen pre-dialog screen and the panel is given back (`'R'`) only
+  once the dialog is gone from `fr1` (`hd_finish_wait`, max 700 ms). A hold with no dialog of ours
+  is given back after 0.5 s. Compositor only; the legacy path still shows a frame of the stock
+  dialog before the sheet.
+- *Answers*: the sheet's buttons tap HiBy's buttons (`inj_tap`), only while its dialog is still in
+  `fr1`. Texts HiBy builds at run time (confirm messages, notices, the song name, countdowns) are
+  **lifted** from its frame: its white text becomes an alpha mask drawn in the sheet (HiBy already
+  translates them into the 13 languages).
+- Off switch: `/usr/data/hibymod/no_hibydlg`. Simulation: `bash tests/dialogs_render.sh`
+  (stock frame vs. ByOS sheet per dialog, detection matrix, vlog flow, buttons, 13 languages).
+
+**Inventory** (every user-visible dialog of `panel_inventory.md`):
+
+| Dialog | Reachable from ByOS | Status | Detection | Answer |
+|---|---|---|---|---|
+| `music_update.dlg` | yes (library scan) | done before (`libpop.inc.c`) | `st->lib_scan`; made invisible in the theme | none |
+| `notice_second.dlg` (power button "Shutting down / 3") | yes | done before (`pwrpop.inc.c`) | power key; invisible in the theme | release the key |
+| `notice_second.dlg` (other uses: low battery) | yes, anywhere | **ByOS sheet** "Battery Low" / "Battery Empty" | vlog + power key not held + battery ≤ 20 % and not charging (the dialog itself is invisible) | OK closes ours |
+| `volume_long_time_high.dlg` | — | done before (`vollimit.inc.c`, HiBy's warning off) | — | — |
+| `power_save_shutdown_timer.dlg` (auto power off) | yes, anywhere (often over ByOS) | **ByOS alert** "Auto Power Off" + its countdown (lifted) | vlog + `is_hiby_modal` | Turn Off → its OK (240,448); Keep On → its Cancel (80,448) |
+| `confirm.dlg` (sleep timer "Shut down?", disconnect, logout, clear favourites…) | yes (sleep timer, Tidal/Qobuz) | **ByOS alert**, HiBy's message lifted | vlog + `is_hiby_modal` | Cancel (80,448) / OK (240,448) |
+| `output_select.dlg` (Line Out warning) | when Line Out is chosen in HiBy's UI | **ByOS alert** "Use Line Out?" | vlog + its two buttons (its text may cover the page) | Cancel / Continue |
+| `notice.dlg` (Added, Deleted, Connection failed…) | yes (HiBy screens, Tidal/Qobuz) | **ByOS HUD**, text lifted | vlog + its grey box (and not a bigger one) | none (times out by itself) |
+| `song_nosupport.dlg` | yes (playing from Music / Files) | **ByOS alert** "Can't Play This File" + song name (lifted) | vlog + grey box on black | OK → a tap inside its box (160,230) **[device: does a tap close it?]** |
+| `data_dealing.dlg` ("Working… please wait") | yes (deletions, playlist work in HiBy screens) | **ByOS HUD** with spinner | vlog + grey box on black | none |
+| `shutdown_timer.dlg` ("Shutting down" + count) | sleep timer / battery | **ByOS HUD** (as the power window) + count lifted | vlog + grey box on black | none |
+| `loading.dlg` (Tidal/Qobuz loading) | Tidal/Qobuz | pending: its box has no colour (black on black), only a spinner image: needs a device capture for a safe signature | — | — |
+| `check_upgrade.dlg`, `load_fail.dlg` | no (HiBy firmware update; ByOS has its own OTA) | not reachable | — | — |
+| `remove_song.dlg`, `play_remove.dlg`, `remove_folder.dlg` | only from the HiBy library browser / HiBy's player | pending (checkbox state "also delete the file" must be read from pixels): HiBy's own, over its own screen | `is_hiby_modal` (fallback) | — |
+| `restore.dlg`, `repeat_name_op.dlg`, `hibylink_bt_ask.dlg`, `percentage_adjust.dlg`, `date_set.dlg`, `net_info.dlg`, `set_playspeed.dlg`, `play_reprater_prompt.dlg` | no (their HiBy settings pages are replaced by ByOS Settings) | not reachable | — | — |
+| `headset_insert.dlg`, `fm_remove.dlg` | no (FM radio, not on the R3 II UI) | not reachable | — | — |
+| `adb.dlg`, `qrcode.dlg`, `url_qrcode.dlg`, `test_*.dlg` | no (factory) | not reachable | — | — |
+
+**Device verification** (in order; `tail -f /tmp/hibymod/shell.log`, look for `dialogo de HiBy`):
+
+1. vlog fires on every opening (not only the first): open a `confirm.dlg` twice (sleep timer at
+   1 min twice, or Tidal logout/cancel twice) → two "hoja de ByOS" lines.
+2. Power saving: Settings → auto power off 1 min, pause, wait on the ByOS home and on a HiBy screen
+   (EQ editor); `hibyctl rec` must show no frame of the black stock page; "Keep On" keeps it on.
+3. Sleep timer 1 min → "Shut down?" alert; Cancel keeps playing.
+4. A broken file in Files → "Can't Play This File"; check that OK closes HiBy's too (else drop the
+   tap and let it time out).
+5. Low battery at ≤ 20 % (or `notice_second` from any other cause: the log line says which).

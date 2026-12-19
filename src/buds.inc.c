@@ -20,6 +20,7 @@
  *   buds_popup_hit(x, y, progress)    1 = close button, 2 = card (open the app), 0 = outside
  *   buds_popup_ack() / _dismiss()     the coordinator showed / closed it
  *   buds_wg_items(...), buds_wg_gen(), buds_glyph()  Batteries widget items (widgets.inc.c)
+ *   buds_sb_draw(bar)                 headphone battery in the player's status bar (rows 0-29)
  *   buds_draw_product(d, cx, cy, s, family, color)  product drawing (any size)
  * Strings: tr() keys, translations in src/lang/buds_tr.inc.c. */
 #include <spawn.h>
@@ -73,8 +74,12 @@ static void bu_set_autopause(const char *addr, int v)
 }
 
 /* daemon: alive? (pid in the state header); start it if not */
+static pid_t bu_spawn_pid;                            /* to reap it: without this, each daemon that
+                                                       * died left a zombie child of the shell (seen
+                                                       * in QA: "hibybudsd 0 (Z)") */
 static void bu_daemon_start(void)
 {
+    if (bu_spawn_pid > 0) { int s; waitpid(bu_spawn_pid, &s, WNOHANG); bu_spawn_pid = 0; }   /* el anterior ya no vive: recogerlo */
     if (access(BU_BIN, X_OK)) return;
     char *fk = !access(BU_FAKE, F_OK) ? "--fake" : 0;
     char *argv[] = { BU_BIN, fk, 0 };
@@ -89,7 +94,15 @@ static void bu_daemon_start(void)
     pid_t pid; int r = posix_spawn(&pid, argv[0], &fa, &at, argv, environ);
     posix_spawn_file_actions_destroy(&fa);
     posix_spawnattr_destroy(&at);
+    if (!r) bu_spawn_pid = pid;
     lg("auriculares: hibybudsd %s", r ? "no arranca" : "arrancado");
+}
+/* cada vuelta del hilo: si el ultimo demonio que arrancamos murio, recogerlo (zombi, 0 tareas) */
+static void bu_daemon_reap(void)
+{
+    if (bu_spawn_pid <= 0) return;
+    int s;
+    if (waitpid(bu_spawn_pid, &s, WNOHANG) == bu_spawn_pid) bu_spawn_pid = 0;
 }
 /* auto-pause like iOS: taking a bud out pauses (if it was playing); putting it back resumes
  * if we paused it (within 5 min). Only the playing flag of the shim is read here (thread-safe). */
@@ -178,6 +191,7 @@ static void *bu_thread(void *arg)
     double last_start = -1e9, last_read = 0; struct stat s0; memset(&s0, 0, sizeof s0);
     bu_read_state();
     for (;;) {
+        bu_daemon_reap();
         if (!bu_daemon_ok && now_ms() - last_start > 30000) { last_start = now_ms(); bu_daemon_start(); }
         struct pollfd pf = { ev, POLLIN, 0 };
         int r = ev >= 0 ? poll(&pf, 1, bu_np ? 500 : 3000) : (msleep(2000), 0);
@@ -275,11 +289,13 @@ static int buds_set_mode(int mode)
 }
 /* Batteries widget items (connected headphones). part: 1 left, 2 right, 3 case, 4 both / single.
  * max_hp 1: one merged item per device (small widget); otherwise L/R/case of the first device. */
-static int buds_wg_items(int *pct, int *chg, int *fam, int *part, int max, int split)
+static const char *bu_display_name(const struct buds_st *s);
+/* name: the device's name for each item (may be 0); the model name if it has none */
+static int buds_wg_items_n(int *pct, int *chg, int *fam, int *part, char (*name)[32], int max, int split)
 {
     struct buds_st v[BUDS_MAXDEV]; int n = bu_view(v, BUDS_MAXDEV, 0), k = 0;
     for (int i = 0; i < n && k < max; i++) {
-        const struct buds_st *s = &v[i];
+        const struct buds_st *s = &v[i]; int k0 = k;
         if (s->conn == BS_NONE || (s->batt[0] < 0 && s->batt[1] < 0 && s->batt[2] < 0)) continue;
         int single = (s->caps & BC_BATT_ONE) || s->batt[1] < 0 || s->batt[0] < 0;
         if (!split || single || max - k < 2) {
@@ -289,10 +305,94 @@ static int buds_wg_items(int *pct, int *chg, int *fam, int *part, int max, int s
             for (int j = 0; j < 2 && k < max; j++) { pct[k] = s->batt[j]; chg[k] = s->chg[j] == 1; fam[k] = s->family; part[k++] = 1 + j; }
         }
         if (split && s->batt[2] >= 0 && k < max) { pct[k] = s->batt[2]; chg[k] = s->chg[2] == 1; fam[k] = s->family; part[k++] = 3; }
+        if (name) for (int j = k0; j < k; j++) buds_cpy(name[j], 32, bu_display_name(s));
     }
     return k;
 }
+static int buds_wg_items(int *pct, int *chg, int *fam, int *part, int max, int split) { return buds_wg_items_n(pct, chg, fam, part, 0, max, split); }
+/* the status bar's headphone battery: the lowest bud (or the single battery) of the first
+ * connected headphones the app talks to; returns 0 if there is none */
+static int buds_sb_level(int *pct, int *chg, int *fam)
+{
+    int p[1], c[1], f[1], k[1];
+    if (buds_wg_items(p, c, f, k, 1, 0) < 1 || p[0] < 0) return 0;
+    *pct = p[0]; *chg = c[0]; *fam = f[0];
+    return 1;
+}
 static unsigned buds_wg_gen(void) { return bu_wgen; }
+
+/* ------------------------------------------------------------------ status bar: headphone battery
+ * Drawn into the player's status bar (black, with the icons in white: their brightness is their
+ * coverage, see compose_statusbar_on / statusbar_tint) wherever the shell shows it: Home, the
+ * widgets page, ByOS's apps. It takes the Bluetooth codec slot (x 89..125, between HiBy Link and
+ * the speaker; theme/topbar.py), which only shows while headphones play, so nothing else moves:
+ * a headphones glyph and an iOS 16 battery, the level as a white fill (green charging, red at 20 %
+ * or less) and the number knocked out of it. Only for headphones the Headphones app talks to. */
+/* the bar's slots (theme/topbar.py): play/pause 60-71, HiBy Link 75-89, BT codec pill 94-121,
+ * speaker from 127. The headphones block takes the codec's place: glyph 92-101, battery 104-120
+ * and its nub 122, so it keeps 3 px from HiBy Link and 5 px from the speaker */
+#define BU_SB_X0 92
+#define BU_SB_X1 124
+static void bu_sb_px(uint16_t *bar, int x, int y, uint16_t col, int a)
+{
+    if (x < BU_SB_X0 || x >= BU_SB_X1 || y < 0 || y >= 30 || a <= 0) return;
+    uint16_t *p = &bar[y * W + x];
+    *p = a >= 255 ? col : mix565(col, *p, (unsigned)a);
+}
+static void buds_sb_draw(uint16_t *bar)
+{
+    static double t; static int ok, pct, chg, fam;
+    static uint8_t *num; static int nw, nh, nb, num_pct = -2;
+    double n = now_ms();
+    if (!t || n - t > 1000) { t = n; ok = buds_sb_level(&pct, &chg, &fam); }
+    if (!ok || pct < 0) return;
+    (void)fam;
+    for (int y = 3; y < 28; y++) for (int x = BU_SB_X0; x < BU_SB_X1; x++) bar[y * W + x] = 0;   /* the codec pill */
+    /* headphones: headband (upper half ring) and the two cups */
+    const float hx = 96.5f, hy = 15.f, R = 3.3f, th = 1.3f;
+    for (int y = 9; y < 22; y++) for (int x = BU_SB_X0; x < 102; x++) {
+        float a = 0;
+        for (int s = 0; s < 4; s++) {
+            float px = x + (s & 1 ? .75f : .25f), py = y + (s & 2 ? .75f : .25f), dx = px - hx, dy = py - hy;
+            float d = sqrtf(dx * dx + dy * dy);
+            if (py <= hy + .6f && fabsf(d - R) <= th / 2) a += .25f;
+            else if (py > hy - .2f && py < hy + 5.6f && ((px > hx - R - 1.4f && px < hx - R + 1.4f) || (px > hx + R - 1.4f && px < hx + R + 1.4f))) a += .25f;
+        }
+        bu_sb_px(bar, x, y, 0xFFFF, (int)(a * 255));
+    }
+    /* battery: body 19 x 11 at (104, 10), nub, fill to the level, the number knocked out */
+    const int bx = 104, by = 10, bw = 17, bh = 11;
+    uint16_t fillc = chg ? rgb(52, 199, 89) : pct <= 20 ? rgb(255, 69, 58) : 0xFFFF;
+    int fx = bx + (int)lroundf(bw * (pct > 100 ? 100 : pct) / 100.f);
+    for (int y = by; y < by + bh; y++) for (int x = bx; x < bx + bw; x++) {
+        /* rounded corners (r = 3): coverage of the corner pixel */
+        float cx = x < bx + 3 ? bx + 3 : x >= bx + bw - 3 ? bx + bw - 3 : x + .5f, cy = y < by + 3 ? by + 3 : y >= by + bh - 3 ? by + bh - 3 : y + .5f;
+        float dx = x + .5f - cx, dy = y + .5f - cy, e = 3.5f - sqrtf(dx * dx + dy * dy);
+        int a = e >= 1 ? 255 : e <= 0 ? 0 : (int)(e * 255);
+        if (!a) continue;
+        if (x < fx) bu_sb_px(bar, x, y, fillc, a); else bu_sb_px(bar, x, y, 0xFFFF, a * 90 / 255);
+    }
+    for (int y = by + 4; y < by + bh - 4; y++) { bu_sb_px(bar, bx + bw + 1, y, 0xFFFF, 150); bu_sb_px(bar, bx + bw + 2, y, 0xFFFF, 60); }
+    if (num_pct != pct) {
+        free(num); num = 0; num_pct = pct;
+        char s[8]; snprintf(s, sizeof s, "%d", pct);
+        num = text_mask(s, pct >= 100 ? 8.5f : 10.f, &nw, &nh, &nb);
+    }
+    if (num) {
+        /* centred on the ink (the mask has the font's whole line height) */
+        int r0 = nh, r1 = -1, c0 = nw, c1 = -1;
+        for (int y = 0; y < nh; y++) for (int x = 0; x < nw; x++) if (num[y * nw + x] > 40) { if (y < r0) r0 = y; if (y > r1) r1 = y; if (x < c0) c0 = x; if (x > c1) c1 = x; }
+        if (r1 < 0) return;
+        int ox = bx + (bw - (c1 - c0 + 1) + 1) / 2 - c0, oy = by + (bh - (r1 - r0 + 1) + 1) / 2 - r0;
+        for (int y = 0; y < nh; y++) for (int x = 0; x < nw; x++) {
+            int a = num[y * nw + x]; if (!a) continue;
+            int X = ox + x, Y = oy + y;
+            if (X < bx || X >= bx + bw || Y < by || Y >= by + bh) continue;
+            /* on the fill: knocked out (black = transparent in the bar); on the empty part: white */
+            if (X < fx) bu_sb_px(bar, X, Y, 0, a); else bu_sb_px(bar, X, Y, 0xFFFF, a);
+        }
+    }
+}
 static int buds_popup_needed(void)
 {
     if (!bu_pop_on) return 0;
@@ -451,6 +551,7 @@ static void bu_colors(int family, int color, uint16_t *body, uint16_t *shade, ui
     case BF_PODS_MAX: *body = rgb(214, 216, 220); *shade = rgb(150, 152, 158); *accent = rgb(236, 236, 240); break;
     case BF_GBUDS: case BF_GBUDS_LIVE: case BF_GBUDS_STEM: *body = rgb(214, 216, 222); *shade = rgb(150, 152, 160); *accent = rgb(120, 122, 132); break;
     case BF_BEATS_BUDS: case BF_BEATS_EAR: case BF_BEATS_HEAD: *body = rgb(40, 40, 44); *shade = rgb(22, 22, 24); *accent = rgb(230, 30, 50); break;
+    case BF_BOSE_HEAD: case BF_BOSE_BUDS: *body = rgb(58, 58, 63); *shade = rgb(26, 26, 29); *accent = rgb(176, 176, 184); break;   /* Bose black, silver details */
     default: *body = rgb(196, 198, 204); *shade = rgb(132, 134, 140); *accent = rgb(96, 98, 106); break;
     }
 }
@@ -474,6 +575,12 @@ static void bu_part(uint16_t *d, float cx, float cy, float s, int family, int co
             fill_rrect(d, (int)(cx - w * .34f), (int)(cy - h * .1f), (int)(w * .68f), (int)(h * .36f), 8 * s, rgb(236, 236, 240), 255);
             fill_circle(d, cx - w * .17f, cy + h * .08f, 5 * s, rgb(70, 70, 76), 255); fill_circle(d, cx + w * .17f, cy + h * .08f, 5 * s, rgb(70, 70, 76), 255);
             for (int x = (int)(cx - w / 2 + 4 * s); x < (int)(cx + w / 2 - 4 * s); x++) bu_px(d, x, (int)(cy - h * .22f), rgb(150, 150, 156), .9f);
+        } else if (family == BF_BOSE_BUDS) {            /* flat pebble case, lid line, a row of white lights */
+            float w = 72 * s, h = 44 * s;
+            fill_rrect(d, (int)(cx - w / 2), (int)(cy - h / 2), (int)w, (int)h, 17 * s, shade, 255);
+            fill_rrect(d, (int)(cx - w / 2 + 1.5f * s), (int)(cy - h / 2), (int)(w - 3 * s), (int)(h - 2 * s), 16 * s, body, 255);
+            for (int x = (int)(cx - w / 2 + 5 * s); x < (int)(cx + w / 2 - 5 * s); x++) bu_px(d, x, (int)(cy - h * .16f), shade, .9f);
+            for (int i = 0; i < 5; i++) fill_circle(d, cx + (i - 2) * 4.2f * s, cy + h * .24f, 1.2f * s, i < 4 ? rgb(236, 236, 240) : rgb(90, 90, 96), 255);
         } else if (family == BF_GBUDS_STEM) {
             float w = 70 * s, h = 46 * s;
             fill_rrect(d, (int)(cx - w / 2), (int)(cy - h / 2), (int)w, (int)h, 18 * s, shade, 255);
@@ -537,6 +644,29 @@ static void bu_part(uint16_t *d, float cx, float cy, float s, int family, int co
         }
         break;
     }
+    case BF_BOSE_HEAD: {                                /* QuietComfort: slim band with its cushion, silver yokes, oval cups */
+        bu_arc(d, cx, cy - 4 * s, 38 * s, 5 * s, -1.45f, 1.45f, shade);
+        bu_arc(d, cx, cy - 4 * s, 34.6f * s, 2.4f * s, -1.25f, 1.25f, rgb(88, 88, 94));          /* headband cushion */
+        for (int k = -1; k <= 1; k += 2) {
+            float x = cx + k * 36 * s, y = cy + 25 * s;
+            bu_line(d, cx + k * 37.4f * s, cy - 8 * s, x + k * .6f * s, y - 16 * s, 2.4f * s, acc);   /* yoke */
+            bu_ellipse(d, x, y, 13 * s, 20 * s, k * .08f, shade, 1);
+            bu_ellipse(d, x + k * .8f * s, y - .8f * s, 11.6f * s, 18.6f * s, k * .08f, body, 1);
+            bu_ellipse(d, x - k * 9 * s, y + .5f * s, 3.4f * s, 16.5f * s, k * .08f, rgb(30, 30, 34), 1);   /* ear cushion */
+            bu_ellipse(d, x + k * 2.5f * s, y - 9 * s, 6 * s, 3 * s, k * .08f, 0xFFFF, .14f);           /* sheen */
+            fill_circle(d, x + k * 4 * s, y + 11 * s, 1.3f * s, acc, 255);                         /* button / mic */
+        }
+        break;
+    }
+    case BF_BOSE_BUDS:                                  /* rounded body, stability band around its back, small tip */
+        bu_ellipse(d, cx - m * 13.5f * s, cy + 6.5f * s, 5 * s, 6 * s, m * .6f, rgb(70, 70, 76), 1);   /* ear tip (behind) */
+        bu_ellipse(d, cx, cy, 18 * s, 15.5f * s, m * .2f, shade, 1);
+        bu_ellipse(d, cx, cy - 1.2f * s, 16.5f * s, 14 * s, m * .2f, body, 1);
+        bu_ellipse(d, cx + m * 2 * s, cy - 1.5f * s, 9 * s, 7 * s, m * .2f, acc, .13f);           /* touch surface */
+        bu_ellipse(d, cx - m * 4 * s, cy - 8.5f * s, 6 * s, 2.4f * s, m * .2f, 0xFFFF, .2f);       /* highlight */
+        if (m > 0) bu_arc(d, cx + 1.5f * s, cy - .5f * s, 17.2f * s, 2.6f * s, -.45f, 1.45f, rgb(118, 118, 126));   /* stability band */
+        else bu_arc(d, cx - 1.5f * s, cy - .5f * s, 17.2f * s, 2.6f * s, -1.45f, .45f, rgb(118, 118, 126));
+        break;
     case BF_BEATS_EAR:
         bu_arc(d, cx + m * 2 * s, cy - 6 * s, 20 * s, 5 * s, m > 0 ? -2.6f : 0.6f, m > 0 ? -0.6f : 2.6f, shade);    /* ear hook */
         bu_ellipse(d, cx, cy + 8 * s, 16 * s, 16 * s, 0, shade, 1);
@@ -558,7 +688,7 @@ static void bu_part(uint16_t *d, float cx, float cy, float s, int family, int co
         break;
     }
 }
-static int bu_single(int family) { return family == BF_PODS_MAX || family == BF_BEATS_HEAD || family == BF_HEAD; }
+static int bu_single(int family) { return family == BF_PODS_MAX || family == BF_BEATS_HEAD || family == BF_HEAD || family == BF_BOSE_HEAD; }
 /* measured extent of a part (pixels actually drawn, relative to its origin), cached */
 struct bu_bbc { int fam, part, s100; short x0, y0, x1, y1; };
 static struct bu_bbc bu_bbcs[64]; static int bu_nbbc;
@@ -690,18 +820,18 @@ static const char *bu_mode_name(const struct buds_st *s, int m)
 {
     switch (m) {
     case BN_OFF: return tr("Desactivado");
-    case BN_ANC: return tr("Cancelación de ruido");
-    case BN_AMBIENT: return s->brand == BB_APPLE || s->brand == BB_NOTHING ? tr("Transparencia") : tr("Sonido ambiente");
-    default: return tr("Adaptativo");
+    case BN_ANC: return s->brand == BB_BOSE && (s->noise_mask & BUDS_MASK(BN_AMBIENT)) ? tr("Silencio") : tr("Cancelación de ruido");
+    case BN_AMBIENT: return s->brand == BB_APPLE || s->brand == BB_NOTHING ? tr("Transparencia") : s->brand == BB_BOSE ? tr("Consciente") : tr("Sonido ambiente");
+    default: return s->brand == BB_BOSE ? tr("Inmersión") : tr("Adaptativo");
     }
 }
 static const char *bu_mode_short(const struct buds_st *s, int m)
 {
     switch (m) {
     case BN_OFF: return tr("No");
-    case BN_ANC: return tr("Cancelación");
-    case BN_AMBIENT: return s->brand == BB_APPLE || s->brand == BB_NOTHING ? tr("Transparencia") : tr("Ambiente");
-    default: return tr("Adaptativo");
+    case BN_ANC: return s->brand == BB_BOSE && (s->noise_mask & BUDS_MASK(BN_AMBIENT)) ? tr("Silencio") : tr("Cancelación");
+    case BN_AMBIENT: return s->brand == BB_APPLE || s->brand == BB_NOTHING ? tr("Transparencia") : s->brand == BB_BOSE ? tr("Consciente") : tr("Ambiente");
+    default: return s->brand == BB_BOSE ? tr("Inmersión") : tr("Adaptativo");
     }
 }
 static const char *const BU_ACTIONS[BA_N] = { "Ninguna", "Reproducir/pausa", "Pista siguiente", "Pista anterior", "Asistente de voz", "Control de ruido",
@@ -796,7 +926,8 @@ static void bu_build(struct bpage *pg)
                 else buds_cpy(r->v, sizeof r->v, tr("Conectado"));
                 r->on = d->conn != BS_NONE;
             }
-            bu_foot(pg, tr("BUDS_LIST_HELP"));
+            int anyc = 0; for (int i = 0; i < bvn; i++) if (bv[i].conn != BS_NONE) anyc = 1;
+            if (!anyc) bu_foot(pg, tr("BUDS_LIST_HELP"));     /* solo si ninguno esta conectado */
         }
         if (!bvh.pid) { bu_sec(pg, 0); struct brow *r = bu_row(pg, BR_TEXT, 0, tr("Iniciando el servicio de auriculares…")); r->flags |= BFL_BUSY; }
         bu_sec(pg, 0); bu_row(pg, BR_NAV, BI_SUPP, tr("Dispositivos compatibles"));
@@ -828,6 +959,7 @@ static void bu_build(struct bpage *pg)
             if (c[i].s.caps & BC_RO) r->flags |= BFL_DIM;
         }
         if (pg->p1 == BB_SONY) bu_foot(pg, tr("BUDS_SONY_RO"));
+        else if (pg->p1 == BB_BOSE) bu_foot(pg, tr("BUDS_BOSE_NOTE"));
         else if (pg->p1 == BB_OTHER || pg->p1 == BB_GOOGLE) bu_foot(pg, tr("BUDS_FASTPAIR_HELP"));
         else if (pg->p1 == BB_APPLE) bu_foot(pg, tr("BUDS_SPOOF_NOTE"));
         else bu_foot(pg, tr("BUDS_SUPP_LEGEND"));
@@ -921,13 +1053,15 @@ static void bu_build(struct bpage *pg)
         struct brow *r = bu_row(pg, BR_EQVIS, 0, 0); r->h = 118; r->val = s->eq;
         bu_sec(pg, "PREAJUSTES");
         int n; buds_eq_names(s->eq_set, &n); if (s->eq_n < n) n = s->eq_n;
-        for (int i = 0; i < n; i++) { r = bu_row(pg, BR_CHECK, BI_EQ0 + i, bu_eq_name(s, i)); r->on = s->eq == i; r->flags |= dim; }
+        int edim = dim | (s->caps & BC_EQ_RO ? BFL_DIM : 0);
+        for (int i = 0; i < n; i++) { r = bu_row(pg, BR_CHECK, BI_EQ0 + i, bu_eq_name(s, i)); r->on = s->eq == i; r->flags |= edim; }
+        if ((s->caps & BC_EQ_RO) && !(s->caps & BC_RO)) bu_foot(pg, tr("BUDS_EQ_RO_HELP"));
         if ((s->caps & BC_EQ_BANDS) && s->brand == BB_NOTHING) {
             bu_sec(pg, "PERSONALIZADO");
             static const char *const bn[3] = { "Graves", "Medios", "Agudos" };
             for (int i = 0; i < 3; i++) { r = bu_row(pg, BR_SLIDER, BI_BAND0 + i, tr(bn[i])); r->h = 66; r->mn = s->band_min; r->mx = s->band_max; r->val = s->nbands >= 3 ? s->bands[i] : 0; r->flags |= dim; }
             bu_foot(pg, tr("BUDS_BANDS_HELP"));
-        } else if (s->nbands > 0) {
+        } else if (s->nbands > 0 && s->eq_set != ES_SOUNDCORE) {   /* Soundcore: the curve shows its 8 bands */
             bu_sec(pg, "BANDAS");
             for (int i = 0; i < s->nbands; i++) { struct brow *x = bu_row(pg, BR_INFO, 0, 0); snprintf(x->t, sizeof x->t, "%d", i + 1); snprintf(x->v, sizeof x->v, "%+d dB", s->bands[i]); }
         }
@@ -1003,6 +1137,12 @@ static void bu_eqvis(uint16_t *d, int x, int y, int w, int h, const struct buds_
     float g[5]; for (int i = 0; i < 5; i++) g[i] = shapes[set][e][i];
     int custom = (s->brand == BB_NOTHING && s->nbands >= 3 && ((set == ES_NOTHING && e == 4) || (set == ES_CMF && e == 5)));
     if (custom) { g[0] = (float)s->bands[0]; g[1] = (s->bands[0] + s->bands[1]) / 2.f; g[2] = (float)s->bands[1]; g[3] = (s->bands[1] + s->bands[2]) / 2.f; g[4] = (float)s->bands[2]; }
+    if (set == ES_SOUNDCORE) {   /* 8 bands 100 Hz..12.8 kHz -> the 5 points (60, 250, 1k, 4k, 12k) */
+        float b8[8] = { 0 };
+        if (s->nbands >= 8) for (int i = 0; i < 8; i++) b8[i] = (float)s->bands[i];
+        else if (s->eq >= 0 && s->eq < SC_EQ_N) for (int i = 0; i < 8; i++) b8[i] = SC_EQ_PRESETS[s->eq][i] / 10.f;
+        g[0] = b8[0]; g[1] = (b8[1] + b8[2]) / 2; g[2] = (b8[3] + b8[4]) / 2; g[3] = (b8[5] + b8[6]) / 2; g[4] = b8[7];
+    }
     float my = y + (h - 14) / 2.f, sc = ((h - 14) / 2.f - 10) / 6.f;
     for (int k = -1; k <= 1; k++) for (int xx = x + 16; xx < x + w - 16; xx += 3) bu_px(d, xx, (int)(my + k * 6 * sc), rgb(70, 70, 74), 1);
     float px = 0, py = 0;
@@ -1312,8 +1452,9 @@ static int bu_tap(struct bpage *pg, const struct brow *r, int x, int y, int rowy
             if (!bu_can_set(s, 0)) break;
             if (s->gest[pg->p1][pg->p2] != id - BI_PICK0) bu_send(s->addr, BCMD_GEST, pg->p1, pg->p2, id - BI_PICK0, 0);
             return 1;
-        } else if (id >= BI_EQ0 && id < BI_EQ0 + 16) {
+        } else if (id >= BI_EQ0 && id < BI_EQ0 + 32) {
             if (!bu_can_set(s, 0)) break;
+            if (s->caps & BC_EQ_RO) { toast(tr("Solo lectura: aún no verificado con este modelo")); break; }
             if (s->eq != id - BI_EQ0) bu_send(s->addr, BCMD_EQ, id - BI_EQ0, 0, 0, 0);
         }
         break;
@@ -1332,6 +1473,8 @@ static int bu_tap(struct bpage *pg, const struct brow *r, int x, int y, int rowy
 /* ------------------------------------------------------------------ page loop */
 static struct bpage bu_pages[6];
 static int bu_depth;
+static uint16_t *bu_ext_under;   /* abierta desde Ajustes: la pagina de Ajustes, para volver a ella */
+static int bu_self = -1;           /* tarjeta de multitarea del gesto de inicio (-1: la app Auriculares) */
 static void bu_present(const struct bpage *pg, int sel) { bu_render(fr0, pg, sel); present(); }
 static unsigned bu_err_seen;
 static void bu_events(void)
@@ -1364,10 +1507,10 @@ static void bu_page(int kind, const char *addr, int p1, int p2, const char *back
         if (!read_pkt(&p, fast ? 1 : anim ? 20 : 250)) continue;
         if (!p.down) continue;
         int sx = p.x, sy = p.y; double ts = now_ms(); float s0 = bu_scroll; int moved = 0, ly = sy; double lt = ts;
-        if (sy >= 456) {                                     /* from the bottom bar: home / multitasking */
+        if (sy >= YB(456)) {                                     /* from the bottom bar: home / multitasking */
             int up = 0; double tw = now_ms();
             while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); if (sy - cur_y > 12) up = 1; }
-            if (up) { bu_render(fr0, pg, -1); if (own_home_gesture(sx, sy, app_by_id("headphones"))) { bu_gone = 1; break; } bu_present(pg, -1); continue; }
+            if (up) { bu_render(fr0, pg, -1); if (own_home_gesture(sx, sy, bu_self >= 0 ? bu_self : app_by_id("headphones"))) { bu_gone = 1; break; } bu_present(pg, -1); continue; }
             while (cur_down && read_pkt(&p, 1000)) {}
             continue;
         }
@@ -1435,7 +1578,12 @@ static void bu_page(int kind, const char *addr, int p1, int p2, const char *back
         if (bu_gone) break;
         bu_snap(); bu_build(pg); bu_present(pg, -1);
     }
-    if (pg->back && !bu_gone) {                              /* the previous page comes back from the left */
+    if (pg->back && !bu_gone && bu_depth < 2 && bu_ext_under) {   /* back to Settings */
+        bu_render(img_under, pg, -1);
+        memcpy(img_base, bu_ext_under, HM_FRAME_BYTES);
+        fs_transition(img_under, img_base, -1, 0);
+        have_under = 0;
+    } else if (pg->back && !bu_gone && bu_depth >= 2) {      /* the previous page comes back from the left */
         bu_render(img_under, pg, -1);
         struct bpage *prev = &bu_pages[bu_depth - 2];
         bu_scroll = scroll0;
@@ -1487,6 +1635,31 @@ static void buds_app_at(int ix, int iy)
     launcher_present();
 }
 static void buds_app(void) { buds_app_at((W - L.icon) / 2, (H - L.icon) / 2); }
+
+/* ------------------------------------------------------------------ inside Settings */
+#ifndef BUDS_NO_SETTINGS   /* the PC renders include this file without Settings */
+/* Ajustes > Auriculares: la misma app, como una pagina mas de Ajustes ("< Ajustes" vuelve) */
+static const char *v_buds(void)
+{
+    static char b[40]; struct buds_st s;
+    if (!buds_status(&s)) return "";
+    buds_cpy(b, sizeof b, bu_display_name(&s)); return b;
+}
+static void buds_settings_open(void)
+{
+    uint16_t *under = malloc(HM_FRAME_BYTES);
+    if (!under) { buds_app(); return; }
+    memcpy(under, fr0, HM_FRAME_BYTES);
+    buds_preload();
+    have_under = 0; bu_gone = 0; bu_depth = 0; bu_scroll = 0;
+    bv_gen = ~0u; bu_snap(); bu_err_seen = bu_err_n;
+    bu_ext_under = under; bu_self = sp_self;
+    bu_page(BP_LIST, "", 0, 0, "Ajustes");
+    bu_ext_under = 0; bu_self = -1; free(under);
+    if (bu_gone) { bu_gone = 0; sp_gone = 1; }       /* gesto de inicio: se cierra Ajustes entero */
+    drain_until_up();
+}
+#endif
 
 /* ------------------------------------------------------------------ connect popup */
 /* iOS AirPods-style card. Static parts (sheet, name, product drawing, close button, ring tracks and

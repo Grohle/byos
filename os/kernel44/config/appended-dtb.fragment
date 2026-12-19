@@ -1,0 +1,7 @@
+# Publishable ByOS kernel (profile k4-cpufreq-nodtb): no device tree inside.
+# HiBy's DTB is not ours to distribute; the Patcher takes it from the user's own stock kernel
+# and writes it into the empty slot that tools/dtb_slot.py leaves at the end of the gzip'd
+# vmlinux.bin. At boot head.S finds it at __appended_dtb (raw appended DTB) and passes it to
+# prom_init as UHI arguments; without it the kernel stops with "no dtb found!".
+# CONFIG_BUILTIN_DTB is not set
+CONFIG_MIPS_RAW_APPENDED_DTB=y

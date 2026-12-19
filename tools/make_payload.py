@@ -86,16 +86,21 @@ BINS = {  # payload/bin/<name>: source
 }
 # sources of each binary (only to warn when the binary is older than its code)
 SRCS = {
-    "hibyshell": ["src/hibyshell.c", "src/*.inc.c", "src/hm_shared.h", "src/digits.h", "src/hibytag.c"],
+    "hibyshell": ["src/hibyshell.c", "src/*.inc.c", "src/lang/*.inc.c", "src/hm_shared.h", "src/digits.h", "src/hibytag.c"],
     "hibywall": ["src/hibywall.c"],
     "hibymix": ["src/hibymix.c"],
     "hibytag": ["src/hibytag.c", "src/hibytag.h"],
     "hibymod_disp.so": ["src/hibymod_disp.c", "src/hm_shared.h"],
-    "hibynet": ["src/hibynet.c"],
+    "hibynet": ["src/hibynet.c", "src/hibynet_core.inc.c", "src/hibynet_radio.inc.c", "src/radio_stream.inc.c"],
     "hibybudsd": ["src/hibybudsd.c"],
     "hibyguard": ["src/hibyguard.c", "src/hm_shared.h"],
     "hibysync": ["src/hibysync.c", "src/btp.h", "src/btp_*.inc.c", "src/ota_net.inc.c"],
 }
+# The firmware has no code or text of an online music service: that ships as an app package
+# of the store (apps/ytmusic, docs/YT_MUSIC.md). A program built before that split, or a
+# stray icon, would put it back, so the payload is refused if any of these is found in it.
+SERVICE_MARKERS = (b"youtube", b"innertube", b"googlevideo", b"ytmusic", b"WEB_REMIX", b"ANDROID_VR", b"IOS_PRODUCER")
+SERVICE_CHECKED = ("hibyshell", "hibynet")
 THEME_SUBS = ("layout/theme3", "litegui/theme3")
 # Replacements of root filesystem scripts (docs/OTA.md): name in sys/ -> marker. A script is
 # only shipped when its version in the firmware already knows how to delegate (the marker is
@@ -160,6 +165,17 @@ def check_mips(path):
         h = f.read(20)
     if h[:4] != b"\x7fELF" or h[5] != 1 or struct.unpack("<H", h[18:20])[0] != 8:
         sys.exit(f"ERROR: {path} is not a little-endian MIPS ELF")
+
+
+def check_no_service(path):
+    """Stop if a firmware program still carries the online music service (see SERVICE_MARKERS)."""
+    with open(path, "rb") as f:
+        data = f.read()
+    low = data.lower()
+    found = sorted({m.decode() for m in SERVICE_MARKERS if m.lower() in low})
+    if found:
+        sys.exit(f"ERROR: {path} contains service code or text ({', '.join(found)}): it was built before the\n"
+                 "       online music service moved to its app package. Rebuild it (tools/wsl/zbuild_*.sh).")
 
 
 def newest_src(patterns):
@@ -307,6 +323,8 @@ def main():
     ap.add_argument("--expect", help="for tests: also write here the full files that the player will "
                                      "build from derive/ (they contain HiBy's text: never publish them)")
     ap.add_argument("--edits", help=argparse.SUPPRESS)       # another vendor_edits.json (tests)
+    ap.add_argument("--channel", choices=("stable", "beta"), default="stable",
+                    help="update channel the player follows until the user changes it (shell/channel)")
     a = ap.parse_args()
 
     if not os.path.isdir(STOCK):
@@ -335,9 +353,14 @@ def main():
         if name.endswith(".pem"):
             copy(src, os.path.join(pl, "bin", name)); continue
         check_mips(src)
+        if name in SERVICE_CHECKED:
+            check_no_service(src)
         if newest_src(SRCS[name]) > os.path.getmtime(src) + 1:
             warn.append(f"{rel} is older than its source code (rebuild?)")
         copy(src, os.path.join(pl, "bin", name))
+
+    if not os.path.isfile(os.path.join(ROOT, "src", "lastfm_keys.h")):
+        warn.append("no src/lastfm_keys.h: this build has no Last.fm scrobbling (tools/lastfm_keys.py, docs/SCROBBLING.md)")
 
     # ---- shell layers (no previews, working PNGs or device state)
     sh = os.path.join(ROOT, "shell")
@@ -346,7 +369,20 @@ def main():
             copy(os.path.join(sh, f), os.path.join(pl, "shell", f))
     for f in sorted(os.listdir(os.path.join(sh, "icons"))):
         if f.endswith(".ov"):
+            if any(m.lower() in f.lower().encode() for m in SERVICE_MARKERS):
+                sys.exit(f"ERROR: shell/icons/{f}: the icon of an online music service belongs to its app package, not to the firmware")
             copy(os.path.join(sh, "icons", f), os.path.join(pl, "shell", "icons", f))
+    aeq = os.path.join(sh, "autoeq")                 # AutoEq profiles that ship inside ByOS (tools/autoeq_bundle.py)
+    if os.path.isdir(aeq):
+        for f in sorted(os.listdir(aeq)):
+            copy(os.path.join(aeq, f), os.path.join(pl, "shell", "autoeq", f))
+    if a.channel == "beta":                          # ota.conf without a "beta" line follows this (src/ota_net.inc.c)
+        os.makedirs(os.path.join(pl, "shell"), exist_ok=True)
+        with open(os.path.join(pl, "shell", "channel"), "w", newline="\n") as f:
+            f.write("beta\n")
+    pod = os.path.join(sh, "podcasts")               # the podcast catalog that ships inside ByOS (tools/podcast_catalog.py)
+    if os.path.isfile(os.path.join(pod, "catalog.tsv")):
+        copy(os.path.join(pod, "catalog.tsv"), os.path.join(pl, "shell", "podcasts", "catalog.tsv"))
     for f in ("wall.raw", "home.sig", "home_btn.ov", "hibyos_logo.ov"):
         if not os.path.isfile(os.path.join(pl, "shell", f)):
             sys.exit(f"ERROR: shell/{f} is missing (python tools/shell_assets.py)")

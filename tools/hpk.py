@@ -19,7 +19,9 @@ import sys
 import tarfile
 
 MTIME = 946684800                 # 2000-01-01: tar reproducible
-HIBYMOD_VERSION = "0.1.0"         # igual que HPK_HIBYMOD_VERSION en src/hpk.inc.c
+HIBYMOD_VERSION = "0.2.0"         # igual que HPK_HIBYMOD_VERSION en src/hpk.inc.c (0.2.0: clave provides)
+PROVIDES_MIN = "0.2.0"            # un paquete con "provides" exige este min_hibymod: los shells anteriores lo abririan como app
+PROVIDES_RE = re.compile(r"^[a-z0-9_-]{1,23}$")
 MAX_FILE = 256 << 20
 MAX_ENTRIES = 4096
 MAX_MANIFEST = 16384
@@ -93,6 +95,11 @@ def check_manifest(kv, warn, strict=False):
         raise HpkError("input debe ser touch, keys o both")
     if kv.get("stop_player", "0") not in ("0", "1"):
         raise HpkError("stop_player debe ser 0 o 1")
+    if "provides" in kv:
+        if not PROVIDES_RE.match(kv["provides"]):
+            raise HpkError("provides debe ser un nombre de servicio (a-z 0-9 _ -, max 23)")
+        if vtuple(kv["min_hibymod"]) < vtuple(PROVIDES_MIN):
+            raise HpkError("un paquete con provides= necesita min_hibymod >= %s" % PROVIDES_MIN)
     if kv.get("ram_kb") and not (kv["ram_kb"].isdigit() and int(kv["ram_kb"]) <= 1 << 20):
         raise HpkError("ram_kb debe ser un entero")
     for k in RECOMMENDED:

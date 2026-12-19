@@ -9,6 +9,8 @@ android  reads versionName and versionCode from android/hibyos-install/app/build
          --version / --version-code), tag install-vX.Y.Z, asset = the APK's file name, min_os = 26.
 desktop  needs --version (the version built into ByOS.exe), tag desktop-vX.Y.Z, asset ByOS.exe,
          min_os = 10.0.17134 (Windows 10 1803: tar.exe).
+Beta versions end in -beta or -beta.N (1.3.0-beta, tag install-v1.3.0-beta): publish their release as
+a GitHub pre-release; the apps offer it only with their Beta Versions switch on.
 
 The file is written to out/release/<tag>/byos-app-update.json (or --out FILE). With --key it is
 signed with that Ed25519 key file (tools/ota_sign.py format) and checked again; without --key it
@@ -38,7 +40,7 @@ APPS = {
     "desktop": {"id": "byos-desktop-windows", "prefix": "desktop-v", "ext": ".exe", "min_os": "10.0.17134"},
 }
 INDEX = "byos-app-update.json"
-VERSION_RE = re.compile(r"^\d{1,6}(\.\d{1,6}){1,3}$")
+VERSION_RE = re.compile(r"^\d{1,6}(\.\d{1,6}){1,3}(-beta(\.\d{1,4})?)?$")   # 1.3.0, 1.3.0-beta, 1.3.0-beta.2
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 MAX_ASSET = 512 << 20
 
@@ -89,7 +91,7 @@ def build_index(kind, asset_path, version, version_code=None, notes=None, min_os
     app = APPS[kind]
     name = os.path.basename(asset_path)
     if not VERSION_RE.match(version):
-        raise SystemExit(f"ERROR: '{version}' is not a plain version like 1.2.0")
+        raise SystemExit(f"ERROR: '{version}' is not a version like 1.2.0 or 1.3.0-beta(.N)")
     if not NAME_RE.match(name) or not name.endswith(app["ext"]):
         raise SystemExit(f"ERROR: '{name}' is not a {app['ext']} file name the apps accept")
     size = os.path.getsize(asset_path)

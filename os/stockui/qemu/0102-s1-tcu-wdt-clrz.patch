@@ -1,0 +1,27 @@
+--- a/hw/timer/ingenic-tcu.c
++++ b/hw/timer/ingenic-tcu.c
+@@ -110,6 +110,7 @@
+     qemu_irq irq[3];
+     uint32_t extal_hz, pclk_hz;
+     bool xburst2;
++    bool wdt_clrz;          /* TCSR bit 10 zeroes the watchdog counter (X1600 4.4 ping) */
+ 
+     /* watchdog */
+     uint32_t tdr, tcer, tcsr;
+@@ -437,7 +438,7 @@
+         break;
+     case R_TCSR:
+         wdt_latch(s);
+-        if (s->xburst2 && (val & (1u << 10))) {
++        if ((s->xburst2 || s->wdt_clrz) && (val & (1u << 10))) {
+             s->wcnt = 0;                /* counter clear */
+             val &= ~(1u << 10);
+         }
+@@ -580,6 +581,7 @@
+     DEFINE_PROP_UINT32("extal-hz", IngenicTcuState, extal_hz, 24000000),
+     DEFINE_PROP_UINT32("pclk-hz", IngenicTcuState, pclk_hz, 125000000),
+     DEFINE_PROP_BOOL("xburst2", IngenicTcuState, xburst2, false),
++    DEFINE_PROP_BOOL("wdt-clrz", IngenicTcuState, wdt_clrz, false),
+ };
+ 
+ static const VMStateDescription vmstate_tcu_channel = {

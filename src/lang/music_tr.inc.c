@@ -24,6 +24,10 @@ static const char *const MTR[][LANG_N + 1] = {
       "Bluetooth オン", "Bluetooth 켬", "Bluetooth włączony", "Bluetooth включён", "蓝牙已打开", "เปิดบลูทูธแล้ว", "藍牙已開啟", "Bluetooth увімкнено" },
     { "Bluetooth desactivado", "Bluetooth desactivado", "Bluetooth Off", "Bluetooth désactivé", "Bluetooth aus", "Bluetooth disattivato",
       "Bluetooth オフ", "Bluetooth 끔", "Bluetooth wyłączony", "Bluetooth выключен", "蓝牙已关闭", "ปิดบลูทูธแล้ว", "藍牙已關閉", "Bluetooth вимкнено" },
+    { "Wi-Fi activado", "Wi-Fi activado", "Wi-Fi On", "Wi-Fi activé", "WLAN ein", "Wi-Fi attivo",
+      "Wi-Fi オン", "Wi-Fi 켬", "Wi-Fi włączone", "Wi-Fi включён", "无线局域网已打开", "เปิด Wi-Fi แล้ว", "Wi-Fi 已開啟", "Wi-Fi увімкнено" },
+    { "Wi-Fi desactivado", "Wi-Fi desactivado", "Wi-Fi Off", "Wi-Fi désactivé", "WLAN aus", "Wi-Fi disattivato",
+      "Wi-Fi オフ", "Wi-Fi 끔", "Wi-Fi wyłączone", "Wi-Fi выключен", "无线局域网已关闭", "ปิด Wi-Fi แล้ว", "Wi-Fi 已關閉", "Wi-Fi вимкнено" },
     { "Editar álbum", "Editar álbum", "Edit Album", "Modifier l'album", "Album bearbeiten", "Modifica album",
       "アルバムを編集", "앨범 편집", "Edytuj album", "Изменить альбом", "编辑专辑", "แก้ไขอัลบั้ม", "編輯專輯", "Редагувати альбом" },
     /* letras: busqueda y ajuste de sincronizacion (lyrics.inc.c, nowui.inc.c) */

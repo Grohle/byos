@@ -23,9 +23,9 @@ export function newKey() {
 }
 
 export function indexText({ version, tag = `desktop-v${version}`, asset = 'ByOS.exe', size, sha256, app = 'byos-desktop-windows',
-  product = 'byos-app-update', format = 1, minOs = '10.0.17134', notes } = {}) {
+  product = 'byos-app-update', format = 1, minOs = '10.0.17134', notes, published = '2026-11-12' } = {}) {
   return `${JSON.stringify({
-    format, product, app, version, tag, asset, size, sha256, min_os: minOs, published: '2026-11-12',
+    format, product, app, version, tag, asset, size, sha256, min_os: minOs, published,
     notes: notes ?? {
       en: 'Faster sync and a Check for Updates button.',
       es: 'Sincronización más rápida y un botón Buscar actualizaciones.',
@@ -62,21 +62,61 @@ export function fakeGitHub({ files = new Map(), releases = [], apiStatus = 200, 
   return fake;
 }
 
-// The whole demo: ByOS Desktop `latest` signed and served (the demo app says it is `current`).
-export function demoRelease({ current = '0.9.0', latest = '0.9.1', size = 3 * 1024 * 1024, delayMs = 15 } = {}) {
+// The other versions of the demo's release list (server.mjs --mock): two betas of the next version
+// (pre-releases) and an older stable one, so the Beta Versions switch and the version list of
+// About can be tried without network.
+export const DEMO_OTHERS = Object.freeze([
+  {
+    version: '0.10.0-beta.2', published: '2026-12-10',
+    notes: {
+      en: 'Beta 2: a Beta Versions switch and a list of all versions in About.',
+      es: 'Beta 2: un interruptor Versiones beta y una lista de todas las versiones en Acerca de.',
+      fr: 'Bêta 2 : un bouton Versions bêta et la liste de toutes les versions dans À propos.',
+    },
+  },
+  {
+    version: '0.10.0-beta', published: '2026-12-01',
+    notes: {
+      en: 'First beta of 0.10: test versions can be installed from About.',
+      es: 'Primera beta de la 0.10: las versiones de prueba se pueden instalar desde Acerca de.',
+      fr: 'Première bêta de la 0.10 : les versions de test s\'installent depuis À propos.',
+    },
+  },
+  {
+    version: '0.8.0', published: '2026-09-20',
+    notes: {
+      en: 'The first version with Sync and the Library.',
+      es: 'La primera versión con Sincronizar y la Biblioteca.',
+      fr: 'La première version avec la Synchro et la Bibliothèque.',
+    },
+  },
+]);
+
+// The whole demo: ByOS Desktop `latest` signed and served (the demo app says it is `current`), and
+// `others` ([{ version, prerelease (default: a -beta version), published, notes }]): every listed
+// version has its signed index and its own small "ByOS.exe".
+export function demoRelease({ current = '0.9.0', latest = '0.9.1', size = 3 * 1024 * 1024, delayMs = 15, others = [] } = {}) {
   const key = newKey();
-  const exe = Buffer.alloc(size, 7);
-  exe.write('MZ demo ByOS.exe', 0);
+  const files = new Map();
+  const exes = new Map();
+  const releases = [{ tag_name: 'v0.9.1', draft: false, prerelease: false, published_at: '2026-11-12T10:00:00Z', assets: [{ name: 'hibyos-update.json' }] }];
+  const all = [{ version: latest, published: '2026-11-12' }, { version: current, published: '2026-10-15' }, ...others];
+  all.forEach((v, i) => {
+    if (exes.has(v.version)) return;
+    const exe = Buffer.alloc(size, 7 + i);
+    exe.write(`MZ demo ByOS.exe ${v.version}`, 0);
+    const sha256 = createHash('sha256').update(exe).digest('hex');
+    const tag = `desktop-v${v.version}`;
+    exes.set(v.version, exe);
+    files.set(`${DEMO_DOWNLOADS}${tag}/byos-app-update.json`,
+      signJson(indexText({ version: v.version, size: exe.length, sha256, published: v.published, notes: v.notes }), key.privateKey));
+    files.set(`${DEMO_DOWNLOADS}${tag}/ByOS.exe`, exe);
+    releases.push({
+      tag_name: tag, draft: false, prerelease: v.prerelease ?? /-beta/.test(v.version), published_at: `${v.published ?? '2026-11-12'}T10:00:00Z`,
+      assets: [{ name: 'ByOS.exe' }, { name: 'byos-app-update.json' }],
+    });
+  });
+  const exe = exes.get(latest);
   const sha256 = createHash('sha256').update(exe).digest('hex');
-  const tag = `desktop-v${latest}`;
-  const files = new Map([
-    [`${DEMO_DOWNLOADS}${tag}/byos-app-update.json`, signJson(indexText({ version: latest, size: exe.length, sha256 }), key.privateKey)],
-    [`${DEMO_DOWNLOADS}${tag}/ByOS.exe`, exe],
-  ]);
-  const releases = [
-    { tag_name: 'v0.9.1', draft: false, prerelease: false, assets: [{ name: 'hibyos-update.json' }] },
-    { tag_name: tag, draft: false, prerelease: false, assets: [{ name: 'ByOS.exe' }, { name: 'byos-app-update.json' }] },
-    { tag_name: `desktop-v${current}`, draft: false, prerelease: false, assets: [{ name: 'ByOS.exe' }, { name: 'byos-app-update.json' }] },
-  ];
-  return { key, exe, sha256, fetch: fakeGitHub({ files, releases, delayMs, chunk: 128 * 1024 }), current, latest };
+  return { key, exe, exes, sha256, fetch: fakeGitHub({ files, releases, delayMs, chunk: 128 * 1024 }), current, latest };
 }

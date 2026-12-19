@@ -13,10 +13,13 @@
  *   - under pressure it escalates, each step with its own cool-down:
  *       1. cut ByOS's helpers (covers, tags, mixes, network unless the radio is playing) and free
  *          the reclaimable kernel objects (never the page cache: that is the code everyone needs);
- *       2. ask the shell to restart itself in place (it does so at the home screen) and cut the
- *          headphone helpers;
- *       3. kill the shell if it is still big (its supervisor restarts it; the screen keeps its
- *          last image meanwhile);
+ *          low free memory alone gets only this step, less often while it frees nothing;
+ *       2. only while code is being re-read from flash (thrash) and only for a shell big enough to
+ *          gain from it: ask the shell to restart itself in place (it does so at its idle home
+ *          screen), at most once every 10 min and less often each time (SHELL_REJUV_KB, L2_GAP_*);
+ *          under severe thrash the headphone helpers go too;
+ *       3. kill the shell if it is still big and no longer beats, or near OOM (its supervisor
+ *          restarts it; the screen keeps its last image meanwhile), at most every 10 min;
  *       4. only if the device is truly frozen (severe pressure AND the shell, which beats at
  *          least every 300 ms, has not beaten for a minute although it runs), let the hardware
  *          watchdog restart it: a restart in ~30 s beats a frozen player. Heavy but working use
@@ -27,7 +30,9 @@
  * Hardware watchdog: fed every second while this runs. Disable it with the file
  * /usr/data/hibymod/guard_nowd. Two watchdog restarts within 30 minutes disable it by themselves
  * (guard_reboots), so a bug can never cause a restart loop. Any signal that stops the guard
- * disarms the watchdog first (magic close).
+ * disarms the watchdog first (magic close). With the ByOS kernel its boot guard holds the
+ * watchdog until the system is healthy (/proc/bootguard "armed"); the guard arms it only after
+ * that, and an intentional restart first reports healthy so it does not count as a failed start.
  *
  *   hibyguard            run (one instance; a second one exits)
  *   hibyguard reboot     restart the device through the watchdog (instead of "reboot", which
@@ -64,22 +69,53 @@
 #define REBOOTS     "/usr/data/hibymod/guard_reboots"
 #define SD_LOGDIR   "/usr/data/mnt/sd_0/ByOS/logs"
 
-/* thresholds (KB of MemAvailable, pages refaulted per second) */
-#define CALM_KB     6000
-#define PRESS_KB    5000
-#define SEV_KB      3000
+/* thresholds (KB of MemAvailable, pages refaulted per second)
+ * 17-12, calibrated on the device: idle sits at 4.3-6.2 MB free (player 12-13.5 MB, shell
+ * 4.5-7.4 MB), so the old 6000/5000 counted normal browsing as permanent pressure and asked
+ * the shell to restart every minute. Real thrash measured ~3.5 MB free with ~5000 refaults/s. */
+#define CALM_KB     4800    /* was 6000: the idle level was always "pressure" */
+#define PRESS_KB    4000    /* was 5000: below the normal idle level */
+#define SEV_KB      3000    /* unchanged: genuinely little margin left */
 #define L3_HARD     150     /* s of severe pressure after which even a busy shell is restarted */
 #define CRIT_KB     2048    /* below this a busy shell is restarted anyway (the kernel OOM killer is next) */
-#define PRESS_RR    600
-#define SEV_RR      1500
+#define PRESS_RR    900     /* was 600: ordinary code re-reads hovered around it */
+#define SEV_RR      2000    /* was 1500; the measured stall was ~5000/s */
 #define L1_AFTER    3       /* s of pressure */
-#define L2_AFTER    10
+#define L2_AFTER    10      /* (the old step 2: s of pressure; now L2_THRASH_S of heavy thrash) */
 #define L3_AFTER    40      /* s of severe pressure */
 #define L4_STALL    60      /* s without a shell heartbeat (while it runs) under severe pressure */
 #define SHELL_BIG_KB 6000
+/* 19-12 (owner, 1.2.5, music + Bluetooth): 10:58-11:02 MemAvailable sat at 3.0-3.2 MB with only
+ * 3-174 refaults/s: little free memory, but no thrash (the working set fits, nothing is re-read
+ * from flash). Every second under PRESS_KB counted as pressure, so step 2 asked the shell to
+ * restart once a minute for five minutes (and cut the headphone daemon, which the shell starts
+ * again: churn); the owner saw ByOS freeze and restart each time he went home. Restarting a ~6 MB
+ * shell gains ~1-1.5 MB for a few minutes (fresh it is ~4.5 MB and it reloads fonts, icons and the
+ * wallpaper from flash, which under real pressure means more refaults). So:
+ *   - thrash (refaults) is what escalates; a low MemAvailable alone only runs step 1 (helpers,
+ *     kernel objects), whose interval doubles while it frees nothing;
+ *   - step 2 needs L2_THRASH_S s of heavy thrash (above SEV_RR: the 10:55 start of the episode,
+ *     ~2200 then ~1600 refaults/s for a minute, is not that) AND a shell big enough for a restart
+ *     to gain something (SHELL_REJUV_KB), then backs off: 10 min, 20, 40, 60 between requests
+ *     (back to 10 after 30 min calm); its helper cuts at most once a minute. The shell restarts only on its home screen with nobody touching it for 20 s
+ *     (hibyshell.c maybe_rejuvenate): never inside an app, never under the user's finger;
+ *   - the headphone helpers (hibybudsd, dbus-monitor) are cut only under severe thrash;
+ *   - step 3 (kill a shell that is big and no longer beats, or near OOM) at most every 10 min; a
+ *     shell that still beats is killed after L3_HARD s of severe thrash only once until the memory
+ *     is calm again (guard_test: 5 kills in 50 min of continuous thrash before, 1 now). */
+#define L2_THRASH_S     30   /* s of heavy thrash (refaults above SEV_RR) before step 2 */
+#define SHELL_REJUV_KB  5600 /* below this a restart frees < ~1 MB: not worth a visible restart */
+#define L1_GAP_MIN      20   /* s between step 1 runs while they free something */
+#define L1_GAP_MAX      300  /* ... and at most this when they free nothing */
+#define L1_USEFUL_KB    256  /* step 1 "freed something": a helper cut or this much more available */
+#define L2_GAP_FIRST    600  /* s after a step 2 request before the next one; doubles each time */
+#define L2_GAP_MAX      3600
+#define L3_GAP          600  /* s between two step 3 kills */
+#define CALM_RESET_S    1800 /* s of calm after which the back-offs start again from the beginning */
 
 static int wd = -1;
 static volatile sig_atomic_t stopping;
+static const volatile struct hm_state *hs;   /* the shell/library heartbeat and PCM state (hm_shared.h) */
 
 static double mono(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
 
@@ -196,8 +232,10 @@ static int kill_helpers(int pid, const char *comm, void *ctx)
               /* ByOS Sync: -700 while a client is connected or pairing (never cut then). Idle it
                * holds ~300 KB: cutting it freed nothing that mattered and, with Wi-Fi sync on,
                * made the player vanish from the network every 20 s at the 4.6-5 MB this device
-               * usually has free. Only when it holds more than 1 MB, or memory is severe. */
-              || (!strcmp(comm, "hibysync") && oom_adj_of(pid) > -500 && (c->severe || rss_kb_of(pid) * (sysconf(_SC_PAGESIZE) / 4096) > 1024));
+               * usually has free (it was cut over and over while browsing normally). 17-12: only
+               * under SEVERE pressure and only if it holds more than 1 MB; the shell no longer
+               * cuts it at all (sync.inc.c). */
+              || (!strcmp(comm, "hibysync") && oom_adj_of(pid) > -500 && c->severe && rss_kb_of(pid) * (sysconf(_SC_PAGESIZE) / 4096) > 1024);
     return victim && kill(pid, SIGKILL) == 0;
 }
 static int find_shell(int pid, const char *comm, void *ctx) { if (!strcmp(comm, "hibyshell")) { *(int *)ctx = pid; return 1; } return 0; }
@@ -206,11 +244,33 @@ static int find_player(int pid, const char *comm, void *ctx)
     if (!strcmp(comm, "hiby_player") || !strcmp(comm, "system_main_thr")) { *(int *)ctx = pid; return 1; }
     return 0;
 }
-/* the strongest OOM protection for what must live: the player, adbd and ourselves */
+/* the strongest OOM protection for what must live: the player, adbd and ourselves.
+ * 17-12 (dynamic budget): the player keeps -1000 only while it is actually sounding (the shared
+ * state says its PCM was written less than 2 s ago); paused/stopped it drops to -500, so its
+ * 12-13.5 MB (mostly mapped code/libraries the kernel can reclaim) is available to the
+ * foreground app, and a true OOM takes it after the ByOS helpers and before the shell. When
+ * play resumes it is back to -1000 within 10 s. Killing a stopped player still restarts the
+ * device (HiBy quirk, rc=255 -> USB screen), so this is the last resort, not the first: helpers
+ * (600) and BT daemons (-400) go first, and the shell's watchers trim caches and canvases long
+ * before anyone is killed. Unknown state (no shared state mapped yet): protect fully. */
+#define PLAYER_IDLE_ADJ (-500)
+#define PCM_SOUNDING_MS 2000
+static long mono_ms(void)
+{
+    struct timespec up; clock_gettime(CLOCK_MONOTONIC, &up);
+    return (long)up.tv_sec * 1000 + up.tv_nsec / 1000000;
+}
+static int player_sounding(void)
+{
+    return hs && hs->pcm_open && hs->pcm_last_ms && mono_ms() - (long)hs->pcm_last_ms < PCM_SOUNDING_MS;
+}
 static int protect(int pid, const char *comm, void *ctx)
 {
     (void)ctx;
-    if ((!strcmp(comm, "hiby_player") || !strcmp(comm, "system_main_thr")) && oom_adj_of(pid) > -1000) return set_adj(pid, -1000);
+    if (!strcmp(comm, "hiby_player") || !strcmp(comm, "system_main_thr")) {
+        int v = player_sounding() ? -1000 : PLAYER_IDLE_ADJ;
+        return oom_adj_of(pid) != v ? set_adj(pid, v) : 0;
+    }
     if (!strcmp(comm, "adbd") && oom_adj_of(pid) > -800) return set_adj(pid, -800);
     return 0;
 }
@@ -222,8 +282,26 @@ static int recent_reboots(time_t now)
     int n = 0; for (char *s = strtok(b, "\n"); s; s = strtok(0, "\n")) { long t = atol(s); if (t > 0 && now - t < 1800) n++; }
     return n;
 }
+/* The ByOS kernel's boot guard (os/kernel44/patches/0006) owns the hardware watchdog from its
+ * first second until userland reports healthy (/tmp/bootguard.healthy); /proc/bootguard then
+ * says "released". One owner at a time: the guard is not armed here before that. HiBy's own
+ * kernel has no /proc/bootguard, so nothing changes there. */
+#define BG_PROC    "/proc/bootguard"
+#define BG_HEALTHY "/tmp/bootguard.healthy"
+static int wd_wait_bg;                        /* arming deferred until the boot guard lets go */
+static int bg_holds(void)
+{
+    char b[64];
+    return read_file(BG_PROC, b, sizeof b) > 0 && !strncmp(b, "armed", 5);
+}
 static void wd_open(void)
 {
+    if (bg_holds()) {
+        if (!wd_wait_bg) logl(0, "watchdog: held by the kernel's boot guard until the system is healthy");
+        wd_wait_bg = 1;
+        return;
+    }
+    wd_wait_bg = 0;
     if (!access(NOWD, F_OK)) { logl(0, "watchdog: off (%s)", NOWD); return; }
     time_t now = time(0);
     if (recent_reboots(now) >= 2) {
@@ -246,9 +324,40 @@ static void wd_reboot(const char *why)
         if (f >= 0) { char b[32]; int n = snprintf(b, sizeof b, "%ld\n", (long)time(0)); if (write(f, b, n) != n) {} fsync(f); close(f); }
     }
     sync();
+    if (bg_holds()) {                         /* an intentional restart: the system did come up */
+        int f = open(BG_HEALTHY, O_WRONLY | O_CREAT | O_CLOEXEC, 0644); if (f >= 0) close(f);
+        for (int i = 0; i < 50 && bg_holds(); i++) { struct timespec ts = { 0, 100000000 }; nanosleep(&ts, 0); }
+        if (bg_holds()) { logl(1, "boot guard did not release the watchdog: SoC reset"); write_str("/proc/jz/reset/reset", "wdt"); }
+        logl(0, "boot guard released the watchdog for the restart");
+    }
     if (wd < 0) { wd = open("/dev/watchdog", O_WRONLY | O_CLOEXEC); if (wd < 0) { logl(1, "watchdog unavailable: no restart"); return; } }
     int to = 5; ioctl(wd, WDIOC_SETTIMEOUT, &to);
     for (;;) pause();                         /* not fed any more: the hardware restarts the device */
+}
+
+/* ADB over USB (Settings > Developer > ADB: USB). On unplug the player unbinds the USB device
+ * controller and on re-plug it never binds it again: the gadget (mass storage + ADB) stays
+ * configured, adbd stays alive, but the controller is "powered" and the PC sees nothing until
+ * the mode is chosen again by hand (owner 15-12; measured with a 0.5 s log: on=1, UDC empty,
+ * state "powered" for minutes). Bind it again after 2 s in that state. Never in USB DAC mode
+ * (uac function present) nor when adbd is not ready (hibymod_adb.sh handles that). */
+#define GADGET "/sys/kernel/config/usb_gadget/android0"
+static void adb_usb_keep(void)
+{
+    static int n;
+    char b[64];
+    if (read_file("/data/.hibymod_adbmode", b, sizeof b) <= 0 || strncmp(b, "usb", 3)) { n = 0; return; }
+    if (read_file("/sys/class/power_supply/usb/online", b, sizeof b) <= 0 || b[0] != '1') { n = 0; return; }
+    if (access(GADGET "/configs/c.1/ffs.adb", F_OK) || !access(GADGET "/functions/uac_sa.a", F_OK) || access("/dev/usb-ffs/adb/ep1", F_OK)) { n = 0; return; }
+    if (read_file(GADGET "/UDC", b, sizeof b) > 0 && (unsigned char)b[0] > ' ') { n = 0; return; }
+    if (++n < 2) return;
+    n = -8;                                   /* then wait before trying again */
+    char udc[64] = ""; DIR *d = opendir("/sys/class/udc"); struct dirent *e;
+    while (d && (e = readdir(d))) if (e->d_name[0] != '.') { snprintf(udc, sizeof udc, "%s", e->d_name); break; }
+    if (d) closedir(d);
+    if (!udc[0]) return;
+    if (write_str(GADGET "/UDC", udc) > 0) logl(0, "adb usb: USB controller bound again after plug-in (%s)", udc);
+    else logl(0, "adb usb: could not bind %s (%s)", udc, strerror(errno));
 }
 
 static int run(void)
@@ -272,12 +381,16 @@ static int run(void)
     wd_open();
 
     struct sample prev; while (sample(&prev)) sleep(1);
-    double t_prev = mono(), last_l1 = -1e9, last_l2 = -1e9, last_l3 = -1e9, last_status = 0, last_protect = -1e9;
-    int press_s = 0, sev_s = 0, stall_s = 0;
-    const volatile struct hm_state *hs = 0; uint32_t beat = 0; double beat_t = mono();
+    double t_prev = mono(), last_l1 = -1e9, last_l2 = -1e9, last_l3 = -1e9, last_kill = -1e9, last_status = 0, last_protect = -1e9;
+    int press_s = 0, sev_s = 0, stall_s = 0, calm_s = 0;
+    int l1_gap = L1_GAP_MIN, l2_gap = L2_GAP_FIRST;
+    double last_l2_skip_log = -1e9, last_l2_try = -1e9;
+    int hthr_s = 0, hard_done = 0;              /* s of heavy thrash; a busy shell was killed (step 3) */
+    uint32_t beat = 0; double beat_t = mono();
     long rr_acc = 0; int rr_n = 0, avail_min = 1 << 30;
     for (;;) {
         struct timespec ts = { 1, 0 }; nanosleep(&ts, 0);
+        if (wd_wait_bg && !bg_holds()) wd_open();   /* the boot guard let it go: ours now */
         wd_feed();
         if (!access(REBOOT_REQ, F_OK)) { unlink(REBOOT_REQ); wd_reboot("requested (hibyguard reboot)"); }
         struct sample s; if (sample(&s)) continue;
@@ -286,28 +399,64 @@ static int run(void)
         prev = s; t_prev = t;
         rr_acc += rr; rr_n++; if (s.avail < avail_min) avail_min = (int)s.avail;
 
-        int press = s.avail < PRESS_KB || rr > PRESS_RR;
-        int sev = s.avail < SEV_KB || rr > SEV_RR;
-        if (s.avail >= CALM_KB && rr < PRESS_RR / 2) { press_s = 0; sev_s = 0; }
-        else { if (press) press_s++; else if (press_s > 0) press_s--; if (sev) sev_s++; else if (sev_s > 0) sev_s--; }
+        int press = s.avail < PRESS_KB || rr > PRESS_RR;           /* step 1: cheap, invisible */
+        int thr = rr > PRESS_RR;                                   /* thrash: code re-read from flash */
+        /* severe: heavy thrash, thrash with little left, or near the kernel's OOM killer */
+        int sev3 = rr > SEV_RR || (thr && s.avail < SEV_KB) || s.avail < CRIT_KB;
+        int sev = s.avail < SEV_KB || rr > SEV_RR;                 /* step 4 (frozen + watchdog): as before */
+        if (s.avail >= CALM_KB && rr < PRESS_RR / 2) {
+            press_s = 0; sev_s = 0; hthr_s = 0; hard_done = 0;
+            if (++calm_s >= CALM_RESET_S) { l1_gap = L1_GAP_MIN; l2_gap = L2_GAP_FIRST; }
+        }
+        else {
+            calm_s = 0;
+            if (press) press_s++; else if (press_s > 0) press_s--;
+            if (sev3) sev_s++; else if (sev_s > 0) sev_s--;
+            if (rr > SEV_RR) hthr_s++; else if (hthr_s > 0) hthr_s--;
+        }
 
+        /* frozen? the shell's heartbeat (shared with the display library). Mapped before the
+         * protect pass below: protect() needs it to tell "sounding" from "paused". */
+        if (!hs) {
+            int f = open(HM_STATE, O_RDONLY | O_CLOEXEC);
+            if (f >= 0) { void *m = mmap(0, HM_STATE_SIZE, PROT_READ, MAP_SHARED, f, 0); close(f); if (m != MAP_FAILED) { hs = m; beat = hs->shell_beat; beat_t = t; } }
+        }
+        adb_usb_keep();                       /* ADB over USB back after a re-plug (also during boot) */
         if (t - last_protect > 10) { last_protect = t; for_procs(protect, 0); }
         /* boot: everything is loading (many normal re-reads); no action in the first 90 s */
         { struct timespec up; clock_gettime(CLOCK_MONOTONIC, &up); if (up.tv_sec < 90) { press_s = sev_s = 0; continue; } }
 
-        if (press_s >= L1_AFTER && t - last_l1 > 20) {
-            last_l1 = t; struct cut c = { 1, sev };
+        if (press_s >= L1_AFTER && t - last_l1 > l1_gap) {
+            last_l1 = t; struct cut c = { 1, sev3 };
             int k = for_procs(kill_helpers, &c);
             write_str("/proc/sys/vm/drop_caches", "2");
-            logl(0, "pressure: %ld KB free, %ld refaults/s -> step 1: %d helpers cut, kernel objects freed", s.avail, rr, k);
+            struct sample a; long gain = sample(&a) ? 0 : a.avail - s.avail;
+            /* nothing to cut and nothing freed: the memory is simply in use. Run it less often
+             * (dropping the kernel's file objects every 20 s only makes it read them back) */
+            int was = l1_gap;
+            l1_gap = k || gain >= L1_USEFUL_KB ? L1_GAP_MIN : l1_gap * 2 > L1_GAP_MAX ? L1_GAP_MAX : l1_gap * 2;
+            logl(0, "pressure: %ld KB free, %ld refaults/s -> step 1: %d helpers cut, kernel objects freed (+%ld KB)%s", s.avail, rr, k, gain,
+                 l1_gap != was ? (l1_gap > was ? ", next step 1 later" : ", next step 1 sooner") : "");
         }
-        if (press_s >= L2_AFTER && t - last_l2 > 60) {
-            last_l2 = t; struct cut c = { 2, sev };
+        if (hthr_s >= L2_THRASH_S && t - last_l2 > l2_gap && t - last_l2_try >= 60) {
+            last_l2_try = t;                                       /* the helpers at most once a minute here */
+            int sh = 0; for_procs(find_shell, &sh);
+            int rss = sh ? rss_kb_of(sh) : -1;
+            struct cut c = { sev3 ? 2 : 1, sev3 };                 /* headphone helpers: only when severe */
             int k = for_procs(kill_helpers, &c);
-            int f = open(REJUV_REQ, O_WRONLY | O_CREAT | O_CLOEXEC, 0644); if (f >= 0) close(f);
-            logl(1, "pressure for %d s: %ld KB free, %ld refaults/s -> step 2: shell asked to restart itself, %d helpers cut", press_s, s.avail, rr, k);
+            if (sh && rss >= SHELL_REJUV_KB) {
+                last_l2 = t;
+                int f = open(REJUV_REQ, O_WRONLY | O_CREAT | O_CLOEXEC, 0644); if (f >= 0) close(f);
+                logl(1, "thrash for %d s: %ld KB free, %ld refaults/s -> step 2: shell (%d KB) asked to restart itself at its idle home screen, %d helpers cut; next request not before %d min",
+                     hthr_s, s.avail, rr, rss, k, l2_gap / 60);
+                l2_gap = l2_gap * 2 > L2_GAP_MAX ? L2_GAP_MAX : l2_gap * 2;
+            } else if (t - last_l2_skip_log > 300) {
+                last_l2_skip_log = t;
+                logl(1, "thrash for %d s: %ld KB free, %ld refaults/s -> step 2 skipped: the shell holds %d KB, a restart would not help; %d helpers cut",
+                     hthr_s, s.avail, rr, rss, k);
+            }
         }
-        if (sev_s >= L3_AFTER && t - last_l3 > 120) {
+        if (sev_s >= L3_AFTER && t - last_l3 > 120 && t - last_kill > L3_GAP) {
             int sh = 0; for_procs(find_shell, &sh);
             int rss = sh ? rss_kb_of(sh) : -1;
             /* A shell that still beats is in use (the user may be inside an app): killing it was a
@@ -318,19 +467,15 @@ static int run(void)
             /* ...but not forever: with Bluetooth on (player +3 MB) and the BT page open the device
              * thrashed for 10+ min (3.5 MB free, ~5000 refaults/s, adb could not even fork) while
              * the shell kept beating inside the app and never reached its safe restart point. */
-            if (sh && rss > SHELL_BIG_KB && beating && s.avail >= CRIT_KB && sev_s < L3_HARD) {
-                if (t - last_l3 > 60) { last_l3 = t - 60; logl(0, "severe for %d s: %ld KB free, %ld refaults/s -> shell in use, not restarted (asked to restart itself)", sev_s, s.avail, rr); }
-                int f = open(REJUV_REQ, O_WRONLY | O_CREAT | O_CLOEXEC, 0644); if (f >= 0) close(f);
+            if (sh && rss > SHELL_BIG_KB && beating && s.avail >= CRIT_KB && (sev_s < L3_HARD || hard_done)) {
+                /* the restart request is step 2's (with its back-off), not one every second here */
+                if (t - last_l3 > 60) { last_l3 = t - 60; logl(0, "severe for %d s: %ld KB free, %ld refaults/s -> shell in use, not restarted", sev_s, s.avail, rr); }
             } else if (sh && rss > SHELL_BIG_KB) {
-                last_l3 = t;
+                last_l3 = t; last_kill = t;
+                if (beating && s.avail >= CRIT_KB) hard_done = 1;     /* killing it again would not help */
                 kill(sh, SIGKILL);
                 logl(1, "severe for %d s: %ld KB free, %ld refaults/s -> step 3: shell (%d KB) restarted", sev_s, s.avail, rr, rss);
             }
-        }
-        /* frozen? the shell's heartbeat (shared with the display library) */
-        if (!hs) {
-            int f = open(HM_STATE, O_RDONLY | O_CLOEXEC);
-            if (f >= 0) { void *m = mmap(0, HM_STATE_SIZE, PROT_READ, MAP_SHARED, f, 0); close(f); if (m != MAP_FAILED) { hs = m; beat = hs->shell_beat; beat_t = t; } }
         }
         int sh_alive = 0; if (hs) for_procs(find_shell, &sh_alive);
         if (!hs || !sh_alive || hs->shell_beat != beat) { if (hs) beat = hs->shell_beat; beat_t = t; }

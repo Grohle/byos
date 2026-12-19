@@ -49,6 +49,7 @@ struct mu_lib {
 };
 static struct mu_lib *ML;
 static struct mu_lib *volatile mu_lib_new;
+static double mu_lib_fail_t;                       /* cuando fallo la ultima carga (se reintenta) */
 static volatile int mu_lib_state;                  /* 0 nada, 1 cargando, 2 lista para adoptar, 3 error */
 static pthread_mutex_t mu_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t mu_cv = PTHREAD_COND_INITIALIZER;
@@ -553,8 +554,10 @@ static void *mu_cover_thread(void *arg)
             for (unsigned i = 0; i < sizeof mu_sl / sizeof *mu_sl; i++)
                 if (mu_sl[i].state == 1 && (!best || mu_sl[i].use > best->use)) best = &mu_sl[i];
             if (best) break;
-            /* en reposo y con la app abierta: adelantar las miniaturas del siguiente album */
-            if (mu_open && ML && !mu_busy && now_ms() - mu_last_input > 1200 && mu_pref_i < ML->nA && mu_mem_avail_kb() > 5120) { pref = mu_pref_i++; break; }
+            /* en reposo y con la app abierta: adelantar las miniaturas del siguiente album
+             * (17-12: con 4,3-5 MB libres ya no es momento de decodificar por adelantado;
+             * las que pide la pantalla se generan igual, con limite de ulimit) */
+            if (mu_open && ML && !mu_busy && now_ms() - mu_last_input > 1200 && mu_pref_i < ML->nA && mu_mem_avail_kb() > 6144) { pref = mu_pref_i++; break; }
             struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_sec += 1;
             pthread_cond_timedwait(&mu_cv, &mu_mu, &ts);
         }
@@ -673,12 +676,7 @@ static void mu_placeholder(uint16_t *d, int x, int y, int s, int r)
         free(mu_ph[k].px); mu_ph[k].px = 0;
         if (s > H - 30 || !(mu_ph[k].px = malloc(s * s * 2))) { fill_rrect(d, x, y, s, s, (float)r, rgb(44, 44, 46), 255); return; }
         mu_ph[k].s = s;
-        /* se dibuja en una zona de la pantalla de trabajo y se copia (las primitivas pintan sobre W x H) */
-        uint16_t *t = malloc((30 + s) * W * 2); if (!t) { free(mu_ph[k].px); mu_ph[k].px = 0; return; }
-        for (int yy = 0; yy < s; yy++) for (int xx = 0; xx < s; xx++) t[(30 + yy) * W + xx] = rgb(44, 44, 46);
-        mu_note(t, s / 2 + s / 14, 30 + s / 2, s * 2 / 5, rgb(99, 99, 102));
-        for (int yy = 0; yy < s; yy++) memcpy(mu_ph[k].px + yy * s, t + (30 + yy) * W, s * 2);
-        free(t);
+        art_placeholder(mu_ph[k].px, s, s);                    /* text.inc.c: the same picture everywhere */
     }
     mu_blit(d, mu_ph[k].px, s, x, y, r, 255);
 }
@@ -744,9 +742,9 @@ static void mu_spinner(uint16_t *d, int cx, int cy)   /* indicador de actividad 
 }
 
 /* ------------------------------------------------------------------ paginas */
-enum { PG_LIB, PG_ALBUMS, PG_ARTISTS, PG_ARTIST, PG_ALBUM, PG_SONGS, PG_GENRES, PG_LIST, PG_PLAYLISTS, PG_MIXES, PG_SEARCH };
+enum { PG_LIB, PG_ALBUMS, PG_ARTISTS, PG_ARTIST, PG_ALBUM, PG_SONGS, PG_GENRES, PG_LIST, PG_PLAYLISTS, PG_MIXES, PG_SEARCH, PG_HISTORY, PG_TOP };
 enum { IT_TITLE, IT_MENU, IT_SECTION, IT_GRID, IT_SONG, IT_ARTIST, IT_HERO, IT_BUTTONS, IT_TRACK, IT_DISC, IT_FOOTER, IT_TEXT, IT_PLAYLIST, IT_MIX, IT_EMPTY, IT_SEARCH, IT_ALBUMROW };
-enum { M_PLAYLISTS, M_ARTISTS, M_ALBUMS, M_SONGS, M_GENRES, M_MIXES, M_HIBY, M_SOUND };
+enum { M_PLAYLISTS, M_ARTISTS, M_ALBUMS, M_SONGS, M_GENRES, M_MIXES, M_HIBY, M_SOUND, M_HISTORY, M_TOP };
 struct mit { int y; short type, h; int a, b; const char *s; };
 struct mpl { char kind[4]; char arg[300]; char name[128]; int n; };
 struct mu_job { char *argv[8]; char a[4][420]; char *out; int len; volatile int done, refs; };
@@ -757,6 +755,7 @@ struct mpg {
     struct mpl *pl; int npl;
     struct mu_job *job; int jkind;     /* 1 listas, 2 pistas de una lista, 3 mezcla */
     const char *empty;                 /* mensaje si no hay nada */
+    int *cnt; char *hbuf;              /* Mas escuchadas: veces; Historial: hora (h*60+m) y la etiqueta del dia (hbuf + i*40) */
 };
 #define MU_DEPTH 10
 static struct mpg *mu_st[MU_DEPTH]; static int mu_sp;
@@ -765,7 +764,9 @@ static int mu_editing;
 static int mu_press = -1, mu_press_cell, mu_spin_on;
 static int mu_pend_id = -1, mu_pend_row = -1, mu_pend_cell; static double mu_pend_t;
 static struct mpg *mu_pend_pg;
-static struct np_info mu_np; static uint16_t mu_npcov[128 * 128]; static int mu_npcov_ok, mu_np_trk = -1;
+static struct np_info mu_np; static uint16_t mu_npcov[NP_COVER * NP_COVER]; static int mu_npcov_ok, mu_np_trk = -1;
+/* optimista tras tocar el mini reproductor: el shim tarda en ver la pausa */
+static int mu_np_hold = -1; static double mu_np_hold_t;
 
 static void it_add(struct mpg *p, int type, int h, int a, int b, const char *s)
 {
@@ -778,7 +779,7 @@ static void mu_page_free(struct mpg *p)
 {
     if (!p) return;
     if (p == mu_pend_pg) mu_pend_pg = 0;
-    free(p->it); if (p->tl_own) free(p->tl); free(p->pl);
+    free(p->it); if (p->tl_own) free(p->tl); free(p->pl); free(p->cnt); free(p->hbuf);
     mu_job_release(p->job);
     free(p);
 }
@@ -816,6 +817,51 @@ static void mu_add_songs(struct mpg *p)
     for (int i = 0; i < p->ntl; i++) it_add(p, IT_SONG, 60, p->tl[i], i, 0);
 }
 static void mu_search_items(struct mpg *p);
+/* Historial (la mas reciente primero, con el dia encima de cada grupo) y Mas escuchadas (las 100
+ * que mas veces aparecen en el historial). Pistas que ya no estan en la biblioteca: se saltan. */
+#define MU_HIST_N 300
+static void mu_hist_fill(struct mpg *p)
+{
+    struct mu_lib *L = ML; char *buf; struct hist_e *e;
+    int n = L ? hist_load(&buf, &e) : 0;
+    p->tl = malloc((MU_HIST_N + 1) * sizeof(int)); p->tl_own = 1; p->ntl = 0;
+    p->cnt = calloc(MU_HIST_N + 1, sizeof(int));
+    if (!p->tl || !p->cnt) { free(buf); free(e); return; }
+    if (p->kind == PG_HISTORY) {
+        p->hbuf = calloc(MU_HIST_N, 40);
+        long lastday = -1; time_t now = time(0); struct tm tn; localtime_r(&now, &tn);
+        long today = (long)(now + tn.tm_gmtoff) / 86400;
+        for (int i = 0; i < n && p->ntl < MU_HIST_N; i++) {
+            int t = mu_find_sys(L, e[i].path); if (t < 0) continue;
+            time_t tt = (time_t)e[i].t; struct tm tm; localtime_r(&tt, &tm);
+            long day = (long)(tt + tm.tm_gmtoff) / 86400;
+            if (day != lastday && p->hbuf) {
+                char *lb = p->hbuf + p->ntl * 40;
+                if (day == today) snprintf(lb, 40, "%s", tr("Hoy")); else if (day == today - 1) snprintf(lb, 40, "%s", tr("Ayer")); else lang_date(tt, lb, 40);
+                lastday = day;
+            }
+            p->cnt[p->ntl] = tm.tm_hour * 60 + tm.tm_min;
+            p->tl[p->ntl++] = t;
+        }
+    } else {
+        /* veces por pista: tabla de (pista, veces) sobre el historial entero */
+        int *tk = malloc((size_t)(n + 1) * sizeof(int)), *ct = malloc((size_t)(n + 1) * sizeof(int)), nu = 0;
+        for (int i = 0; tk && ct && i < n; i++) {
+            int t = mu_find_sys(L, e[i].path); if (t < 0) continue;
+            int k = 0; while (k < nu && tk[k] != t) k++;
+            if (k == nu) { tk[nu] = t; ct[nu++] = 0; }
+            ct[k]++;
+        }
+        for (int r = 0; tk && ct && r < 100 && r < nu; r++) {   /* las 100 primeras (seleccion: n pequeno) */
+            int b = r; for (int k = r + 1; k < nu; k++) if (ct[k] > ct[b]) b = k;
+            int x = tk[r]; tk[r] = tk[b]; tk[b] = x; x = ct[r]; ct[r] = ct[b]; ct[b] = x;
+            if (ct[r] < 2 && r >= 25) break;                     /* una sola vez: solo para completar las 25 primeras */
+            p->tl[p->ntl] = tk[r]; p->cnt[p->ntl++] = ct[r];
+        }
+        free(tk); free(ct);
+    }
+    free(buf); free(e);
+}
 static void mu_build(struct mpg *p)
 {
     p->n = 0; p->ch = 0;
@@ -824,10 +870,11 @@ static void mu_build(struct mpg *p)
     if (p->kind == PG_LIB) {
         it_add(p, IT_TITLE, 52, 0, 0, p->title);
         /* "Ecualizador y sonido": donde lo buscan los usuarios de HiBy (su engranaje de Musica) */
-        static const char *const names[] = { "Listas", "Artistas", "Álbumes", "Canciones", "Géneros", "Mezclas", "Biblioteca de HiBy", "Ecualizador y sonido" };
-        for (int i = 0; i < 8; i++) it_add(p, IT_MENU, 46, i, i >= 6, names[i]);
+        static const char *const names[] = { "Listas", "Artistas", "Álbumes", "Canciones", "Géneros", "Mezclas", "Biblioteca de HiBy", "Ecualizador y sonido", "Historial", "Más escuchadas" };
+        static const unsigned char order[] = { M_PLAYLISTS, M_ARTISTS, M_ALBUMS, M_SONGS, M_GENRES, M_MIXES, M_HISTORY, M_TOP, M_HIBY, M_SOUND };
+        for (int i = 0; i < 10; i++) it_add(p, IT_MENU, 46, order[i], order[i] == M_HIBY || order[i] == M_SOUND, names[order[i]]);
         it_add(p, IT_SECTION, 50, 0, 0, tr("Añadido recientemente"));
-        if (!L) { it_add(p, IT_EMPTY, 120, mu_lib_state == 3 ? 0 : 1, 0, mu_lib_state == 3 ? tr("No se pudo leer la biblioteca") : 0); }
+        if (!L) { int fl = mu_lib_state == 3 || mu_lib_state == 5; it_add(p, IT_EMPTY, 120, fl ? 0 : 1, 0, fl ? tr("No se pudo leer la biblioteca") : 0); }   /* 5 = error ya mostrado (antes: indicador de carga para siempre) */
         else if (!L->nA) it_add(p, IT_EMPTY, 120, 0, 0, tr("No hay música en la biblioteca"));
         else mu_add_grid(p, L->recent, L->nA < 12 ? L->nA : 12);
     } else if (!L && p->kind != PG_MIXES) {
@@ -877,6 +924,18 @@ static void mu_build(struct mpg *p)
     } else if (p->kind == PG_MIXES) {
         it_add(p, IT_TITLE, 52, 0, 0, p->title);
         for (int i = 0; i < 6; i++) if (i < 5 || (mu_np.source && mu_np.path[0])) it_add(p, IT_MIX, 76, i, 0, 0);
+    } else if (p->kind == PG_HISTORY || p->kind == PG_TOP) {        /* history.inc.c (sonix gap, 15-12) */
+        it_add(p, IT_TITLE, 52, 0, 0, p->title);
+        if (!p->tl) mu_hist_fill(p);
+        if (!p->ntl) it_add(p, IT_EMPTY, 160, 0, 0, tr(p->kind == PG_TOP ? "MU_TOP_EMPTY" : "MU_HIST_EMPTY"));
+        else {
+            it_add(p, IT_BUTTONS, 64, 0, 0, 0);
+            for (int i = 0; i < p->ntl; i++) {
+                if (p->kind == PG_HISTORY && p->hbuf && p->hbuf[i * 40]) it_add(p, IT_SECTION, 46, 0, 0, p->hbuf + i * 40);
+                it_add(p, IT_SONG, 60, p->tl[i], i, 0);
+            }
+            if (p->kind == PG_TOP) it_add(p, IT_EMPTY, 56, 0, 0, tr("MU_TOP_FOOT"));
+        }
     } else if (p->kind == PG_LIST) {
         it_add(p, IT_TITLE, 52, 0, 0, p->title);
         if (p->job && !p->tl) it_add(p, IT_EMPTY, p->jkind == 3 ? 260 : 160, p->jkind == 3 ? 2 : 1, 0, p->jkind == 3 ? tr("Creando mezcla…") : 0);
@@ -995,6 +1054,10 @@ static void mu_draw_item(uint16_t *d, struct mpg *p, int idx, int y)
         case M_GENRES: for (int i = 0; i < 4; i++) fill_rrect(d, x + (i % 2) * 11, cy - 9 + (i / 2) * 10, 8, 8, 2, c, 255); break;
         case M_MIXES: fill_circle(d, x + 10, cy, 9.5f, c, 255); fill_circle(d, x + 10, cy, 7.5f, 0, 255); fill_circle(d, x + 10, cy, 5, c, 255); fill_circle(d, x + 10, cy, 3, 0, 255); fill_circle(d, x + 10, cy, 1.6f, c, 255); break;
         case M_HIBY: fill_rrect(d, x, cy - 10, 20, 20, 5, rgb(72, 72, 76), 255); draw_text(d, x + 5, cy + 6, "H", 15, 0xFFFF, 0, 0, H); break;
+        case M_HISTORY:                               /* reloj (clock.arrow.circlepath) */
+            fill_circle(d, x + 10, cy, 9.5f, c, 255); fill_circle(d, x + 10, cy, 7.6f, 0, 255);
+            fill_rrect(d, x + 9, cy - 6, 2, 7, 1, c, 255); fill_rrect(d, x + 9, cy - 1, 6, 2, 1, c, 255); break;
+        case M_TOP: for (int i = 0; i < 3; i++) { int bh = i == 0 ? 10 : i == 1 ? 18 : 14; fill_rrect(d, x + 1 + i * 7, cy + 9 - bh, 5, bh, 1.5f, c, 255); } break;   /* barras (chart.bar) */
         case M_SOUND: for (int i = 0; i < 3; i++) { int bx = x + 3 + i * 6, ky = cy - 8 + (i == 1 ? 9 : i == 0 ? 3 : 6); fill_rrect(d, bx, cy - 9, 2, 18, 1, c, 255); fill_rrect(d, bx - 2, ky, 6, 4, 2, c, 255); } break;   /* deslizadores */
         }
         draw_text(d, 54, y + 30, tr(m->s), 17, m->b ? rgb(200, 200, 205) : 0xFFFF, W - 90, 0, H);
@@ -1015,11 +1078,17 @@ static void mu_draw_item(uint16_t *d, struct mpg *p, int idx, int y)
         if (!L) break;
         const struct mu_trk *t = &L->T[m->a];
         mu_album_art(d, t->alb, MC_S, 16, y + 6, 4);
-        int now = m->a == mu_np_trk;
-        draw_text(d, 76, y + 27, t->title, 15, now ? MU_ACC : 0xFFFF, W - 76 - 16, 0, H);
+        int now = m->a == mu_np_trk, rw = 0;
+        if ((p->kind == PG_TOP || p->kind == PG_HISTORY) && p->cnt && m->b >= 0 && m->b < p->ntl) {   /* veces / hora, a la derecha */
+            char r[16]; int v = p->cnt[m->b];
+            if (p->kind == PG_TOP) snprintf(r, sizeof r, "%d", v); else snprintf(r, sizeof r, "%d:%02d", v / 60, v % 60);
+            int fs = p->kind == PG_TOP ? 15 : 13; rw = tw_n(r, fs, -1) + 10;
+            draw_text(d, W - 16 - rw + 10, y + 36, r, fs, MU_GRAY, 0, 0, H);
+        }
+        draw_text(d, 76, y + 27, t->title, 15, now ? MU_ACC : 0xFFFF, W - 76 - 16 - rw, 0, H);
         char sub[300];
         if (p->kind == PG_SEARCH) snprintf(sub, sizeof sub, tr("Canción · %s"), t->artist); else snprintf(sub, sizeof sub, "%s", t->artist);
-        draw_text(d, 76, y + 46, sub, 13, MU_GRAY, W - 76 - 16, 0, H);
+        draw_text(d, 76, y + 46, sub, 13, MU_GRAY, W - 76 - 16 - rw, 0, H);
         mu_hline(d, 76, y + m->h - 1, MU_SEP);
         break; }
     case IT_ALBUMROW: {
@@ -1228,8 +1297,16 @@ static const char *mu_back_label(void)
 }
 /* barra de estado sobre negro: debajo esta el inicio de fabrica, cuya barra es transparente
  * sobre el fondo (compose_statusbar: fondo oscurecido * (1 - a) + icono). Se recupera la
- * cobertura a de cada pixel y se pinta en gris sobre negro, como en las apps de iOS. */
+ * cobertura a de cada pixel y el color del icono, y se pinta sobre negro como en las apps de iOS:
+ * los iconos blancos quedan en gris (a), los de color conservan su color (la bateria verde al
+ * cargar, roja con poca carga). Antes todo salia en gris y la bateria cargando perdia el verde. */
+static void mu_statusbar_body(uint16_t *d);
 static void mu_statusbar(uint16_t *d)
+{
+    mu_statusbar_body(d);
+    sbl_note(mu_statusbar, d);              /* live bar (hibyshell.c sbl_*): redone here when HiBy's changes */
+}
+static void mu_statusbar_body(uint16_t *d)
 {
     if (!is_home(fr1)) { memcpy(d, fr1, 30 * W * 2); return; }
     for (int y = 0; y < 30; y++) {
@@ -1237,13 +1314,20 @@ static void mu_statusbar(uint16_t *d)
         const uint16_t *s = fr1 + y * W, *w = wall + y * W; uint16_t *o = d + y * W;
         for (int x = 0; x < W; x++) {
             uint16_t p = s[x], b = dim565(w[x], k);
-            int pr = p >> 11, pg = (p >> 5) & 63, pb = p & 31, br = b >> 11, bg = (b >> 5) & 63, bb = b & 31;
+            int P[3] = { (p >> 11) * 255 / 31, ((p >> 5) & 63) * 255 / 63, (p & 31) * 255 / 31 };
+            int B[3] = { (b >> 11) * 255 / 31, ((b >> 5) & 63) * 255 / 63, (b & 31) * 255 / 31 };
             int a = 0;                                 /* 0..255 */
-            if (pr > br && br < 31) { int t = (pr - br) * 255 / (31 - br); if (t > a) a = t; }
-            if (pg > bg && bg < 63) { int t = (pg - bg) * 255 / (63 - bg); if (t > a) a = t; }
-            if (pb > bb && bb < 31) { int t = (pb - bb) * 255 / (31 - bb); if (t > a) a = t; }
+            for (int c = 0; c < 3; c++) if (P[c] > B[c] && B[c] < 255) { int t = (P[c] - B[c]) * 255 / (255 - B[c]); if (t > a) a = t; }
             if (a > 255) a = 255;
-            o[x] = rgb(a, a, a);
+            if (a < 8) { o[x] = 0; continue; }
+            int f[3];                                  /* color del icono: (P - B * (1 - a)) / a */
+            for (int c = 0; c < 3; c++) { int v = (P[c] - B[c] * (255 - a) / 255) * 255 / a; f[c] = v < 0 ? 0 : v > 255 ? 255 : v; }
+            /* only clearly coloured, solid parts keep their colour: at low coverage the recovered
+             * colour is noise (the grey Bluetooth icon came out blue over the wallpaper) */
+            int mx = f[0] > f[1] ? f[0] : f[1], mn = f[0] < f[1] ? f[0] : f[1];
+            if (f[2] > mx) mx = f[2]; if (f[2] < mn) mn = f[2];
+            if (a < 100 || mx - mn < 100) { o[x] = rgb(a, a, a); continue; }
+            o[x] = rgb(f[0] * a / 255, f[1] * a / 255, f[2] * a / 255);
         }
     }
 }
@@ -1517,6 +1601,8 @@ static void mu_tap(struct mpg *p, int idx, int x, int longp)
         else if (m->a == M_SONGS) mu_push(mu_page_new(PG_SONGS, 0, tr("Canciones")));
         else if (m->a == M_GENRES) mu_push(mu_page_new(PG_GENRES, 0, tr("Géneros")));
         else if (m->a == M_MIXES) mu_push(mu_page_new(PG_MIXES, 0, tr("Mezclas")));
+        else if (m->a == M_HISTORY) mu_push(mu_page_new(PG_HISTORY, 0, tr("Historial")));
+        else if (m->a == M_TOP) mu_push(mu_page_new(PG_TOP, 0, tr("Más escuchadas")));
         break;
     case IT_GRID: {
         int a = x >= W / 2 ? m->b : m->a; if (a < 0 || !L) return;
@@ -1617,15 +1703,26 @@ static int mu_poll(void)
         for (int i = 0; i <= mu_sp; i++) { if (mu_st[i]->kind == PG_LIST && mu_st[i]->arg >= 0 && !mu_st[i]->tl) {} mu_build(mu_st[i]); }
         mu_np_trk = mu_np.path[0] && ML ? mu_find_sys(ML, mu_np.path) : -1;
         dirty = 1;
-    } else if (mu_lib_state == 3) { mu_lib_state = 5; for (int i = 0; i <= mu_sp; i++) mu_build(mu_st[i]); dirty = 1; }
+    } else if (mu_lib_state == 3) { mu_lib_state = 5; mu_lib_fail_t = now_ms(); for (int i = 0; i <= mu_sp; i++) mu_build(mu_st[i]); dirty = 1; }
+    else if (mu_lib_state == 5 && !ML && mu_open && now_ms() - mu_lib_fail_t > 4000) {
+        /* hibymix failed (the memory guard cuts helpers under pressure, measured 15-12 with a
+         * podcast downloading): try again while the app is open */
+        mu_lib_state = 1; pthread_t th; if (!pthread_create(&th, 0, mu_load_thread, 0)) pthread_detach(th); else { mu_lib_state = 3; }
+        for (int i = 0; i <= mu_sp; i++) mu_build(mu_st[i]); dirty = 1;
+    }
     for (int i = 0; i <= mu_sp; i++) if (mu_st[i]->job && mu_st[i]->job->done) { mu_job_done(mu_st[i]); dirty = 1; }
     if (mu_cov_new) { mu_cov_new = 0; dirty = 1; }
     if (mu_play_poll()) dirty = 1;
     static double last_np;
     if (npx_changed || now_ms() - last_np > 1000) {
         last_np = now_ms(); npx_changed = 0;
-        struct np_info n; static uint16_t cov[128 * 128]; int ok;
+        struct np_info n; static uint16_t cov[NP_COVER * NP_COVER]; int ok;
         npx_snapshot(&n, cov, &ok);
+        if (mu_np_hold >= 0) {
+            if (n.track_id != mu_np.track_id || now_ms() - mu_np_hold_t >= 9000) mu_np_hold = -1;
+            else if (n.playing == mu_np_hold) mu_np_hold = -1;
+            else n.playing = mu_np_hold;
+        }
         if (n.track_id != mu_np.track_id || n.playing != mu_np.playing || n.source != mu_np.source || ok != mu_npcov_ok || strcmp(n.title, mu_np.title)) {
             int was = mu_mini_on();
             mu_np = n; memcpy(mu_npcov, cov, sizeof cov); mu_npcov_ok = ok;
@@ -1723,7 +1820,7 @@ static void music_app(int ix, int iy)
         pg = mu_st[mu_sp]; maxs = mu_maxscroll(pg);
         int sx = p.x, sy = p.y; double ts = now_ms();
         /* desde abajo: inicio (la ventana sigue al dedo; mantener 1 s: multitarea) */
-        if (sy >= 456) {
+        if (sy >= YB(456)) {
             int up = 0; double tw = now_ms();
             while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); if (sy - cur_y > 12) up = 1; }
             if (up) { mu_render(fr0, pg, 1); if (own_home_gesture(sx, sy, app_by_id("music"))) { mu_gone = 1; break; } mu_present(); continue; }
@@ -1744,10 +1841,10 @@ static void music_app(int ix, int iy)
             while (cur_down && read_pkt(&p, 3000)) {}
             if (abs(cur_x - sx) > 30) continue;
             if (sx >= W - 54) { pc_next(); continue; }
-            if (sx >= W - 100) { pc_toggle_or_replay(); mu_np.playing = !mu_np.playing; mu_present(); continue; }
+            if (sx >= W - 100) { pc_toggle_or_replay(); mu_np.playing = !mu_np.playing; mu_np_hold = mu_np.playing; mu_np_hold_t = now_ms(); mu_present(); continue; }
             mu_present(); continue;
         }
-        if (sy >= 456) continue;
+        if (sy >= YB(456)) continue;
         /* desde cualquiera de los dos bordes: atras (gesto comun, con la burbuja) */
         if (back_zone(sx, sy)) {                       /* en la raiz: salir de la app */
             int bk = app_back_gesture(sx, sy);

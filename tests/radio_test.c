@@ -207,6 +207,9 @@ static void t_state_conf(void)
     CHECK(ra_state_parse("st=stopped", &h) && !strcmp(h.st, "stopped"), "no trailing newline");
 
     CHECK(ra_state_parse("st=ready\ngen=1\nlead=17\nhls=1\n", &h) && h.lead == 17 && h.hls == 1, "lead/hls");
+    CHECK(rs_radio_vsize(128LL << 20) == (512LL << 20) && rs_radio_vsize(0) == (512LL << 20), "vsize default 512 MiB");
+    CHECK(rs_radio_vsize(900LL << 20) == (916LL << 20) && rs_radio_vsize(2048LL << 20) == (2064LL << 20), "vsize above 512 MB follows the cap");
+    CHECK(rs_radio_vsize((1LL << 20) + 1) == (512LL << 20) && rs_radio_vsize(4000LL << 20) == (4016LL << 20), "vsize rounded to MiB");
 
     struct ra_conf c; ra_conf_default(&c);
     CHECK(c.lead_s == 15 && c.cap_mb == 128 && !c.cc[0], "defaults");

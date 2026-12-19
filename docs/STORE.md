@@ -134,6 +134,22 @@ git add repo && git commit -m "repo: …" && git push
 A new version of an app is a new `.hpk`, with a different name because it includes the version, plus the
 regenerated `index.json`. Devices see UPDATE the next time they refresh.
 
+Without options `mkrepo.py` rebuilds the whole index from the packages given. To add or update
+one app and keep the other entries as they are (their `sha256` and URL included), use `--keep`:
+
+```sh
+bash tools/wsl/zbuild_omusic_yt.sh                         # out/apps/org.byos.onlinemusic.yt-1.0.0.hpk
+python tools/mkrepo.py --keep out/apps/org.byos.onlinemusic.yt-1.0.0.hpk --tag apps-1
+```
+
+**Service providers.** A package can be the service behind an interface that is built into the
+shell instead of an app with its own screen (manifest key `provides`, `docs/APP_FORMAT.md` §7).
+The store treats it like any other package: GET, UPDATE, move, uninstall. OPEN and its home
+screen icon open the built-in interface on that package. Such a package declares
+`min_hibymod` 0.2.0 or higher, so a ByOS that does not know the key shows it greyed out with
+"Requires a newer version of ByOS". Online Music (`org.byos.onlinemusic.yt`, `docs/YT_MUSIC.md`)
+is the first one.
+
 ## 3. Network, cache and security
 
 - Everything that goes over the network is done by **`hibynet get URL OUTPUT`**, in separate processes, so

@@ -129,6 +129,9 @@ chk "9 fondos en /Pictures de la SD" "[ \$(ls $T/sd/Pictures | wc -l) = 9 ]"
 chk "install.log en la SD" "grep -q 'instalado' $T/sd/ByOS/install.log"
 chk "nada de estado de usuario creado (launcher.conf)" "[ ! -f $H/shell/launcher.conf ]"
 grep instalado $T/sd/ByOS/install.log | tail -1 | sed 's/^/       /'
+touch $T/stamp; sleep 1
+run verify; rc=$?
+chk "verify on the clean install: 0, and it writes nothing in /usr/data" "[ $rc = 0 ] && [ -z \"\$(snap)\" ] && grep -q 'verify: .*coinciden con la SD' $T/sd/ByOS/install.log"
 
 echo; echo "=== 2. misma version: no hace nada"
 touch $T/stamp; sleep 1
@@ -151,6 +154,47 @@ chk "mirror_on y vista espejo" "[ -f $H/mirror_on ] && same mirror/layout/theme3
 chk "iconos transparentes en el tema" "cmp -s $PL/mirror/litegui/theme3/launcher/music.png $H/theme/litegui/theme3/launcher/music.png"
 touch $T/stamp; sleep 1; run boot
 chk "siguiente arranque: sin escrituras" "[ -z \"\$(snap)\" ]"
+sd_in   # (out since case 3)
+run verify; chk "verify with the mirror home active: 0" "[ \$? = 0 ]"
+
+echo; echo "=== 4b. verify finds a wrong installed file; install puts it right"
+cp $H/shell/home_btn.ov $T/keep.ov; printf 'x' >> $H/shell/home_btn.ov
+run verify; rc=$?
+chk "a changed payload file: verify 1 and names it" "[ $rc = 1 ] && tail -n 1 $T/sd/ByOS/install.log | grep -q 'shell/home_btn.ov'"
+cp $T/keep.ov $H/shell/home_btn.ov
+# the shell edits volume.dlg on purpose (Settings > Sound > Volume Indicator: "visible":"hide" lines)
+VD=$H/theme/layout/theme3/dialog/volume.dlg; cp $VD $T/keep.dlg
+sed -i 's/^\([[:space:]]*\)"imageview":true/\1"visible":"hide",\n\1"imageview":true/; s/^\([[:space:]]*\)"progress_bar":true/\1"visible":"hide",\n\1"progress_bar":true/' $VD
+run verify; rc=$?
+chk "volume.dlg with the shell's hide lines (ByOS indicator): verify 0" "[ $rc = 0 ] && ! cmp -s $T/keep.dlg $VD"
+sed -i '/"visible":"hide",/d' $VD
+run verify; chk "volume.dlg without any hide line (HiBy indicator): verify 0" "[ \$? = 0 ]"
+printf '\n{"broken":1}\n' >> $VD
+run verify; rc=$?
+chk "volume.dlg really changed: verify 1 and names it" "[ $rc = 1 ] && tail -n 1 $T/sd/ByOS/install.log | grep -q 'dialog/volume.dlg'"
+cp $T/keep.dlg $VD
+# what two installers racing left on the player (VM 18-12): the About layout as the status bar
+cp $H/theme/layout/theme3/topbar/topbar.view $T/keep.view
+cp $H/theme/layout/theme3/hiby_about_dev.view $H/theme/layout/theme3/topbar/topbar.view
+touch $T/stamp; sleep 1
+run verify; rc=$?
+chk "a derived file replaced by another layout (topbar.view <- About): verify 1 and names it" "[ $rc = 1 ] && tail -n 1 $T/sd/ByOS/install.log | grep -q 'theme/layout/theme3/topbar/topbar.view'"
+chk "verify changed nothing" "[ -z \"\$(snap)\" ] && cmp -s $H/theme/layout/theme3/hiby_about_dev.view $H/theme/layout/theme3/topbar/topbar.view"
+tail -n 1 $T/sd/ByOS/install.log | sed 's/^/       /'
+run install >/dev/null; rc=$?
+chk "install repairs it: right topbar.view, verify 0" "[ $rc = 0 ] && same theme/layout/theme3/topbar/topbar.view $H/theme/layout/theme3/topbar/topbar.view && run verify"
+sd_out; run verify; chk "verify without the card: 2" "[ \$? = 2 ]"
+
+echo; echo "=== 4c. two installers started in the same moment: one installs, the other leaves"
+sd_in; n0=$(wc -l < $T/sd/ByOS/install.log)
+run install >/dev/null 2>&1 & p1=$!
+run install >/dev/null 2>&1 & p2=$!
+wait $p1; wait $p2
+tail -n +$((n0 + 1)) $T/sd/ByOS/install.log > $T/race.log
+chk "exactly one 'instalando' and one 'otra instalacion en curso'" "[ \$(grep -c instalando $T/race.log) = 1 ] && [ \$(grep -c 'otra instalacion en curso' $T/race.log) = 1 ]"
+chk "and the result verifies" "run verify"
+grep -E 'instalando|otra instalacion' $T/race.log | sed 's/^/       /'
+sd_out
 
 echo; echo "=== 5. actualizacion (S95 'late', tema montado) conservando el estado del usuario"
 # estado del usuario
@@ -249,6 +293,7 @@ chk "topbar.view: the firmware's own file stays" "cmp -s $T/proot$T/res/layout/t
 chk "it is logged and not listed as ours" "grep -q 'derive: theme/layout/theme3/topbar/topbar.view skipped' $T/sd/ByOS/install.log && ! grep -qx theme/layout/theme3/topbar/topbar.view $H/payload_files"
 chk "the other derived files are right" "same theme/layout/theme3/launcher/hiby_launcher_apps.view $H/theme/layout/theme3/launcher/hiby_launcher_apps.view && same theme/layout/theme3/dialog/volume.dlg $H/theme/layout/theme3/dialog/volume.dlg && same theme/layout/theme3/hiby_about_dev.view $H/theme/layout/theme3/hiby_about_dev.view"
 grep 'derive:' $T/sd/ByOS/install.log | tail -1 | sed 's/^/       /'
+run verify; chk "verify: 0 (the skipped optional layout is the firmware's own, not checked)" "[ \$? = 0 ]"
 
 echo; echo "=== 12. the home screen layout of the firmware is not a known version: refused, nothing changed"
 reset_dev; alter layout/theme3/launcher/hiby_launcher_apps.view; sd_in; put_payload

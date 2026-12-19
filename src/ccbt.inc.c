@@ -4,13 +4,14 @@
  * Bluetooth del reproductor (ajuste 'bt' de la API de ajustes, en un hilo: no bloquea).
  * Con unos auriculares conectados el circulo muestra su dibujo (buds_glyph) y a la derecha su
  * nombre y la bateria (I 83 % · D 78 % · Estuche 56 %); sin ellos, "Bluetooth" y su estado.
- * Tocar el resto del modulo abre Auriculares (conectados) o Inalambrico. */
+ * 19-12: tocar cualquier parte del modulo enciende/apaga (como iOS, tambien con auriculares con control
+ * de ruido: sus modos tienen su propio control); mantenerlo pulsado abre Inalambrico (cc.inc.c). */
 static int ccbt_on = -1;                /* -1 sin leer; se lee de user.ini (instantaneo) */
 static volatile int ccbt_busy;
 static void *ccbt_thread(void *a)
 {
     int v = (int)(intptr_t)a;
-    if (hs_set("bt", v) < 0) { int r = -1; if (!hs_get("bt", &r) && r >= 0) ccbt_on = r; }
+    if (wl_bt_apply(v) < 0) { int r = -1; if (!hs_get("bt", &r) && r >= 0) ccbt_on = r; }
     ccbt_busy = 0;
     return 0;
 }
@@ -50,6 +51,7 @@ static void cc_bt_module(uint16_t *d, int x, int y, int w, int h, int pressed)
     if (on) cc_rrect(d, cx - cr, cy - cr, 2 * cr, 2 * cr, (float)cr, rgb(10, 132, 255), 255);
     else cc_rrect(d, cx - cr, cy - cr, 2 * cr, 2 * cr, (float)cr, rgb(255, 255, 255), 46);
     if (pressed == 2) cc_rrect(d, cx - cr, cy - cr, 2 * cr, 2 * cr, (float)cr, 0xFFFF, 50);
+    /* the circle is the Bluetooth switch, also with noise-control headphones (19-12: tap = switch) */
     if (con) buds_glyph(d, (float)cx, (float)cy, 0.48f, s.family, 4, y, y + h);
     else { const struct sprite *g = cc_icon("bt"); if (g && g->w) blit(d, g, cx - g->w / 2, cy - g->h / 2, 32, 255); else ccbt_rune(d, (float)cx, (float)cy, 1.0f, 0xFFFF); }
     /* texto */
