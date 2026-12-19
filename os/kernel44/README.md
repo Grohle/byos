@@ -112,6 +112,7 @@ enumerators each, 0 differences; the only `.config` difference is `CONFIG_BUILTI
 | `tools/check_modules.py` | static vermagic + import check of the stock `.ko` against `System.map` |
 | `tools/abiprobe/`, `tools/abi_diff.py` | DWARF layout of every struct/union/enum of the vendor-relevant headers, diffed between two configured trees |
 | `vmtest/` | the VM probe and runners that produced the evidence (below) |
+| `recovery/` | boot guard prototype (VM only): `S00bootguard` (boot counter in `ota` block 2, recovery key, switch to stock recovery), `bgwd.c` (watchdog helper), `sadc_probe.sh` (read-only key-ladder probe), `vmtest/recovery_vm.sh`; see `docs/research_bootloader.md` §4–§9 |
 
 ABI check between two built trees:
 
