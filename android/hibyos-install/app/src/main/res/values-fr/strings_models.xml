@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Quel baladeur, le firmware officiel exact dont part une installation propre, le noyau ByOS optionnel. -->
+<resources>
+    <!-- le baladeur -->
+    <string name="model_title">Votre baladeur</string>
+    <string name="model_h">Quel HiBy avez-vous ?</string>
+    <string name="model_row">Baladeur</string>
+    <string name="model_choose">Choisissez votre baladeur</string>
+    <string name="model_choose_button">Choisir votre baladeur</string>
+    <string name="model_none_sub">ByOS le demande pour ne jamais préparer pour un autre baladeur.</string>
+    <string name="model_by_you">Choisi par vous</string>
+    <string name="model_from_file">Trouvé dans le fichier de firmware</string>
+    <string name="model_from_wifi">Trouvé sur le baladeur par Wi-Fi</string>
+    <string name="model_soon">Bientôt</string>
+    <string name="model_soon_sub">ByOS pour ce baladeur n\'est pas encore prêt.</string>
+    <string name="model_footer">Vous pouvez le changer à tout moment. Si ByOS trouve un autre baladeur que celui choisi, il s\'arrête et demande.</string>
+    <string name="model_conflict">ByOS a trouvé un %1$s, pas un %2$s. Vérifiez quel baladeur vous avez et choisissez-le ici.</string>
+    <string name="model_conflict_none">Le fichier de firmware et le baladeur ne correspondent pas. Vérifiez quel baladeur vous avez et choisissez-le ici.</string>
+
+    <!-- le firmware officiel dont part une installation propre -->
+    <string name="fw_from_h">ByOS part de</string>
+    <string name="fw_from_footer">Seul ce fichier exact est accepté. Si vous ne l\'avez pas, téléchargez-le sur la page de HiBy.</string>
+    <string name="fw_md5">MD5</string>
+
+    <!-- un fichier qui n'est pas ce firmware, selon ce qu'il est -->
+    <string name="fw_wrong_model_title">Ce fichier est pour le %1$s</string>
+    <string name="fw_wrong_model_text">Il vous faut le firmware officiel de votre baladeur : **%1$s**.</string>
+    <string name="fw_soon_title">Ce fichier est pour le %1$s</string>
+    <string name="fw_soon_text">ByOS pour le %1$s arrive bientôt. Il ne peut pas encore être installé.</string>
+    <string name="fw_version_title">C\'est le firmware v%1$s</string>
+    <string name="fw_version_text">ByOS part uniquement de **%1$s**. Téléchargez ce fichier exact chez HiBy.</string>
+    <string name="fw_byos_title">C\'est un firmware ByOS</string>
+    <string name="fw_byos_text">Il a été fait par ByOS, pas par HiBy. ByOS part du fichier de HiBy : **%1$s**.</string>
+    <string name="fw_modified_title">Ce fichier a été modifié</string>
+    <string name="fw_modified_text">Il ressemble au bon firmware, mais ce n\'est pas le fichier original de HiBy. Téléchargez-le à nouveau chez HiBy : **%1$s**.</string>
+    <string name="fw_damaged_title">Ce fichier est endommagé</string>
+    <string name="fw_damaged_text">Une partie est abîmée. Téléchargez-le à nouveau chez HiBy : **%1$s**.</string>
+    <string name="fw_notfw_title">Ce n\'est pas un fichier de firmware HiBy</string>
+    <string name="fw_notfw_text">ByOS a besoin de **%1$s**, le fichier de mise à jour publié par HiBy.</string>
+    <string name="fw_unknown_title">ByOS ne connaît pas ce baladeur</string>
+    <string name="fw_unknown_text">Ce firmware est pour un baladeur que ByOS ne prend pas en charge. ByOS a besoin de **%1$s**.</string>
+
+    <!-- le noyau ByOS optionnel -->
+    <string name="kernel_h">Expérimental</string>
+    <string name="kernel_row">Noyau ByOS</string>
+    <string name="kernel_row_sub">Déconseillé. Désactivé sauf si vous l\'activez.</string>
+    <string name="kernel_row_none">Absent de ces fichiers ByOS.</string>
+    <string name="kernel_title">Noyau ByOS</string>
+    <string name="kernel_hero_title">Déconseillé</string>
+    <string name="kernel_hero_text">C\'est une expérience. La plupart des gens devraient garder le noyau de HiBy.</string>
+    <string name="kernel_risk_h">Avant de l\'activer</string>
+    <string name="kernel_risk_1">Il remplace le noyau système de votre baladeur, le cœur de son logiciel.</string>
+    <string name="kernel_risk_2">Il n\'a été testé que dans un émulateur, jamais sur un vrai baladeur.</string>
+    <string name="kernel_risk_r3">S\'il ne démarre pas, aucune combinaison de boutons ne permet aujourd\'hui de récupérer le HiBy R3 II (2025). **Votre baladeur pourrait devenir inutilisable.**</string>
+    <string name="kernel_risk_r1">S\'il ne démarre pas sur le HiBy R1, maintenez Vol+ en l\'allumant : cela lance la récupération de HiBy.</string>
+    <string name="kernel_ack">Je comprends que mon baladeur pourrait cesser de fonctionner.</string>
+    <string name="kernel_use">Utiliser le noyau ByOS</string>
+    <string name="kernel_keep">Garder le noyau de HiBy</string>
+    <string name="kernel_source_h">Code source</string>
+    <string name="kernel_source">Le noyau ByOS est un logiciel libre sous la Licence publique générale GNU, version 2. Son code source complet est le noyau Ingenic X1600, les correctifs de compas-kernel, et les correctifs, réglages et script de compilation de ByOS dans os/kernel44 du projet ByOS. Vous pouvez l\'obtenir là, ou en demander une copie au projet ByOS. L\'arbre de périphériques (la description du matériel de votre baladeur) n\'en fait pas partie : l\'app le prend dans votre propre firmware, sur ce téléphone.</string>
+    <string name="kernel_source_open">Ouvrir le code source</string>
+    <string name="kernel_version">Version</string>
+    <string name="kernel_size">Taille</string>
+    <string name="patch_kernel_row">Noyau</string>
+    <string name="patch_kernel_byos">ByOS (expérimental)</string>
+    <string name="patch_kernel_stock">Celui de HiBy</string>
+
+    <!-- un baladeur en Wi-Fi qui est un autre modèle que la compilation -->
+    <string name="wifi_model_conflict">Ce baladeur dit être un %1$s. ByOS a été préparé pour le %2$s, donc rien n\'est envoyé.</string>
+</resources>

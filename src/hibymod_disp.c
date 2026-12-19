@@ -67,8 +67,23 @@
 #include <linux/fb.h>
 #include <linux/input.h>
 #include <linux/uinput.h>
+#include <linux/futex.h>
+#include <sys/resource.h>
 #include "hm_shared.h"
 #include "topbar_layout.h"
+/* Panel size (PW x PH) vs the shell's screen (HM_W x HM_H, frames[] and HM_HOME). On the R3 II they
+ * are the same and every PW/PH below compiles to what it was. HiBy R1 (-DHM_MODEL_R1): 480x800
+ * panel, the shell's 320x533 is scaled by 1.5 (hm_scale.h); only the compositor path is supported. */
+#define PW HM_PW
+#define PH HM_PH
+#ifdef HM_MODEL_R1
+#include "hm_scale.h"
+#define LSZ ((size_t)HM_FRAME_BYTES)       /* one frames[] image (fsize is the panel's) */
+#define REAL_TS(n) (!strcmp(n, "hyn_ts"))  /* CST816S (cst8xx_touch.ko), type A multitouch like goodix */
+#else
+#define LSZ fsize
+#define REAL_TS(n) (!strcmp(n, "goodix-ts") || !strcmp(n, "ft6x06_ts"))
+#endif
 
 #define HOLD_MAX_S 120
 #define BOOT_HOLD_S 30         /* retencion maxima durante la animacion de arranque */
@@ -122,7 +137,7 @@ static int map_fb(void)
     struct fb_fix_screeninfo x;
     if (r_ioctl(fb_fd, FBIOGET_FSCREENINFO, &x)) return 0;
     fline = x.line_length; fsize = fline * last_var.yres;
-    if (fsize != HM_FRAME_BYTES) return 0;
+    if (fsize != HM_PFRAME_BYTES) return 0;
     void *m = mmap(0, x.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, fb_fd, 0);
     if (m == MAP_FAILED) return 0;
     fbmem = m;
@@ -136,8 +151,8 @@ static int map_frames(void)
     int f = r_open(HM_FRAMES, O_RDWR);
     if (f < 0) return 0;
     struct stat s;
-    if (fstat(f, &s) || (size_t)s.st_size < 2 * fsize) { close(f); return 0; }
-    void *m = mmap(0, 2 * fsize, PROT_READ | PROT_WRITE, MAP_SHARED, f, 0);
+    if (fstat(f, &s) || (size_t)s.st_size < 2 * LSZ) { close(f); return 0; }
+    void *m = mmap(0, 2 * LSZ, PROT_READ | PROT_WRITE, MAP_SHARED, f, 0);
     close(f);
     if (m == MAP_FAILED) return 0;
     frames = m;
@@ -148,13 +163,18 @@ static unsigned char *buf_at(uint32_t yoffset) { return fbmem + (size_t)yoffset 
 
 /* ---------------------------------------------------------------- sustitucion del inicio */
 static unsigned char *homeimg;
+#ifdef HM_MODEL_R1
+#define HF_LINE ((size_t)HM_W * 2)           /* R1: checked on the logical copy (frames[1]) */
+#else
+#define HF_LINE fline
+#endif
 static int is_home_frame(const unsigned char *b)
 {
     uint32_t n = st->nsig; if (!n || n > 8) return 0;
     for (uint32_t i = 0; i < n; i++) {
         int x = st->sig[i][0], y = st->sig[i][1];
         if (x < 0 || x >= HM_W || y < 0 || y >= HM_H) return 0;
-        uint16_t p = ((const uint16_t *)(b + y * fline))[x];
+        uint16_t p = ((const uint16_t *)(b + y * HF_LINE))[x];
         int r = (p >> 11) * 255 / 31, g = ((p >> 5) & 63) * 255 / 63, bl = (p & 31) * 255 / 31, t = st->sig[i][5];
         if (abs(r - st->sig[i][2]) > t || abs(g - st->sig[i][3]) > t || abs(bl - st->sig[i][4]) > t) return 0;
     }
@@ -364,7 +384,11 @@ static void sb_bolt(unsigned char *b)
  * Mascara negra con borde suavizado en las cuatro esquinas, aplicada a cada imagen justo antes
  * de que llegue al panel (fotogramas del reproductor, imagen del shell, capa). Solo se tocan
  * r*r pixeles por esquina; la tabla de cobertura se rehace si cambia el radio. */
+#ifdef HM_MODEL_R1
+#define CORNER_MAX 60                        /* panel pixels: the shell's radius (logical) x 1.5 */
+#else
 #define CORNER_MAX 40
+#endif
 static unsigned char corner_cov[CORNER_MAX][CORNER_MAX];    /* 0 fuera .. 255 dentro (esquina sup. izq.) */
 static int corner_tab_r;
 static void corner_table(int r)
@@ -445,6 +469,8 @@ static void st_kick(void);     /* v7 ajustes, al final del fichero */
 static void qc_kick(void);     /* v8 posicion/cola/volumen, al final del fichero */
 static void lu_kick(void);     /* actualizar la biblioteca ('U'), al final del fichero */
 static void *lu_monitor(void *a);   /* publica st->lib_scan, al final del fichero */
+static void al_kick(void);     /* v10: activity for the Auto-Lock ('A'), end of the file */
+static void al_check(void);    /* v10: publishes HM_CAP_ACTIVITY, end of the file */
 
 /* ---------------------------------------------------------------- registro de lo que se ve
  * Diagnostico (solo con /usr/data/hibymod/scanlog_on): un hilo lee cada 2 ms cuatro franjas del
@@ -560,7 +586,10 @@ static void scan_start(void)
 enum { CS_PLAYER, CS_SHELL };
 #define CF_OUT 1                              /* composicion para el panel: capa, esquinas y su registro */
 static int comp_req, comp, comp_n, comp_shown = -1, comp_src = CS_PLAYER, comp_cr = -1;
-static uint32_t comp_st[2][2] = { { 0, HM_H }, { 0, HM_H } };   /* filas [y0,y1) por rehacer en cada bufer de barrido */
+static uint32_t comp_st[2][2] = { { 0, PH }, { 0, PH } };   /* filas [y0,y1) por rehacer en cada bufer de barrido */
+#ifdef HM_MODEL_R1
+static unsigned char *pl_nat;                 /* R1: the player's last frame at panel size (frames[1] is logical) */
+#endif
 static struct fb_var_screeninfo comp_var;
 static pthread_cond_t cv_vs = PTHREAD_COND_INITIALIZER;
 static uint32_t comp_vs;                      /* presentaciones hechas: el reproductor oculto va a su ritmo */
@@ -579,6 +608,7 @@ static void comp_log(const char *fmt, ...)
     r_close(f);
 }
 static uint32_t comp_now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint32_t)(t.tv_sec * 1000000u + t.tv_nsec / 1000u); }
+static uint32_t dlg_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint32_t)(t.tv_sec * 1000u + t.tv_nsec / 1000000u); }   /* dlg_pend_ms */
 
 /* Primer FBIOGET_*SCREENINFO del reproductor (hgl_fb los pide al abrir fb0): se decide una vez. */
 static void comp_decide(int fd)
@@ -589,9 +619,13 @@ static void comp_decide(int fd)
     if (!comp_req) return;
     struct fb_var_screeninfo v; struct fb_fix_screeninfo x;
     if (r_ioctl(fd, FBIOGET_VSCREENINFO, &v) || r_ioctl(fd, FBIOGET_FSCREENINFO, &x)) { comp_log("compositor: sin info del fb"); return; }
-    if (v.xres != HM_W || v.yres != HM_H || v.bits_per_pixel != 16 || x.line_length != HM_W * 2) { comp_log("compositor: fb inesperado %ux%u %u bpp", v.xres, v.yres, v.bits_per_pixel); return; }
-    uint32_t n = x.smem_len / (x.line_length * HM_H);
-    if (n < 2 || v.yres_virtual < n * HM_H) { comp_log("compositor: %u bufer(es), no se activa", n); return; }
+    if (v.xres != PW || v.yres != PH || v.bits_per_pixel != 16 || x.line_length != PW * 2) { comp_log("compositor: fb inesperado %ux%u %u bpp", v.xres, v.yres, v.bits_per_pixel); return; }
+    uint32_t n = x.smem_len / (x.line_length * PH);
+    if (n < 2 || v.yres_virtual < n * PH) { comp_log("compositor: %u bufer(es), no se activa", n); return; }
+#ifdef HM_MODEL_R1
+    if (!(pl_nat = malloc((size_t)x.line_length * PH))) { comp_log("compositor: sin memoria"); return; }
+    memset(pl_nat, 0, (size_t)x.line_length * PH);
+#endif
     comp_n = n >= 3 ? 2 : 1;
     comp_var = v; comp_var.xoffset = 0;
     comp = 1;
@@ -599,17 +633,17 @@ static void comp_decide(int fd)
     comp_log("compositor: %u bufers en el fb, el reproductor usa 1, barrido en %d", n, comp_n);
 }
 
-static unsigned char *plf(void) { return frames ? frames + fsize : pl_priv; }
+static unsigned char *plf(void) { return frames ? frames + LSZ : pl_priv; }
 /* frames lo crea el shell: si aparece despues, se le pasa lo que ya habia del reproductor */
 static void comp_frames(void)
 {
-    if (frames || !map_frames()) { if (!frames && !pl_priv) pl_priv = malloc(fsize); return; }
-    if (pl_priv && pl_priv_used) { fr1_begin(); memcpy(frames + fsize, pl_priv, fsize); fr1_end(); }
+    if (frames || !map_frames()) { if (!frames && !pl_priv) pl_priv = malloc(LSZ); return; }
+    if (pl_priv && pl_priv_used) { fr1_begin(); memcpy(frames + LSZ, pl_priv, LSZ); fr1_end(); }
 }
 
 static void comp_mark(uint32_t y0, uint32_t y1)
 {
-    if (y1 > HM_H) y1 = HM_H;
+    if (y1 > PH) y1 = PH;
     if (y0 >= y1) return;
     for (int k = 0; k < 2; k++) {
         if (comp_st[k][0] > y0) comp_st[k][0] = y0;
@@ -619,13 +653,81 @@ static void comp_mark(uint32_t y0, uint32_t y1)
 
 static void corner_row(uint16_t *row, uint32_t y, uint32_t r)
 {
-    uint32_t yy = y < r ? y : HM_H - 1 - y;
+    uint32_t yy = y < r ? y : PH - 1 - y;
     for (uint32_t x = 0; x < r; x++) {
         unsigned a = corner_cov[yy][x];
         if (a >= 255) break;
-        row[x] = corner_px(row[x], a); row[HM_W - 1 - x] = corner_px(row[HM_W - 1 - x], a);
+        row[x] = corner_px(row[x], a); row[PW - 1 - x] = corner_px(row[PW - 1 - x], a);
     }
 }
+
+#ifdef HM_MODEL_R1
+/* R1: overlay row r (logical rectangle x, w) over a PANEL row: each logical overlay pixel covers
+ * panel columns [1.5 x, 1.5 (x + 1)) */
+static void ov_row_pan(uint16_t *line, uint32_t r, uint32_t x, uint32_t w)
+{
+    const uint16_t *src = st->ov_rgb + r * w;
+    const uint8_t *al = st->ov_a + r * w;
+    uint32_t X0 = x * 3 / 2, X1 = ((x + w) * 3 + 1) / 2;
+    if (X1 > PW) X1 = PW;
+    for (uint32_t X = X0; X < X1; X++) {
+        uint32_t i = X * 2 / 3; i = i < x ? 0 : i - x; if (i >= w) i = w - 1;
+        unsigned a = al[i];
+        if (!a) continue;
+        if (a >= 250) { line[X] = src[i]; continue; }
+        unsigned d = line[X], s = src[i], na = 255 - a;
+        unsigned rr = (((s >> 11) * a + (d >> 11) * na) / 255);
+        unsigned gg = ((((s >> 5) & 63) * a + ((d >> 5) & 63) * na) / 255);
+        unsigned bb = (((s & 31) * a + (d & 31) * na) / 255);
+        line[X] = (uint16_t)(rr << 11 | gg << 5 | bb);
+    }
+}
+
+/* R1: panel rows [Y0,Y1) of the composition into d. The shell's image (logical) is scaled by 1.5;
+ * the player's frame is copied at its own size (pl_nat); the launcher image that replaces HiBy's home
+ * (homeimg, logical) is scaled too. The status bar rows of a substituted home stay the player's. */
+#define R1_SB_ROWS 45
+static int compose(unsigned char *d, int src, uint32_t Y0, uint32_t Y1, int fl)
+{
+    if (Y1 > PH) Y1 = PH;
+    if (Y0 >= Y1 || (src == CS_SHELL && !frames) || (src == CS_PLAYER && !pl_nat)) return 0;
+    const unsigned char *lp = plf();
+    int home = src == CS_PLAYER && lp && st->home_sub_on && home_map() && is_home_frame(lp);
+    uint32_t ox = 0, oy = 0, ow = 0, oh = 0, cr = 0;
+    if ((fl & CF_OUT) && src == CS_PLAYER && st->ov_on) {
+        wait_even(&st->ov_seq);
+        ox = st->ov_x; oy = st->ov_y; ow = st->ov_w; oh = st->ov_h;
+        if (!ow || !oh || ow * oh > HM_OV_MAX || ox + ow > HM_W || oy + oh > HM_H) ow = oh = 0;
+    }
+    if (fl & CF_OUT) {
+        cr = st->corner_r * 3 / 2; if (cr > CORNER_MAX) cr = CORNER_MAX;
+        if (cr && (int)cr != corner_tab_r) corner_table((int)cr);
+    }
+    for (uint32_t Y = Y0; Y < Y1; Y++) {
+        uint16_t *row = (uint16_t *)(d + Y * fline);
+        if (src == CS_SHELL) hm_up_line(row, (const uint16_t *)frames, (int)Y);
+        else if (home && Y >= R1_SB_ROWS) hm_up_line(row, (const uint16_t *)homeimg, (int)Y);
+        else memcpy(row, pl_nat + Y * fline, PW * 2);
+        uint32_t y = Y * 2 / 3;
+        if (oh && y >= oy && y < oy + oh) ov_row_pan(row, y - oy, ox, ow);
+        if (cr && (Y < cr || Y >= PH - cr)) corner_row(row, Y, cr);
+    }
+    if (fl & CF_OUT) {
+        if (oh) { st->ov_ux = ox; st->ov_uy = oy; st->ov_uw = ow; st->ov_uh = oh; st->ov_saved = 1; }
+        else st->ov_saved = 0;
+    }
+    return home;
+}
+/* R1 'C': what the panel shows now, at the shell's size, into frames[0] (no overlay, no corners) */
+static void compose_logical_player(void)
+{
+    const unsigned char *lp = plf();
+    if (!lp || !frames) return;
+    int home = st->home_sub_on && home_map() && is_home_frame(lp);
+    memcpy(frames, home ? homeimg : lp, LSZ);
+    if (home) memcpy(frames, lp, (size_t)30 * HM_W * 2);
+}
+#else
 
 /* Filas [y0,y1) de la imagen de 'src' en d, de arriba abajo y cada fila terminada antes de pasar a
  * la siguiente (en el modo de un bufer d es el que se ve: el barrido nunca encuentra una fila a
@@ -659,21 +761,22 @@ static int compose(unsigned char *d, int src, uint32_t y0, uint32_t y1, int fl)
     }
     return home;
 }
+#endif
 
 /* fin del fotograma en curso (pan del mismo bufer) */
-static void comp_edge(void) { comp_var.yoffset = (uint32_t)comp_shown * HM_H; r_ioctl(fb_fd, FBIOPAN_DISPLAY, &comp_var); }
+static void comp_edge(void) { comp_var.yoffset = (uint32_t)comp_shown * PH; r_ioctl(fb_fd, FBIOPAN_DISPLAY, &comp_var); }
 
 /* Lleva al panel la composicion actual (con mu). Devuelve 1 si mostro el inicio sustituido. */
 static int comp_present(void)
 {
     if (!comp || !map_fb()) return 0;
     struct fb_var_screeninfo v;
-    int real = r_ioctl(fb_fd, FBIOGET_VSCREENINFO, &v) ? -1 : (int)(v.yoffset / HM_H);
+    int real = r_ioctl(fb_fd, FBIOGET_VSCREENINFO, &v) ? -1 : (int)(v.yoffset / PH);
     if (real != comp_shown) {                 /* otro presento (una app, hibyctl, el arranque) */
         if (comp_shown >= 0) st->comp_foreign++;
-        comp_shown = -1; comp_mark(0, HM_H);
+        comp_shown = -1; comp_mark(0, PH);
     }
-    if ((int)st->corner_r != comp_cr) { comp_cr = (int)st->corner_r; comp_mark(0, HM_H); }
+    if ((int)st->corner_r != comp_cr) { comp_cr = (int)st->corner_r; comp_mark(0, PH); }
     int t = comp_n == 2 && comp_shown == 1 ? 2 : 1, k = t - 1;
     uint32_t y0 = comp_st[k][0], y1 = comp_st[k][1];
     int inplace = real == t;                  /* escribir en el que se ve: tras el fin de fotograma */
@@ -682,16 +785,16 @@ static int comp_present(void)
     uint32_t t0 = comp_now_us();
     if (inplace) comp_edge();                 /* fotograma acabado: copiar por delante del barrido */
     t0 = inplace ? comp_now_us() : t0;
-    int home = compose(buf_at((uint32_t)t * HM_H), comp_src, y0, y1, CF_OUT);
-    comp_st[k][0] = HM_H; comp_st[k][1] = 0;
+    int home = compose(buf_at((uint32_t)t * PH), comp_src, y0, y1, CF_OUT);
+    comp_st[k][0] = PH; comp_st[k][1] = 0;
     uint32_t us = comp_now_us() - t0;
     st->comp_us = us; if (us > st->comp_us_max) st->comp_us_max = us;
     if (!inplace) {
-        comp_var.yoffset = (uint32_t)t * HM_H;
+        comp_var.yoffset = (uint32_t)t * PH;
         r_ioctl(fb_fd, FBIOPAN_DISPLAY, &comp_var);     /* hasta el fin de fotograma, como antes */
     }
     comp_shown = t;
-    st->yoffset = (uint32_t)t * HM_H; scan_shown_y = st->yoffset;
+    st->yoffset = (uint32_t)t * PH; scan_shown_y = st->yoffset;
     st->comp_presents++;
     comp_vs++; pthread_cond_broadcast(&cv_vs);
     return home;
@@ -707,13 +810,23 @@ static void comp_take_player(const unsigned char *b)
 #ifdef __NR_cacheflush
     syscall(__NR_cacheflush, (void *)b, (int)fsize, 3);
 #endif
+#ifdef HM_MODEL_R1
+    /* panel-size copy for the panel, logical copy (1.5 down) for the shell; no status bar fixes
+     * (they are drawn for the R3 II's bar) */
+    memcpy(pl_nat, b, fsize);
+    if (d != pl_priv) fr1_begin();
+    hm_down_frame((uint16_t *)d, pl_nat, fline);
+    if (d != pl_priv) fr1_end();
+#else
     if (d != pl_priv) fr1_begin();
     memcpy(d, b, fsize);
     sb_fix(d); sb_bolt(d);
     if (d != pl_priv) fr1_end();
+#endif
     if (d == pl_priv) pl_priv_used = 1;
 }
 
+static void comp_cmd(char c);
 /* FBIOPAN_DISPLAY del reproductor con el compositor activo */
 static int comp_player_pan(const struct fb_var_screeninfo *pv)
 {
@@ -729,10 +842,21 @@ static int comp_player_pan(const struct fb_var_screeninfo *pv)
         last_var = *pv;
     }
     scan_mark(st->capture ? 1 : 2);
-    if (!map_fb() || pv->yoffset + HM_H > (uint32_t)comp_var.yres_virtual) {
+    if (!map_fb() || pv->yoffset + PH > (uint32_t)comp_var.yres_virtual) {
         int r = r_ioctl(fb_fd, FBIOPAN_DISPLAY, (void *)pv);   /* sin memoria del fb: como de fabrica */
         pthread_mutex_unlock(&mu);
         return r;
+    }
+    if (st->dlg_pend_ms) {
+        /* the player just opened a dialog ByOS draws itself (note_view): freeze the panel on what
+         * it shows now, before this frame (the dialog's first) reaches it; the shell takes it from
+         * here (its sheet, or 'R' to let HiBy's through). Only with the shell connected. */
+        uint32_t age = dlg_ms() - st->dlg_pend_ms;
+        st->dlg_pend_ms = 0;
+        if (age < 1000 && !st->capture && st->input_mode == 2 && st->shell_pid) {
+            comp_cmd('C');
+            if (st->capture) st->dlg_holds++;
+        }
     }
     comp_frames();
     comp_take_player(buf_at(pv->yoffset));
@@ -746,7 +870,7 @@ static int comp_player_pan(const struct fb_var_screeninfo *pv)
             if (pthread_cond_timedwait(&cv_vs, &mu, &until) == ETIMEDOUT) break;
     } else {
         comp_src = CS_PLAYER;
-        comp_mark(0, HM_H);
+        comp_mark(0, PH);
         if (comp_present()) st->home_hits++;
     }
     vol_publish();
@@ -761,7 +885,11 @@ static void comp_cmd(char c)
         scan_mark(5);
         if (!st->held && !st->capture && map_fb() && map_frames()) {
             comp_frames();
+#ifdef HM_MODEL_R1
+            compose_logical_player();
+#else
             compose(frames, CS_PLAYER, 0, HM_H, 0);      /* lo que se ve, sin capa ni esquinas */
+#endif
             st->cap_frames = 0;
             st->capture = 1;
         }
@@ -772,6 +900,9 @@ static void comp_cmd(char c)
             uint32_t y0 = st->dirty_y0, y1 = st->dirty_y1;
             if (comp_src != CS_SHELL || !(y1 > y0 && y1 <= HM_H)) { y0 = 0; y1 = HM_H; }
             comp_src = CS_SHELL;
+#ifdef HM_MODEL_R1
+            hm_rows_up(y0, y1, &y0, &y1);               /* the shell's rows -> panel rows */
+#endif
             comp_mark(y0, y1);
             comp_present();
         }
@@ -781,21 +912,30 @@ static void comp_cmd(char c)
     } else if (c == 'R') {
         scan_mark(4);
         st->capture = 0; st->held = 0;
-        comp_src = CS_PLAYER; comp_mark(0, HM_H);
+        comp_src = CS_PLAYER; comp_mark(0, PH);
         if (st->waiting) pthread_cond_broadcast(&cv);    /* presenta el reproductor su fotograma nuevo */
         else if (comp_present()) st->home_hits++;
         st->presents++;
     } else if (c == 'O') {
         scan_mark(6);
         if (!st->capture && !st->held) {
+#ifdef HM_MODEL_R1
+            uint32_t a, b;
+            if (st->ov_saved) { hm_rows_up(st->ov_uy, st->ov_uy + st->ov_uh, &a, &b); comp_mark(a, b); }
+            if (st->ov_on) { hm_rows_up(st->ov_y, st->ov_y + st->ov_h, &a, &b); comp_mark(a, b); }
+#else
             if (st->ov_saved) comp_mark(st->ov_uy, st->ov_uy + st->ov_uh);
             if (st->ov_on) comp_mark(st->ov_y, st->ov_y + st->ov_h);
+#endif
             comp_present();
         }
         st->presents++;
     }
 }
 
+static volatile uint32_t park_want;          /* v9 (below): stock UI pollers held */
+static volatile uint32_t park_act_ms;        /* v9: last time the shell drove the player (command or input) */
+static void park_release(const char *why);
 static void *control(void *arg)
 {
     (void)arg;
@@ -808,8 +948,19 @@ static void *control(void *arg)
             if (c == 'S') { st_kick(); continue; }   /* v7: ajustes del reproductor, idem */
             if (c == 'Q') { qc_kick(); continue; }   /* v8: posicion/salto, cola, volumen, idem */
             if (c == 'U') { lu_kick(); continue; }   /* actualizar la biblioteca de HiBy */
+            if (c == 'A') { al_kick(); continue; }   /* v10: activity for the player's Auto-Lock */
+            if (c != 'P' && c != 'O') {          /* v9: the shell drives the player: let the held threads go at once */
+                park_act_ms = np_now() | 1;
+                if (park_want) park_release(c == 'R' ? "R: stock page" : c == 'H' ? "H" : "shell command");
+            }
             pthread_mutex_lock(&mu);
             if (comp) { comp_cmd(c); pthread_mutex_unlock(&mu); continue; }
+#ifdef HM_MODEL_R1
+            /* R1: no compositor (comp_off, unexpected fb): the shell never gets the panel; the
+             * player keeps it (the code below is for a panel the size of frames[]) */
+            if (c == 'H' || c == 'R') { st->capture = 0; st->held = 0; if (st->waiting) pthread_cond_broadcast(&cv); }
+            pthread_mutex_unlock(&mu); continue;
+#endif
             if (c == 'C') {
                 scan_mark(5);
                 if (!st->held && !st->capture && map_frames()) {
@@ -877,7 +1028,7 @@ static int find_real_touch(void)
         if (f < 0) continue;
         r_ioctl(f, EVIOCGNAME(sizeof name), name);
         close(f);
-        if (!strcmp(name, "goodix-ts") || !strcmp(name, "ft6x06_ts")) { strcpy(real_ts, p); return 1; }
+        if (REAL_TS(name)) { strcpy(real_ts, p); return 1; }
     }
     return 0;
 }
@@ -895,9 +1046,22 @@ static int create_uinput(void)
     d.id.bustype = BUS_VIRTUAL; d.id.vendor = 0x4859; d.id.product = 0x4d44;
     r_ioctl(uin, UI_SET_EVBIT, EV_SYN); r_ioctl(uin, UI_SET_EVBIT, EV_KEY); r_ioctl(uin, UI_SET_EVBIT, EV_ABS);
     r_ioctl(uin, UI_SET_KEYBIT, BTN_TOUCH);
+#ifdef HM_MODEL_R1
+    /* Exactly the real device's axes (EVIOCGABS answers for any axis): the R1 player does not know
+     * "hyn_ts" by name, and a clone with ABS_X/ABS_Y is a single-touch screen to it (every tap at
+     * 0,0, measured in the VM). hyn_ts also reports ABS_MT_PRESSURE and is a direct device. */
+    int axes[] = { ABS_MT_TOUCH_MAJOR, ABS_MT_WIDTH_MAJOR, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TRACKING_ID, ABS_MT_PRESSURE };
+    unsigned long absbits[ABS_CNT / (8 * sizeof(long)) + 1]; memset(absbits, 0, sizeof absbits);
+    r_ioctl(rf, EVIOCGBIT(EV_ABS, sizeof absbits), absbits);
+    r_ioctl(uin, UI_SET_PROPBIT, INPUT_PROP_DIRECT);
+#else
     int axes[] = { ABS_X, ABS_Y, ABS_MT_TOUCH_MAJOR, ABS_MT_WIDTH_MAJOR, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TRACKING_ID };
+#endif
     for (unsigned i = 0; i < sizeof axes / sizeof axes[0]; i++) {
         struct input_absinfo ai;
+#ifdef HM_MODEL_R1
+        if (!((absbits[axes[i] / (8 * sizeof(long))] >> (axes[i] % (8 * sizeof(long)))) & 1)) continue;
+#endif
         if (r_ioctl(rf, EVIOCGABS(axes[i]), &ai) == 0) {
             r_ioctl(uin, UI_SET_ABSBIT, axes[i]);
             d.absmin[axes[i]] = ai.minimum; d.absmax[axes[i]] = ai.maximum;
@@ -942,12 +1106,18 @@ static void shell_release(void)
     pthread_mutex_lock(&mu);
     if (comp) {
         st->capture = 0; st->held = 0; st->ov_on = 0;
-        comp_src = CS_PLAYER; comp_mark(0, HM_H);
+        comp_src = CS_PLAYER; comp_mark(0, PH);
         if (st->waiting) pthread_cond_broadcast(&cv);
         else comp_present();
         pthread_mutex_unlock(&mu);
         return;
     }
+#ifdef HM_MODEL_R1
+    st->capture = 0; st->held = 0; st->ov_on = 0;     /* R1 without compositor: the panel was never ours */
+    if (st->waiting) pthread_cond_broadcast(&cv);
+    pthread_mutex_unlock(&mu);
+    return;
+#endif
     if (st->capture || st->held) {
         st->capture = 0; st->held = 0;
         if (st->waiting) pthread_cond_broadcast(&cv);
@@ -1004,7 +1174,7 @@ static void *input_thread(void *arg)
                 continue;
             }
             r -= r % sizeof ev[0];
-            if (r > 0) write(uin, ev, r);
+            if (r > 0) { park_act_ms = np_now() | 1; if (park_want) park_release("input to the player"); write(uin, ev, r); }   /* v9 */
         }
     }
     return 0;
@@ -1053,6 +1223,194 @@ static void *watchdog(void *arg)
         }
     }
     return 0;
+}
+
+/* ---------------------------------------------------------------- v9: stock UI threads behind ByOS
+ * docs/research_stock_ui_shutdown.md (S1). With ByOS in front the stock UI hardly draws, but its
+ * polling threads wake ~650 times a second (four 100 Hz loops), screen on or off.
+ *  - Always on: the polling/service threads (by name, the set that the S1 freeze tests showed
+ *    independent from playback) get nice +10, so they yield to the audio and the shell under load
+ *    and never starve (no SCHED_IDLE: on one core it stalls them whenever the shell animates).
+ *    Rescanned every 3 s for the first 90 s (threads appear over time), then every minute.
+ *  - Experimental, only while the shell holds a lease (park_lease_ms, Settings > Developer):
+ *    the three busiest pure pollers are held at their NEXT usleep()/sleep() (our interposed ones, the
+ *    player imports both), i.e. where they would sleep anyway and normally hold no lock: no
+ *    signals, no ptrace, nothing to undo if something dies. Each held thread waits on a futex with
+ *    a 1 s timeout and re-checks, so a lost wake-up costs at most 1 s. Everything is let go when
+ *    the lease runs out (shell dead, busy or restarted), at once on any command or input the shell
+ *    sends to the player ('R' for a stock page, 'H', L/S/Q, forwarded touches; held again only after
+ *    10 s without any), when a stock
+ *    service may need them (Wi-Fi up, USB connected, Bluetooth/USB DAC output, sound that is not
+ *    a local file), and for good if a thread that must run (GUI main, events, music, input; audio while it plays)
+ *    stops switching for 5 s while they are held (a held thread with a lock: park_off). */
+#define SVC_NICE 10
+static const char *const SVC_NICE_SET[] = { "lg_message_thre", "lg_http_msg", "lg_cover_thread", "lg_playing_plan",
+    "system_lister", "lg_dlna", "airplay meta", "airplay data", "link_broadcast_", "link_send_threa",
+    "link_receive_th", "transport_recei", "lg_explore", "lg_most_played_", "lg_list_thread", "lg_broadcast",
+    "album_cover_par", "hibylink_cover_", 0 };
+/* parked: the 100/50 Hz pollers only (system_lister never: its part in jack/USB/battery is unknown) */
+/* lg_message_thread is NOT parked: with it held, "next" restarted the track instead of advancing and
+ * opening Tidal (the shell drives HiBy's pages) failed (VM, 18-12) */
+static const char *const SVC_PARK_SET[] = { "lg_http_msg", "lg_cover_thread", "lg_playing_plan", 0 };
+/* must keep running while others are held (each wakes >= 25 times a second, also paused) */
+static const char *const SVC_WATCH_SET[] = { "HiBy_Event_Thre", "lg_music_player", "lg_ial", 0 };
+/* the audio writer waits on a condition until the first song, so it is only watched while sound flows */
+#define SVC_WATCH_AUDIO "HiBy_Main_Threa"
+#define SVC_MAX 96
+static struct { int tid, niced, watch, still; long vcsw; } svt[SVC_MAX];
+static int nsvt;
+static volatile uint32_t park_want, park_gen;
+static volatile uint32_t alsa_ms;                 /* last libasound write (Bluetooth, USB DAC) */
+static __thread int pk_cls;                      /* 0 = not classified, 1 = parkable, 2 = never */
+
+static int svc_in(const char *c, const char *const *set) { for (; *set; set++) if (!strcmp(c, *set)) return 1; return 0; }
+static int svc_read(const char *p, char *b, int n)
+{
+    int f = r_open(p, O_RDONLY); if (f < 0) return -1;
+    int k = (int)read(f, b, n - 1); r_close(f); if (k < 0) return -1;
+    b[k] = 0; if (k && b[k - 1] == '\n') b[k - 1] = 0;
+    return k;
+}
+static long svc_vcsw(int tid)
+{
+    char p[64], b[1024]; snprintf(p, sizeof p, "/proc/self/task/%d/status", tid);
+    if (svc_read(p, b, sizeof b) <= 0) return -1;
+    char *m = strstr(b, "\nvoluntary_ctxt_switches:"); return m ? atol(m + 25) : -1;
+}
+/* names niced so far, logged in ONE line at the end of the startup window (later additions: one line each) */
+static char svc_names[640];
+static void svc_log_names(void)
+{
+    int f = r_open("/usr/data/hibymod/disp.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (f < 0) return;
+    char b[760]; int n = snprintf(b, sizeof b, "svc: nice +%d -> %s (%u threads)\n", SVC_NICE, svc_names, st->svc_niced);
+    if (n > (int)sizeof b - 1) n = sizeof b - 1;
+    if (write(f, b, n) < 0) {}
+    r_close(f);
+    svc_names[0] = 0;
+}
+static void svc_scan(void)
+{
+    DIR *d = opendir("/proc/self/task"); if (!d) return;
+    int pid = getpid();
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        int tid = atoi(e->d_name), i;
+        if (tid <= 0) continue;
+        for (i = 0; i < nsvt && svt[i].tid != tid; i++) {}
+        if (i < nsvt || nsvt == SVC_MAX) continue;
+        char p[64], c[24]; snprintf(p, sizeof p, "/proc/self/task/%d/comm", tid);
+        if (svc_read(p, c, sizeof c) <= 0) continue;
+        svt[nsvt].tid = tid; svt[nsvt].niced = 0; svt[nsvt].still = 0; svt[nsvt].vcsw = -1;
+        svt[nsvt].watch = tid == pid || svc_in(c, SVC_WATCH_SET) ? 1 : !strcmp(c, SVC_WATCH_AUDIO) ? 2 : 0;
+        if (svc_in(c, SVC_NICE_SET) && !setpriority(PRIO_PROCESS, (id_t)tid, SVC_NICE)) {
+            svt[nsvt].niced = 1; st->svc_niced++;
+            size_t u = strlen(svc_names); snprintf(svc_names + u, sizeof svc_names - u, "%s%s", u ? "," : "", c);
+        }
+        nsvt++;
+    }
+    closedir(d);
+}
+static void park_release(const char *why)
+{
+    if (!park_want) return;
+    park_want = 0; park_gen++;
+    syscall(SYS_futex, &park_gen, FUTEX_WAKE_PRIVATE, 0x7fffffff, 0, 0, 0);
+    if (st->park_events <= 20 || st->park_events % 50 == 0 || st->park_off) comp_log("park: resume (%s)", why);
+}
+static int svc_is(const char *p, const char *v) { char b[16]; return svc_read(p, b, sizeof b) > 0 && !strcmp(b, v); }
+static int np_local_open(void)
+{
+    for (int i = 0; i < HM_NP_SLOTS; i++)
+        if (st->np_open[i].gen && st->np_open[i].fd >= 0 && strstr((const char *)st->np_open[i].path, "/mnt/")) return 1;
+    return 0;
+}
+/* why parking must not happen now (0 = it may) */
+static const char *park_veto(uint32_t now)
+{
+    uint32_t lease = st->park_lease_ms;
+    if (!lease || (int32_t)(lease - now) <= 0) return "lease";
+    if (st->park_off) return "off";
+    if (park_act_ms && now - park_act_ms < 10000) return "shell activity";   /* 10 s quiet first */
+    if (!st->capture || st->held) return "stock page";
+    if (alsa_ms && now - alsa_ms < 10000) return "bluetooth/usb output";
+    if (svc_is("/sys/class/net/wlan0/operstate", "up")) return "wi-fi";
+    if (svc_is("/sys/class/power_supply/usb/online", "1")) return "usb";
+    if (st->pcm_last_ms && now - st->pcm_last_ms < 2000 && !np_local_open()) return "stream";
+    return 0;
+}
+/* a thread that must run did not switch for 5 s while others were held: let all go, for good */
+static void park_liveness(void)
+{
+    uint32_t now = np_now();
+    int sounding = st->pcm_last_ms && now - st->pcm_last_ms < 1000;
+    for (int i = 0; i < nsvt; i++) {
+        if (!svt[i].watch) continue;
+        if (svt[i].watch == 2 && !sounding) { svt[i].vcsw = -1; svt[i].still = 0; continue; }
+        long v = svc_vcsw(svt[i].tid);
+        if (v < 0) { svt[i].watch = 0; continue; }          /* the thread ended */
+        if (v != svt[i].vcsw || svt[i].vcsw < 0) { svt[i].vcsw = v; svt[i].still = 0; continue; }
+        if (++svt[i].still >= 5) {
+            st->park_off = 1; st->park_trips++;
+            char why[64]; snprintf(why, sizeof why, "thread %d stopped answering: parking off until restart", svt[i].tid);
+            park_release(why);
+            return;
+        }
+    }
+}
+static void *svc_thread(void *arg)
+{
+    (void)arg;
+    uint32_t t0 = np_now(), next = 0; const char *last = "";
+    st->park_ver = 1;
+    for (;;) {
+        uint32_t lv = st->park_lease_ms;
+        struct timespec ts = { 1, 0 };
+        syscall(SYS_futex, &st->park_lease_ms, FUTEX_WAIT, lv, &ts, 0, 0);   /* 1 s, or the shell changed the lease */
+        uint32_t now = np_now(), up = now - t0;
+        if (up >= next) { svc_scan(); next = up + (up < 90000 ? 3000 : 60000); if (up >= 90000 && svc_names[0]) svc_log_names(); }
+        const char *veto = park_veto(now);
+        if (!veto && !park_want) {
+            for (int i = 0; i < nsvt; i++) { svt[i].vcsw = -1; svt[i].still = 0; }
+            park_want = 1; st->park_events++;
+            if (st->park_events <= 20 || st->park_events % 50 == 0) comp_log("park: holding the stock UI pollers at their next sleep (%u)", st->park_events);
+        } else if (veto && park_want) park_release(veto);
+        else if (veto && strcmp(veto, last) && strcmp(veto, "lease") && strcmp(veto, "shell activity")) comp_log("park: not now (%s)", veto);
+        if (veto) last = veto;
+        if (park_want) park_liveness();
+    }
+    return 0;
+}
+/* the player's sleeps (usleep/sleep are imported, so these are the ones it calls) */
+static void park_point(void)
+{
+    if (!pk_cls) {
+        char c[24];
+        pk_cls = svc_read("/proc/thread-self/comm", c, sizeof c) > 0 && svc_in(c, SVC_PARK_SET) ? 1 : 2;
+    }
+    if (pk_cls != 1 || !st) return;
+    __sync_fetch_and_add(&st->park_n, 1);
+    while (park_want) {
+        uint32_t g = park_gen;
+        struct timespec ts = { 1, 0 };
+        if (!park_want) break;
+        syscall(SYS_futex, &park_gen, FUTEX_WAIT_PRIVATE, g, &ts, 0, 0);
+    }
+    __sync_fetch_and_sub(&st->park_n, 1);
+}
+int usleep(useconds_t us)
+{
+    static int (*r)(useconds_t);
+    if (!r) r = dlsym(RTLD_NEXT, "usleep");
+    if (park_want) park_point();
+    return r ? r(us) : 0;
+}
+unsigned int sleep(unsigned int s)
+{
+    static unsigned int (*r)(unsigned int);
+    if (!r) r = dlsym(RTLD_NEXT, "sleep");
+    if (park_want) park_point();
+    return r ? r(s) : 0;
 }
 
 /* ---------------------------------------------------------------- inicio */
@@ -1107,9 +1465,11 @@ __attribute__((constructor)) static void init(void)
     if (boot_hold) { pthread_t tb; if (!pthread_create(&tb, 0, boot_release, 0)) pthread_detach(tb); else st->held = 0; }
     if (mkfifo(HM_FIFO, 0600)) return;
     pthread_t t;
+    al_check();                                    /* v10: st->caps before the shell can look */
     if (pthread_create(&t, 0, control, 0)) return;
     pthread_detach(t);
     if (pthread_create(&t, 0, lu_monitor, 0) == 0) pthread_detach(t);   /* escaneos de la biblioteca */
+    if (pthread_create(&t, 0, svc_thread, 0) == 0) pthread_detach(t);  /* v9: nice + parking of the stock UI pollers */
     scan_start();                                                       /* diagnostico (scanlog_on) */
     if (access("/usr/data/hibymod/no_input_bridge", F_OK) && find_real_touch() && create_uinput()) {
         if (pthread_create(&t, 0, input_thread, 0) == 0) {
@@ -1143,6 +1503,10 @@ static void note_view(const char *path)
         snprintf(st->vlog[s % HM_VLOG], sizeof st->vlog[0], "%s", b);
         __sync_synchronize();
         st->vlog_seq = s + 1;
+        if (st->dlg_watch[0] && st->input_mode == 2) {     /* a dialog the shell draws itself */
+            char k[48]; snprintf(k, sizeof k, "|%s|", b);
+            if (strstr((const char *)st->dlg_watch, k)) st->dlg_pend_ms = dlg_ms() | 1;
+        }
     }
 }
 
@@ -1171,6 +1535,31 @@ static int is_audio(const char *p)
 static void np_begin(void) { pthread_mutex_lock(&np_mu); st->np_seq++; __sync_synchronize(); }
 static void np_end(void) { __sync_synchronize(); st->np_seq++; pthread_mutex_unlock(&np_mu); }
 
+/* posicion inicial pedida en la orden 'L' (pos=): el reproductor abre el fichero en esa
+ * posicion sin hacer lseek, asi que se anota aqui para que el contador de tramas parta de
+ * ahi (si no, Reproduciendo y el estado de Podcasts/Audiolibros volvian a 0 al reanudar) */
+static char np_start_path[1024];
+static volatile int np_start_ms;
+static volatile uint32_t np_start_until;
+static int np_same_path(const char *a, const char *b)
+{
+    if (!a || !b) return 0;
+    const char *ma = strstr(a, "/mnt/"), *mb = strstr(b, "/mnt/");
+    if (ma && mb) return !strcmp(ma, mb);
+    return !strcmp(a, b);
+}
+static void np_start_note(const char *path, int ms)
+{
+    if (path && ms > 0) {
+        snprintf(np_start_path, sizeof np_start_path, "%s", path);
+        np_start_ms = ms;
+        __sync_synchronize();
+        np_start_until = np_now() + 15000;
+    } else {
+        np_start_ms = 0;
+        np_start_until = 0;
+    }
+}
 static void note_audio_open(const char *path, int fd)
 {
     np_begin();
@@ -1190,6 +1579,8 @@ static void note_audio_open(const char *path, int fd)
     e->fd = fd; e->tid = (uint32_t)syscall(SYS_gettid);
     e->open_ms = now; e->close_ms = 0; e->frames_at_open = st->pcm_frames;
     e->nseeks = 0; e->seek_ms = 0; e->seek_frames = 0; e->seek_lo = 0; e->seek_hi = 0;
+    e->start_ms = 0;
+    if (np_start_ms > 0 && now < np_start_until && np_same_path(np_start_path, path)) e->start_ms = (uint32_t)np_start_ms;
     e->gen = ++st->np_gen;
     np_end();
 }
@@ -1221,6 +1612,26 @@ static void note_seek(int fd, long long off)
         e->seek_ms = np_now(); e->seek_frames = st->pcm_frames; e->nseeks++;
     }
     np_end();
+}
+/* un salto pedido con la orden 'Q' (no pasa por lseek): la pista sigue en el mismo fd o lo
+ * reabre; se anota la posicion nueva para que el contador de tramas parta de ahi */
+static void np_mark_seek(int ms)
+{
+    char path[400] = "";
+    np_begin();
+    int best = -1;
+    for (int i = 0; i < HM_NP_SLOTS; i++)
+        if (st->np_open[i].gen && st->np_open[i].fd >= 0 && (best < 0 || st->np_open[i].gen > st->np_open[best].gen)) best = i;
+    if (best >= 0) {
+        struct hm_np_open *e = &st->np_open[best];
+        snprintf(path, sizeof path, "%s", e->path);
+        e->start_ms = (uint32_t)(ms > 0 ? ms : 0);
+        e->frames_at_open = st->pcm_frames;
+        e->gen = ++st->np_gen;
+        e->nseeks = 0; e->seek_ms = 0; e->seek_frames = 0; e->seek_lo = 0; e->seek_hi = 0;
+    }
+    np_end();
+    if (path[0]) np_start_note(path, ms);
 }
 
 /* Proteccion del audio: el hilo que escribe al PCM (en este firmware "HiBy_Main_Thread",
@@ -1265,6 +1676,17 @@ static void rt_leave(void)
 {
     if (rt_on) { struct sched_param sp = { .sched_priority = 0 }; pthread_setschedparam(pthread_self(), SCHED_OTHER, &sp); }
 }
+/* v9: an underrun (EPIPE on a PCM write). At a track start or right after a skip (an audio file
+ * opened or a drop < 3 s ago) the player lets the ring run dry and tinyalsa recovers by itself:
+ * counted apart (pcm_xruns_tc), so pcm_xruns means dropouts in the middle of a track. */
+static void pcm_xrun(void)
+{
+    uint32_t now = np_now(), tc = st->pcm_drop_ms && now - st->pcm_drop_ms < 3000;
+    for (int i = 0; i < HM_NP_SLOTS && !tc; i++)
+        if (st->np_open[i].gen && st->np_open[i].open_ms && now - st->np_open[i].open_ms < 3000) tc = 1;
+    if (tc) st->pcm_xruns_tc++;
+    else { st->pcm_xruns++; st->pcm_xrun_ms = now; }
+}
 static void pcm_wrote(long n)
 {
     if (n <= 0) return;
@@ -1273,17 +1695,86 @@ static void pcm_wrote(long n)
     st->pcm_paused = 0;
 }
 
+/* dac app (15-12): pico de lo escrito al PCM para los VU de la app DAC. Solo si el shell lo
+ * pidio hace < 3 s (vu_req_ms); lee 1 de cada 4 tramas de lo ya escrito (unos 0,1 ms por
+ * escritura de 4096 tramas). Formatos: S16_LE, S24_LE (en 32 bits), S24_3LE, S32_LE; DSD_* y
+ * DoP se marcan (vu_dsd) y no dan nivel. */
+static void pcm_peak(const void *buf, long n)
+{
+    uint32_t now = np_now();
+    if (!buf || n <= 0 || now - st->vu_req_ms > 3000) return;
+    int ch = (int)st->pcm_channels, fmt = (int)st->pcm_fmt - 1;
+    if (ch < 1 || ch > 8) ch = 2;
+    if (fmt >= SNDRV_PCM_FORMAT_DSD_U8 && fmt <= SNDRV_PCM_FORMAT_DSD_U32_BE) { st->vu_l = st->vu_r = 0; st->vu_dsd = 1; st->vu_ms = now; return; }
+    int step = n > 256 ? 4 : 1, dop = 0, cnt = 0; uint32_t pl = 0, pr = 0;
+    for (long i = 0; i < n; i += step) {
+        int32_t s[2];
+        for (int c = 0; c < 2; c++) {
+            long k = i * ch + (c < ch ? c : 0);
+            int32_t v;
+            if (fmt == SNDRV_PCM_FORMAT_S16_LE) v = ((const int16_t *)buf)[k];
+            else if (fmt == SNDRV_PCM_FORMAT_S24_LE) { int32_t q = ((const int32_t *)buf)[k]; int mk = (q >> 16) & 0xFF; dop += mk == 0x05 || mk == 0xFA; v = (int32_t)((uint32_t)q << 8) >> 16; }
+            else if (fmt == SNDRV_PCM_FORMAT_S24_3LE) { const uint8_t *b = (const uint8_t *)buf + k * 3; int mk = b[2]; dop += mk == 0x05 || mk == 0xFA; v = (int16_t)(b[1] | b[2] << 8); }
+            else if (fmt == SNDRV_PCM_FORMAT_S32_LE) { int32_t q = ((const int32_t *)buf)[k]; int mk = (uint32_t)q >> 24; dop += mk == 0x05 || mk == 0xFA; v = q >> 16; }
+            else return;                                   /* formato desconocido: sin nivel */
+            s[c] = v < 0 ? -v : v;
+            cnt++;
+        }
+        if ((uint32_t)s[0] > pl) pl = (uint32_t)s[0];
+        if ((uint32_t)s[1] > pr) pr = (uint32_t)s[1];
+    }
+    int is_dop = cnt > 16 && dop * 10 > cnt * 9;
+    st->vu_l = is_dop ? 0 : pl > 32767 ? 32767 : pl; st->vu_r = is_dop ? 0 : pr > 32767 ? 32767 : pr;
+    st->vu_dsd = is_dop ? 2 : 0; st->vu_ms = now;
+}
+
+/* which way the player writes its PCM (once per way, to disp.log): in USB DAC mode the level was
+ * missing (15-12), so every way is measured and named */
+static void pcm_note_path(int k, const char *name)
+{
+    static int seen[8]; if (k < 0 || k >= 8 || seen[k]) return; seen[k] = 1;
+    int f = r_open("/usr/data/hibymod/disp.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (f >= 0) { char l[96]; int n = snprintf(l, sizeof l, "pcm: el reproductor escribe por %s (formato %u, %u canales)\n", name, st->pcm_fmt, st->pcm_channels); if (write(f, l, n) < 0) {} r_close(f); }
+}
+/* non-interleaved writes (one buffer per channel): same formats as pcm_peak */
+static void pcm_peak_n(void **bufs, long n)
+{
+    uint32_t now = np_now();
+    if (!bufs || n <= 0 || now - st->vu_req_ms > 3000) return;
+    int ch = (int)st->pcm_channels, fmt = (int)st->pcm_fmt - 1;
+    if (ch < 1 || ch > 8) ch = 2;
+    if (fmt >= SNDRV_PCM_FORMAT_DSD_U8 && fmt <= SNDRV_PCM_FORMAT_DSD_U32_BE) { st->vu_l = st->vu_r = 0; st->vu_dsd = 1; st->vu_ms = now; return; }
+    uint32_t pk[2] = { 0, 0 }; int step = n > 256 ? 4 : 1;
+    for (int c = 0; c < 2; c++) {
+        const void *buf = bufs[c < ch ? c : 0]; if (!buf) continue;
+        for (long i = 0; i < n; i += step) {
+            int32_t v;
+            if (fmt == SNDRV_PCM_FORMAT_S16_LE) v = ((const int16_t *)buf)[i];
+            else if (fmt == SNDRV_PCM_FORMAT_S24_LE) v = (int32_t)((uint32_t)((const int32_t *)buf)[i] << 8) >> 16;
+            else if (fmt == SNDRV_PCM_FORMAT_S24_3LE) { const uint8_t *b = (const uint8_t *)buf + i * 3; v = (int16_t)(b[1] | b[2] << 8); }
+            else if (fmt == SNDRV_PCM_FORMAT_S32_LE) v = ((const int32_t *)buf)[i] >> 16;
+            else return;
+            uint32_t a = (uint32_t)(v < 0 ? -v : v); if (a > pk[c]) pk[c] = a;
+        }
+    }
+    st->vu_l = pk[0] > 32767 ? 32767 : pk[0]; st->vu_r = pk[1] > 32767 ? 32767 : pk[1];
+    st->vu_dsd = 0; st->vu_ms = now;
+}
+
 /* ioctl de tinyalsa sobre el PCM (despues de la llamada real) */
 static void pcm_ioctl(unsigned long req, void *arg, int r)
 {
     if (r < 0 || in_alsa) return;
-    if (req == SNDRV_PCM_IOCTL_WRITEI_FRAMES && arg) pcm_wrote(((struct snd_xferi *)arg)->result);
-    else if (req == SNDRV_PCM_IOCTL_WRITEN_FRAMES && arg) pcm_wrote(((struct snd_xfern *)arg)->result);
+    if (req == SNDRV_PCM_IOCTL_WRITEI_FRAMES && arg) { pcm_note_path(0, "ioctl WRITEI"); pcm_wrote(((struct snd_xferi *)arg)->result); pcm_peak(((struct snd_xferi *)arg)->buf, ((struct snd_xferi *)arg)->result); }
+    else if (req == SNDRV_PCM_IOCTL_WRITEN_FRAMES && arg) { pcm_note_path(1, "ioctl WRITEN"); pcm_wrote(((struct snd_xfern *)arg)->result); pcm_peak_n(((struct snd_xfern *)arg)->bufs, ((struct snd_xfern *)arg)->result); }
     else if (req == SNDRV_PCM_IOCTL_HW_PARAMS && arg) {
         struct snd_pcm_hw_params *p = arg;
         st->pcm_rate = p->intervals[SNDRV_PCM_HW_PARAM_RATE - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL].min;
         st->pcm_bits = p->intervals[SNDRV_PCM_HW_PARAM_SAMPLE_BITS - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL].min;
         st->pcm_channels = p->intervals[SNDRV_PCM_HW_PARAM_CHANNELS - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL].min;
+        const struct snd_mask *m = &p->masks[SNDRV_PCM_HW_PARAM_FORMAT - SNDRV_PCM_HW_PARAM_FIRST_MASK];
+        st->pcm_fmt = 0;
+        for (int i = 0; i < 64; i++) if (m->bits[i >> 5] >> (i & 31) & 1) { st->pcm_fmt = (uint32_t)i + 1; break; }   /* dac app (15-12) */
     }
     else if (req == SNDRV_PCM_IOCTL_DROP) { st->pcm_drops++; st->pcm_drop_ms = np_now(); }
     else if (req == SNDRV_PCM_IOCTL_PREPARE) st->pcm_prepares++;
@@ -1386,12 +1877,28 @@ int ioctl(int fd, unsigned long req, ...)
         comp_decide(fd);
         int r = r_ioctl(fd, req, arg);
         if (!r && comp) {                    /* para el reproductor el fb tiene un solo bufer: el 0 */
-            if (req == FBIOGET_FSCREENINFO) { struct fb_fix_screeninfo *x = arg; x->smem_len = x->line_length * HM_H; }
+            if (req == FBIOGET_FSCREENINFO) { struct fb_fix_screeninfo *x = arg; x->smem_len = x->line_length * PH; }
             else { struct fb_var_screeninfo *v = arg; v->yres_virtual = v->yres; v->yoffset = 0; }
         }
         return r;
     }
+    if (active && comp && fd == fb_fd && req == FBIOBLANK) {
+        /* Waking the panel (POWER) on a ByOS screen: the player unblanks, but its pans are not
+         * presented while the shell holds the panel, and the DPU only starts scanning again at a
+         * pan: the panel stayed dark until the next touch made the shell present (R1 VM; the App
+         * Store on the R3 II VM in the 1.2.4 run). Present the current composition at once. */
+        int r = r_ioctl(fd, req, arg);
+        if (!r && (int)(intptr_t)arg == FB_BLANK_UNBLANK) {
+            pthread_mutex_lock(&mu);
+            comp_mark(0, PH); comp_present();
+            pthread_mutex_unlock(&mu);
+        }
+        return r;
+    }
     if (active && comp && fd == fb_fd && req == FBIOPAN_DISPLAY && arg) return comp_player_pan(arg);
+#ifdef HM_MODEL_R1
+    if (active && fd == fb_fd && req == FBIOPAN_DISPLAY && arg) { st->frames++; return r_ioctl(fd, req, arg); }   /* no compositor: as stock */
+#endif
     if (active && fd == fb_fd && req == FBIOPAN_DISPLAY && arg) {
         pthread_mutex_lock(&mu);
         last_var = *(struct fb_var_screeninfo *)arg; have_var = 1;
@@ -1459,9 +1966,11 @@ int ioctl(int fd, unsigned long req, ...)
     if (active && fd >= 0 && fd == pcm_fd) {
         int w = !in_alsa && (req == SNDRV_PCM_IOCTL_WRITEI_FRAMES || req == SNDRV_PCM_IOCTL_WRITEN_FRAMES);
         if (w) rt_enter();
-        int r = r_ioctl(fd, req, arg);
+        int r = r_ioctl(fd, req, arg), e = errno;
         if (w) rt_leave();
+        if (w && r < 0 && e == EPIPE) pcm_xrun();                   /* v9: underrun */
         pcm_ioctl(req, arg, r);
+        errno = e;
         return r;
     }
     return r_ioctl(fd, req, arg);
@@ -1490,6 +1999,104 @@ off64_t lseek64(int fd, off64_t off, int wh)
     return r;
 }
 
+/* El fichero de estado dice vsize= con el tamano virtual de esta sesion (max(512 MiB, tope +
+ * 16 MiB): con topes > 512 MB el reproductor no debe creer terminada la pista antes); si no
+ * esta o no se lee, 512 MiB como siempre. Para los ficheros de /ByOS/cache/radio/ se responde
+ * ese tamano en la lectura tras un SEEK_END; el ayudante escribe el flujo de verdad hasta el
+ * tope de la sesion, donde lo corta en un final de trama (EOF normal) y el reproductor
+ * sigue creciendo hasta ahi sin toparse con un final virtual a mitad de trama. Las
+ * lecturas y los demas ftello64 siguen siendo reales. */
+#define HM_RADIO_VSIZE (512LL << 20)
+#define HM_RADIO_STATE "/tmp/hibyradio/state"
+static long long hm_radio_vsize(void)
+{
+    int f = r_open ? r_open(HM_RADIO_STATE, O_RDONLY | O_CLOEXEC) : -1;
+    if (f < 0) return HM_RADIO_VSIZE;
+    char b[512]; ssize_t n = read(f, b, sizeof b - 1); r_close(f);
+    if (n <= 0) return HM_RADIO_VSIZE;
+    b[n] = 0; long long v = 0;
+    for (char *l = b; l && *l; ) {
+        char *e = strchr(l, '\n'); if (e) *e = 0;
+        if (!strncmp(l, "vsize=", 6)) { v = atoll(l + 6); break; }
+        l = e ? e + 1 : 0;
+    }
+    if (v < HM_RADIO_VSIZE) v = HM_RADIO_VSIZE;
+    if (v > (4100LL << 20)) v = 4100LL << 20;
+    comp_log("radio: tamano virtual al reproductor %lld", v);
+    return v;
+}
+static int hm_radio_file_name(const char *p)
+{
+    if (!p) return 0;
+    int pod = strstr(p, "/Podcasts/.stream/") != 0;
+    if (!pod && !strstr(p, "/cache/radio/")) return 0;
+    const char *b = strrchr(p, '/'); if (!b) return 0;
+    const char *d = strrchr(b, '.'); if (!d) return 0;
+    if (strcasecmp(d, ".aac") && strcasecmp(d, ".mp3")) return 0;
+    if (pod) {
+        /* solo mientras crece: con <key>.ok el fichero esta completo y su tamano real vale */
+        const char *k = strchr(b + 1, '.'); if (!k) return 0;
+        char ok[600];
+        int n = snprintf(ok, sizeof ok, "%.*s%.*s.ok", (int)(b - p + 1), p, (int)(k - b - 1), b + 1);
+        struct stat st;
+        if (n > 0 && n < (int)sizeof ok && stat(ok, &st) == 0) return 0;
+    }
+    return 1;
+}
+static int hm_radio_file(FILE *f)
+{
+    char l[40], b[512]; int fd = f ? fileno(f) : -1;
+    if (fd < 0 || !r_open) return 0;
+    snprintf(l, sizeof l, "/proc/self/fd/%d", fd);
+    ssize_t k = readlink(l, b, sizeof b - 1);
+    if (k <= 0) return 0;
+    b[k] = 0;
+    return hm_radio_file_name(b);
+}
+static struct { FILE *f; int endq; } hm_rsz[6];
+static int hm_rsz_slot(FILE *f, int add)
+{
+    for (int i = 0; i < 6; i++) if (hm_rsz[i].f == f) return i;
+    if (!add) return -1;
+    for (int i = 0; i < 6; i++) if (!hm_rsz[i].f) { hm_rsz[i].f = f; hm_rsz[i].endq = 0; return i; }
+    memmove(&hm_rsz[1], &hm_rsz[0], 5 * sizeof hm_rsz[0]);
+    hm_rsz[0].f = f; hm_rsz[0].endq = 0;
+    return 0;
+}
+int fseeko64(FILE *f, off64_t off, int wh)
+{
+    static int (*real)(FILE *, off64_t, int);
+    if (!real) real = dlsym(RTLD_NEXT, "fseeko64");
+    int r = real ? real(f, off, wh) : -1;
+    if (r == 0 && off == 0 && wh == SEEK_END && hm_radio_file(f)) {
+        int s = hm_rsz_slot(f, 1);
+        if (s >= 0) hm_rsz[s].endq = 1;
+    }
+    return r;
+}
+off64_t ftello64(FILE *f)
+{
+    static off64_t (*real)(FILE *);
+    if (!real) real = dlsym(RTLD_NEXT, "ftello64");
+    off64_t r = real ? real(f) : -1;
+    if (r >= 0) {
+        int s = hm_rsz_slot(f, 0);
+        if (s >= 0 && hm_rsz[s].endq) {
+            hm_rsz[s].endq = 0;
+            long long vs = hm_radio_vsize();
+            if (r < vs) r = vs;
+        }
+    }
+    return r;
+}
+
+/* v9: libasound writes = Bluetooth or USB DAC output (no parking then); -EPIPE = underrun */
+static void pcm_alsa_note(long k)
+{
+    if (k > 0) alsa_ms = np_now();
+    else if (k == -EPIPE) pcm_xrun();
+}
+
 /* libasound (Bluetooth por bluealsa, DAC USB). El reproductor la enlaza, asi que estas
  * definiciones tapan las suyas; se llama a la real con dlsym(RTLD_NEXT). */
 long snd_pcm_writei(void *pcm, const void *buf, unsigned long n)
@@ -1502,7 +2109,41 @@ long snd_pcm_writei(void *pcm, const void *buf, unsigned long n)
     long k = r(pcm, buf, n);
     if (active && !sv) rt_leave();
     in_alsa = sv;
-    if (active && !sv) pcm_wrote(k);
+    if (active && !sv) { pcm_note_path(2, "snd_pcm_writei"); pcm_wrote(k); pcm_peak(buf, k); pcm_alsa_note(k); }
+    return k;
+}
+
+/* the other libasound write calls, same treatment (USB DAC mode: which one the player uses is
+ * logged once by pcm_note_path) */
+long snd_pcm_mmap_writei(void *pcm, const void *buf, unsigned long n)
+{
+    static long (*r)(void *, const void *, unsigned long);
+    if (!r) r = dlsym(RTLD_NEXT, "snd_pcm_mmap_writei");
+    if (!r) return -38;
+    int sv = in_alsa; in_alsa = 1;
+    long k = r(pcm, buf, n);
+    in_alsa = sv;
+    if (active && !sv) { pcm_note_path(3, "snd_pcm_mmap_writei"); pcm_wrote(k); pcm_peak(buf, k); pcm_alsa_note(k); }
+    return k;
+}
+long snd_pcm_writen(void *pcm, void **bufs, unsigned long n)
+{
+    static long (*r)(void *, void **, unsigned long);
+    if (!r) r = dlsym(RTLD_NEXT, "snd_pcm_writen");
+    if (!r) return -38;
+    int sv = in_alsa; in_alsa = 1;
+    long k = r(pcm, bufs, n);
+    in_alsa = sv;
+    if (active && !sv) { pcm_note_path(4, "snd_pcm_writen"); pcm_wrote(k); pcm_peak_n(bufs, k); pcm_alsa_note(k); }
+    return k;
+}
+long snd_pcm_mmap_commit(void *pcm, unsigned long off, unsigned long n)
+{
+    static long (*r)(void *, unsigned long, unsigned long);
+    if (!r) r = dlsym(RTLD_NEXT, "snd_pcm_mmap_commit");
+    if (!r) return -38;
+    long k = r(pcm, off, n);
+    if (active && !in_alsa) pcm_note_path(5, "snd_pcm_mmap_commit (sin nivel)");
     return k;
 }
 
@@ -1511,7 +2152,9 @@ int snd_pcm_hw_params(void *pcm, void *params)
     static int (*r)(void *, void *);
     static int (*get_rate)(const void *, unsigned *, int *);
     static int (*get_ch)(const void *, unsigned *);
+    static int (*get_fmt)(const void *, int *);
     if (!r) {
+        get_fmt = dlsym(RTLD_NEXT, "snd_pcm_hw_params_get_format");
         get_rate = dlsym(RTLD_NEXT, "snd_pcm_hw_params_get_rate");
         get_ch = dlsym(RTLD_NEXT, "snd_pcm_hw_params_get_channels");
         r = dlsym(RTLD_NEXT, "snd_pcm_hw_params");
@@ -1524,6 +2167,7 @@ int snd_pcm_hw_params(void *pcm, void *params)
         unsigned v = 0; int d = 0;
         if (get_rate && get_rate(params, &v, &d) >= 0) st->pcm_rate = v;
         if (get_ch && get_ch(params, &v) >= 0) st->pcm_channels = v;
+        { int fm = -1; st->pcm_fmt = get_fmt && get_fmt(params, &fm) >= 0 && fm >= 0 ? (uint32_t)fm + 1 : 0; }   /* dac app (15-12) */
         st->pcm_bits = 0;
         st->pcm_open = 1;
     }
@@ -1564,9 +2208,47 @@ int snd_pcm_drop(void *pcm)
 #define PL_TB0 7701                       /* list_tb_7701 / list_tb_7702 */
 
 typedef uint16_t hw16;                    /* las cadenas anchas del reproductor son UTF-16LE */
-/* hiby_player d1dea413a91ca3c6759c9029744bc52c (EXEC no PIE, base 0x400000) */
+/* Addresses of ONE exact player build per model. R3 II (2025) v1.3: hiby_player
+ * d1dea413a91ca3c6759c9029744bc52c. HiBy R1 V2.0 (-DHM_MODEL_R1): hiby_player
+ * 22f459d543e0d340cc3ce49775d9245d (r1.upt md5 c9577de224859fc76272ca340ed6eb82), the same engine
+ * linked at other addresses. Every R1 function below was matched to its R1 v1.6 twin (the table
+ * before this one, in the history; v1.6 itself was matched to the R3 II) by its body masked for
+ * relocation (same instructions, same struct offsets), the PEQ functions v1.6 lacks to their R3 II
+ * twins; the bodies that changed were compared side by side; the data addresses are read from the
+ * matched code and the jump-table cases compared one by one (os/stockui/r1port/tablecheck.py).
+ * V2.0 changes that matter here: 0x9d settings (0x8f.. 0x9c appended at 0xad0..0xb04 of a 0xb08-byte
+ * struct; every older id keeps its offset, so user.ini is read as before), the database context's
+ * lock pair moved from +0x564/+0x568 to +0x59c/+0x5a0, seek(ms) is now the R3 II body. Every guard
+ * stays: on any other build the checks fail and the command answers -ENOEXEC. */
+#ifdef HM_MODEL_R1
+#define HP_P            0x8ee3b8u         /* estado del reproductor; +0x48/+0x4c cerrojo */
+#define HP_DBCTX        0x917c64u         /* puntero al contexto de la base: +0 sqlite3*, +0x59c/+0x5a0 cerrojo */
+#define HP_DBLOCK       0x6f93a0u         /* = pl_sig[4] (guardado en el contexto, +0x59c) */
+#define HP_DBUNLOCK     0x6f93c0u         /* = pl_sig[5] (+0x5a0) */
+#define HP_DBLOCK_OFF   0x59c             /* V2.0: the context grew (v1.6 and R3 II: 0x564/0x568) */
+#define HP_DBUNLOCK_OFF 0x5a0
+static const struct { uint32_t addr, w[4]; } pl_sig[] = {
+    { 0x4267a0, { 0x27bdffd0, 0xafb0001c, 0x3c10008f, 0x2610e3b8 } },   /* 0 set_param           R3 0x4366a0 */
+    { 0x4269e0, { 0x27bdf540, 0xafb10aac, 0x3c11008f, 0x2631e3b8 } },   /* 1 get_param           R3 0x4368e0 */
+    { 0x42eda0, { 0x27bdf348, 0xafb20cb0, 0xafb10cac, 0xafb00ca8 } },   /* 2 play_index          R3 0x43e8a0 */
+    { 0x417800, { 0x27bdfdd0, 0xafb10224, 0x3c11008f, 0xafb20228 } },   /* 3 setting_set         R3 0x42baa0 */
+    { 0x6f93a0, { 0x3c020091, 0x8c427c64, 0x2405ffff, 0x0811b2c0 } },   /* 4 db_lock             R3 0x70eee0 */
+    { 0x6f93c0, { 0x3c020091, 0x8c427c64, 0x0811b2c8, 0x8c440594 } },   /* 5 db_unlock           R3 0x70ef00 */
+    { 0x636660, { 0x27bdffd0, 0x8fa20040, 0xafa70014, 0xafa00010 } },   /* 6 sqlite3_prepare_v2  R3 0x62e740 */
+    { 0x6203a0, { 0x27bdfec0, 0xafbf013c, 0xafbe0138, 0xafb70134 } },   /* 7 sqlite3_step        R3 0x618480 */
+    { 0x603840, { 0x10800028, 0x00000000, 0x27bdffd0, 0xafbf002c } },   /* 8 sqlite3_finalize    R3 0x5fbae0 */
+    { 0x5e3300, { 0x3c08007d, 0x810800f4, 0x27bdffd8, 0x24030002 } },   /* 9 sqlite3_bind_text16 R3 0x5db5a0 */
+    { 0x5e3460, { 0x08178cf0, 0x00063fc3, 0x00000000, 0x00000000 } },   /* 10 sqlite3_bind_int   R3 0x5db700 */
+    { 0x5d15a0, { 0x27bdffd8, 0xafbf0024, 0xafb00020, 0x0c171ac0 } },   /* 11 sqlite3_column_int R3 0x5c9840 */
+    { 0x416840, { 0x3c02008f, 0x8c42dba0, 0x27bdffe0, 0x10400157 } },   /* 12 setting_get        R3 0x42a500 */
+};
+#else
 #define HP_P            0x969ac8u         /* estado del reproductor; +0x48/+0x4c cerrojo */
 #define HP_DBCTX        0x991364u         /* puntero al contexto de la base: +0 sqlite3*, +0x564/+0x568 cerrojo */
+#define HP_DBLOCK       0x70eee0          /* = pl_sig[4] (guardado en el contexto, +0x564) */
+#define HP_DBUNLOCK     0x70ef00          /* = pl_sig[5] (+0x568) */
+#define HP_DBLOCK_OFF   0x564
+#define HP_DBUNLOCK_OFF 0x568
 static const struct { uint32_t addr, w[4]; } pl_sig[] = {
     { 0x4366a0, { 0x27bdffd0, 0xafb0001c, 0x3c100097, 0x26109ac8 } },   /* 0 set_param(id, ptr, val) */
     { 0x4368e0, { 0x27bdf540, 0xafb10aac, 0x3c110097, 0x26319ac8 } },   /* 1 get_param(id, out, out2) */
@@ -1582,6 +2264,7 @@ static const struct { uint32_t addr, w[4]; } pl_sig[] = {
     { 0x5c9840, { 0x27bdffd8, 0xafbf0024, 0xafb00020, 0x0c16fb68 } },   /* 11 sqlite3_column_int */
     { 0x42a500, { 0x3c020097, 0x8c429590, 0x27bdffe0, 0x1040013b } },   /* 12 setting_get(id) */
 };
+#endif
 typedef int (*pl_setp_t)(int, const void *, int);
 typedef int (*pl_getp_t)(int, void *, void *);
 typedef int (*pl_play_t)(int, int, int);
@@ -1620,7 +2303,7 @@ static int pl_check(void)
     const uint32_t *p = (const uint32_t *)(uintptr_t)HP_P;
     if (!p[0x48 / 4] || !p[0x4c / 4]) return -EAGAIN;              /* reproductor sin iniciar */
     const uint32_t *ctx = *(uint32_t *const *)(uintptr_t)HP_DBCTX;
-    if (!ctx || !pl_mapped((uint32_t)(uintptr_t)ctx, 0x570, 0) || !ctx[0] || ctx[0x564 / 4] != 0x70eee0 || ctx[0x568 / 4] != 0x70ef00) return -EAGAIN;
+    if (!ctx || !pl_mapped((uint32_t)(uintptr_t)ctx, HP_DBUNLOCK_OFF + 8, 0) || !ctx[0] || ctx[HP_DBLOCK_OFF / 4] != HP_DBLOCK || ctx[HP_DBUNLOCK_OFF / 4] != HP_DBUNLOCK) return -EAGAIN;
     return 0;
 }
 
@@ -1804,6 +2487,7 @@ static void *pl_thread(void *arg)
             e[n++].path = p;
         }
     }
+    int req_idx = idx;
     if (check) {                          /* solo comprobar: firmas ok + estado actual, sin tocar nada */
         static hw16 cur[0x104]; char cu[0x104];
         memset(cur, 0, sizeof cur);
@@ -1864,6 +2548,9 @@ static void *pl_thread(void *arg)
     int curi = 0;
     PLF(1, pl_getp_t)(0x0b, &curi, 0);
     PLF(0, pl_setp_t)(0x10, (const void *)(intptr_t)curi, 0);
+    const char *tpath = (req_idx >= 0 && req_idx < n) ? e[req_idx].path : "";
+    if (pos > 0 && tpath[0]) np_start_note(tpath, pos);
+    else np_start_note(0, 0);
     rc = PLF(2, pl_play_t)(idx, pos >= 0 ? pos : -1, 0x10002);
     msg = rc ? "play_index fallo" : "ok";
 out:
@@ -1912,10 +2599,27 @@ static void pl_kick(void)
  * opcion. Una linea por peticion en disp.log ("st: ..."). */
 #define ST_REQ "/tmp/hibymod_setreq"
 #define ST_RES "/tmp/hibymod_setres"
+#ifdef HM_MODEL_R1
+#define HP_SETTINGS  0x8edba0u            /* void* -> estructura de ajustes (0xb08 bytes; los 0xad0 primeros como antes) */
+#define HP_SGET_TBL  0x78acf0u            /* tabla de saltos de setting_get (0x9d entradas) */
+#define HP_SSET_TBL  0x78af64u            /* tabla de saltos de setting_set (0x9d entradas) */
+#define HP_NSET      0x9d
+static const struct { uint32_t addr, w[4]; } st_sig[] = {
+    { 0x416840, { 0x3c02008f, 0x8c42dba0, 0x27bdffe0, 0x10400157 } },   /* 0 setting_get   R3 0x42a500 */
+    { 0x417800, { 0x27bdfdd0, 0xafb10224, 0x3c11008f, 0xafb20228 } },   /* 1 setting_set   R3 0x42baa0 */
+    { 0x46ec00, { 0x3c02008f, 0x8c421888, 0x27bdff60, 0xafb00098 } },   /* 2 volume_apply  R3 0x47d0c0 */
+    { 0x47d8a0, { 0x3c02008f, 0x8c424fe0, 0x10400003, 0x00000000 } },   /* 3 ui_post       R3 0x48a900 */
+    { 0x4f2b40, { 0x27bdff60, 0xafb00098, 0xafbf009c, 0x0c11baa0 } },   /* 4 item_locked   R3 0x4f62e0 (by its 13 callers) */
+    { 0x42a260, { 0x27bdffd8, 0xafbf0024, 0x0c109ce0, 0x00000000 } },   /* 5 mqa_playing   R3 0x439ea0 */
+};
+/* casos de las tablas de saltos: STC(R3 II get, set, R1 get, set) */
+#define STC(g3, s3, g1, s1) g1, s1
+#else
 #define HP_SETTINGS  0x969590u            /* void* -> estructura de ajustes (0xad0 bytes) */
 #define HP_SGET_TBL  0x7f09c0u            /* tabla de saltos de setting_get (0x8f entradas) */
 #define HP_SSET_TBL  0x7f0bfcu            /* tabla de saltos de setting_set (0x8f entradas) */
 #define HP_NSET      0x8f
+#define STC(g3, s3, g1, s1) g3, s3
 static const struct { uint32_t addr, w[4]; } st_sig[] = {
     { 0x42a500, { 0x3c020097, 0x8c429590, 0x27bdffe0, 0x1040013b } },   /* 0 setting_get(id) */
     { 0x42baa0, { 0x27bdfdd0, 0xafb10224, 0x3c110097, 0xafb20228 } },   /* 1 setting_set(id, v) */
@@ -1924,6 +2628,7 @@ static const struct { uint32_t addr, w[4]; } st_sig[] = {
     { 0x4f62e0, { 0x27bdff60, 0xafb00098, 0xafbf009c, 0x0c11f3d8 } },   /* 4 item_locked(id) */
     { 0x439ea0, { 0x27bdffd8, 0xafbf0024, 0x0c10dc98, 0x00000000 } },   /* 5 mqa_playing() */
 };
+#endif
 typedef intptr_t (*st_get_t)(int);
 typedef void (*st_set_t)(int, intptr_t);
 typedef int (*st_i1_t)(int);
@@ -1941,55 +2646,67 @@ enum {
     SF_POST   = 64,    /* tras setting_set, mensaje msg_on/msg_off a la cola de la interfaz (como el CC) */
     SF_OPT    = 128,   /* v8: se comprueba por separado; si su caso no casa, solo esa opcion falta */
     SF_INV    = 256,   /* v9: setting_set guarda !v (lockvol): se le pasa !v para que quede v */
+    SF_EQAPPLY= 512,   /* v10: tras guardar el estilo, aplicar su curva (setting_set(0x18) solo guarda) */
+    SF_PEQ    = 1024,  /* v10: secuencia del interruptor del editor PEQ de fabrica (0x4fd3c0) */
 };
 static const struct st_opt {
     const char *name; int id, lo, hi, flags, msg_on, msg_off;
     uint32_t get_case, set_case;          /* destinos esperados en las tablas de saltos */
 } st_opt[] = {
-    { "bt",        0x23,   0,   1, 0,           0,     0,     0x42a8d4, 0x42c24c },
-    { "wifi",      0x33,   0,   1, 0,           0,     0,     0x42a854, 0x42c49c },
-    { "dlna",      0x35,   0,   1, SF_POST,     0x12e, 0x12f, 0x42a844, 0x42c4c0 },
-    { "airplay",   0x34,   0,   1, SF_POST,     0x130, 0x131, 0x42a84c, 0x42c488 },
-    { "hibylink",  0x2f,   0,   1, 0,           0,     0,     0x42a874, 0x42c418 },
-    { "gain",      0x15,   0,   1, SF_LOCK,     0,     0,     0x42a934, 0x42c058 },
-    { "mseb",      0x3f,   0,   1, SF_MSEB,     0,     0,     0x42a7f4, 0x42bdfc },
-    { "lineout",   0x2d,   0,   1, SF_LOCK | SF_CONF1, 0, 0,  0x42a884, 0x42c3a4 },
-    { "usbmode",   0x08,   0,   1, SF_CONFX,    0,     0,     0x42a99c, 0x42c520 },
-    { "balance",   0x14, -10,  10, SF_LOCK,     0,     0,     0x42a93c, 0x42c078 },
-    { "gapless",   0x1b,   0,   1, 0,           0,     0,     0x42a90c, 0x42c2b0 },
-    { "fade",      0x32,   0,   1, 0,           0,     0,     0x42a85c, 0x42c354 },
-    { "filter",    0x21,   0,   1, SF_LOCK,     0,     0,     0x42a8e4, 0x42c330 },
-    { "sleep",     0x09,   0,   1, 0,           0,     0,     0x42a994, 0x42c708 },
-    { "sleepmin",  0x0a,   5, 120, 0,           0,     0,     0x42a98c, 0x42c6e8 },
-    { "playmode",  0x1a,   0,   3, 0,           0,     0,     0x42a914, 0x42c2f8 },
-    { "volume",    0x11,   0, 255, SF_VOLUME,   0,     0,     0x42a954, 0x42c0c0 },
-    { "volmax",    0x10,   1, 100, SF_OPT,      0,     0,     0x42a95c, 0x42c14c },   /* v9: escribible (limite de la UE del shell) */
-    { "speed",     0x65,   0, 255, SF_RO,       0,     0,     0x42a698, 0 },   /* % (MSEB necesita 100) */
+    { "bt",        0x23,   0,   1, 0,           0,     0,     STC(0x42a8d4, 0x42c24c, 0x416c84, 0x417bf0) },
+    { "wifi",      0x33,   0,   1, 0,           0,     0,     STC(0x42a854, 0x42c49c, 0x416c04, 0x4179d8) },
+    { "dlna",      0x35,   0,   1, SF_POST,     0x12e, 0x12f, STC(0x42a844, 0x42c4c0, 0x416bf4, 0x417964) },
+    { "airplay",   0x34,   0,   1, SF_POST,     0x130, 0x131, STC(0x42a84c, 0x42c488, 0x416bfc, 0x4179c4) },
+    { "hibylink",  0x2f,   0,   1, 0,           0,     0,     STC(0x42a874, 0x42c418, 0x416c24, 0x417a44) },
+    { "gain",      0x15,   0,   1, SF_LOCK,     0,     0,     STC(0x42a934, 0x42c058, 0x416ce4, 0x417d0c) },
+    { "mseb",      0x3f,   0,   1, SF_MSEB,     0,     0,     STC(0x42a7f4, 0x42bdfc, 0x416ba4, 0x418340) },
+    { "lineout",   0x2d,   0,   1, SF_LOCK | SF_CONF1, 0, 0,  STC(0x42a884, 0x42c3a4, 0x416c34, 0x417aa8) },
+    { "usbmode",   0x08,   0,   1, SF_CONFX,    0,     0,     STC(0x42a99c, 0x42c520, 0x416d4c, 0x417f18) },
+    { "balance",   0x14, -10,  10, SF_LOCK,     0,     0,     STC(0x42a93c, 0x42c078, 0x416cec, 0x417d2c) },
+    { "gapless",   0x1b,   0,   1, 0,           0,     0,     STC(0x42a90c, 0x42c2b0, 0x416cbc, 0x417c88) },
+    { "fade",      0x32,   0,   1, 0,           0,     0,     STC(0x42a85c, 0x42c354, 0x416c0c, 0x4179fc) },
+    { "filter",    0x21,   0,   HM_FILTER_HI, SF_LOCK, 0, 0, STC(0x42a8e4, 0x42c330, 0x416c94, 0x417c74) },
+    { "sleep",     0x09,   0,   1, 0,           0,     0,     STC(0x42a994, 0x42c708, 0x416d44, 0x417ef8) },
+    { "sleepmin",  0x0a,   5, 120, 0,           0,     0,     STC(0x42a98c, 0x42c6e8, 0x416d3c, 0x417ed8) },
+    { "playmode",  0x1a,   0,   3, 0,           0,     0,     STC(0x42a914, 0x42c2f8, 0x416cc4, 0x417cd0) },
+    { "volume",    0x11,   0, 255, SF_VOLUME,   0,     0,     STC(0x42a954, 0x42c0c0, 0x416d04, 0x417d74) },
+    { "volmax",    0x10,   1, 100, SF_OPT,      0,     0,     STC(0x42a95c, 0x42c14c, 0x416d0c, 0x417e00) },   /* v9: escribible (limite de la UE del shell) */
+    { "speed",     0x65,   0, 255, SF_RO,       0,     0,     STC(0x42a698, 0, 0x416a48, 0) },   /* % (MSEB necesita 100) */
     /* v8 (docs/research_settings_api.md §9): pantalla y apagado por inactividad. Mismo camino
      * con cerrojo (system_lister) que sleep/sleepmin. bkltime sin control de rango dentro del
      * reproductor: lo pone lo/hi aqui. */
-    { "bklon",     0x0e,   0,   1, SF_OPT,      0,     0,     0x42a96c, 0x42c728 },
-    { "bkltime",   0x0f,  10, 120, SF_OPT,      0,     0,     0x42a964, 0x42c184 },
-    { "idle",      0x0b,   0,   1, SF_OPT,      0,     0,     0x42a984, 0x42c6c8 },
-    { "idlemin",   0x0c,   1,  10, SF_OPT,      0,     0,     0x42a97c, 0x42c6a8 },
-    { "update",    0x07,   0,   1, SF_OPT,      0,     0,     0x42a9a4, 0x42c540 },
+    { "bklon",     0x0e,   0,   1, SF_OPT,      0,     0,     STC(0x42a96c, 0x42c728, 0x416d1c, 0x417e4c) },
+    { "bkltime",   0x0f,  10, 120, SF_OPT,      0,     0,     STC(0x42a964, 0x42c184, 0x416d14, 0x417e38) },
+    { "idle",      0x0b,   0,   1, SF_OPT,      0,     0,     STC(0x42a984, 0x42c6c8, 0x416d34, 0x417eb8) },
+    { "idlemin",   0x0c,   1,  10, SF_OPT,      0,     0,     STC(0x42a97c, 0x42c6a8, 0x416d2c, 0x417e98) },
+    { "update",    0x07,   0,   1, SF_OPT,      0,     0,     STC(0x42a9a4, 0x42c540, 0x416d54, 0x417f38) },
     /* v9 (docs/STOCK_SETTINGS_INVENTORY.md §6): opciones de fabrica que faltaban en la interfaz.
      * Todas SF_OPT (si su caso de la tabla no casa, solo esa falta). lo/hi se comprueban aqui:
      * replaygain/albumskip no tienen control de rango dentro del reproductor. */
-    { "eq",        0x39,   0,   1, SF_OPT,      0,     0,     0x42a824, 0x42c474 },
-    { "eqpreset",  0x18,   0,   9, SF_OPT,      0,     0,     0x42a91c, 0x42c034 },
-    { "resume",    0x1e,   0,   2, SF_OPT,      0,     0,     0x42a8fc, 0x42c294 },
-    { "replaygain",0x30,   0,   2, SF_OPT,      0,     0,     0x42a86c, 0x42c400 },
-    { "folderskip",0x22,   0,   1, SF_OPT,      0,     0,     0x42a8dc, 0x42c280 },
-    { "albumskip", 0x3b,   0,   1, SF_OPT,      0,     0,     0x42a814, 0x42be34 },
-    { "bootvolmode",0x13,  0,   1, SF_OPT,      0,     0,     0x42a944, 0x42c08c },
-    { "bootvol",   0x12,   0, 100, SF_OPT,      0,     0,     0x42a94c, 0x42c0a0 },
-    { "lockkeys",  0x06,   0,   1, SF_OPT,      0,     0,     0x42a9ac, 0x42c554 },
-    { "lockvol",   0x5b,   0,   1, SF_OPT | SF_INV, 0, 0,     0x42a768, 0x42bc88 },   /* valor guardado: 1 = la rueda funciona con la pantalla apagada */
-    { "inline",    0x27,   0,   1, SF_OPT,      0,     0,     0x42a8b4, 0x42c1bc },
-    { "led",       0x44,   0,   1, SF_OPT,      0,     0,     0x42a758, 0x42bda4 },
-    { "mqadetect", 0x6e,   0,   1, SF_OPT,      0,     0,     0x42a650, 0x42bfd4 },
-    { "clock24",   0x7c,   0,   1, SF_OPT,      0,     0,     0x42a5d0, 0x42bbfc },   /* reloj de la barra de estado (lo dibuja HiBy) */
+    { "eq",        0x39,   0,   1, SF_OPT,      0,     0,     STC(0x42a824, 0x42c474, 0x416bd4, 0x417938) },
+    { "eqpreset",  0x18,   0,   9, SF_OPT | SF_EQAPPLY, 0, 0, STC(0x42a91c, 0x42c034, 0x416ccc, 0x417ce8) },
+    { "resume",    0x1e,   0,   2, SF_OPT,      0,     0,     STC(0x42a8fc, 0x42c294, 0x416cac, 0x417c50) },
+    { "replaygain",0x30,   0,   2, SF_OPT,      0,     0,     STC(0x42a86c, 0x42c400, 0x416c1c, 0x417a2c) },
+    { "folderskip",0x22,   0,   1, SF_OPT,      0,     0,     STC(0x42a8dc, 0x42c280, 0x416c8c, 0x417c3c) },
+    { "albumskip", 0x3b,   0,   1, SF_OPT,      0,     0,     STC(0x42a814, 0x42be34, 0x416bc4, 0x41791c) },
+    { "bootvolmode",0x13,  0,   1, SF_OPT,      0,     0,     STC(0x42a944, 0x42c08c, 0x416cf4, 0x417d40) },
+    { "bootvol",   0x12,   0, 100, SF_OPT,      0,     0,     STC(0x42a94c, 0x42c0a0, 0x416cfc, 0x417d54) },
+    { "lockkeys",  0x06,   0,   1, SF_OPT,      0,     0,     STC(0x42a9ac, 0x42c554, 0x416d5c, 0x417f4c) },
+    { "lockvol",   0x5b,   0,   1, SF_OPT | SF_INV, 0, 0,     STC(0x42a768, 0x42bc88, 0x416b18, 0x418020) },   /* valor guardado: 1 = la rueda funciona con la pantalla apagada */
+    { "inline",    0x27,   0,   1, SF_OPT,      0,     0,     STC(0x42a8b4, 0x42c1bc, 0x416c64, 0x417b60) },
+    { "led",       0x44,   0,   1, SF_OPT,      0,     0,     STC(0x42a758, 0x42bda4, 0x416b08, 0x417b0c) },
+    { "mqadetect", 0x6e,   0,   1, SF_OPT,      0,     0,     STC(0x42a650, 0x42bfd4, 0x416a00, 0x418398) },
+    { "clock24",   0x7c,   0,   1, SF_OPT,      0,     0,     STC(0x42a5d0, 0x42bbfc, 0x416980, 0x418474) },   /* reloj de la barra de estado (lo dibuja HiBy) */
+    /* v10 (editores de sonido propios, docs/research_settings_api.md §10): margen de MSEB (solo
+     * 40/80/200; otro valor lo guarda como 200) e interruptor del PEQ (setting_set(0x8d) solo
+     * guarda: SF_PEQ hace lo que su editor, activar el modulo y cargarle las bandas) */
+    { "msebrange", 0x40,  40, 200, SF_OPT,      0,     0,     STC(0x42a7ec, 0x42bdd4, 0x416b9c, 0x418318) },
+    { "peqon",     0x8d,   0,   1, SF_OPT | SF_PEQ, 0,  0,     STC(0x42a548, 0x42c62c, 0x4168f8, 0x4181a8) },   /* R1: PEQ since V2.0 */
+    /* v11: aviso de volumen alto de la UE armado (0x77, user.ini 0x758). El reproductor lo arma al
+     * arrancar y, armado, su rueda (0x44a460 -> 0x535de0) rechaza cualquier volumen por encima del
+     * umbral de la salida y abre volume_long_time_high.dlg, que queda debajo de las pantallas de
+     * ByOS: la rueda "no hacia nada". ByOS tiene su propio limite (vollimit.inc.c): lo desarma */
+    { "volwarn",   0x77,   0,   1, SF_OPT,      0,     0,     STC(0x42a608, 0x42bfdc, 0x4169b8, 0x41850c) },
 };
 #define ST_NOPT ((int)(sizeof st_opt / sizeof st_opt[0]))
 #define ST_ID_LINEOUT 0x2d
@@ -2031,6 +2748,154 @@ static const struct st_opt *st_find(const char *k)
 
 static int st_get(int id) { return (int)STF(0, st_get_t)(id); }
 
+/* ---- v10: editores de sonido propios (ecualizador de 10 bandas, ajuste fino de MSEB, PEQ).
+ * Funciones del reproductor que usan sus editores de fabrica, comprobadas aparte: si alguna no
+ * casa, solo esa parte responde -ENOEXEC. Evidencia: docs/research_settings_api.md §10.
+ *   eq_apply(p) 0x503620: si el ecualizador esta activo (y la pista es de <= 48 kHz) pasa la curva
+ *     del estilo p (tabla float[10][10] en 0x93bb6c, [0] = personalizado) al motor
+ *     (geq_band_gain); si no, lo apaga. Es lo que llama setting_set(0x39) al encenderlo.
+ *   eq_save() 0x503a80: escribe la tabla en /data/eq.ini (fabrica: solo al apagar, 0x42a4c0).
+ *   mseb_apply(v) 0x4811a0: los 10 controles (0..margen, centro = margen/2) a los parametros del
+ *     modulo MSEB (master_temp, bass0, bass1, thickness, vocal, female, male_vocal,
+ *     female_vocal, instruments, air). v = setting_get(0x41) = ajustes+0x428 (se guardan con
+ *     ellos). Lo llama su editor tras mover un control (0x54fc54).
+ *   settings_save() 0x42a2a0: reescribe user.ini (lo hace setting_set al final de cada caso).
+ *   peq_apply(s) 0x4faf80 / peq_enable(v) 0x485220 / peq_read(nombre, s) 0x4fae80: las bandas
+ *     del PEQ (0x2d4 bytes: preamp, 10 x {fc, q, ganancia, tipo, activa}, nombre UTF-16) al
+ *     modulo "PEQ Combined"; /data/peq/none.peq es lo que su editor deja activo (se carga al
+ *     arrancar si el PEQ esta activo, 0x4fb120). */
+#ifdef HM_MODEL_R1
+static const struct { uint32_t addr, w[4]; } st_sig10[] = {
+    { 0x501be0, { 0x27bdff30, 0x2c82000a, 0xafb000c4, 0xafbf00cc } },   /* 0 eq_apply        R3 0x503620 */
+    { 0x501c70, { 0x3c03008c, 0x00108140, 0x24635230, 0x00908021 } },   /* 1 ... tabla 0x8c5230 (R3 0x5036b0) */
+    { 0x502040, { 0x3c050079, 0x3c04007c, 0x27bdffd8, 0x24a5a8f4 } },   /* 2 eq_save         R3 0x503a80 */
+    { 0x473120, { 0x27bdffb8, 0xafb00040, 0x00808025, 0x24040040 } },   /* 3 mseb_apply      R3 0x4811a0 */
+    { 0x4165a0, { 0x27bdffd8, 0x3c050079, 0xafb10020, 0x3c110079 } },   /* 4 settings_save   R3 0x42a2a0 */
+    { 0x4f9200, { 0x1080001c, 0x00000000, 0x27bdffd0, 0xafb20028 } },   /* 5 peq_apply       R3 0x4faf80 */
+    { 0x477640, { 0x3c02008f, 0x8c421894, 0x14400004, 0x3c02008f } },   /* 6 peq_enable      R3 0x485220 */
+    { 0x4f9100, { 0x10800033, 0x00000000, 0x10a00031, 0x24060104 } },   /* 7 peq_read        R3 0x4fae80 */
+};
+#define HP_EQTAB 0x8c5230u
+#define HP_C_G18 0x416ccc                  /* casos de setting_get/set comprobados por st_vec */
+#define HP_C_G41 0x416b94
+#define HP_C_G40 0x416b9c
+#define HP_C_G42 0x416b8c
+#define HP_C_S42 0x418390
+#define HP_C_G8D 0x4168f8
+#else
+#define HP_C_G18 0x42a91c
+#define HP_C_G41 0x42a7e4
+#define HP_C_G40 0x42a7ec
+#define HP_C_G42 0x42a7dc
+#define HP_C_S42 0x42bdcc
+#define HP_C_G8D 0x42a548
+static const struct { uint32_t addr, w[4]; } st_sig10[] = {
+    { 0x503620, { 0x27bdff30, 0x2c82000a, 0xafb000c4, 0xafbf00cc } },   /* 0 eq_apply(estilo) */
+    { 0x5036b0, { 0x3c030094, 0x00108140, 0x2463bb6c, 0x00908021 } },   /* 1 ... su tabla de curvas en 0x93bb6c */
+    { 0x503a80, { 0x3c05007f, 0x3c040082, 0x27bdffd8, 0x24a50614 } },   /* 2 eq_save() */
+    { 0x4811a0, { 0x27bdffb8, 0xafb00040, 0x00808025, 0x24040040 } },   /* 3 mseb_apply(int v[10]) */
+    { 0x42a2a0, { 0x27bdffd8, 0x3c05007f, 0xafb10020, 0x3c11007f } },   /* 4 settings_save() */
+    { 0x4faf80, { 0x1080001c, 0x00000000, 0x27bdffd0, 0xafb20028 } },   /* 5 peq_apply(s) */
+    { 0x485220, { 0x3c020097, 0x8c42cc38, 0x14400004, 0x3c020097 } },   /* 6 peq_enable(v) */
+    { 0x4fae80, { 0x10800033, 0x00000000, 0x10a00031, 0x24060104 } },   /* 7 peq_read(nombre, s) */
+};
+#define HP_EQTAB 0x93bb6cu
+#endif
+#define HP_PEQ_SZ 0x2d4
+#define STF10(i, t) ((t)(uintptr_t)st_sig10[i].addr)
+typedef void (*st_v0_t)(void);
+typedef int (*st_i2p_t)(const char *, void *);
+typedef void (*st_vp_t)(void *);
+static int st_ok10(int i) { return pl_mapped(st_sig10[i].addr, 16, 1) && !memcmp((const void *)(uintptr_t)st_sig10[i].addr, st_sig10[i].w, 16); }
+static int st_case_ok(int id, uint32_t get_case, uint32_t set_case)
+{
+    const uint32_t *gt = (const uint32_t *)(uintptr_t)HP_SGET_TBL, *ss = (const uint32_t *)(uintptr_t)HP_SSET_TBL;
+    return (!get_case || gt[id] == get_case) && (!set_case || ss[id] == set_case);
+}
+static int st_peq_on(int v)                       /* = interruptor del editor PEQ (0x4fd3c0), sin la interfaz */
+{
+    if (!st_ok10(6) || !st_ok10(7) || !st_ok10(5)) return -ENOEXEC;
+    STF10(6, st_v1_t)(v);
+    if (v == 1) {
+        static uint32_t s[(HP_PEQ_SZ + 64) / 4];
+        memset(s, 0, sizeof s);
+        if (STF10(7, st_i2p_t)("none", s) != -1) STF10(5, st_vp_t)(s);   /* sin fichero: el modulo sigue como estaba */
+    }
+    return 0;
+}
+static int st_ints(const char *t, int *v, int max)   /* "1,-2,3" -> numero de valores */
+{
+    int n = 0;
+    while (t && *t && n < max) {
+        char *e; long x = strtol(t, &e, 10);
+        if (e == t) return -EINVAL;
+        v[n++] = (int)x; t = e;
+        while (*t == ',' || *t == ' ') t++;
+    }
+    return n;
+}
+/* op=getv / setv key=eqbands|msebv|peq vals=a,b,c: devuelve rc; getv deja "vals=..." en extra */
+static int st_vec(int set, const char *key, const char *vals, char *extra, size_t en, int *cnt, const char **msg)
+{
+    int v[64], n = set ? st_ints(vals, v, 64) : 0;
+    if (n < 0) { *msg = "vals mal formado"; return -EINVAL; }
+    *cnt = n;
+    if (!strcmp(key, "eqbands")) {                     /* decimas de dB; set: las 10 del personalizado */
+        if (!st_ok10(0) || !st_ok10(1) || !st_ok10(2) || !pl_mapped(HP_EQTAB, 400, 0) || !st_case_ok(0x18, HP_C_G18, 0)) { *msg = "ecualizador: firmas"; return -ENOEXEC; }
+        float *tab = (float *)(uintptr_t)HP_EQTAB;
+        if (!set) {
+            size_t k = (size_t)snprintf(extra, en, "vals=");
+            for (int i = 0; i < 100 && k + 8 < en; i++) k += (size_t)snprintf(extra + k, en - k, "%s%d", i ? "," : "", (int)(tab[i] * 10 + (tab[i] >= 0 ? .5f : -.5f)));
+            if (k + 2 < en) { extra[k++] = '\n'; extra[k] = 0; }
+            *cnt = 100; *msg = "ok"; return 0;
+        }
+        if (n != 10) { *msg = "eqbands: 10 valores"; return -EINVAL; }
+        for (int i = 0; i < 10; i++) if (v[i] < -120 || v[i] > 120) { *msg = "eqbands: -120..120"; return -ERANGE; }
+        for (int i = 0; i < 10; i++) tab[i] = v[i] / 10.f;
+        if (st_get(0x18) == 0) STF10(0, st_i1_t)(0);   /* suena el personalizado: aplicarlo ya */
+        STF10(2, st_v0_t)();
+        *msg = "ok"; return 0;
+    }
+    if (!strcmp(key, "msebv")) {                       /* 0..margen (centro = margen/2) */
+        if (!st_ok10(3) || !st_ok10(4) || !st_case_ok(0x41, HP_C_G41, 0) || !st_case_ok(0x40, HP_C_G40, 0) || !st_case_ok(0x42, HP_C_G42, HP_C_S42)) { *msg = "mseb: firmas"; return -ENOEXEC; }
+        int *mv = (int *)(uintptr_t)STF(0, st_get_t)(0x41);
+        if (!mv || !pl_mapped((uint32_t)(uintptr_t)mv, 40, 0)) { *msg = "mseb: sin ajustes"; return -EAGAIN; }
+        int range = st_get(0x40);
+        if (!set) {
+            size_t k = (size_t)snprintf(extra, en, "vals=");
+            for (int i = 0; i < 10 && k + 8 < en; i++) k += (size_t)snprintf(extra + k, en - k, "%s%d", i ? "," : "", mv[i]);
+            if (k + 24 < en) k += (size_t)snprintf(extra + k, en - k, "\nrange=%d\npreset=%d\n", range, st_get(0x42));
+            *cnt = 10; *msg = "ok"; return 0;
+        }
+        if (n != 10) { *msg = "msebv: 10 valores"; return -EINVAL; }
+        for (int i = 0; i < 10; i++) if (v[i] < 0 || v[i] > range) { *msg = "msebv: 0..margen"; return -ERANGE; }
+        if (st_get(0x42) != 0) STF(1, st_set_t)(0x42, 0);   /* fuera del preajuste: ajuste a mano (como su editor) */
+        memcpy(mv, v, 40);
+        STF10(3, st_vp_t)(mv);
+        STF10(4, st_v0_t)();
+        *msg = "ok"; return 0;
+    }
+    if (!strcmp(key, "peq")) {                         /* preamp(0,1 dB), 10 x {fc(0,1 Hz), q(0,01), ganancia(0,1 dB), tipo, activa} */
+        if (!st_ok10(5) || !st_case_ok(0x8d, HP_C_G8D, 0)) { *msg = "peq: firmas"; return -ENOEXEC; }
+        if (!set) { *msg = "peq: leer /data/peq/none.peq"; return -EINVAL; }
+        if (n != 51) { *msg = "peq: 51 valores"; return -EINVAL; }
+        if (v[0] < -90 || v[0] > 20) { *msg = "peq: preamp"; return -ERANGE; }
+        static uint32_t s[(HP_PEQ_SZ + 64) / 4];
+        memset(s, 0, sizeof s);
+        float *f = (float *)s; f[0] = v[0] / 10.f;
+        for (int b = 0; b < 10; b++) {
+            const int *q = v + 1 + b * 5; uint32_t *o = s + 1 + b * 5;
+            if (q[0] < 300 || q[0] > 200000 || q[1] < 20 || q[1] > 2000 || q[2] < -90 || q[2] > 90 || q[3] < 0 || q[3] > 2 || q[4] < 0 || q[4] > 1) { *msg = "peq: banda fuera de rango"; return -ERANGE; }
+            ((float *)o)[0] = q[0] / 10.f; ((float *)o)[1] = q[1] / 100.f; ((float *)o)[2] = q[2] / 10.f; o[3] = (uint32_t)q[3]; o[4] = (uint32_t)q[4];
+        }
+        static const uint16_t nm[] = { 'n', 'o', 'n', 'e', 0 };
+        memcpy((char *)s + 4 + 200, nm, sizeof nm);
+        if (st_get(0x8d) == 1) STF10(5, st_vp_t)(s);     /* apagado: se cargara al activarlo (peqon) */
+        *msg = "ok"; return 0;
+    }
+    *msg = "clave de valores desconocida"; return -ENOENT;
+}
+
 /* aplica v con la secuencia de la interfaz de fabrica; devuelve 0 o <0 y deja el valor en *now */
 static int st_set(const struct st_opt *o, int v, int force, int *now, const char **msg)
 {
@@ -2042,6 +2907,7 @@ static int st_set(const struct st_opt *o, int v, int force, int *now, const char
         if (v > st_get(ST_ID_VOLMAX)) { *msg = "mayor que volmax"; return -ERANGE; }
         if (st_get(ST_ID_LINEOUT) == 1) { *msg = "line out activo: volumen fijo"; return -EPERM; }
     }
+    if (o->id == 0x40 && v != 40 && v != 80 && v != 200) { *msg = "margen: 40, 80 o 200"; return -ERANGE; }
     if (cur == v) { *msg = "sin cambios"; return 0; }
     if ((o->flags & SF_LOCK) && STF(4, st_i1_t)(o->id)) { *msg = "bloqueado por la salida actual (gris en la interfaz)"; return -EPERM; }
     if (((o->flags & SF_CONFX) || ((o->flags & SF_CONF1) && v == 1)) && !force) { *msg = "requiere force=1 (la interfaz pide confirmacion)"; return -EACCES; }
@@ -2055,6 +2921,8 @@ static int st_set(const struct st_opt *o, int v, int force, int *now, const char
     } else {
         STF(1, st_set_t)(o->id, (o->flags & SF_INV) ? !v : v);   /* guarda + aplica + escribe el fichero */
         if (o->flags & SF_POST) STF(3, st_v1_t)(v ? o->msg_on : o->msg_off);   /* como el CC */
+        if ((o->flags & SF_EQAPPLY) && st_ok10(0)) STF10(0, st_i1_t)(v);      /* como su lista de estilos */
+        if ((o->flags & SF_PEQ) && st_peq_on(v)) { *now = st_get(o->id); *msg = "peq: firmas"; return -ENOEXEC; }
     }
     *now = st_get(o->id);
     if (*now != v) { *msg = "no aplicado (ocupado o rechazado por el reproductor)"; return -EAGAIN; }
@@ -2078,6 +2946,8 @@ static void st_serve(void)
     uint32_t t0 = np_now();
     int id = -1, rc = 0, val = 0, force = 0, now = 0;
     char buf[1024], op[16] = "", key[24] = "";
+    static char vals[1024];
+    vals[0] = 0;
     static char extra[2048];
     const char *msg = "";
     extra[0] = 0;
@@ -2097,6 +2967,7 @@ static void st_serve(void)
         else if (!strncmp(l, "key=", 4)) snprintf(key, sizeof key, "%s", l + 4);
         else if (!strncmp(l, "val=", 4)) val = atoi(l + 4);
         else if (!strcmp(l, "force=1")) force = 1;
+        else if (!strncmp(l, "vals=", 5)) snprintf(vals, sizeof vals, "%s", l + 5);
     }
     /* ya atendida (otra 'S' sin peticion nueva): el cliente escribe cada una con rename, asi que
      * una peticion nueva es siempre otro inodo */
@@ -2111,6 +2982,7 @@ static void st_serve(void)
             if (st_opt_ok(&st_opt[i])) k += (size_t)snprintf(extra + k, sizeof extra - k, "%s=%d\n", st_opt[i].name, st_get(st_opt[i].id));
         val = ST_NOPT; msg = "ok"; goto out;
     }
+    if (!strcmp(op, "getv") || !strcmp(op, "setv")) { rc = st_vec(op[0] == 's', key, vals, extra, sizeof extra, &val, &msg); goto out; }
     const struct st_opt *o = st_find(key);
     if (!o) { rc = -ENOENT; msg = "opcion desconocida"; goto out; }
     if (!strcmp(op, "get")) { val = st_get(o->id); msg = "ok"; goto out; }
@@ -2178,6 +3050,28 @@ static void st_kick(void)
  *   state: 0 en pausa, 1 sonando, 2 parado (0x437260). Una linea "qc: ..." en disp.log. */
 #define QC_REQ "/tmp/hibymod_qreq"
 #define QC_RES "/tmp/hibymod_qres"
+#ifdef HM_MODEL_R1
+#define HP_GET_TBL 0x78c66cu              /* tabla de saltos de get_param (0x21 entradas) */
+#define HP_SET_TBL 0x78c5e8u              /* tabla de saltos de set_param (0x21 entradas) */
+static const struct { uint32_t addr, off2, w[4], w2[4]; } qc_sig[] = {
+    { 0x4278a0, 0x20, { 0x27bdffd8, 0xafb00020, 0x3c10008f, 0x2610e3b8 }, { 0x0c109df0, 0x8fa40018, 0x8e19004c, 0x0320f809 } }, /* 0 seek_locked  R3 0x437780 */
+    /* 1 seek(ms) R3 0x4376a0: the callee of seek_locked; V2.0 has the R3 II body (v1.6 had it without
+     * its two debug prints and one mode check), so the same second window */
+    { 0x4277c0, 0x80, { 0x27bdffd8, 0xafb0001c, 0x3c10008f, 0x2610e3b8 }, { 0x0c10b8a0, 0x02202025, 0x2404000a, 0x0c11b310 } },
+    { 0x427540, 0x2c, { 0x27bdffd8, 0xafb0001c, 0x3c10008f, 0x2610e3b8 }, { 0x0c109d30, 0x00000000, 0x00408825, 0x8e19004c } }, /* 2 track_active R3 0x437420 */
+    { 0x427380, 0x2c, { 0x27bdffd8, 0xafb0001c, 0x3c10008f, 0x2610e3b8 }, { 0x0c10b8c8, 0x00000000, 0x24030001, 0x1043000e } }, /* 3 play_state   R3 0x437260 */
+    { 0x425be0, 0x40, { 0x27bdffd0, 0xafb0001c, 0x3c10008f, 0x2610e3b8 }, { 0xae0000ec, 0x0c11b218, 0x001320c0, 0x10400077 } }, /* 4 shuffle_build R3 0x435ce0 */
+    { 0x42e280, 0x00, { 0x00802825, 0x00003025, 0x0819ffc5, 0x24040205 }, { 0x00802825, 0x00003025, 0x0819ffc5, 0x24040205 } }, /* 5 motor seek   R3 0x43dda0 */
+    { 0x423c60, 0x40, { 0x27bdfc38, 0xafbf03c4, 0xafb403c0, 0xafb303bc }, { 0x00002825, 0x2604c1d8, 0x0c104928, 0x3c13008f } }, /* 6 read_item    R3 0x4341c0 */
+};
+static const struct { uint32_t tbl; int id; uint32_t dst; } qc_jt[] = {   /* casos de get/set_param usados */
+    { HP_GET_TBL, 0x06, 0x426d4c }, { HP_GET_TBL, 0x08, 0x426cfc }, { HP_GET_TBL, 0x0a, 0x426ce8 },
+    { HP_GET_TBL, 0x0b, 0x426cd4 }, { HP_GET_TBL, 0x0d, 0x426cac }, { HP_GET_TBL, 0x0e, 0x426c98 },
+    { HP_GET_TBL, 0x15, 0x426c3c }, { HP_GET_TBL, 0x18, 0x426ba0 },
+    { HP_SET_TBL, 0x08, 0x426950 }, { HP_SET_TBL, 0x10, 0x4268f4 }, { HP_SET_TBL, 0x15, 0x4268ac },
+    { HP_SET_TBL, 0x17, 0x4268a0 },
+};
+#else
 #define HP_GET_TBL 0x7f1cb0u              /* tabla de saltos de get_param (0x20 entradas) */
 #define HP_SET_TBL 0x7f1c34u              /* tabla de saltos de set_param (0x1f entradas) */
 /* 16 bytes en la entrada + 16 en una segunda ventana (varias de estas funciones empiezan igual) */
@@ -2197,6 +3091,7 @@ static const struct { uint32_t tbl; int id; uint32_t dst; } qc_jt[] = {   /* cas
     { HP_SET_TBL, 0x08, 0x436848 }, { HP_SET_TBL, 0x10, 0x4367ec }, { HP_SET_TBL, 0x15, 0x4367a4 },
     { HP_SET_TBL, 0x17, 0x436798 },
 };
+#endif
 typedef void (*qc_seek_t)(int);
 typedef int (*qc_i0_t)(void);
 typedef void *(*qc_shuf_t)(int, int);
@@ -2221,7 +3116,7 @@ static int qc_check(void)
         uint32_t c = *(const uint32_t *)(uintptr_t)HP_DBCTX;
         if (c && c == qc_ok_ctx) {
             const uint32_t *ctx = (const uint32_t *)(uintptr_t)c;
-            if (ctx[0] && ctx[0x564 / 4] == 0x70eee0 && ctx[0x568 / 4] == 0x70ef00) return 0;
+            if (ctx[0] && ctx[HP_DBLOCK_OFF / 4] == HP_DBLOCK && ctx[HP_DBUNLOCK_OFF / 4] == HP_DBUNLOCK) return 0;
         }
         int r = pl_check();                  /* el contexto cambio: comprobarlo entero otra vez */
         if (!r) qc_ok_ctx = *(const uint32_t *)(uintptr_t)HP_DBCTX;
@@ -2293,6 +3188,7 @@ static int qc_seek(int ms, struct qc_out *o, const char **msg)
     *msg = "ok";
     if (ms > lim) { ms = lim; *msg = "ok (recortado al ultimo segundo)"; }
     QCF(0, qc_seek_t)(beg + ms);             /* = 0x4376a0 bajo el cerrojo del reproductor */
+    np_mark_seek(ms);
     qc_fill(o);
     return 0;
 }
@@ -2608,6 +3504,9 @@ static void vol_publish_ex(int now)
     if (!vol_base) {
         static int tries; if (!now && tries > 400) return;
         if (!now && ++tries % 25) return;                             /* unos 2 intentos por segundo */
+#ifdef HM_MODEL_R1
+        if (st_check()) return;          /* R1: only once the settings code is the expected one */
+#endif
         if (!pl_mapped(HP_SETTINGS, 4, 0)) return;
         uint32_t s = *(const uint32_t *)(uintptr_t)HP_SETTINGS;
         if (!s || !pl_mapped(s, 0xad0, 0)) return;
@@ -2627,7 +3526,19 @@ static void vol_publish_ex(int now)
  * escaneando). OJO: el escaneo para la musica y vacia la cola (lo hace HiBy).
  * Resultado en LU_RES: "posted" / "busy" / "nosd" / "nosig" y, al acabar, "done" (o "timeout"). */
 #define LU_RES "/tmp/hibymod_libscan"
+#ifdef HM_MODEL_R1
+#define LU_IDLE 0x8c559cu
+#define LU_IDLE_FN 0x505c20                /* scan_idle(), R3 0x507620 */
+#define LU_IDLE_SIG { 0x3c02008c, 0x03e00008, 0x8c42559c, 0x00000000 }
+#define LU_MSGTAB 0x7933b4                 /* entrada {0x125, manejador} de la tabla de mensajes de la interfaz */
+#define LU_HANDLER 0x455b80                /* R3 0x464c40 */
+#else
 #define LU_IDLE 0x93bed8u
+#define LU_IDLE_FN 0x507620
+#define LU_IDLE_SIG { 0x3c020094, 0x03e00008, 0x8c42bed8, 0x00000000 }
+#define LU_MSGTAB 0x7f88c0
+#define LU_HANDLER 0x464c40
+#endif
 static void lu_write(const char *m)
 {
     int f = r_open(LU_RES ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -2648,9 +3559,9 @@ static void *lu_watch(void *a)
 }
 static void lu_kick(void)
 {
-    static const uint32_t sig_idle[4] = { 0x3c020094, 0x03e00008, 0x8c42bed8, 0x00000000 };   /* scan_idle() 0x507620 */
-    if (st_check() != 0 || !pl_mapped(0x507620, 16, 1) || memcmp((const void *)(uintptr_t)0x507620, sig_idle, 16) ||
-        !pl_mapped(0x7f88c0, 8, 0) || ((const uint32_t *)(uintptr_t)0x7f88c0)[0] != 0x125 || ((const uint32_t *)(uintptr_t)0x7f88c0)[1] != 0x464c40 ||
+    static const uint32_t sig_idle[4] = LU_IDLE_SIG;   /* scan_idle() */
+    if (st_check() != 0 || !pl_mapped(LU_IDLE_FN, 16, 1) || memcmp((const void *)(uintptr_t)LU_IDLE_FN, sig_idle, 16) ||
+        !pl_mapped(LU_MSGTAB, 8, 0) || ((const uint32_t *)(uintptr_t)LU_MSGTAB)[0] != 0x125 || ((const uint32_t *)(uintptr_t)LU_MSGTAB)[1] != LU_HANDLER ||
         !pl_mapped(LU_IDLE, 4, 0)) { lu_write("nosig"); return; }
     if (*(volatile const int32_t *)(uintptr_t)LU_IDLE != 1) { lu_write("busy"); return; }
     { /* sin tarjeta montada el escaneo encuentra 0 pistas y vacia la biblioteca */
@@ -2665,15 +3576,71 @@ static void lu_kick(void)
     pthread_attr_destroy(&at);
 }
 
+/* ================================================================ Auto-Lock activity ('A', v10)
+ * Touches that ByOS keeps (home, gestures, its own apps) never reach the player, so its Auto-Lock
+ * took them for idle time. An input event as a notice is fragile: on the R1 a clone with ABS_X is a
+ * single-touch screen to the player and nothing else that leaves touches alone counts (VM, written
+ * into the clone 18 s into a 30 s Auto-Lock: ABS_MISC, ABS_MT_PRESSURE alone, a lone
+ * SYN_MT_REPORT, EV_MSC/MSC_TIMESTAMP: panel off at 32 s); on the R3 II the ABS_X change works but
+ * is a position event that has to be kept away from touches relayed to HiBy.
+ * Both players' touch handlers and their "backlight on" path end in one small function,
+ * user_activity(): f(3, 0); f(5, 0), where f sets field `id` of the player's timer object under
+ * that object's mutex (jump table by id: 3 zeroes the backlight idle counter at +0x44, 5 the
+ * Auto Power-Off one at +0x20 and +0x9c); with no object yet f does nothing. 'A' calls it: no
+ * input event at all, so it can never land inside a touch forwarded to a HiBy page.
+ * Checked before the first call: the 32 bytes of the function, the 16 of f, and jump-table
+ * entries 3 and 5 of f's dispatcher. Any other build: nothing is called, HM_CAP_ACTIVITY stays 0
+ * (the shell keeps its own notice) and "al: nosig" is logged once.
+ *   R3 II v1.3:  user_activity 0x42b180 (callers 0x4496d4, 0x463a28/0x463bb4/0x463d74 touch,
+ *                0x44a990/0x44a9e0 backlight on), f 0x48ddc0, dispatcher 0x48dc20, table 0x800078
+ *   R1 V2.0:     user_activity 0x416ee0 (touch 0x43a1b4, 0x454788/0x454914/0x454ad4; backlight on
+ *                0x43b470/0x43b4c0), f 0x481320, dispatcher 0x481160, table 0x79b038
+ *                (R1 v1.6: 0x415fe0, f 0x477ec0, dispatcher 0x477d20, table 0x7683d0) */
+#ifdef HM_MODEL_R1
+#define AL_FN 0x416ee0
+#define AL_SIG { 0x27bdffe0, 0x00002825, 0xafbf001c, 0x0c1204c8, 0x24040003, 0x8fbf001c, 0x00002825, 0x24040005 }
+#define AL_SET 0x481320
+#define AL_SET_SIG { 0x3c02008f, 0x00a03025, 0x00802825, 0x08120458 }
+#define AL_JT 0x79b038
+#define AL_JT3 0x48129c
+#define AL_JT5 0x481280
+#else
+#define AL_FN 0x42b180
+#define AL_SIG { 0x27bdffe0, 0x00002825, 0xafbf001c, 0x0c123770, 0x24040003, 0x8fbf001c, 0x00002825, 0x24040005 }
+#define AL_SET 0x48ddc0
+#define AL_SET_SIG { 0x3c020097, 0x00a03025, 0x00802825, 0x08123708 }
+#define AL_JT 0x800078
+#define AL_JT3 0x48dd34
+#define AL_JT5 0x48dd18
+#endif
+static int al_ok;                          /* 0 not checked yet, 1 this build, -1 another build */
+static void al_check(void)
+{
+    static const uint32_t s_fn[8] = AL_SIG, s_set[4] = AL_SET_SIG;
+    if (al_ok) return;
+    al_ok = pl_mapped(AL_FN, 32, 1) && !memcmp((const void *)(uintptr_t)AL_FN, s_fn, 32) &&
+            pl_mapped(AL_SET, 16, 1) && !memcmp((const void *)(uintptr_t)AL_SET, s_set, 16) &&
+            pl_mapped(AL_JT, 24, 0) && ((const uint32_t *)(uintptr_t)AL_JT)[3] == AL_JT3 &&
+            ((const uint32_t *)(uintptr_t)AL_JT)[5] == AL_JT5 ? 1 : -1;
+    if (al_ok > 0) st->caps |= HM_CAP_ACTIVITY; else st->caps &= ~HM_CAP_ACTIVITY;
+    int g = r_open("/usr/data/hibymod/disp.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (g >= 0) { const char *m = al_ok > 0 ? "al: ok\n" : "al: nosig\n"; if (write(g, m, strlen(m)) < 0) {} r_close(g); }
+}
+static void al_kick(void)
+{
+    if (!al_ok) al_check();
+    if (al_ok > 0) ((void (*)(void))(uintptr_t)AL_FN)();
+}
+
 /* Vigila el escaneo de la biblioteca (lo lance ByOS, el menu de HiBy o la tarjeta al insertarse)
  * y lo publica en st->lib_scan para el aviso del shell. Lee una palabra cada 0,7 s: nada mas.
  * Sin las firmas del escaneo no hace nada. */
 static void *lu_monitor(void *a)
 {
     (void)a;
-    static const uint32_t sig_idle[4] = { 0x3c020094, 0x03e00008, 0x8c42bed8, 0x00000000 };
+    static const uint32_t sig_idle[4] = LU_IDLE_SIG;
     for (int i = 0; i < 120; i++) {                 /* el reproductor tarda en estar listo */
-        if (pl_mapped(0x507620, 16, 1) && !memcmp((const void *)(uintptr_t)0x507620, sig_idle, 16) && pl_mapped(LU_IDLE, 4, 0)) break;
+        if (pl_mapped(LU_IDLE_FN, 16, 1) && !memcmp((const void *)(uintptr_t)LU_IDLE_FN, sig_idle, 16) && pl_mapped(LU_IDLE, 4, 0)) break;
         sleep(1);
         if (i == 119) return 0;
     }

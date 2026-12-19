@@ -1,6 +1,13 @@
-# ByOS desktop: scaffold
+# ByOS for Windows (the ByOS app)
 
-This folder is the first, working step of the ByOS desktop app described in
+The app is simply called **ByOS** (window title, program, About). Its sidebar has the HiBy's
+**Library** (Music, Podcasts, Audiobooks, Ebooks, Videos), **Playlists** (the HiBy's lists, the
+mixes made on this computer, Spotify imports), **Organize** (artist names to unify, missing
+covers, missing lyrics) and **Send to HiBy** (see "Library, Organize and Send to HiBy" below),
+then the music **On This Computer** and the **Devices**. Internal names stay as they were
+(`%LOCALAPPDATA%\ByOS Desktop`, `desktop-vX.Y.Z` releases), so updates keep working.
+
+This folder started as the first, working step of the ByOS desktop app described in
 [docs/DESKTOP_APP.md](../docs/DESKTOP_APP.md) (milestone M0). It is a small web UI in the
 iTunes/iOS style plus a local runner that starts `byos-cli` for it. It lists HiBy players,
 shows a device summary, browses, creates, renames, deletes and uploads files on the SD card,
@@ -22,18 +29,72 @@ the runner and everything it started. It carries its own Node.js, a reduced Java
 adb, so nothing has to be installed (THIRD_PARTY_NOTICES.md, 7.5).
 
 Build it: `gradlew :cli:fatJar` (android/hibyos-install), `bash tools/wsl/zbuild_desktop_exe.sh
-<version>` (the launcher, `windows/launcher.c`), then `python tools/package_desktop.py --version
-<version>` (its docstring lists the Node.js zip, the `jlink` command and the platform-tools it
-packs). The program is not code-signed yet: Windows SmartScreen may ask for **More info › Run
-anyway** the first time.
+<version>` (the launcher and installer, `windows/launcher.c` and `windows/setup.c`), then
+`python tools/package_desktop.py --version <version>` (its docstring lists the Node.js zip, the
+`jlink` command and the platform-tools it packs). It writes `ByOS.exe` and `ByOS-Setup.exe`, the
+same file under two names. The program is not code-signed yet: Windows SmartScreen may ask for
+**More info › Run anyway** the first time.
+
+### Installing it (`ByOS-Setup.exe`)
+
+`ByOS-Setup.exe` installs ByOS for the current Windows user, without administrator rights, into
+`%LOCALAPPDATA%\Programs\ByOS`: a Start menu shortcut, a desktop shortcut if ticked, and an entry
+in **Settings › Apps** with its uninstaller. On the same page it offers **Let ByOS find your HiBy
+over Wi-Fi** (see Permissions below). The installed `ByOS.exe` is the launcher alone, with the
+app's files next to it, always at the same paths. Data stays where it always was
+(`%APPDATA%\ByOS`, `%LOCALAPPDATA%\ByOS`, `%LOCALAPPDATA%\ByOS Desktop`); uninstalling keeps it
+unless **Also delete my ByOS data on this PC** is ticked. Updates install in place: the downloaded
+`ByOS.exe` sees the installation, swaps its files in (all or nothing) and starts the installed
+program. A `ByOS.exe` started by hand next to an installation runs the installed ByOS, or
+updates it when it is newer. Without an installation, `ByOS.exe` runs portable as before.
+Command line: `ByOS-Setup.exe --quiet [--desktop] [--firewall-rule]`,
+`ByOS.exe --uninstall [--quiet] [--delete-data]`.
+
+### Running, logs, and when the runner stops
+
+`%LOCALAPPDATA%\ByOS Desktop\server.log` (appended; the previous one is `server.old.log` past
+2 MB) says how the runner started and how it ended (an exception, a signal, the exit code), and
+when and why the launcher stopped or restarted it. The launcher follows the window by its Edge
+profile, not by the Edge process it started (Edge may hand a window to another of its processes).
+A runner that stops while the window is open is started again on the same address and session
+(at most 5 times in 2 minutes); the page shows **Reconnecting to ByOS…** and carries on. A second
+start of ByOS brings the open window to the front.
+
+### Permissions (About ByOS › Permissions)
+
+- **Wi-Fi**: byos-cli finds HiBy players with a UDP broadcast and reads their UDP answers. Windows
+  Firewall lets those answers in for ByOS's `java.exe` only through a short "answer to a broadcast"
+  allowance, which a Block rule (left by answering Cancel to Windows' question) turns off. **Allow…**
+  runs `ByOS.exe --firewall add` with Windows' permission prompt (UAC): it removes the rules
+  Windows made for that `java.exe` and adds one: inbound, UDP, private networks, local subnet.
+  The runner (`node.exe`) listens on 127.0.0.1 only and needs no rule.
+- **Network type**: on a network Windows calls Public the rule does not apply; **Network Settings**
+  opens Windows' page to set it to Private.
+- **USB cable**: Windows binds its own WinUSB driver to the HiBy's ADB interface (class ff/42/01):
+  nothing to install. If Windows did not, the page says how to pick "WinUSB Device" in Device Manager.
 
 ### Updating the app
 
-**About ByOS Desktop** (bottom of the sidebar) shows the version and **Check for Updates**. When a
+**About ByOS** (bottom of the sidebar) shows the version and **Check for Updates**. When a
 newer ByOS Desktop is published, it shows what is new, **Download** (with progress) and then
 **Restart to Update**: the window closes and the new version opens. The app also checks quietly
-once a day when its window opens (switch in the same window); a badge "Update" appears when there
-is something new.
+once a day when its window opens (switch in the same window); a banner at the top of the window
+(on every tab) tells you when a new version of the app is available or ready, with **View update**
+opening About; a dot also appears next to About.
+
+**Beta Versions** (switch under it; on by default only when the running app is itself a beta, then
+the user's choice, kept in `updates\settings.json`): the check also considers the pre-releases
+tagged `desktop-vX.Y.Z-beta` or `desktop-vX.Y.Z-beta.N`, and the ByOS files check/list consider
+ByOS releases tagged `vX.Y.Z-beta` / `vX.Y.Z-beta.N`. Order: `X.Y.Z-beta < X.Y.Z-beta.2 < X.Y.Z <
+X.Y.(Z+1)-beta`. **ByOS versions** in the Updates tab lists every published ByOS version (betas
+with the switch on) with **Use ByOS X.Y.Z** to download and build/reinstall with it; the version
+shipped with the app goes back to the built-in files. **All Versions** (collapsed) lists every published version that passes the switch,
+newest first, with its date, a Beta badge and "Installed"; selecting one shows its signed notes and
+**Install ByOS X.Y.Z**, then **Restart to Use X.Y.Z**. An older version can be installed this way
+(its signed description is checked the same way, and it must be the version picked); the
+automatic check only ever offers a newer one. The launcher then keeps running the chosen version
+(`updates\latest.txt` names it, with `chosen <the version that was running>`), until a newer
+program is started by hand.
 
 The runner does the work (`lib/app-update.mjs`, Node.js only): it lists the project's GitHub
 releases, takes the newest `desktop-vX.Y.Z`, checks its signed `byos-app-update.json` with the
@@ -44,7 +105,10 @@ are the signed ones, as `%LOCALAPPDATA%\ByOS Desktop\updates\ByOS-X.Y.Z.exe`. Th
 `ByOS.exe` started later hands over to the newest one. Without those options (running
 `node server.mjs` from the source folder) the About window only shows that updates come with the
 Windows program. In demo mode (`--mock`) a made-up signed 0.9.1 is served from memory, without
-network; `BYOS_MOCK_APP_UPDATE=none` makes the demo up to date. Details and the release steps:
+network, with 0.10.0-beta, 0.10.0-beta.2 (pre-releases) and an older 0.8.0;
+`BYOS_MOCK_APP_UPDATE=none` makes the demo up to date, `BYOS_MOCK_APP_VERSION=0.10.0-beta` makes
+it a beta. Fixed pictures: `demo=about` (add `&beta=0|1`, `&versions=1`, `&pick=0.8.0`,
+`&install=1`). Details and the release steps:
 [docs/APP_UPDATES.md](../docs/APP_UPDATES.md).
 
 ## Try it without a HiBy (demo mode)
@@ -65,6 +129,8 @@ Demo scenarios, set before starting:
 | `BYOS_MOCK_SCENARIO` | What you see |
 |---|---|
 | `ok` (default) | One HiBy over USB, one paired over Wi-Fi but out of reach |
+| `remembered_offline` | Only the remembered (paired) HiBy, out of reach: it stays selected, with **Try Again** |
+| `org_stale` | Send to HiBy: the HiBy's library changed meanwhile (E_DB_STALE) |
 | `usb_storage` | The card is connected to the computer as a USB drive |
 | `no_device` | No HiBy found |
 | `daemon_not_running` | ByOS Sync is not open on the HiBy (the banner offers **Start ByOS Sync**) |
@@ -135,6 +201,44 @@ Library tab: `demo=lib-unavailable`, `lib-scanning`, `lib-empty`, `lib-stale`, `
 `/artists`, `/books` or `/playlists` (and `&q=TEXT`). `BYOS_MOCK_SCENARIO=snapshot_io` makes the
 real flow fall back to a card scan.
 
+### Library, Organize and Send to HiBy
+
+The sidebar's pages work on the selected HiBy, or on the **remembered** one when it is out of
+reach (they then show what was last read from it, and say so). byos-cli commands: `media-ls`,
+`org-scan`, `org-fetch`, `org-apply` ([docs/BYOS_CLI.md](../docs/BYOS_CLI.md), "Library,
+organize and send"); the page is `ui/hub.js`.
+
+- **Podcasts, Ebooks, Videos**: what is on the card (`media-ls`), read again after 10 minutes or
+  with **Refresh**. Podcasts are grouped by show, with the subscribed shows of the HiBy's
+  Podcasts app (its OPML export). **Music** and **Audiobooks** open the library panel.
+- **All Playlists**: the HiBy's playlists (a click opens them in the library panel), **Mixes for
+  you** (recs-build, as in the Spotify tab) and **Import from Spotify**.
+- **Organize Library**: three tabs. *Artist Names*: spellings of one artist with their % of
+  likeness and why (capital letters, accents, punctuation, "The", "feat.", similar spelling);
+  pick the name to show and tick the spellings to show under it (**Select Suggested** ticks the
+  certain ones; "feat." and similar spellings are left for you). *Covers* and *Lyrics*: **Find
+  Covers** / **Find Lyrics** look them up (iTunes, MusicBrainz + Cover Art Archive; LRCLIB) and
+  show what was found; tick what to use. Choices are kept per HiBy on this computer.
+- **Send to HiBy**: puts the covers and `.lrc` files next to the songs, takes a copy of the
+  HiBy's library database (kept on this computer, the last 5), regenerates it here with the
+  names, covers and lyrics, and stages it on the HiBy, which uses it after a restart. Song files
+  are never changed. If the HiBy changed its library meanwhile (a scan), nothing is replaced and
+  the page says to try again.
+
+Fixed pictures in demo mode: `demo=hub-podcasts` (`&show=NAME` opens one), `hub-ebooks`,
+`hub-videos`, `hub-playlists`, `hub-organize` (`&tab=covers|lyrics`, `&found=1` looks things up,
+`&chosen=1` ticks the found and suggested ones), `hub-send` (`&found=1&chosen=1`, `&sent=1`
+sends). Screenshots of all of them: `out/desktop_shots/`.
+
+### The remembered HiBy ("ByOS link")
+
+The HiBy this computer paired with stays in the sidebar and stays selected while it is out of
+reach; when it comes back (USB, or Wi-Fi at the same or a new address, or ByOS Sync started)
+the app reads it again by itself (`lib/device-pick.mjs`, tested in `test/hub.test.mjs`). byos-cli
+lists it once by its id even when ByOS Sync is not running over USB (and starts ByOS Sync for
+it), checks its last Wi-Fi address when discovery gets no answer, and searches the network for
+it by its id when its address changed.
+
 ### The Sync tab and the computer's library
 
 The device's **Sync** tab (it replaced the Music tab) links one folder on this computer per kind
@@ -194,6 +298,19 @@ real flow to its end with `sync-run` and `sync-result` (add `&resume=1`). `&kind
 chooses which kinds get a demo folder. The computer's library: `demo=pc-albums#computer/albums`,
 `pc-open&open=3`, `#computer/songs`. For a frame-by-frame review of an animation, `&frame=MS`
 stops it MS after it starts (`&framesel=%23sync-preview` or `.sy-options` limits it to one element).
+
+### Settings & Sound and Spotify tabs
+
+**Settings & Sound** backs up, restores and copies the HiBy's settings; sends AutoEq headphone
+corrections (PEQ filters) and equalizer curves; and makes mixes on this computer, then puts them
+on the HiBy. **Spotify** walks the user through their own Spotify Client ID. It then signs in,
+lists the playlists, and reviews each match (with its % and Use/Skip). Finally it imports the
+playlist to `Playlists/` and exports the missing songs or the whole list as CSV or M3U8. The
+HiBy asks before applying anything it receives. Details: [docs/COMPANION_SYNC.md](../docs/COMPANION_SYNC.md).
+
+Fixed pictures: `demo=comp-settings`, `comp-restore`, `comp-mixes`, `spot-setup`,
+`spot-playlists`, `spot-match`, `spot-done`. `BYOS_MOCK_SCENARIO=companion_declined` makes the
+fake HiBy answer "Not now". `BYOS_MOCK_CONFIRM_MS` sets how long it takes to answer.
 
 ## How it works
 

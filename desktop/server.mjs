@@ -2,7 +2,7 @@
 // ByOS desktop scaffold: a tiny local runner. It serves the UI in ui/ on 127.0.0.1 and runs
 // byos-cli for it (lib/cli.mjs). Node.js only, no packages. See README.md.
 //
-//   node server.mjs [--mock] [--cli PATH] [--port N] [--open] [--config DIR] [--adb PATH]
+//   node server.mjs [--mock] [--cli PATH] [--port N] [--open] [--config DIR] [--adb PATH] [--log FILE]
 
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import {
@@ -12,14 +12,17 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { buildArgs, cliConfigDir, DESKTOP_DIR, Job, resolveCli, UsageError } from './lib/cli.mjs';
 import { checkPath } from './lib/btp-path.mjs';
+import { parsePnp } from './lib/models.mjs';
 import { AppUpdater, UpdateError } from './lib/app-update.mjs';
-import { DEMO_API, DEMO_DOWNLOADS, demoRelease } from './mock/app-update-mock.mjs';
+import { EXIT_PORT_TAKEN, EXIT_SOCKET_CLOSED, installCrashLogging, lifeLogger } from './lib/lifecycle.mjs';
+import { permissionState, permissionsScript, RULE_NAME } from './lib/permissions.mjs';
+import { DEMO_API, DEMO_DOWNLOADS, DEMO_OTHERS, demoRelease } from './mock/app-update-mock.mjs';
 import {
-  cacheFile, DEVICE_ID, defaultIncomingDir, defaultSettingsDir, imageType, incomingTarget, isDir, SESSION, Settings,
+  cacheFile, checkChanges, DEVICE_ID, defaultIncomingDir, defaultSettingsDir, imageType, incomingTarget, isDir, organizeFile, SESSION, Settings,
 } from './lib/media-store.mjs';
 
 const UI_DIR = path.join(DESKTOP_DIR, 'ui');
@@ -37,21 +40,35 @@ const STATIC = {
   '/btp-path.js': ['../lib/btp-path.mjs', 'text/javascript; charset=utf-8'],
   // The Updates page's build-and-install steps, shared with the tests.
   '/build-flow.js': ['../lib/build-flow.mjs', 'text/javascript; charset=utf-8'],
+  // which player: the table's rules (shared with the tests)
+  '/models.js': ['../lib/models.mjs', 'text/javascript; charset=utf-8'],
   // The Library and Music tabs, and their formatting rules (shared with the tests).
   '/media.js': ['media.js', 'text/javascript; charset=utf-8'],
   '/media-format.js': ['../lib/media-format.mjs', 'text/javascript; charset=utf-8'],
   // The Sync tab (linked folders) and its rules (shared with the tests).
   '/sync.js': ['sync.js', 'text/javascript; charset=utf-8'],
   '/sync-flow.js': ['../lib/sync-flow.mjs', 'text/javascript; charset=utf-8'],
+  // Settings & Sound and Spotify tabs (companion sync, docs/COMPANION_SYNC.md)
+  '/companion.js': ['companion.js', 'text/javascript; charset=utf-8'],
+  '/backup.js': ['backup.js', 'text/javascript; charset=utf-8'],
+  '/companion.css': ['companion.css', 'text/css; charset=utf-8'],
+  // Library (podcasts, ebooks, videos), Playlists, Organize and Send to HiBy (the ByOS app's hub)
+  '/hub.js': ['hub.js', 'text/javascript; charset=utf-8'],
+  '/hub.css': ['hub.css', 'text/css; charset=utf-8'],
+  // which HiBy the app shows: the remembered one stays when out of reach (shared with the tests)
+  '/device-pick.js': ['../lib/device-pick.mjs', 'text/javascript; charset=utf-8'],
+  // the page and its runner: failed requests, reconnecting (shared with the tests)
+  '/runner-link.js': ['../lib/runner-link.mjs', 'text/javascript; charset=utf-8'],
 };
 const MAX_INCOMING = 4 * 1024 ** 3 - 1;
 const MAX_UPLOAD = 4 * 1024 ** 3 - 1; // FAT32 file limit
 const MAX_FIRMWARE = 512 * 1024 ** 2; // HiBy's official firmware is about 47 MB
 // Commands that need no HiBy: they never wait behind a device's queue. "build-info" and
 // "bundle-update --check" answer at once; the long ones (download, build) share one queue.
-const INSTANT = new Set(['devices', 'build-info']);
+const INSTANT = new Set(['devices', 'build-info', 'model-detect']);
 const LOCAL_QUEUE = '#local';
-const LOCAL = new Set(['firmware-fetch', 'build', 'build-clean', 'bundle-update', 'music-scan']);
+const LOCAL = new Set(['firmware-fetch', 'build', 'build-clean', 'bundle-update', 'music-scan',
+  'settings-show', 'autoeq-search', 'spotify-client-id', 'spotify-login', 'spotify-status', 'spotify-logout', 'spotify-playlists']);
 // Link commands with --device-id need no HiBy: they wait behind each other only.
 const LINKS_QUEUE = '#links';
 const LINK_COMMANDS = new Set(['link-ls', 'link-add', 'link-set', 'link-rm']);
@@ -76,6 +93,26 @@ function safeEqual(a, b) {
   return x.length === y.length && timingSafeEqual(x, y);
 }
 
+// Get-PnpDevice for HiBy's vendor id (0x32BB) with the product string each device reported.
+const USB_PS = "Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like 'USB\\VID_32BB*' } | ForEach-Object { " +
+  "$d = (Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName 'DEVPKEY_Device_BusReportedDeviceDesc' -ErrorAction SilentlyContinue).Data; " +
+  "[pscustomobject]@{ id = $_.InstanceId; cls = $_.Class; service = $_.Service; desc = $d } } | ConvertTo-Json -Compress";
+
+export function windowsUsbQuery() {
+  if (process.platform !== 'win32') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', USB_PS], { timeout: 8000, windowsHide: true },
+      (err, stdout) => resolve(err ? null : String(stdout || '[]')));
+  });
+}
+
+// The demo's own folders (byos-cli cache, settings, the made-up app update): one set per runner
+// process, so demo runners never share state (the tests start several at once); a dead runner's
+// set is removed by sweepStaleTemp.
+function demoDir(kind) {
+  return path.join(os.tmpdir(), `byos-desktop-mock-${process.pid}-${kind}`);
+}
+
 // Removes temporary upload folders left by runners that are no longer alive (a crash, or a
 // kill during an upload). Each runner names its folders byos-desktop-<pid>-....
 export function sweepStaleTemp(tmpdir = os.tmpdir()) {
@@ -84,7 +121,7 @@ export function sweepStaleTemp(tmpdir = os.tmpdir()) {
   try { names = readdirSync(tmpdir); } catch { return 0; }
   for (const name of names) {
     const full = path.join(tmpdir, name);
-    const m = /^byos-desktop-(\d+)-[A-Za-z0-9]{6}$/.exec(name);
+    const m = /^byos-desktop-(\d+)-[A-Za-z0-9]{6}$/.exec(name) ?? /^byos-desktop-mock-(\d+)-(config|settings|home)$/.exec(name);
     if (m) {
       if (!pidGone(Number(m[1]))) continue;
     } else if (/^byos-desktop-[A-Za-z0-9]{6}$/.test(name)) {
@@ -161,10 +198,10 @@ export function createApp(options = {}) {
   const token = options.token ?? randomBytes(24).toString('hex');
   const resolved = resolveCli({ cli: options.cli, mock: options.mock, env: options.env });
   // The demo keeps its own byos-cli folder, so it never mixes with a real HiBy's cache.
-  const config = options.config ?? (options.mock ? path.join(os.tmpdir(), 'byos-desktop-mock-config') : undefined);
+  const config = options.config ?? (options.mock ? demoDir('config') : undefined);
   const globals = { config, adb: options.adb };
   const cache = path.join(config ?? cliConfigDir(options.env ?? process.env), 'cache');
-  const settings = new Settings(options.settingsDir ?? (options.mock ? path.join(os.tmpdir(), 'byos-desktop-mock-settings') : defaultSettingsDir(options.env ?? process.env)));
+  const settings = new Settings(options.settingsDir ?? (options.mock ? demoDir('settings') : defaultSettingsDir(options.env ?? process.env)));
   const incoming = options.incomingDir ?? defaultIncomingDir(options.env ?? process.env);
   const pickFolder = options.pickFolder ?? (options.mock ? demoFolder : windowsFolderPicker);
   const configDir = config ?? cliConfigDir(options.env ?? process.env);
@@ -183,6 +220,16 @@ export function createApp(options = {}) {
     ? demoUpdater()
     : new AppUpdater({ version: options.appVersion ?? null, home: options.appHome ?? null, osRelease: process.platform === 'win32' ? os.release() : null }));
   updater.cleanup();
+  // The USB devices of HiBy's vendor id with the product string the player reported (Windows:
+  // "bus reported device description"); null where it cannot be asked. The demo answers with a
+  // player in storage mode, which names no model (both models report "R1" there).
+  const usbQuery = options.usbQuery ?? (options.mock
+    ? async () => JSON.stringify([{ id: 'USB\\VID_32BB&PID_0004\\HiBy_R1', cls: 'USB', service: 'USBSTOR', desc: 'R1' }])
+    : windowsUsbQuery);
+  // About › Permissions: what Windows lets ByOS do (lib/permissions.mjs)
+  const permissions = options.permissions ?? (options.mock ? demoPermissions() : windowsPermissions(options, resolved));
+  // This runner's id: a page that sees another one after a reconnect loads again (its jobs are gone)
+  const boot = randomBytes(8).toString('hex');
   const jobs = new Map();
   // One queue per device spec: hibysync serves one session, so jobs for the same HiBy run one
   // at a time, while another HiBy is not held up. "devices" (discovery) needs no session and
@@ -221,6 +268,14 @@ export function createApp(options = {}) {
     // Every job, however it ends (run, cancelled while queued, shut down), is forgotten later.
     job.once('end', () => setTimeout(() => jobs.delete(job.id), options.jobKeepMs ?? JOB_KEEP_MS).unref());
     jobs.set(job.id, job);
+    // Spotify sign-in: the runner opens Spotify's own page in the user's browser (never another
+    // address); the browser comes back to byos-cli's loopback listener.
+    if (command === 'spotify-login') {
+      job.on('event', (ev) => {
+        if (ev.event !== 'open_url' || typeof ev.url !== 'string') return;
+        if (/^https:\/\/accounts\.spotify\.com\/authorize\?/.test(ev.url)) (options.openUrl ?? openWindow)(ev.url);
+      });
+    }
     if (INSTANT.has(command)) {
       job.start();
       return job;
@@ -308,7 +363,24 @@ export function createApp(options = {}) {
           mock: !!options.mock,
           platform: process.platform,
           version: updater.version,
+          boot,
+          // the Windows program: "installed" (ByOS-Setup.exe) or "portable" (ByOS.exe alone)
+          install: options.installMode ?? null,
         });
+      }
+      // ---- About › Permissions: the state of each (read-only), and the fixes the page may ask for.
+      // The page names no program, rule or path: only which fix.
+      if (url.pathname.startsWith('/api/permissions')) {
+        if (req.method === 'GET' && url.pathname === '/api/permissions') return send(res, 200, await permissions.status());
+        if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
+        const body = await readJson(req);
+        if (url.pathname === '/api/permissions/firewall') return send(res, 200, await permissions.allowFirewall());
+        if (url.pathname === '/api/permissions/open') {
+          if (!['network', 'devices'].includes(body.what)) throw new UsageError('what: network or devices');
+          permissions.open(body.what);
+          return send(res, 200, { ok: true });
+        }
+        return send(res, 404, { error: 'not found' });
       }
       // ---- the app's own update (lib/app-update.mjs). The page only says what to do: no path,
       // link or file name is ever taken from it.
@@ -331,6 +403,20 @@ export function createApp(options = {}) {
             if (typeof body.on !== 'boolean') throw new UsageError('on must be true or false');
             updater.saveSettings({ auto: body.on });
             return send(res, 200, updater.status());
+          case '/api/app-update/betas':
+            if (typeof body.on !== 'boolean') throw new UsageError('on must be true or false');
+            return send(res, 200, updater.setBetas(body.on));
+          // the version list of About (GitHub's list, read once for the check and the list)
+          case '/api/app-update/versions':
+            return send(res, 200, await updater.listVersions());
+          // one listed version, from its signed index (the page names it only by its version)
+          case '/api/app-update/version':
+            if (typeof body.version !== 'string') throw new UsageError('version must be a string');
+            return send(res, 200, await updater.versionInfo(body.version));
+          // install exactly that version (an older one too): checked like an update, then downloaded
+          case '/api/app-update/pick':
+            if (typeof body.version !== 'string') throw new UsageError('version must be a string');
+            return send(res, 202, await updater.pick(body.version));
           case '/api/app-update/install': {
             const r = await updater.apply();
             // the demo has no launcher: the files are written, nothing restarts
@@ -343,6 +429,16 @@ export function createApp(options = {}) {
             return send(res, 404, { error: 'not found' });
         }
       }
+      if (req.method === 'POST' && url.pathname === '/api/companion/upload') return await companionUpload(req, res);
+      // ---- ByOS backups: the folder they are kept in (any folder, Google Drive's too), a file to restore
+      if (req.method === 'GET' && url.pathname === '/api/backup/folder') return send(res, 200, backupFolderInfo());
+      if (req.method === 'POST' && url.pathname === '/api/backup/folder') {
+        const picked = await pickFolder('backup');
+        if (picked) { const v = settings.read(); v.backupFolder = picked; settings.write(v); }
+        return send(res, 200, backupFolderInfo());
+      }
+      if (req.method === 'POST' && url.pathname === '/api/backup/upload') return await backupUpload(req, res);
+      if (req.method === 'GET' && url.pathname === '/api/companion/file') return companionFile(res, url.searchParams.get('kind'), url.searchParams.get('name'));
       if (req.method === 'POST' && url.pathname === '/api/jobs') {
         const body = await readJson(req, MAX_JOB_BODY);
         if (body.command === 'put') throw new UsageError('use /api/upload');
@@ -364,6 +460,20 @@ export function createApp(options = {}) {
         const type = imageType(buf);
         if (!type) return send(res, 404, { error: 'not an image' });
         res.writeHead(200, { 'Content-Type': type, ...SECURITY_HEADERS, 'Cache-Control': 'private, max-age=604800' });
+        return res.end(buf);
+      }
+      // ---- Library (podcasts, audiobooks, ebooks, videos) and Organize: byos-cli's files, by device id
+      const om = url.pathname.match(/^\/api\/(content|organize)\/([0-9a-f]{4,64})(?:\/([a-z-]+)(?:\/([0-9a-f]{16}))?)?$/);
+      if (req.method === 'GET' && om) {
+        const file = organizeFile(cache, om[1], om[2], om[3], om[4]);
+        if (!file) return send(res, 400, { error: 'bad name' });
+        let buf;
+        try { buf = readFileSync(file); } catch { return send(res, 404, { error: 'none yet' }); }
+        if (file.endsWith('.json')) return send(res, 200, buf);
+        if (file.endsWith('.lrc')) { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS }); return res.end(buf); }
+        const type = imageType(buf);
+        if (!type) return send(res, 404, { error: 'not an image' });
+        res.writeHead(200, { 'Content-Type': type, ...SECURITY_HEADERS, 'Cache-Control': 'no-cache' });
         return res.end(buf);
       }
       if (req.method === 'GET' && url.pathname === '/api/sources') return send(res, 200, { sources: settings.sources() });
@@ -415,7 +525,12 @@ export function createApp(options = {}) {
         return await upload(req, res, url);
       }
       if (req.method === 'POST' && url.pathname === '/api/firmware') {
-        return await firmwareUpload(req, res);
+        return await firmwareUpload(req, res, url);
+      }
+      // the HiBy players on USB as Windows describes them (model detection in storage/DAC mode)
+      if (req.method === 'GET' && url.pathname === '/api/usb-players') {
+        const text = await usbQuery();
+        return send(res, 200, { supported: text !== null, devices: text === null ? [] : parsePnp(text) });
       }
       if (m) {
         const job = jobs.get(m[1]);
@@ -562,9 +677,127 @@ export function createApp(options = {}) {
         }
         return out;
       }
+      // ---- companion sync: a backup to restore is named by the token /api/companion/upload gave;
+      // the import's choices are written to the runner's cache.
+      // ---- ByOS backups: pulled into the backup folder; a file to check or send by its upload token
+      case 'backup-create': {
+        if (!rest.pull) return rest;
+        const { pull: _p, ...keep } = rest;
+        return { ...keep, out: backupFolder() };
+      }
+      case 'backup-pull':
+        return { ...rest, out: backupFolder() };
+      case 'backup-show':
+      case 'backup-push': {
+        const { file, ...keep } = rest;
+        const f = typeof file === 'string' ? uploads.get(file) : undefined;
+        if (!f) throw new UsageError('choose the backup file again');
+        return { ...keep, file: f };
+      }
+      case 'settings-show':
+      case 'settings-restore': {
+        const { file, ...keep } = rest;
+        const f = typeof file === 'string' ? uploads.get(file) : undefined;
+        if (!f) throw new UsageError('choose the backup file again');
+        return { ...keep, file: f };
+      }
+      case 'settings-backup': {
+        const dir = path.join(configDir, 'backups');
+        mkdirSync(dir, { recursive: true });
+        const stamp = new Date().toISOString().replace(/:/g, '-').replace(/\..*$/, '');
+        return { ...rest, out: path.join(dir, `HiBy ${stamp}.byos-settings`) };
+      }
+      // ---- Organize: the items to look up and the changes to send are written to the cache
+      case 'org-fetch': {
+        const { keys, ...keep } = rest;
+        if (keys === undefined) return keep;
+        if (!Array.isArray(keys) || keys.length > 500 || keys.some((k) => typeof k !== 'string' || !/^[0-9a-f]{16}$/.test(k))) throw new UsageError('keys: up to 500 item keys');
+        const f = path.join(cache, 'organize', `items-${keep.kind === 'lyrics' ? 'lyrics' : 'covers'}.json`);
+        mkdirSync(path.dirname(f), { recursive: true });
+        writeFileSync(f, JSON.stringify(keys));
+        return { ...keep, items: f };
+      }
+      case 'org-apply': {
+        const { changes, ...keep } = rest;
+        const f = path.join(cache, 'organize', 'plan.json');
+        mkdirSync(path.dirname(f), { recursive: true });
+        writeFileSync(f, JSON.stringify(checkChanges(changes)));
+        return { ...keep, plan: f };
+      }
+      case 'spotify-import': {
+        const { choices, ...keep } = rest;
+        if (choices === undefined || choices === null) return keep;
+        if (typeof choices !== 'object' || Array.isArray(choices)) throw new UsageError('choices: an object');
+        const clean = {};
+        for (const [k, v] of Object.entries(choices)) {
+          if (!/^(pos:\d{1,6}|[A-Za-z0-9]{10,40})$/.test(k) || typeof v !== 'string' || (v !== 'skip' && checkPath(v))) throw new UsageError('choices: bad entry');
+          clean[k] = v;
+        }
+        const f = path.join(cache, 'spotify', 'choices.json');
+        mkdirSync(path.dirname(f), { recursive: true });
+        writeFileSync(f, JSON.stringify(clean));
+        return { ...keep, choices: f };
+      }
       default:
         return rest;
     }
+  }
+
+  // Backups the user picked in this window, by an opaque token (the page never names a file).
+  const uploads = new Map();
+  // ByOS backups: the folder the user chose (remembered in the settings), else config/backups
+  function backupFolder() {
+    const chosen = settings.read().backupFolder;
+    const dir = typeof chosen === 'string' && path.isAbsolute(chosen) && isDir(chosen) ? chosen : path.join(configDir, 'backups');
+    mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+  function backupFolderInfo() {
+    const chosen = settings.read().backupFolder;
+    const ok = typeof chosen === 'string' && path.isAbsolute(chosen) && isDir(chosen);
+    const dir = backupFolder();
+    let files = [];
+    try {
+      files = readdirSync(dir).filter((n) => /^byos-backup.*\.tar$/.test(n)).map((n) => ({ name: n, size: statSync(path.join(dir, n)).size }))
+        .sort((x, y) => (y.name.replace(/^\D+/, '') > x.name.replace(/^\D+/, '') ? 1 : -1)).slice(0, 50);
+    } catch { /* none */ }
+    return { path: dir, chosen: ok, name: path.basename(dir), files };
+  }
+  async function backupUpload(req, res) {
+    const length = Number(req.headers['content-length']);
+    if (!Number.isFinite(length) || length <= 0 || length > 20 * 1024 * 1024) throw new UsageError('a ByOS backup is at most 20 MB');
+    const dir = path.join(os.tmpdir(), `byos-desktop-${process.pid}-companion`);
+    mkdirSync(dir, { recursive: true });
+    const k = randomBytes(12).toString('hex');
+    const name = String(req.headers['x-byos-name'] ?? '');
+    const f = path.join(dir, /^byos-backup(-auto|-before-restore)?-\d{8}-\d{4}(-\d{1,2})?\.tar$/.test(name) ? `${k}-${name}` : `${k}.tar`);
+    await pipeline(req, createWriteStream(f, { flags: 'wx' }));
+    uploads.set(k, f);
+    return send(res, 200, { token: k });
+  }
+  async function companionUpload(req, res) {
+    const length = Number(req.headers['content-length']);
+    if (!Number.isFinite(length) || length <= 0 || length > 512 * 1024) throw new UsageError('a settings backup is at most 512 KB');
+    const dir = path.join(os.tmpdir(), `byos-desktop-${process.pid}-companion`);
+    mkdirSync(dir, { recursive: true });
+    const k = randomBytes(12).toString('hex');
+    const f = path.join(dir, `${k}.byos-settings`);
+    await pipeline(req, createWriteStream(f, { flags: 'wx' }));
+    uploads.set(k, f);
+    return send(res, 200, { token: k });
+  }
+
+  // A file byos-cli made for the user: a backup (config/backups) or a missing-songs list
+  // (cache/spotify), by plain name only, inside those folders.
+  function companionFile(res, kind, name) {
+    const dir = kind === 'backup' ? path.join(configDir, 'backups') : kind === 'missing' ? path.join(cache, 'spotify') : null;
+    if (!dir || typeof name !== 'string' || !/^[^\\/:*?"<>|]{1,200}$/.test(name) || name.startsWith('.')) return send(res, 400, { error: 'bad name' });
+    let body;
+    try { body = readFileSync(path.join(dir, name)); } catch { return send(res, 404, { error: 'not found' }); }
+    const type = kind === 'backup' ? 'text/plain; charset=utf-8' : name.endsWith('.m3u8') ? 'audio/x-mpegurl; charset=utf-8' : 'text/csv; charset=utf-8';
+    res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': type,
+      'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}` });
+    return res.end(body);
   }
 
   // The music and audiobook folders of every HiBy's links (byos-cli's links.json files), for the
@@ -616,7 +849,10 @@ export function createApp(options = {}) {
   // Receives an official firmware file the user picked into a private temporary folder, then
   // runs "byos-cli firmware-fetch --from" on it: byos-cli checks it (size, MD5, SHA-256) and
   // keeps its own copy. The temporary copy is deleted when the job ends.
-  async function firmwareUpload(req, res) {
+  async function firmwareUpload(req, res, url) {
+    // the player the user chose: byos-cli then says when the file is another player's firmware
+    const model = url?.searchParams.get('model') || undefined;
+    if (model !== undefined && !/^[a-z0-9_]{1,32}$/.test(model)) throw new UsageError('model: a player id');
     const length = Number(req.headers['content-length']);
     if (!Number.isFinite(length) || length <= 0 || length > MAX_FIRMWARE) throw new UsageError('bad Content-Length');
     if (resolved.error) throw Object.assign(new Error(resolved.error), { status: 503 });
@@ -626,7 +862,7 @@ export function createApp(options = {}) {
     let job;
     try {
       await pipeline(req, createWriteStream(local, { flags: 'wx' }));
-      job = startJob('firmware-fetch', { from: local }, cleanup);
+      job = startJob('firmware-fetch', { from: local, model }, cleanup);
     } catch (e) {
       cleanup();
       throw e;
@@ -644,6 +880,7 @@ export function createApp(options = {}) {
   return {
     server,
     token,
+    boot,
     resolved,
     updater,
     jobs,
@@ -681,6 +918,7 @@ export function createApp(options = {}) {
 
 const FOLDER_KINDS = {
   music: ['Music', 'Choose your music folder for ByOS'],
+  backup: ['ByOS backups', 'Choose where to keep your ByOS backups (for example your Google Drive folder)'],
   audiobooks: ['Audiobooks', 'Choose your audiobooks folder for ByOS'],
   ebooks: ['Books', 'Choose your books folder for ByOS'],
   video: ['Videos', 'Choose your video folder for ByOS'],
@@ -718,14 +956,67 @@ function demoFolder(kind = 'music') {
   return Promise.resolve(d);
 }
 
-// The demo's app update: version 0.9.0 finds a signed 0.9.1 served from memory (no network).
-// BYOS_MOCK_APP_UPDATE=none: the demo app is already the newest.
+// The demo's app update: version 0.9.0 finds a signed 0.9.1 served from memory (no network); the
+// list also has two betas of 0.10.0 (pre-releases) and an older 0.8.0, for the Beta Versions
+// switch and the version list. BYOS_MOCK_APP_UPDATE=none: the demo app is already the newest.
+// BYOS_MOCK_APP_VERSION=0.10.0-beta: the demo app says it is that version (a beta: betas on).
 function demoUpdater() {
   const none = process.env.BYOS_MOCK_APP_UPDATE === 'none';
-  const d = demoRelease({ current: '0.9.0', latest: none ? '0.9.0' : '0.9.1' });
-  const home = path.join(os.tmpdir(), 'byos-desktop-mock-home');
+  const current = /^\d+\.\d+\.\d+(-beta(\.\d+)?)?$/.test(process.env.BYOS_MOCK_APP_VERSION ?? '') ? process.env.BYOS_MOCK_APP_VERSION : '0.9.0';
+  const others = DEMO_OTHERS.filter((v) => v.version !== current);
+  const d = demoRelease({ current, latest: none ? current : '0.9.1', others });
+  const home = demoDir('home');
   rmSync(path.join(home, 'updates'), { recursive: true, force: true });
   return new AppUpdater({ version: d.current, home, keys: [d.key.pub], api: DEMO_API, downloads: DEMO_DOWNLOADS, fetch: d.fetch });
+}
+
+// About › Permissions on Windows. javaPath: the java.exe byos-cli runs on (the program's own
+// runtime). The fix runs the program's elevated helper, "ByOS.exe --firewall add": one UAC prompt,
+// one fixed rule (lib/permissions.mjs, desktop/windows/launcher.c firewall_helper).
+function windowsPermissions(options, resolved) {
+  const appDir = options.appDir ?? null;
+  const javaPath = appDir ? path.join(appDir, 'runtime', 'java', 'bin', 'java.exe')
+    : resolved.kind === 'jar' && path.isAbsolute(resolved.program ?? '') ? `${resolved.program.replace(/\.exe$/i, '')}.exe` : null;
+  const ps = (script, timeout) => new Promise((resolve) => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { timeout, windowsHide: true, maxBuffer: 1 << 20 },
+      (err, stdout) => resolve({ err, code: err?.code ?? 0, out: String(stdout ?? '') }));
+  });
+  async function status() {
+    if (process.platform !== 'win32' || !javaPath) return { supported: false };
+    const r = await ps(permissionsScript(javaPath), 30000);
+    const st = permissionState(r.err && !r.out ? null : r.out.trim() || null);
+    return { supported: true, canFix: !!options.launcher, install: options.installMode ?? null, rule: RULE_NAME, ...st };
+  }
+  return {
+    status,
+    async allowFirewall() {
+      if (process.platform !== 'win32' || !options.launcher || !appDir) throw new UsageError('only the Windows program can ask Windows for this');
+      const q = (x) => `'${String(x).replace(/'/g, "''")}'`;
+      // -Verb RunAs: Windows' own permission prompt (UAC). Declined: 1223 (ERROR_CANCELLED).
+      const script = `try { $p = Start-Process -FilePath ${q(options.launcher)} -ArgumentList @('--firewall','add','--app-dir',${q(`"${appDir}"`)}) -Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode } catch { exit 1223 }`;
+      const r = await ps(script, 180000);
+      const code = typeof r.code === 'number' ? r.code : 1;
+      return { ...(await status()), result: code === 0 ? 'done' : code === 1223 ? 'cancelled' : 'failed' };
+    },
+    open(what) {
+      if (process.platform !== 'win32') return;
+      const [cmd, args] = what === 'network' ? ['explorer.exe', ['ms-settings:network-status']] : ['mmc.exe', ['devmgmt.msc']];
+      const c = spawn(cmd, args, { detached: true, stdio: 'ignore' });
+      c.on('error', () => {});
+      c.unref();
+    },
+  };
+}
+
+// The demo: Wi-Fi not allowed yet until "Allow" is pressed, a private network, the HiBy on USB.
+function demoPermissions() {
+  let firewall = process.env.BYOS_MOCK_FIREWALL ?? 'missing';
+  const status = () => ({ supported: true, canFix: true, install: 'installed', rule: RULE_NAME, firewall, network: 'private', networks: [{ alias: 'Wi-Fi', category: 'private' }], usb: 'ready' });
+  return {
+    status: async () => status(),
+    async allowFirewall() { firewall = 'allowed'; return { ...status(), result: 'done' }; },
+    open() {},
+  };
 }
 
 function parseArgs(argv) {
@@ -742,6 +1033,12 @@ function parseArgs(argv) {
     // given by the Windows launcher: this program's version and %LOCALAPPDATA%\ByOS Desktop
     else if (a === '--app-version') o.appVersion = argv[++i];
     else if (a === '--app-home') o.appHome = argv[++i];
+    // also from the launcher: where this runner writes how it starts and ends (appending), the
+    // program (for its elevated firewall helper), its folder, and how it was installed
+    else if (a === '--log') o.log = argv[++i];
+    else if (a === '--launcher') o.launcher = argv[++i];
+    else if (a === '--app-dir') o.appDir = argv[++i];
+    else if (a === '--install-mode') o.installMode = argv[++i] === 'installed' ? 'installed' : 'portable';
     else if (a === '--help' || a === '-h') o.help = true;
     else throw new Error(`unknown option ${a}`);
   }
@@ -771,30 +1068,63 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     process.exit(1);
   }
   if (o.help) {
-    console.log('node server.mjs [--mock] [--cli PATH] [--port N] [--open] [--config DIR] [--adb PATH] [--url-file PATH] [--app-version V --app-home DIR]');
+    console.log('node server.mjs [--mock] [--cli PATH] [--port N] [--open] [--config DIR] [--adb PATH] [--url-file PATH] [--log FILE] [--app-version V --app-home DIR]');
     process.exit(0);
   }
+  // How this runner starts and ends, appended to --log (server.log next to the Windows program):
+  // never again a runner that is gone without a word (lib/lifecycle.mjs).
+  const log = lifeLogger(o.log);
+  const started = Date.now();
+  let stopping = false;
+  let app = null;
+  const stop = (why = 'asked to stop') => {
+    if (stopping) return;
+    stopping = true;
+    log(`stopping: ${why}`);
+    (app ? app.close() : Promise.resolve()).then(() => process.exit(0), () => process.exit(0));
+  };
+  installCrashLogging(process, log, { stop, started });
+  // The launcher starts the runner again on the same address after it stopped: the same token
+  // (passed in the environment, not on the command line) keeps the window's session valid.
+  const tokenEnv = process.env.BYOS_SERVER_TOKEN;
+  delete process.env.BYOS_SERVER_TOKEN; // byos-cli never sees it
+  if (typeof tokenEnv === 'string' && /^[0-9a-f]{32,128}$/.test(tokenEnv)) o.token = tokenEnv;
+  log(`start: ByOS ${o.appVersion ?? 'dev'}, Node.js ${process.version}, ${o.installMode ?? 'not the Windows program'}${o.port ? `, port ${o.port} asked` : ''}${o.token ? ', same session as before' : ''}`);
   const swept = sweepStaleTemp();
   if (swept) console.log(`Removed ${swept} temporary upload folder(s) left by an earlier run.`);
   // "Restart to Update": this runner ends; the launcher sees updates\restart and starts the new program
-  o.onRestart = () => stop();
-  const app = createApp(o);
+  o.onRestart = () => stop('restart to update');
+  app = createApp(o);
   if (app.resolved.error) console.warn(`Warning: ${app.resolved.error}`);
-  const base = await app.listen(o.port);
+  let base;
+  try {
+    base = await app.listen(o.port);
+  } catch (e) {
+    log(`cannot listen on port ${o.port || 'any'}: ${e.code ?? e.message}`);
+    process.exit(e.code === 'EADDRINUSE' ? EXIT_PORT_TAKEN : 1);
+  }
+  // After the start, an error or a close of the listening socket is said, and a socket that
+  // closed by itself ends the runner (the launcher starts it again) instead of leaving a runner
+  // that answers nobody.
+  app.server.on('error', (e) => log(`server error: ${e.code ?? ''} ${e.message}`));
+  app.server.on('close', () => {
+    if (stopping) return;
+    log('the listening socket closed by itself');
+    process.exit(EXIT_SOCKET_CLOSED);
+  });
   // The address carries the token once; the page then keeps it in an HttpOnly cookie.
   const url = `${base}?t=${app.token}`;
-  console.log(`ByOS desktop scaffold: ${url}  (byos-cli: ${app.resolved.kind ?? 'missing'})`);
+  // With --url-file (the Windows launcher), the token is only in that file, not in the log.
+  console.log(`ByOS: ${o.urlFile ? base : url}  (byos-cli: ${app.resolved.kind ?? 'missing'})`);
   console.log('Keep this address private: it gives full access to the connected HiBy.');
   console.log('Press Ctrl+C to stop.');
+  log(`listening on ${base}`);
   if (o.open) openWindow(url);
   // The Windows launcher (desktop/windows/launcher.c) reads the address from here; only this user can read it.
   if (o.urlFile) writeFileSync(o.urlFile, `${url}\n`, { mode: 0o600 });
-  let stopping = false;
-  const stop = () => {
-    if (stopping) return;
-    stopping = true;
-    app.close().then(() => process.exit(0));
-  };
-  process.on('SIGINT', stop);
-  process.on('SIGTERM', stop);
+  // BYOS_TEST_CRASH (tests only): how a runner that fails is logged
+  const crash = process.env.BYOS_TEST_CRASH;
+  if (crash === 'throw') setTimeout(() => { throw new Error('test crash'); }, 50);
+  if (crash === 'reject') setTimeout(() => { Promise.reject(new Error('test rejection')); }, 50);
+  if (crash === 'close') setTimeout(() => app.server.close(), 50);
 }

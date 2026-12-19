@@ -1010,6 +1010,12 @@ function setView(v) {
   renderLibrary();
 }
 
+// The sidebar's Library › Music and Audiobooks: the HiBy's library panel on that view.
+export function setDeviceView(v) {
+  devLib.view = v;
+  devLib.selected?.clear?.();
+}
+
 export function mediaLocation() {
   if (C.appState.view === 'computer') return `/${pcLib.view}`;
   return C.appState.tab === 'library' && devLib.view !== 'albums' ? `/${devLib.view}` : '';

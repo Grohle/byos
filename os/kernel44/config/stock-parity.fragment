@@ -1,0 +1,134 @@
+# K4 stock-parity: choices that make the kernel match the stock R3 II 2025 / R1 kernel
+# (both stock kernels are the same build: 69 bytes differ, same DTB).
+# Base: Starnished66/compas-kernel@7154e8a configs/r3ii_2025/r3ii_2025-parity.config +
+# the non-zram part of compas-r3ii_2025.config (GPL-2.0), adjusted by K4 against the
+# stock kallsyms (see docs/research_kernel44_zram.md).
+
+# Provisional R3 II 2025 compatibility profile derived from this board's pinned
+# stock kallsyms names and OEM module ABI constraints. It is not a recovered
+# .config; preparation.json records the stock-image symbol evidence.
+
+# Stock kallsyms includes SLAB allocator symbols and R3II OEM modules import
+# kmalloc_caches. Keep SLAB as the conservative allocator-layout candidate.
+CONFIG_SLAB=y
+# CONFIG_SLUB is not set
+
+# USB host: drives (SCSI disk under usb-storage) and DACs
+CONFIG_SCSI=y
+CONFIG_BLK_DEV_SD=y
+CONFIG_USB_STORAGE=y
+CONFIG_SND_USB=y
+CONFIG_SND_USB_AUDIO=y
+
+# R3II_2025 stock vmlinux-string evidence contains no Type-C/TCPM/FUSB302
+# symbols, and its target DTB exposes no Type-C controller. Disable the
+# Pro-II-specific controller stack rather than inheriting it from that board.
+# CONFIG_TYPEC is not set
+# CONFIG_TYPEC_TCPM is not set
+# CONFIG_TYPEC_FUSB302 is not set
+
+# The full R3II stock kallsyms includes PCA953x and its IRQ implementation.
+# Keep these compiled for stock-kernel parity despite no matching board DT node
+# or OEM expander module.
+CONFIG_GPIO_PCA953X=y
+CONFIG_GPIO_PCA953X_IRQ=y
+
+# USB DAC: the stock kernel's audio gadget is uac_sa (patch 0008, its
+# f_uac2_* symbols are that function's), not the ALSA-backed UAC1/UAC2
+# CONFIG_USB_CONFIGFS_F_UAC1 is not set
+# CONFIG_USB_CONFIGFS_F_UAC2 is not set
+CONFIG_USB_CONFIGFS_F_UAC_SA=y
+
+# Initial size-oriented candidate choice, not a recovered R3II config value.
+CONFIG_CC_OPTIMIZE_FOR_SIZE=y
+
+# No compaction implementation appears in the full R3II stock kallsyms table.
+# COMPACTION changes allocator structures, so keep it disabled for ABI safety.
+# CONFIG_COMPACTION is not set
+# CONFIG_CMA is not set
+# CONFIG_DMA_CMA is not set
+# CONFIG_DEBUG_SLAB is not set
+# CONFIG_DEBUG_SPINLOCK is not set
+# CONFIG_DEBUG_MUTEXES is not set
+# CONFIG_DEBUG_LOCK_ALLOC is not set
+# CONFIG_LOCKDEP is not set
+
+# LED triggers: the stock kernel registers them for rfkill, the power supplies,
+# NAND and the keyboard; "breathing" (patch 0007) is the charging LED's
+CONFIG_LEDS_TRIGGERS=y
+CONFIG_LEDS_TRIGGER_BREATHING=y
+
+# /sys/class/usb_gadget/android0 (state, event, soft_disconnect: patch 0005)
+CONFIG_USB_CONFIGFS_UEVENT=y
+
+# Bluetooth HID through userspace, and the filesystems the stock kernel reads
+CONFIG_UHID=y
+CONFIG_MSDOS_FS=y
+CONFIG_ISO9660_FS=y
+
+# FAT long names and the NLS default in UTF-8, as on the stock kernel. Its FAT
+# default codepage is 936; 437 here, which only affects 8.3 names that have no
+# long name.
+CONFIG_FAT_DEFAULT_IOCHARSET="utf8"
+CONFIG_NLS_DEFAULT="utf8"
+
+# In the defconfig, not in the stock kernel
+# CONFIG_NFS_FS is not set
+# CONFIG_EXT4_FS is not set
+# CONFIG_EXT2_FS is not set
+# CONFIG_CAN is not set
+# Ingenic's own CAN and CDBUS drivers do not depend on CAN: off by hand,
+# or the link fails on alloc_candev and friends
+# CONFIG_INGENIC_CAN is not set
+# CONFIG_INGENIC_CDBUS is not set
+# CONFIG_MEDIA_SUPPORT is not set
+# CONFIG_SPI_SPIDEV is not set
+# CONFIG_ETHERNET is not set
+# CONFIG_PHYLIB is not set
+# CONFIG_USB_CONFIGFS_ACM is not set
+# CONFIG_USB_CONFIGFS_SERIAL is not set
+
+# --- from compas-r3ii_2025.config (stock compatibility, no zram) ---
+# Compas R3 compatibility additions. OEM display and radio modules remain selected.
+# Player and bootloader mount FAT with codepage 936.
+CONFIG_NLS_CODEPAGE_936=y
+CONFIG_FAT_DEFAULT_CODEPAGE=936
+
+# Retain ABI-sensitive network structures and readable boot traces.
+CONFIG_CFG80211=y
+CONFIG_NETFILTER=y
+CONFIG_NETFILTER_INGRESS=y
+CONFIG_DEBUG_FS=y
+CONFIG_KALLSYMS=y
+CONFIG_KALLSYMS_ALL=y
+
+# Keep CFQ for the initial kernel compatibility comparison.
+CONFIG_IOSCHED_CFQ=y
+CONFIG_DEFAULT_CFQ=y
+CONFIG_DEFAULT_IOSCHED="cfq"
+
+# --- K4: present in the stock kernel's kallsyms, missing from the kit fragments ---
+# (marker symbols: key_type_keyring, init_cifs, smb3_*, init_ntfs_fs,
+# ntfs_file_write_iter, __fscache_register_netfs, dns_query, cryptoloop_init).
+# KEYS also changes struct cred (keyring pointers before ->user, ->user_ns,
+# ->group_info), so it must match the stock kernel for any module that reads
+# the credentials of current through an inline accessor.
+CONFIG_KEYS=y
+CONFIG_CIFS=y
+CONFIG_CIFS_SMB2=y
+CONFIG_CIFS_XATTR=y
+CONFIG_CIFS_POSIX=y
+CONFIG_FSCACHE=y
+CONFIG_DNS_RESOLVER=y
+CONFIG_NTFS_FS=y
+CONFIG_NTFS_RW=y
+CONFIG_BLK_DEV_CRYPTOLOOP=y
+
+# --- K4: the stock kernel initialises the DWC2 OTG controller in its probe
+# (no "dwc2_init_thread" string in the stock image). The SDK defconfig's
+# QUICK_START probes in a kthread and returns 0 at once: if the init then
+# fails, the driver stays bound with no drvdata and dwc2_driver_shutdown()
+# oopses at power-off (seen in the VM, where the OTG core is not modelled:
+# the player's auto power-off ended in a kernel panic; the stock kernel
+# powered down cleanly).
+# CONFIG_USB_DWC2_QUICK_START is not set

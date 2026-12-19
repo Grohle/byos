@@ -155,28 +155,39 @@ ICONS.books = s => tile(s, [[0, '#ffb84a'], [1, '#ff7b00']],
    </g>
    <path d="M50 31.3V71" stroke="#c9b9a4" stroke-width=".9"/>`);
 
-// DAC USB: caja de aluminio con pantalla (espectro), rueda de volumen, RCA rojo/blanco y puerto USB-C
-ICONS.dac = s => {
-  const bars = [8, 13, 10, 15, 9, 12, 6].map((h, i) => `<rect x="${24.6 + i * 3.9}" y="${53 - h}" width="2.5" height="${h}" rx=".8"/>`).join('');
-  return tile(s, [[0, '#8583ff'], [1, '#3f3cc8']],
-    lin('al', [[0, '#ffffff'], [.55, '#e4e4ea'], [1, '#b9b9c1']]) + lin('ed', [[0, '#8a8a93'], [1, '#5c5c64']])
-    + lin('lcd', [[0, '#1d1d24'], [1, '#09090c']]) + lin('bar', [[0, '#7cf2ff'], [1, '#18a8ff']])
-    + rad('kn', [[0, '#ffffff'], [.6, '#dcdce2'], [1, '#8e8e96']], .4, .3, .75) + shadow('sh', 2.2, 2.2, .38, '#14125a')
-    + rad('jr', [[0, '#3a0a0a'], [.45, '#3a0a0a'], [.5, '#ff453a'], [1, '#b3150c']]) + rad('jw', [[0, '#202024'], [.45, '#202024'], [.5, '#ffffff'], [1, '#b8b8c0']]),
-    `<g filter="url(#sh)"><rect x="14" y="28.5" width="72" height="45" rx="8" fill="url(#ed)"/></g>
-     <rect x="14" y="27" width="72" height="44" rx="8" fill="url(#al)"/>
-     <rect x="14.4" y="27.4" width="71.2" height="43.2" rx="7.6" fill="none" stroke="#fff" stroke-width=".8"/>
-     <rect x="21.5" y="34" width="32" height="22" rx="3.5" fill="url(#lcd)"/>
-     <g fill="url(#bar)">${bars}</g>
-     <rect x="21.5" y="34" width="32" height="22" rx="3.5" fill="none" stroke="#000" stroke-opacity=".35" stroke-width=".6"/>
-     <circle cx="26.2" cy="63.5" r="3.6" fill="url(#jr)"/><circle cx="35.6" cy="63.5" r="3.6" fill="url(#jw)"/>
-     <rect x="43" y="61.7" width="10.5" height="3.8" rx="1.9" fill="#1a1a1f"/><rect x="45" y="63.1" width="6.5" height="1" rx=".5" fill="#6a6a72"/>
-     <circle cx="69.5" cy="49" r="11.6" fill="#8e8e96" fill-opacity=".55"/>
-     <circle cx="69.5" cy="48.4" r="10.6" fill="url(#kn)"/>
-     <circle cx="69.5" cy="48.4" r="10.6" fill="none" stroke="#000" stroke-opacity=".18" stroke-width=".6"/>
-     <circle cx="69.5" cy="48.4" r="7.2" fill="none" stroke="#000" stroke-opacity=".07" stroke-width="1.2"/>
-     <circle cx="${f(69.5 + 6.6 * Math.cos(-125 * D))}" cy="${f(48.4 + 6.6 * Math.sin(-125 * D))}" r="1.6" fill="#ff7a1a"/>`);
-};
+// DAC (app de valvulas, 15-12): una valvula encendida sobre fondo calido oscuro: cristal con
+// cupula, placas grises, filamento naranja, getter plateado arriba, zocalo de baquelita y el
+// resplandor ambar que se derrama alrededor (como en la app)
+ICONS.dac = s => tile(s, [[0, '#4a2c1e'], [1, '#100907']],
+  rad('bloom', [[0, '#ff9a3c', .85], [.35, '#ff7a1e', .45], [1, '#ff6a10', 0]], .5, .5, .5)
+  + rad('core', [[0, '#fff1c8'], [.35, '#ffb24a'], [1, '#ff6a10', 0]], .5, .5, .5)
+  + lin('glass', [[0, '#ffffff', .16], [.5, '#ffffff', .04], [1, '#ffffff', .12]], 0, 0, 1, 0)
+  + lin('plate', [[0, '#2b2b31'], [.5, '#4a4a52'], [1, '#26262b']], 0, 0, 1, 0)
+  + lin('getter', [[0, '#d8d8de'], [.45, '#7c7c86'], [1, '#3a3a42']], 0, 0, 0, 1)
+  + lin('base', [[0, '#3a2c26'], [.45, '#1f1714'], [1, '#0c0908']], 0, 0, 1, 0)
+  + lin('hl', [[0, '#ffffff', 0], [.15, '#ffffff', .75], [.85, '#ffffff', .55], [1, '#ffffff', 0]], 0, 0, 0, 1)
+  + blur('gb', 5) + blur('gs', 1.4) + shadow('sh', 1.8, 1.8, .5, '#000'),
+  `<ellipse cx="50" cy="50" rx="48" ry="44" fill="url(#bloom)" filter="url(#gb)"/>
+   <ellipse cx="50" cy="50" rx="30" ry="30" fill="url(#bloom)" filter="url(#gb)" opacity=".8"/>
+   <ellipse cx="50" cy="83" rx="22" ry="3.2" fill="#000" opacity=".55" filter="url(#gs)"/>
+   <ellipse cx="50" cy="82" rx="26" ry="3" fill="#ff8a2a" opacity=".22" filter="url(#gs)"/>
+   <g filter="url(#sh)"><rect x="35" y="70" width="30" height="12" rx="3" fill="url(#base)"/></g>
+   <rect x="35.6" y="70.4" width="28.8" height=".8" rx=".4" fill="#8a7466" opacity=".55"/>
+   <rect x="40" y="38" width="20" height="26" rx="1.6" fill="url(#plate)"/>
+   <path d="M44 38v26M56 38v26" stroke="#5a5a64" stroke-width=".6" opacity=".7"/>
+   <ellipse cx="50" cy="50" rx="14" ry="17" fill="url(#core)" opacity=".55" filter="url(#gb)"/>
+   <rect x="46.2" y="36" width="7.6" height="30" rx="3.8" fill="url(#core)" opacity=".95" filter="url(#gs)"/>
+   <ellipse cx="50" cy="37.2" rx="7" ry="2.4" fill="url(#core)" filter="url(#gs)"/>
+   <rect x="49.1" y="39" width="1.8" height="24" rx=".9" fill="#ffe2a8"/>
+   <ellipse cx="50" cy="36.4" rx="11" ry="1.5" fill="#ffd39a" opacity=".55"/>
+   <ellipse cx="50" cy="65.6" rx="11" ry="1.4" fill="#c9a88a" opacity=".55"/>
+   <path d="M38.2 70V67.5M61.8 70V67.5" stroke="#8c8c96" stroke-width=".7"/>
+   <path d="M33 71V34a17 15 0 0 1 34 0V71Z" fill="url(#glass)"/>
+   <path d="M35.2 31a15 13 0 0 1 29.6 0Z" fill="url(#getter)" opacity=".85"/>
+   <path d="M33 71V34a17 15 0 0 1 34 0V71" fill="none" stroke="#fff" stroke-opacity=".42" stroke-width=".8"/>
+   <rect x="48.6" y="15.6" width="2.8" height="4.6" rx="1.2" fill="#cfcfd6" opacity=".85"/>
+   <rect x="36.4" y="30" width="2.2" height="38" rx="1.1" fill="url(#hl)" opacity=".7"/>
+   <rect x="62.6" y="34" width="1.2" height="32" rx=".6" fill="url(#hl)" opacity=".3"/>`);
 
 // Streaming (etiqueta "Tidal" en la pantalla de inicio): tres ondas fluidas en cian; NO es el logotipo de Tidal
 ICONS.tidal = s => {
@@ -191,6 +202,21 @@ ICONS.tidal = s => {
        <path d="${wave(50, 7, .5)}" stroke="url(#w2)"/>
        <path d="${wave(64, 6, -.4)}" stroke="url(#w3)" stroke-width="5"/>
      </g>`);
+};
+
+// Spotify Connect app (working name "Wavify", docs/research_spotify_client.md): owner's brief
+// "blue on a white background, iOS style, waves instead of stripes". Deliberately NOT Spotify's mark:
+// no green, no circle, no arcs: three stacked SOUND WAVES (sines of different phase, thickest on
+// top, like a waveform), blue gradient on a white tile like iOS's own white-tile apps.
+ICONS.wavify = s => {
+  const wave = (y, amp, ph, k = 1.25) => { let d = ''; for (let x = 19; x <= 81.01; x += 1) d += (x === 19 ? 'M' : 'L') + f(x) + ' ' + f(y + amp * Math.sin((x - 19) / 62 * 2 * Math.PI * k + ph)); return d; };
+  return tile(s, [[0, '#ffffff'], [1, '#edf1f7']],
+    linU('wb', [[0, '#3aa6ff'], [1, '#0a50f0']], 19, 0, 81, 0) + shadow('sh', 1.3, 1.5, .2, '#06308a'),
+    `<g filter="url(#sh)" fill="none" stroke="url(#wb)" stroke-linecap="round">
+       <path d="${wave(34, 6.2, .2)}" stroke-width="8.4"/>
+       <path d="${wave(51, 5.2, 1.1)}" stroke-width="7"/>
+       <path d="${wave(66.5, 4.2, 2)}" stroke-width="5.6"/>
+     </g>`, { light: true });
 };
 
 // Streaming (etiqueta "Qobuz"): disco compacto iridiscente sobre azul; NO es el logotipo de Qobuz
@@ -254,6 +280,22 @@ ICONS.radio = s => tile(s, [[0, '#cf8cff'], [1, '#7d34e0']],
    <path d="M67 48.5v8" stroke="#ff453a" stroke-width="1.6" stroke-linecap="round"/>
    <circle cx="60" cy="69" r="3.6" fill="#b9aed6"/><circle cx="72" cy="69" r="3.6" fill="#b9aed6"/>
    <circle cx="60" cy="68.4" r="3" fill="#f4f0fb"/><circle cx="72" cy="68.4" r="3" fill="#f4f0fb"/>`);
+
+// Podcasts (15-12): microfono de estudio (capsula con rejilla, horquilla y pie) con ondas a los
+// lados, en blanco sobre un degradado coral -> frambuesa (propio: ni el lila de Radio ni el de otros)
+ICONS.podcasts = s => tile(s, [[0, '#ff9a62'], [.5, '#f35a64'], [1, '#c2266e']],
+  shadow('sh', 1.6, 1.8, .30, '#5a0a2c') + lin('cap', [[0, '#ffffff'], [1, '#ffe6e1']]) + rad('gl', [[0, '#ffffff', .20], [1, '#ffffff', 0]], .5, .15, .7),
+  `<rect width="100" height="100" fill="url(#gl)"/>
+   <g filter="url(#sh)">
+     <rect x="39" y="19" width="22" height="38" rx="11" fill="url(#cap)"/>
+     <g stroke="#f06a6a" stroke-opacity=".55" stroke-width="1.6" stroke-linecap="round"><path d="M43.5 29h13M43.5 34h13M43.5 39h13M43.5 44h13"/></g>
+     <g fill="none" stroke="#fff" stroke-linecap="round">
+       <path d="M31 46a19 19 0 0 0 38 0" stroke-width="4.6"/>
+       <path d="M50 65.5v10M40 77h20" stroke-width="4.6"/>
+       <path d="M22 30a26 26 0 0 0 0 26M78 30a26 26 0 0 1 0 26" stroke-width="3.6" stroke-opacity=".75"/>
+       <path d="M14 24a36 36 0 0 0 0 38M86 24a36 36 0 0 1 0 38" stroke-width="3.2" stroke-opacity=".42"/>
+     </g>
+   </g>`);
 
 // Personalizar: tres deslizadores verticales con relleno de color y pomos blancos
 ICONS.personalize = s => {

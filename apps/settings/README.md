@@ -25,9 +25,10 @@ Open **Settings** on the home screen (grey gear). The old **Customize** app is n
 | Group | Page | What is in it |
 |---|---|---|
 | Connections | **Wi-Fi**, **Bluetooth** | shortcuts to the [Wireless](../wireless/README.md) pages, with the current state |
+| | **Headphones** (1.2) | the [Headphones](../headphones/README.md) app inside Settings: the connected headphones' name on the row, then their battery, noise control, EQ and the other options; back returns to Settings |
 | | **Streaming** | AirPlay and DLNA (need Wi-Fi), HiBy Link (control from the HiBy Music phone app) |
 | | **USB** | USB mode: **USB DAC** (a computer or phone plays through the HiBy) or **Storage** (they see the SD card as a drive); connection status; **USB only (don't charge)** |
-| System | **General** | Info (model, ByOS version, songs, albums, installed apps, storage, free memory, project link), Software Update, Date & Time, Language (13 languages or "same as the system"), auto power-off (Sleep Timer, When Idle) |
+| System | **General** | Info (model, ByOS version, songs, albums, installed apps, storage, free memory, project link), Software Update (with the **Beta Updates** switch, 1.2), Date & Time, Language (13 languages or "same as the system"), auto power-off (Sleep Timer, When Idle), **Back up** (1.2: make a backup now, weekly automatic backups, include accounts or not, and the backups on the card with Restore and Delete) |
 | | **Display & Brightness** | brightness slider, Auto-Lock (screen-off time; music keeps playing) |
 | | **Sound** | Gain, Line Out (with a confirmation), Balance, Play Mode (in order, repeat song, repeat list, shuffle), Gapless, Crossfade (one turns the other off), ES9219 DAC **Digital filter** (8 filters), MSEB, EU high-volume warning, Reset sound settings |
 | | **Battery & power** | Power mode: **Low Power** (30 Hz panel, brightness capped at 40 %), **Normal** (45 Hz, like HiBy's firmware), **Performance** (fastest panel rate); USB only (don't charge) |

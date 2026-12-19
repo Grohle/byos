@@ -23,6 +23,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.core.content.FileProvider
 import org.hibyos.install.ui.App
+import org.hibyos.install.ui.CompanionUi
+import org.hibyos.install.ui.LocalCompanion
 import org.hibyos.install.ui.LocalSync
 import org.hibyos.install.ui.SyncUi
 import java.io.File
@@ -54,6 +56,19 @@ class MainActivity : ComponentActivity(), Host {
         if (uri != null) vm.syncSaveTo(uri)
     }
 
+    /** Android 8 and 9: where to save the checked APK of an older version (Android 10+ uses MediaStore's Downloads). */
+    private val saveApk = registerForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.android.package-archive")) { uri ->
+        if (uri != null) vm.appApkSaveTo(uri)
+    }
+
+    override fun createApkDocument(name: String) {
+        try {
+            saveApk.launch(name)
+        } catch (e: ActivityNotFoundException) {
+            noApp()
+        }
+    }
+
     override fun createSyncDocument(name: String) {
         try {
             saveSyncFile.launch(name)
@@ -81,7 +96,28 @@ class MainActivity : ComponentActivity(), Host {
                 if (busy) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
-            CompositionLocalProvider(LocalSync provides SyncUi(sync, vm.connected)) { App(s, vm) }
+            CompositionLocalProvider(LocalSync provides SyncUi(sync, vm.connected),
+                LocalCompanion provides CompanionUi(vm.companion.state, vm.companion)) { App(s, vm) }
+        }
+        watchNetwork()
+    }
+
+    private var netCallback: android.net.ConnectivityManager.NetworkCallback? = null
+
+    /** A Wi-Fi network that comes up (home, another room, the phone's hotspot): the remembered HiBy is looked for. */
+    private fun watchNetwork() {
+        val cm = getSystemService(android.net.ConnectivityManager::class.java) ?: return
+        val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) {
+                runOnUiThread { vm.networkChanged() }
+            }
+        }
+        try {
+            cm.registerNetworkCallback(android.net.NetworkRequest.Builder()
+                .addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI).build(), cb)
+            netCallback = cb
+        } catch (e: Exception) {
+            // without it the app still connects when it starts and comes back to the front
         }
     }
 
@@ -91,9 +127,14 @@ class MainActivity : ComponentActivity(), Host {
         shared(intent)
     }
 
-    /** Files shared from another app ("Share" › ByOS Install): they go to Send Files. */
+    /** Files shared from another app ("Share" › ByOS): they go to Send Files. Spotify's sign-in comes back here too. */
     private fun shared(intent: Intent?) {
         if (intent == null) return
+        val data = intent.data
+        if (intent.action == Intent.ACTION_VIEW && data != null && data.scheme == "byos-companion") {
+            vm.spotifyRedirect(data.toString())
+            return
+        }
         val uris = ArrayList<Uri>()
         when (intent.action) {
             Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let { uris += it }
@@ -165,6 +206,14 @@ class MainActivity : ComponentActivity(), Host {
     }
 
     override fun onDestroy() {
+        netCallback?.let { cb ->
+            try {
+                getSystemService(android.net.ConnectivityManager::class.java)?.unregisterNetworkCallback(cb)
+            } catch (e: Exception) {
+                // already gone
+            }
+        }
+        netCallback = null
         if (vm.host === this) vm.host = null
         super.onDestroy()
     }

@@ -617,6 +617,10 @@ CC0-1.0, 0BSD).
 - **Windows (first)**: the Tauri bundler, NSIS installer (per-user, no admin) plus an MSI for
   managed installs. The WebView2 bootstrapper for Windows 10. Code signing with an
   Authenticode certificate (owner's decision; unsigned builds show SmartScreen warnings).
+  The scaffold's Windows program already installs per user without admin (`ByOS-Setup.exe`, a
+  small C installer in `desktop/windows/setup.c`, built with zig cc like the launcher), updates
+  in place, and asks Windows Firewall for exactly one rule (desktop/README.md, "Installing it" and
+  "Permissions").
 - **Sidecar**: `byos-cli` built in CI from `android/hibyos-install` (`:cli:fatJar`), then:
   - preferred: a jlink runtime with only the modules `jdeps` reports for the jar (normally
     `java.base`; the CLI's own crypto needs no JDK provider; an estimated 35 MB on disk and

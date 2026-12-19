@@ -27,12 +27,14 @@ enum { PS_BT, PS_WIFI, PS_DLNA, PS_AIRPLAY, PS_HLINK, PS_GAIN, PS_MSEB, PS_LINEO
        PS_EXT,                                   /* desde aqui: claves propuestas (libreria v8) */
        PS_BRIGHT = PS_EXT, PS_BKLON, PS_BKLTIME, PS_IDLE, PS_IDLEMIN, PS_UPDATE,
        PS_EQ, PS_EQPRESET, PS_RESUME, PS_RGAIN, PS_FOLDERSKIP, PS_ALBUMSKIP, PS_BOOTVOLMODE, PS_BOOTVOL,
-       PS_LOCKKEYS, PS_LOCKVOL, PS_INLINE, PS_LED, PS_MQADET, PS_CLOCK24, PS_N };   /* v9 */
+       PS_LOCKKEYS, PS_LOCKVOL, PS_INLINE, PS_LED, PS_MQADET, PS_CLOCK24,   /* v9 */
+       PS_MSEBRANGE, PS_PEQON,                                            /* v10: editores de sonido (sound_ed.inc.c) */
+       PS_VOLWARN, PS_N };                                                /* v11: aviso de volumen de HiBy armado */                                    /* v10: editores de sonido (sound_ed.inc.c) */
 /* clave de la API, desplazamiento en user.ini (= en la estructura de ajustes) y rango valido */
 static const struct { const char *key; short off, lo, hi; } ps_def[PS_N] = {
     { "bt", 0x394, 0, 1 }, { "wifi", 0x3c8, 0, 1 }, { "dlna", 0x3d0, 0, 1 }, { "airplay", 0x3cc, 0, 1 }, { "hibylink", 0x3b4, 0, 1 },
     { "gain", 0x24c, 0, 1 }, { "mseb", 0x420, 0, 1 }, { "lineout", 0x280, 0, 1 }, { "usbmode", 0x274, 0, 2 }, { "balance", 0x254, -10, 10 },
-    { "gapless", 0x234, 0, 1 }, { "fade", 0x3c4, 0, 1 }, { "filter", 0x3c0, 0, 1 }, { "sleep", 0x270, 0, 1 }, { "sleepmin", 0x0c, 5, 120 },
+    { "gapless", 0x234, 0, 1 }, { "fade", 0x3c4, 0, 1 }, { "filter", 0x3c0, 0, HM_FILTER_HI }, { "sleep", 0x270, 0, 1 }, { "sleepmin", 0x0c, 5, 120 },
     { "playmode", 0x250, 0, 3 }, { "volume", 0x23c, 0, 255 }, { "volmax", 0x238, 0, 255 }, { "speed", 0x710, 50, 200 },
     { "bright", 0x18, 1, 100 }, { "bklon", 0x3d4, 0, 1 }, { "bkltime", 0x10, 10, 120 }, { "idle", 0x26c, 0, 1 }, { "idlemin", 0x14, 1, 10 },
     { "update", 0x20, 0, 1 },
@@ -40,6 +42,8 @@ static const struct { const char *key; short off, lo, hi; } ps_def[PS_N] = {
     { "folderskip", 0x390, 0, 1 }, { "albumskip", 0x410, 0, 1 }, { "bootvolmode", 0x244, 0, 1 }, { "bootvol", 0x240, 0, 100 },
     { "lockkeys", 0x264, 0, 1 }, { "lockvol", 0x6e8, 0, 1 }, { "inline", 0x388, 0, 1 }, { "led", 0x458, 0, 1 },
     { "mqadetect", 0x734, 0, 1 }, { "clock24", 0x784, 0, 1 },
+    { "msebrange", 0x424, 40, 200 }, { "peqon", 0x8c4, 0, 1 },
+    { "volwarn", 0x758, 0, 1 },
 };
 static int ps_v[PS_N];          /* lo que se ve (incluye cambios aun sin confirmar) */
 static int ps_sh[PS_N];         /* ultimo valor confirmado por el reproductor (o leido) */
@@ -382,12 +386,18 @@ static void ssa_usb(void)                    /* R_CHECK: ps_v ya tiene el modo e
     ps_v[PS_USB] = to; ps_apply_f(PS_USB, HS_FORCE);
 }
 /* limite de volumen de la UE (vollimit.inc.c): quitarlo pide confirmacion */
-static int ui_vlim = 1;
-static int vl_on; static void vl_set_on(int on);
+static int ui_vlim = 1, ui_vlimwarn = 1;
+static int vl_on, vl_warn; static void vl_set_on(int on), vl_set_warn(int on);
 static void ssa_vlim(void)
 {
     if (!ui_vlim && !ss_alert(tr("¿Quitar el límite de volumen?"), tr("VLIM_CONFIRM"), tr("Quitar límite"), 1)) { ui_vlim = 1; return; }
     vl_set_on(ui_vlim);
+}
+/* ventana de aviso del limite (vollimit.inc.c): apagarla no deja el volumen clavado en 50 */
+static void ssa_vlimwarn(void)
+{
+    if (!ui_vlimwarn && !ss_alert(tr("¿Quitar el aviso de volumen?"), tr("VOLWARN_CONFIRM"), tr("Quitar"), 1)) { ui_vlimwarn = 1; return; }
+    vl_set_warn(ui_vlimwarn);
 }
 static void ssa_volwarn(void)
 {
@@ -444,6 +454,7 @@ static const char *v_sd(void) { return ss_space(5, si_ui.sd_free, si_ui.sd_tot);
 static const char *v_int(void) { return ss_space(6, si_ui.in_free, si_ui.in_tot); }
 static int ui_sd_pm, ui_in_pm;
 #include "support.inc.c"               /* enlaces del proyecto y de donacion, cada uno con su QR */
+#include "scrobble_ui.inc.c"            /* scrobbling (15-12): Last.fm y ListenBrainz */
 
 /* ------------------------------------------------------------------ Wi-Fi y Bluetooth
  * HOOK wireless_app: la app Inalambrico propia (src/wireless.inc.c, de otro agente) se usa si
@@ -535,7 +546,11 @@ static const char *const O_VOLUI[] = { "HiBy", "ByOS" };
 static void ssa_volui(void) { vol_ui_apply(); lconf_save(); }
 static const char *const O_PLAYMODE[] = { "En orden", "Repetir canción", "Aleatorio", "Repetir lista" };
 /* estilos del ecualizador de HiBy (setting 0x18, orden de la tabla 0x81c8f0) */
-static const char *const O_EQPRESET[] = { "Personalizado", "Plano", "Rock", "Clásica", "Jazz", "Pop", "Dance", "Voz", "Blues", "Metal" };
+/* nombre de cada estilo por su indice (el de la clave eqpreset = setting 0x18): tabla de nombres del
+ * reproductor (0x81c8f0, que usa su lista de ajustes: nombre = tabla[get(0x18)], 0x4ea594) y sus
+ * curvas (0x81e400). El 9 es la curva plana. (Antes se suponia el orden de eq.ini, que es el de su
+ * lista en pantalla, no el del indice: "Plano" sonaba en V.) */
+static const char *const O_EQPRESET[] = { "Personalizado", "Pop", "Blues", "Clásica", "Jazz", "Rock", "Dance", "Metal", "Voz", "Plano" };
 static const char *const O_RESUME[] = { "No", "Desde la canción", "Desde la posición" };
 static const char *const O_RGAIN[] = { "No", "Por canción", "Por álbum" };
 static const char *const O_BOOTVOL[] = { "Recordar el último", "Fijo" };
@@ -575,18 +590,6 @@ static void page_bootvol(struct spage *p)
 }
 static void nav_bootvol(void) { ps_refresh(); open_page(page_bootvol, "Sonido"); }
 static const char *v_eq(void) { return ps_v[PS_EQ] ? tr(O_EQPRESET[ps_v[PS_EQPRESET] < 0 || ps_v[PS_EQPRESET] > 9 ? 0 : ps_v[PS_EQPRESET]]) : tr("No"); }
-static void page_eq(struct spage *p)
-{
-    *p = (struct spage){ "Ecualizador" };
-    p->secs[0] = (struct ssec){ 0, "EQ_HELP", { ROWT("Ecualizador", &ps_v[PS_EQ], ssa_eq, ps_dis(PS_EQ)) }, 1 };
-    p->nsec = 1;
-    if (ps_v[PS_EQ]) {                       /* los estilos en la misma pagina, con marca (como iOS) */
-        p->secs[1] = (struct ssec){ "ESTILO", 0, { 0 }, 10 };
-        for (int i = 0; i < 10; i++) p->secs[1].rows[i] = ROW(O_EQPRESET[i], R_CHECK, &ps_v[PS_EQPRESET], 0, i, ssa_eqpreset, 0, 0);
-        p->nsec = 2;
-    }
-}
-static void nav_eq(void) { ps_refresh(); open_page(page_eq, "Sonido"); }
 /* editores completos de HiBy (MSEB con sus 10 controles, curva de 10 bandas, PEQ parametrico):
  * se abren encima, como "Biblioteca de HiBy" en Musica; Ajustes se cierra sin animacion (la
  * pantalla ya es la de HiBy) y se vuelve al inicio con el gesto de siempre */
@@ -634,6 +637,11 @@ static void ss_open_hiby_editor(int row)
 static void nav_hiby_mseb(void) { ss_open_hiby_editor(110); }
 static void nav_hiby_eq(void) { ss_open_hiby_editor(190); }
 static void nav_hiby_peq(void) { ss_open_hiby_editor(270); }
+/* editores propios (ecualizador, MSEB, PEQ): sound_ed.inc.c. Los de HiBy quedan de reserva
+ * (libreria sin v10: el editor propio ofrece abrirlos) */
+#include "sound_ed.inc.c"
+static const char *v_mseb(void) { return v_onoff(PS_MSEB); }
+static const char *v_peq(void) { return v_onoff(PS_PEQON); }
 static void page_sound(struct spage *p)
 {
     *p = (struct spage){ "Sonido" };
@@ -647,18 +655,23 @@ static void page_sound(struct spage *p)
         ROWC("Modo de reproducción", &ps_v[PS_PLAYMODE], O_PLAYMODE, 4, ssa_playmode, 0),
         ROWT("Sin pausas", &ps_v[PS_GAPLESS], ssa_gapless, 0), ROWT("Fundido", &ps_v[PS_FADE], ssa_fade, 0),
         ROWI("Más opciones", nav_playback, 0, 0) }, 4 };
-    p->secs[2] = (struct ssec){ "ECUALIZACIÓN", "EQ_EDITORS_HELP", { ROW("Ecualizador", R_NAV, 0, 0, 0, nav_eq, v_eq, 0),
-                                                           ROWI("Curva del ecualizador", nav_hiby_eq, 0, 0),
-                                                           ROWT("MSEB", &ps_v[PS_MSEB], ssa_mseb, mseb_off),
-                                                           ROWI("Ajustar MSEB", nav_hiby_mseb, 0, 0),
-                                                           ROWI("Ecualizador paramétrico (PEQ)", nav_hiby_peq, 0, 0) }, 5 };
+    (void)mseb_off; (void)nav_hiby_eq;
+    p->secs[2] = (struct ssec){ "ECUALIZACIÓN", "SE_SOUND_HELP", { ROW("Ecualizador", R_NAV, 0, 0, 0, nav_eq, v_eq, 0),
+                                                           ROW("MSEB", R_NAV, 0, 0, 0, nav_mseb, v_mseb, 0),
+                                                           ROW("Ecualizador paramétrico", R_NAV, 0, 0, 0, nav_peq, v_peq, 0) }, 3 };
+#ifdef HM_MODEL_R1
+    p->secs[3] = (struct ssec){ "DAC CS43131", "FILT_HELP_CS", {
+        ROW("Filtro digital", R_CHOICE, &au_filt_i, O_FILT_CS, n, apply_filter, 0, 0) }, 1 };
+#else
     p->secs[3] = (struct ssec){ "DAC ES9219", au_filt_max >= 7 ? "FILT_HELP" : "FILT_HELP_OLD", {
         ROW("Filtro digital", R_CHOICE, &au_filt_i, n == 7 ? O_FILT8 : O_FILT2, n, apply_filter, 0, 0) }, 1 };
-    ui_vlim = vl_on;
+#endif
+    ui_vlim = vl_on; ui_vlimwarn = vl_warn;
     p->secs[4] = (struct ssec){ "VOLUMEN", "VLIM_HELP", { ROWC("Indicador de volumen", &vol_ui, O_VOLUI, 2, ssa_volui, 0),
                                                          ROWT("Limitar el volumen (UE)", &ui_vlim, ssa_vlim, ps_dis(PS_VOLMAX)),
-                                                         ROWI("Volumen al encender", nav_bootvol, 0, 0) }, 3 };
-    if (au_reboot) { p->secs[4].rows[3] = ROW("Reiniciar para aplicar", R_ACTION, 0, 0, 0, act_reboot, 0, 0); p->secs[4].n = 4; }
+                                                         ROWT("Aviso de volumen alto (UE)", &ui_vlimwarn, ssa_vlimwarn, ps_dis(PS_VOLMAX)),
+                                                         ROWI("Volumen al encender", nav_bootvol, 0, 0) }, 4 };
+    if (au_reboot) { p->secs[4].rows[4] = ROW("Reiniciar para aplicar", R_ACTION, 0, 0, 0, act_reboot, 0, 0); p->secs[4].n = 5; }
     p->nsec = 5;
 }
 static void nav_sound(void) { audio_sync(); open_page(page_sound, "Ajustes"); }
@@ -686,7 +699,7 @@ static int lib_post(void)                 /* 1 lanzado; si no, deja el motivo en
 }
 static void act_rescan(void)
 {
-    struct np_info ni; static uint16_t cv[128 * 128]; int ok = 0; npx_snapshot(&ni, cv, &ok);
+    struct np_info ni; static uint16_t cv[NP_COVER * NP_COVER]; int ok = 0; npx_snapshot(&ni, cv, &ok);
     if (ni.playing) {
         const char *o[1] = { tr("Actualizar") };
         if (action_sheet(tr("La música se detendrá mientras se actualiza la biblioteca."), o, 1, -1) != 0) return;
@@ -698,7 +711,7 @@ static void act_rescan(void)
 static void lib_auto_tick(void)
 {
     if (access(LIB_PENDING, F_OK) || !launcher_on || now_ms() - last_touch_ms < 30000) return;
-    struct np_info ni; static uint16_t cv[128 * 128]; int ok = 0; npx_snapshot(&ni, cv, &ok);
+    struct np_info ni; static uint16_t cv[NP_COVER * NP_COVER]; int ok = 0; npx_snapshot(&ni, cv, &ok);
     if (ni.playing) return;
     lg("biblioteca: descargas nuevas -> actualizar (automatico)");
     if (lib_post()) lib_popup_force();
@@ -868,7 +881,7 @@ static void ss_time_picker(void)
             if (b == 1) { save = 1; break; }
             continue;
         }
-        if (sy >= 456 && sp_self >= 0) {                       /* desde abajo: inicio */
+        if (sy >= YB(456) && sp_self >= 0) {                       /* desde abajo: inicio */
             int up = 0; double tw = now_ms();
             while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); if (sy - cur_y > 12) up = 1; }
             if (up && own_home_gesture(sx, sy, sp_self)) { sp_gone = 1; return; }
@@ -986,6 +999,7 @@ static void page_memory(struct spage *p)
 }
 static void nav_memory(void) { mm_read(); open_page(page_memory, "General"); }
 
+static void nav_backup(void); static const char *v_backup(void);   /* backup.inc.c */
 static void page_general(struct spage *p)
 {
     ss_derive();
@@ -999,22 +1013,25 @@ static void page_general(struct spage *p)
     p->secs[3] = (struct ssec){ "CON LA PANTALLA APAGADA", "SCREENOFF_KEYS_HELP", {
         ROWT("Botones de reproducción", &ps_v[PS_LOCKKEYS], ssa_lockkeys, ps_dis(PS_LOCKKEYS)),
         ROWT("Rueda de volumen", &ps_v[PS_LOCKVOL], ssa_volkeys, ps_dis(PS_LOCKVOL)) }, 2 };
-    p->secs[4] = (struct ssec){ 0, 0, { ROWI("Restablecer", nav_reset, 0, 0) }, 1 };
+    p->secs[4] = (struct ssec){ 0, 0, { ROWI("Copia de seguridad", nav_backup, v_backup, 0), ROWI("Restablecer", nav_reset, 0, 0) }, 2 };
     p->nsec = 5;
 }
 
 /* ------------------------------------------------------------------ raiz */
+static void buds_settings_open(void); static const char *v_buds(void);   /* buds.inc.c: Auriculares dentro de Ajustes */
 static void page_root(struct spage *p)
 {
     *p = (struct spage){ "Ajustes" };
     p->secs[0] = (struct ssec){ 0, 0, { ROWI("Wi-Fi", nav_wifi, v_wifi, IC_WIFI), ROWI("Bluetooth", nav_bt, v_bt, IC_BT),
-                                        ROWI("Streaming", nav_stream, 0, IC_STREAM), ROWI("USB", nav_usb, v_usbmode, IC_USB) }, 4 };
+                                        ROWI("Auriculares", buds_settings_open, v_buds, IC_BUDS),
+                                        ROWI("Streaming", nav_stream, 0, IC_STREAM), ROWI("USB", nav_usb, v_usbmode, IC_USB) }, 5 };
     /* como iOS: conexiones / sistema / personalizacion (lo que era la app "Personalizar") / contenido */
     p->secs[1] = (struct ssec){ 0, 0, { ROWI("General", nav_general, 0, IC_GENERAL), ROWI("Sonido", nav_sound, 0, IC_SOUND),
                                         ROWI("Pantalla y brillo", nav_display, 0, IC_DISPLAY), ROWI("Batería y energía", nav_power, 0, IC_BATTERY) }, 4 };
     p->secs[2] = (struct ssec){ "PERSONALIZACIÓN", 0, { ROWI("Inicio", nav_home, 0, IC_HOME), ROWI("Centro de control", nav_cc, 0, IC_CC),
                                         ROWI("Gestos", nav_gestures, 0, IC_GESTURE), ROWI("Teclado", nav_kb, 0, IC_KB) }, 4 };
-    p->secs[3] = (struct ssec){ 0, 0, { ROWI("Biblioteca de música", nav_library, 0, IC_LIBRARY), ROWI("ByOS Sync", nav_sync, v_sync_root, IC_SYNC) }, 2 };
+    p->secs[3] = (struct ssec){ 0, 0, { ROWI("Biblioteca de música", nav_library, 0, IC_LIBRARY), ROWI("Scrobbling", nav_scrob, v_sc_root, IC_SCROB),
+                                        ROWI("ByOS Sync", nav_sync, v_sync_root, IC_SYNC) }, 3 };
     p->secs[4] = (struct ssec){ 0, 0, { ROWI("Desarrollador", nav_dev, 0, IC_DEV) }, 1 };
     p->nsec = 5;
 }

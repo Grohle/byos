@@ -1,5 +1,10 @@
 # ByOS installer (SD payload)
 
+> **Install-time caveat:** before a fresh install, set the player's HiBy theme to **Dark**
+> (Theme color off). Installing from scratch in the light theme can fail to boot into ByOS
+> and leave the original HiBy menu on screen; switching to Dark and restarting restores it.
+> This is a known issue until fixed.
+
 The rootfs has barely any room (~0.5 MB free), so the shell, its binaries, the display
 library and the theme live on the data partition (`/usr/data/hibymod`, UBIFS, survives
 flashing). A public release is distributed in two pieces:
@@ -101,6 +106,7 @@ does it again byte by byte with `dd`. A payload in the old format (full files, n
 | `hiby_player.sh`, before the theme and the player | `boot` | If the SD is already mounted and its version differs, installs. If ByOS is **not** installed, waits up to 15 s for the SD (the boot animation keeps running). Installed and no SD: exits immediately (0 ms wait). It also enables the home-screen mirror and removes a half-finished `theme2`. |
 | `S95hibymod`, with the SD mounted (~8 s) | `late` | If the SD version differs, installs and S95 **reboots** (the SD is mounted ~4 s after the player starts, so an update costs one reboot). |
 | ADB | `install` / `status` | Force the installation / show versions and the tail of the log. |
+| hibyshell (1.2.4+), first start of a version with the same version on the card | `verify` | Changes nothing: compares every installed file with the card's payload (md5 against `MANIFEST.md5`; derived files: sha256 against `derive/INDEX`; theme files the mirror home replaced against the mirror's copy). Exit 0 all match (the shell writes `verified`), 1 some differ (logged; the shell reinstalls from the card once, within `heal_tries`), 2 cannot check now. |
 
 Never in safe mode; `/data/.hibymod_noinstall` disables it. Log in `ByOS/install.log`
 on the SD (and `/tmp/hibymod/install.txt`).

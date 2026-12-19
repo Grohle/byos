@@ -100,7 +100,7 @@ static const char *const TR[][3] = {
     { "Altura", "Height", "Hauteur" },
     { "Compacta", "Compact", "Compacte" },
     { "Normal", "Normal", "Normale" },
-    { "Alta", "Tall", "Haute" },
+    { "Alta", "High", "Haute" },   /* tambien la ganancia (Ajustes > Sonido): "Tall" salia ahi */
     { "Fila de números", "Number row", "Rangée de chiffres" },
     { "Distribución", "Layout", "Disposition" },
     { "Español (QWERTY)", "Spanish (QWERTY)", "Espagnol (QWERTY)" },
@@ -554,6 +554,20 @@ static const char *const TR[][3] = {
     { "SYNC_PEERS_HELP", "Phones that can connect over Wi-Fi. Tap one to forget it.", "Téléphones pouvant se connecter en Wi-Fi. Touchez-en un pour l'oublier." },
     { "SYNC_USB_HELP", "Connect the HiBy to the computer with the USB cable and open the ByOS desktop app: it connects by itself while this page is open (and for 10 minutes after you leave it). No pairing is needed over USB.", "Branchez le HiBy à l'ordinateur avec le câble USB et ouvrez l'app ByOS pour ordinateur : elle se connecte toute seule tant que cette page est ouverte (et 10 minutes après l'avoir quittée). Aucune association n'est nécessaire en USB." },
     { "SYNC_PAIR_HELP", "On the phone (same Wi-Fi network), open the ByOS app and choose this HiBy. A 6-digit code will appear on both screens: if they match, tap Allow. Keep this page open; it stays ready for 5 minutes.", "Sur le téléphone (même réseau Wi-Fi), ouvrez l'app ByOS et choisissez ce HiBy. Un code à 6 chiffres s'affichera sur les deux écrans : s'ils sont identiques, touchez Autoriser. Gardez cette page ouverte ; elle reste prête 5 minutes." },
+    /* dialogs (15-12) */
+    { "Apagado por inactividad", "Auto Power Off", "Arrêt automatique" },
+    { "El HiBy lleva un rato sin usarse y se apagará para ahorrar batería.", "The HiBy hasn't been used for a while and will turn off to save battery.", "Le HiBy n'a pas été utilisé depuis un moment et va s'éteindre pour économiser la batterie." },
+    { "Apagar", "Turn Off", "Éteindre" },
+    { "No apagar", "Keep On", "Rester allumé" },
+    { "¿Usar la salida de línea?", "Use Line Out?", "Utiliser la sortie ligne ?" },
+    { "La salida de línea da el volumen al máximo. Quita los auriculares y conecta un amplificador antes de seguir.", "Line Out plays at full volume. Unplug your headphones and connect an amplifier before you continue.", "La sortie ligne fonctionne au volume maximal. Débranchez le casque et branchez un amplificateur avant de continuer." },
+    { "Continuar", "Continue", "Continuer" },
+    { "No se puede reproducir", "Can't Play This File", "Lecture impossible" },
+    { "El formato no es compatible o el archivo está dañado.", "The format isn't supported or the file is damaged.", "Le format n'est pas pris en charge ou le fichier est endommagé." },
+    { "Batería baja", "Low Battery", "Batterie faible" },
+    { "Queda un %d %% de batería. Conecta el cargador.", "%d %% battery remaining. Connect the charger.", "Il reste %d %% de batterie. Branchez le chargeur." },
+    { "Batería agotada", "Battery Empty", "Batterie vide" },
+    { "El HiBy se va a apagar. Conéctalo para cargarlo.", "The HiBy is turning off. Connect it to charge.", "Le HiBy va s'éteindre. Branchez-le pour le recharger." },
 };
 /* textos largos en espanol (la clave no es el texto) */
 static const char *tr_es_long(const char *k)
@@ -606,10 +620,18 @@ static const struct trp *const TRX[LANG_N] = { 0, 0, 0, TR_DE, TR_IT, TR_JA, TR_
 #include "lang/tags_tr.inc.c"            /* editor de etiquetas: { clave, es, en, ... uk } */
 #include "lang/buds_tr.inc.c"            /* app Auriculares: { clave, es, en, ... uk } */
 #include "lang/radio_tr.inc.c"           /* app Radio: { clave, es, en, ... uk } */
+#include "lang/dac_tr.inc.c"             /* dac app (15-12): { clave, es, en, ... uk } */
+#include "lang/sonix_tr.inc.c"           /* sonix gap (15-12): limite de carga, AutoEq, Historial */
+#include "lang/scrob_tr.inc.c"           /* scrobbling (15-12): Ajustes > Scrobbling */
+#include "lang/podcast_tr.inc.c"         /* Podcasts app (15-12): { clave, es, en, ... uk } */
+#include "lang/companion_tr.inc.c"       /* companion sync (15-12): { clave, es, en, ... uk } */
+#include "lang/backup_tr.inc.c"          /* backups (15-12): Ajustes > General > Copia de seguridad */
+#include "lang/ytmusic_tr.inc.c"         /* interfaz Música online: { clave, es, en, ... uk } */
 
 /* traduccion de s al idioma l sin reservas (0 si no hay); en espanol, el texto largo o s */
 static const char *tr_lang(const char *s, int l)
 {
+    { const char *x = ymtr_lookup(s, l); if (x) return x; }     /* interfaz Música online */
     { const char *x = trs_lookup(s, l); if (x) return x; }
     { const char *x = wtr_lookup(s, l); if (x) return x; }     /* app Inalambrico */
     { const char *x = mtr_lookup(s, l); if (x) return x; }     /* Musica y Reproduciendo */
@@ -618,6 +640,12 @@ static const char *tr_lang(const char *s, int l)
     { const char *x = tgtr_lookup(s, l); if (x) return x; }    /* editor de etiquetas */
     { const char *x = budtr_lookup(s, l); if (x) return x; }   /* app Auriculares */
     { const char *x = ratr_lookup(s, l); if (x) return x; }    /* app Radio */
+    { const char *x = dactr_lookup(s, l); if (x) return x; }   /* dac app (15-12) */
+    { const char *x = sxtr_lookup(s, l); if (x) return x; }    /* sonix gap (15-12) */
+    { const char *x = scrtr_lookup(s, l); if (x) return x; }   /* scrobbling (15-12) */
+    { const char *x = pdtr_lookup(s, l); if (x) return x; }    /* Podcasts app (15-12) */
+    { const char *x = comptr_lookup(s, l); if (x) return x; }  /* companion sync (15-12) */
+    { const char *x = baktr_lookup(s, l); if (x) return x; }    /* backups (15-12) */
     if (l == LANG_ES) { const char *x = tr_es_long(s); return x ? x : s; }
     if (l == LANG_EN || l == LANG_FR) {
         for (unsigned i = 0; i < sizeof TR / sizeof TR[0]; i++) if (!strcmp(TR[i][0], s)) return TR[i][l];

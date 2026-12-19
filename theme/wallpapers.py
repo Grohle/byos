@@ -6,13 +6,14 @@ import sys
 
 from PIL import Image, ImageDraw, ImageFilter
 
-W, H = 320, 480
+W, H = 320, int(os.environ.get("BYOS_SCREEN_H", "480"))   # the shell's screen: 480 R3 II, 533 the R1 build
 
 
 def mesh(base, blobs, blur=70, grain=0):
     big = Image.new("RGB", (W * 2, H * 2), base)
     d = ImageDraw.Draw(big)
     for (cx, cy, r, col) in blobs:
+        cy = cy * H / 480                     # blobs are placed for 480 rows
         d.ellipse(((cx - r) * 2, (cy - r) * 2, (cx + r) * 2, (cy + r) * 2), fill=col)
     big = big.filter(ImageFilter.GaussianBlur(blur * 2))
     return big.resize((W, H), Image.LANCZOS)

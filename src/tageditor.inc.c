@@ -443,7 +443,7 @@ static int te_loop(struct te_scr *s, int *row, int *tx)
         } else if (!read_pkt(&p, now_ms() < toast_until + 40 ? 30 : 400)) { if (now_ms() < toast_until + 40) te_paint(s, -1); continue; }
         if (!p.down) continue;
         int sx = p.x, sy = p.y;
-        if (sy >= 456) {                                        /* deslizar desde abajo: cerrar */
+        if (sy >= YB(456)) {                                        /* deslizar desde abajo: cerrar */
             int up = 0; double tw = now_ms();
             while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); if (sy - cur_y > 12) up = 1; }
             while (cur_down && read_pkt(&p, 1000)) {}

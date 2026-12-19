@@ -2846,7 +2846,7 @@ static void freemusic_app_at(int ix, int iy)
                 sx = p.x; sy = p.y; tdown = tmove = now_ms(); ly = sy; vy = 0; moving = 0; fm_vel = 0;
                 pg = fm_stack[fm_sp]; pos = &fm_pos[pg];
                 kind = fm_hit_at(sx, sy, &idx);
-                if (sy >= 456) { ts = FT_BOTTOM; break; }
+                if (sy >= YB(456)) { ts = FT_BOTTOM; break; }
                 if (back_zone(sx, sy)) {                 /* en la raiz: salir de la app */
                     fm_press_kind = kind; fm_press_idx = idx;
                     if (kind) { fm_render(); present(); }
@@ -2863,7 +2863,7 @@ static void freemusic_app_at(int ix, int iy)
             }
             if (p.down && !down_edge) {
                 if (ts == FT_BOTTOM) {
-                    if (sy >= 456 && sy - cur_y > 12 && now_ms() - tdown < 500) {
+                    if (sy >= YB(456) && sy - cur_y > 12 && now_ms() - tdown < 500) {
                         fm_render();
                         if (own_home_gesture(sx, sy, app_by_id("freemusic"))) { fm_gone = 1; quit = 1; break; }
                         was_down = cur_down; ts = FT_IDLE; dirty = 1; break;

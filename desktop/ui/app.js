@@ -5,11 +5,16 @@
 import { t, setLang, getLang, detectLang, LANGS, errorMessage } from '/i18n.js';
 import { checkPath } from '/btp-path.js';
 import { emptyFlow, applyInfo, startStep, applyEvent, finishStep, fraction, STEPS } from '/build-flow.js';
+import { adbSignals, buildParams, decideModel, modelById, modelsOf, usbSignals } from '/models.js';
 import {
   ageText, computerOpened, demoMedia, ICONS, icon, initMedia, libraryChanged, mediaDeviceChanged, mediaLocation, mediaTabOpened,
-  messageCard, readMediaLocation, renderMedia, toast,
+  messageCard, readMediaLocation, renderMedia, setDeviceView, toast,
 } from '/media.js';
 import { demoSync, initSync, renderSync, syncDeviceChanged, syncKind, syncTabOpened } from '/sync.js';
+import { companionTabOpened, demoCompanion, initCompanion, renderCompanion, renderMixesCard } from '/companion.js';
+import { demoHub, demoHubAfter, hubLinkBack, hubOpened, hubPage, hubReconnecting, hubRedraw, HUB_PAGES, initHub, renderHub } from '/hub.js';
+import { linkChange, mergeDevices, pickSelected } from '/device-pick.js';
+import { afterReconnect, failureCode, isUnreachable, retryDelay, UNREACHABLE } from '/runner-link.js';
 
 const TOKEN = document.querySelector('meta[name="byos-token"]').content;
 const $ = (id) => document.getElementById(id);
@@ -31,8 +36,15 @@ const state = {
   devices: [],
   selectedId: null,
   tab: 'summary',
-  // "device": a HiBy's pages; "computer": the sidebar's Library (the music on this computer)
+  // "device": a HiBy's pages; "computer": the music on this computer; "hub": the sidebar's
+  // Library, Playlists, Organize and Send to HiBy pages (hub.js)
   view: 'device',
+  // the remembered HiBy is selected because nothing else was there: a HiBy in reach replaces it
+  autoSelected: false,
+  // the selected HiBy as the last refresh saw it (to notice it coming back or going away)
+  prevSelected: null,
+  reconnecting: false,
+  reconnectTried: false,
   status: null,
   statusError: null,
   cwd: '',
@@ -43,8 +55,13 @@ const state = {
   scanning: false,
   // Updates page: "build-info", the build-and-install steps, the job that runs now.
   upd: { info: null, flow: emptyFlow(), running: false, job: null, demo: null },
+  // the player (chosen by hand, kept; or detected), and the optional ByOS kernel (off; on only after its warning)
+  player: { manual: null, signals: [] },
+  kernel: { on: false, acknowledged: false },
   // Updates page: the check for a newer ByOS (bundle-update)
   bc: { phase: 'idle' },
+  // Updates page: the published ByOS versions (bundle-update --list / --pick) and the beta switch
+  bv: { open: false, loading: false, list: null, error: null, sel: null, busy: false, betas: false, done: 0, total: 0, fail: null },
 };
 
 // ---- formatting -------------------------------------------------------------------------
@@ -71,30 +88,101 @@ function kindOf(entry) {
 // ---- runner API --------------------------------------------------------------------------
 
 async function api(path, { method = 'GET', body, raw } = {}) {
-  const res = await fetch(path, {
-    method,
-    headers: { 'X-ByOS-Token': TOKEN, ...(raw ? {} : { 'Content-Type': 'application/json' }) },
-    body: raw ?? (body === undefined ? undefined : JSON.stringify(body)),
-  });
+  let res;
+  try {
+    res = await fetch(path, {
+      method,
+      headers: { 'X-ByOS-Token': TOKEN, ...(raw ? {} : { 'Content-Type': 'application/json' }) },
+      body: raw ?? (body === undefined ? undefined : JSON.stringify(body)),
+    });
+  } catch (e) {
+    // no answer at all: the runner is not there (it stopped, or the launcher is starting it again)
+    if (!isUnreachable(e)) throw e;
+    runnerLost();
+    throw Object.assign(new Error(t('err_runner_unreachable')), { code: UNREACHABLE, unreachable: true });
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { status: res.status, code: data.code });
   return data;
 }
 
-// Follows one job to its end. Returns the final result/error line.
+// ---- the runner: lost and found again ------------------------------------------------------------
+// When a request gets no answer, the page says "Reconnecting to ByOS…" and looks for its runner.
+// The launcher starts a runner that stopped again, on the same address and session: the same
+// runner (same boot id) carries on; a new one means a reload (the old one's jobs are gone).
+
+const link = { lost: false, attempt: 0, timer: 0, boot: null };
+
+function runnerLost() {
+  if (link.lost || au.restarting) return;
+  link.lost = true;
+  link.attempt = 0;
+  renderRunnerBanner();
+  clearTimeout(link.timer);
+  link.timer = setTimeout(lookForRunner, retryDelay(0));
+}
+
+async function lookForRunner() {
+  let info = null;
+  try {
+    const r = await fetch('/api/info', { headers: { 'X-ByOS-Token': TOKEN } });
+    if (r.ok) info = await r.json();
+  } catch { /* still away */ }
+  if (!info) {
+    link.attempt++;
+    renderRunnerBanner();
+    link.timer = setTimeout(lookForRunner, retryDelay(link.attempt));
+    return;
+  }
+  if (afterReconnect(link.boot, info) === 'reload') { location.reload(); return; }
+  link.lost = false;
+  renderRunnerBanner();
+  refreshDevices();
+}
+
+function renderRunnerBanner() {
+  const b = $('runner-banner');
+  if (!b) return;
+  b.hidden = !link.lost;
+  $('runner-banner-text').textContent = link.attempt >= 15 ? t('runnerGone') : t('runnerReconnecting');
+}
+
+// Follows one job to its end. Returns the final result/error line. A stream that breaks while
+// the runner is away ends the job as "runner_unreachable": EventSource would otherwise try again
+// for ever, and the device list said "Searching for your HiBy…" for good (seen 19-12 on 0.10.0).
 function follow(id, job) {
   return new Promise((resolve) => {
-    const es = new EventSource(`/api/jobs/${id}/events?token=${encodeURIComponent(TOKEN)}`);
-    es.onmessage = (m) => onJobEvent(job, JSON.parse(m.data));
-    es.addEventListener('end', (m) => {
-      es.close();
-      resolve(JSON.parse(m.data));
-    });
-    es.onerror = () => {
-      if (es.readyState === EventSource.CLOSED) {
-        resolve({ v: 1, event: 'error', ok: false, code: 'internal', message: 'Lost contact with the runner' });
-      }
+    let seen = 0;
+    const open = () => {
+      let skip = seen; // a stream opened again sends the job's lines from the start
+      const es = new EventSource(`/api/jobs/${id}/events?token=${encodeURIComponent(TOKEN)}`);
+      es.onmessage = (m) => {
+        if (skip > 0) { skip--; return; }
+        seen++;
+        onJobEvent(job, JSON.parse(m.data));
+      };
+      es.addEventListener('end', (m) => {
+        es.close();
+        resolve(JSON.parse(m.data));
+      });
+      es.onerror = async () => {
+        es.close();
+        // the same runner still has the job (a hiccup): follow it again; otherwise the job is lost
+        try {
+          const r = await fetch('/api/info', { headers: { 'X-ByOS-Token': TOKEN } });
+          const info = r.ok ? await r.json() : null;
+          if (info && afterReconnect(link.boot, info) === 'resume'
+            && (await fetch(`/api/jobs/${id}`, { headers: { 'X-ByOS-Token': TOKEN } })).ok) {
+            open();
+            return;
+          }
+        } catch { runnerLost(); }
+        resolve(link.lost
+          ? { v: 1, event: 'error', ok: false, code: UNREACHABLE, message: t('err_runner_unreachable') }
+          : { v: 1, event: 'error', ok: false, code: 'internal', message: 'Lost contact with the runner' });
+      };
     };
+    open();
   });
 }
 
@@ -118,7 +206,7 @@ async function runCli(command, params, opts = {}) {
     opts.onStarted?.(job);
     job.final = await follow(id, job);
   } catch (e) {
-    job.final = { v: 1, event: 'error', ok: false, code: e.code ?? (e.status === 503 ? 'no_cli' : 'usage'), message: e.message };
+    job.final = { v: 1, event: 'error', ok: false, code: failureCode(e), message: e.message };
   }
   job.state = job.final.ok ? 'done' : 'failed';
   job.markEnded();
@@ -180,7 +268,7 @@ function deviceSpec(d) {
 const selectedDevice = () => state.devices.find((d) => d.id === state.selectedId) ?? null;
 
 async function refreshDevices() {
-  if (state.scanning) return;
+  if (state.scanning || link.lost) return;
   state.scanning = true;
   renderDeviceList();
   const found = [];
@@ -189,21 +277,62 @@ async function refreshDevices() {
     onEvent: (ev) => { if (ev.event === 'device') found.push(ev); },
   });
   state.scanning = false;
-  if (final.ok) state.devices = found;
+  if (final.ok) state.devices = mergeDevices(found);
   else if (final.code === 'no_cli') state.devices = [];
-  if (state.selectedId && !state.devices.some((d) => d.id === state.selectedId)) state.selectedId = null;
-  if (!state.selectedId) {
-    const first = state.devices.find((d) => d.reachable !== false);
-    if (first) selectDevice(first.id);
+  // the remembered HiBy stays selected while it is out of reach (device-pick.mjs)
+  const pick = pickSelected(state.devices, state.selectedId, { auto: state.autoSelected });
+  if (pick.id !== state.selectedId) {
+    state.selectedId = null;
+    if (pick.id) selectDevice(pick.id);
   }
+  state.autoSelected = pick.auto;
+  const now = selectedDevice();
+  const before = state.prevSelected;
+  const change = before && now && before.id === now.id ? linkChange(before, now) : null;
+  state.prevSelected = now ? { ...now } : null;
+  if (change === 'back') {
+    // it came back (USB, Wi-Fi at a new address, ByOS Sync started): read it again
+    state.statusError = null; state.status = null;
+    loadStatus();
+    mediaDeviceChanged();
+    syncDeviceChanged();
+    hubLinkBack();
+    if (state.view === 'device' && state.tab === 'library') mediaTabOpened('library');
+  } else if (change === 'lost') state.status = null;
   $('empty-status').textContent = final.ok ? '' : errorMessage(final);
   renderDeviceList();
   renderMain();
+  // a remembered Wi-Fi HiBy not found at its last address: look for it once (it may have a
+  // new address; byos-cli then searches the network for it by its id)
+  if (now && now.reachable === false && now.paired && now.transport === 'wifi' && !state.reconnectTried) {
+    state.reconnectTried = true;
+    reconnect(true);
+  }
+}
+
+// Looks for the remembered HiBy over Wi-Fi: discovery, its last address, then the neighbouring
+// addresses (byos-cli "connect"); byos-cli keeps the address where it answered.
+async function reconnect(quiet = false) {
+  const d = selectedDevice();
+  if (!d || state.reconnecting) return;
+  state.reconnecting = true;
+  hubReconnecting(true);
+  renderBanner();
+  const final = await runCli('connect', { device: `wifi:${d.id}` }, { quiet: true });
+  state.reconnecting = false;
+  hubReconnecting(false);
+  state.reconnectError = final.ok || quiet ? null : errorMessage(final);
+  await refreshDevices();
+  renderBanner();
 }
 
 function selectDevice(id) {
   if (state.selectedId === id) return;
   state.selectedId = id;
+  state.autoSelected = false;
+  state.reconnectTried = false;
+  state.reconnectError = null;
+  state.prevSelected = selectedDevice() ? { ...selectedDevice() } : null;
   state.status = null;
   state.statusError = null;
   state.cwd = '';
@@ -216,13 +345,35 @@ function selectDevice(id) {
     loadFolder(state.pendingPath ?? '');
     state.pendingPath = null;
   }
-  if (state.tab === 'updates') loadBuildInfo();
+  if (state.tab === 'updates') { loadBuildInfo(); loadByosBetas().then(() => renderByosCheck()); }
   mediaDeviceChanged();
   syncDeviceChanged();
-  if (state.view !== 'computer') {
+  if (state.view === 'device') {
     if (state.tab === 'library') mediaTabOpened(state.tab);
     if (state.tab === 'sync') syncTabOpened();
   }
+  renderHub();
+}
+
+// The sidebar's Library, Playlists, Organize and Send pages of the selected (or remembered) HiBy.
+// Music and Audiobooks are the HiBy's library panel; the others are hub.js pages.
+function showHub(page) {
+  if (page === 'music' || page === 'audiobooks') {
+    setDeviceView(page === 'music' ? 'albums' : 'books');
+    showDevice('library');
+    return;
+  }
+  state.view = 'hub';
+  renderDeviceList();
+  renderMain();
+  hubOpened(page);
+  saveLocation();
+}
+
+// Library › Playlists: a playlist opens in the HiBy's library panel.
+function openPlaylists() {
+  setDeviceView('playlists');
+  showDevice('library');
 }
 
 // The sidebar's Library: the computer's music, whatever HiBy is selected.
@@ -256,8 +407,9 @@ function setTab(tab) {
   saveLocation();
   renderMain();
   if (tab === 'files' && !state.entries.length) loadFolder(state.cwd);
-  if (tab === 'updates') loadBuildInfo();
+  if (tab === 'updates') { loadBuildInfo(); loadByosBetas().then(() => renderByosCheck()); }
   if (tab === 'sync') syncTabOpened();
+  if (tab === 'companion' || tab === 'spotify') companionTabOpened(tab);
   mediaTabOpened(tab);
 }
 
@@ -266,7 +418,8 @@ function setTab(tab) {
 function saveLocation() {
   const folder = state.tab === 'files' && state.cwd
     ? `/${state.cwd.split('/').map(encodeURIComponent).join('/')}` : '';
-  const hash = state.view === 'computer' ? `#computer${mediaLocation()}` : `#${state.tab}${folder}${mediaLocation()}`;
+  const hash = state.view === 'computer' ? `#computer${mediaLocation()}` : state.view === 'hub' ? `#hub/${hubPage()}`
+    : `#${state.tab}${folder}${mediaLocation()}`;
   try { history.replaceState(null, '', hash); } catch { /* not important */ }
 }
 
@@ -284,6 +437,10 @@ function readLocation() {
     return;
   }
   if (tab === 'music') tab = 'sync'; // the Music tab became Sync
+  if (tab === 'hub') {
+    if (HUB_PAGES.includes(folder)) { state.view = 'hub'; state.hubStart = folder; }
+    return;
+  }
   if (tab === 'computer') {
     state.view = 'computer';
     if (folder) readMediaLocation(folder, true);
@@ -306,6 +463,8 @@ async function loadStatus(start = false) {
   if (final.ok) {
     state.status = final;
     state.statusError = null;
+    // ByOS Sync was just started over USB: the device list catches up at once
+    if (start || d.state === 'sync_not_running') setTimeout(() => refreshDevices(), 300);
   } else {
     state.status = null;
     state.statusError = { ...final, daemonDown };
@@ -430,7 +589,9 @@ async function pairFlow() {
     await refreshDevices();
     if (state.selectedId) loadStatus();
   } else if (final.code !== 'cancelled') {
-    await sheet({ title: t('pairTitle'), body: errorMessage(final), okText: t('ok'), noCancel: true });
+    // no HiBy heard on the network: on Windows the firewall may keep its answers out
+    const hint = final.code === 'no_device' && state.info?.platform === 'win32' ? ` ${t('pairFirewallHint')}` : '';
+    await sheet({ title: t('pairTitle'), body: `${errorMessage(final)}${hint}`, okText: t('ok'), noCancel: true });
   }
 }
 
@@ -474,6 +635,151 @@ async function loadBuildInfo() {
   // A finished install stays on screen; otherwise the steps start from what is already there.
   if (state.upd.flow.phase !== 'done') state.upd.flow = applyInfo(emptyFlow(), final);
   renderUpdates();
+  detectPlayer();
+}
+
+// ---- which player: chosen by hand (kept), or detected; never guessed -------------------------------
+// Windows' USB descriptors (DAC mode names the model; storage mode does not) and, for a HiBy on the
+// cable with ByOS, its own files over adb (byos-cli model-detect).
+
+function playerChoice() {
+  return decideModel(state.player.signals, state.player.manual);
+}
+
+async function detectPlayer() {
+  if (state.upd.demo) return;
+  const models = modelsOf(state.upd.info);
+  if (!models.length) return;
+  const signals = [];
+  try {
+    const r = await api('/api/usb-players');
+    signals.push(...usbSignals(r.devices ?? [], models));
+  } catch { /* no USB answer: nothing detected */ }
+  const d = selectedDevice();
+  if (isUsb(d) && !state.upd.running) {
+    const final = await runCli('model-detect', { device: deviceSpec(d) }, { quiet: true });
+    if (final.ok) signals.push(...adbSignals(final));
+  }
+  state.player.signals = signals;
+  renderUpdates();
+}
+
+function choosePlayer(id) {
+  state.player.manual = id || null;
+  try { if (id) localStorage.setItem('byos.model', id); else localStorage.removeItem('byos.model'); } catch { /* storage may be blocked */ }
+  renderUpdates();
+}
+
+// The sheet that asks which player, when nothing named it or what was found disagrees.
+async function askPlayer() {
+  const models = modelsOf(state.upd.info);
+  const c = playerChoice();
+  let picked = c.model && modelById(models, c.model)?.supported ? c.model : null;
+  const r = await sheet({
+    title: t('mdAskTitle'),
+    body: c.conflict ? conflictText(c, models) : t('mdAskBody'),
+    okText: t('mdUse'),
+    extra: (box) => {
+      for (const m of models) {
+        const id = `md-pick-${m.id}`;
+        const input = el('input', { type: 'radio', name: 'md-pick', id, value: m.id });
+        input.checked = m.id === picked;
+        input.disabled = !m.supported;
+        input.addEventListener('change', () => { picked = m.id; });
+        box.append(el('label', { class: `md-option${m.supported ? '' : ' soon'}`, for: id }, input,
+          el('span', { text: m.supported ? m.name : `${m.name} · ${t('mdSoon')}` })));
+      }
+    },
+    collect: () => picked,
+    validate: (v) => (v ? null : t('mdAskBody')),
+  });
+  if (r.ok && r.value) choosePlayer(r.value);
+  return r.ok && !!r.value;
+}
+
+function conflictText(c, models) {
+  const name = (id) => modelById(models, id)?.name ?? id;
+  return c.manual && c.detected ? t('mdConflict', { found: name(c.detected), chosen: name(c.model) }) : t('mdConflictNone');
+}
+
+// ---- the optional ByOS kernel: its warning and an explicit yes ------------------------------------
+async function kernelSheet() {
+  const info = state.upd.info;
+  const k = info?.kernel;
+  if (!k) return false;
+  let ack = false;
+  const r = await sheet({
+    title: t('kWarnTitle'),
+    body: t('kWarnLead'),
+    okText: t('kUse'),
+    danger: true,
+    extra: (box) => {
+      const ul = el('ul', { class: 'k-risks' });
+      for (const key of ['kRisk1', 'kRisk2', 'kRiskR3', 'kRiskR1']) ul.append(el('li', { text: t(key) }));
+      box.append(ul, el('p', { class: 'muted small-text', text: t('kSource', { url: k.source ?? 'https://github.com/Grohle/hibyos' }) }));
+      const input = el('input', { type: 'checkbox', id: 'k-ack' });
+      input.addEventListener('change', () => { ack = input.checked; });
+      box.append(el('label', { class: 'k-ack', for: 'k-ack' }, input, el('span', { text: t('kAck') })));
+    },
+    collect: () => ack,
+    validate: (v) => (v ? null : t('kAckNeeded')),
+  });
+  return r.ok && r.value === true;
+}
+
+async function setKernel(on) {
+  if (state.upd.running) return;
+  if (on) {
+    const yes = await kernelSheet();
+    state.kernel = yes ? { on: true, acknowledged: true } : { on: false, acknowledged: false };
+  } else state.kernel = { on: false, acknowledged: false };
+  // a build made with the other kernel no longer counts
+  const built = state.upd.info?.build;
+  if (built && (built.kernel === 'byos') !== state.kernel.on) Object.assign(state.upd.flow.steps.build, { status: 'todo', detail: null });
+  renderUpdates();
+}
+
+// The player, the exact official firmware it starts from, and the kernel switch (above the steps).
+function renderPlayer() {
+  const box = $('upd-model');
+  if (!box) return;
+  const info = state.upd.info;
+  const models = modelsOf(info);
+  box.replaceChildren();
+  box.hidden = !models.length;
+  if (!models.length) return;
+  const c = playerChoice();
+  const sel = el('select', { id: 'md-select', 'aria-label': t('mdPlayer') });
+  sel.append(el('option', { value: '', text: t('mdChoose') }));
+  for (const m of models) {
+    const o = el('option', { value: m.id, text: m.supported ? m.name : `${m.name} · ${t('mdSoon')}` });
+    o.disabled = !m.supported;
+    sel.append(o);
+  }
+  sel.value = c.model && modelById(models, c.model)?.supported ? c.model : '';
+  sel.disabled = !!state.upd.running;
+  sel.addEventListener('change', () => choosePlayer(sel.value));
+  const how = c.conflict ? conflictText(c, models)
+    : !c.model ? t('mdNone')
+      : c.manual ? t('mdByYou')
+        : c.sources.includes('adb') ? t('mdFromAdb') : t('mdFromUsb');
+  box.append(el('div', { class: `md-row${c.conflict ? ' warn' : ''}` },
+    el('label', { for: 'md-select', text: t('mdPlayer') }), sel, el('span', { class: 'muted small-text', text: how })));
+  const m = modelById(models, c.model) ?? models.find((x) => x.buildable);
+  const s = m?.stock;
+  if (s) {
+    box.append(el('div', { class: 'md-stock' },
+      el('strong', { text: t('mdStartsFrom') }), el('span', { text: s.label }),
+      el('span', { class: 'muted small-text', text: t('mdStockFile', { file: s.file, size: Number(s.size).toLocaleString(), md5: s.md5 }) }),
+      el('span', { class: 'muted small-text', text: t('mdStockPage', { page: s.page }) })));
+  }
+  const k = info?.kernel;
+  const cb = el('input', { type: 'checkbox', id: 'k-switch' });
+  cb.checked = !!state.kernel.on;
+  cb.disabled = !k || !!state.upd.running;
+  cb.addEventListener('change', () => setKernel(cb.checked));
+  box.append(el('label', { class: `k-row${k ? '' : ' off'}`, for: 'k-switch' }, cb,
+    el('span', {}, el('strong', { text: t('kRow') }), el('span', { class: 'muted small-text', text: k ? t('kRowSub') : t('kRowNone') }))));
 }
 
 // Runs one byos-cli job for one step and follows it into the flow.
@@ -509,6 +815,13 @@ function resetFailed() {
 async function buildAndInstall() {
   const u = state.upd;
   if (u.running || u.demo) return;
+  // the player is named first (never guessed): asked when nothing named it or what was found disagrees
+  let choice = playerChoice();
+  if (!choice.model || choice.ask || !modelById(modelsOf(u.info), choice.model)?.supported) {
+    if (!(await askPlayer())) return;
+    choice = playerChoice();
+    if (!choice.model || choice.ask) return;
+  }
   resetFailed();
   u.running = true;
   u.flow.phase = 'running';
@@ -516,10 +829,10 @@ async function buildAndInstall() {
   try {
     const f = u.flow;
     if (f.steps.firmware.status !== 'done') {
-      if (!(await runStep('firmware', 'firmware-fetch', {}, { title: t('updJobFirmware') })).ok) return;
+      if (!(await runStep('firmware', 'firmware-fetch', { model: choice.model }, { title: t('updJobFirmware') })).ok) return;
     }
     if (f.steps.build.status !== 'done') {
-      if (!(await runStep('build', 'build', {}, { title: t('updJobBuild') })).ok) return;
+      if (!(await runStep('build', 'build', buildParams(choice, state.kernel), { title: t('updJobBuild') })).ok) return;
     }
     const d = selectedDevice();
     if (!isUsb(d)) {
@@ -551,7 +864,9 @@ async function useFirmwareFile(file) {
   resetFailed();
   u.running = true;
   try {
-    await runStep('firmware', 'firmware-fetch', null, { title: t('updJobCheckFile'), upload: '/api/firmware', file });
+    const m = playerChoice().model;
+    await runStep('firmware', 'firmware-fetch', null, { title: t('updJobCheckFile'),
+      upload: m ? `/api/firmware?model=${encodeURIComponent(m)}` : '/api/firmware', file });
     if (u.flow.phase !== 'failed') u.flow.phase = 'idle';
   } finally {
     u.running = false;
@@ -574,10 +889,20 @@ function stepTitle(name, info) {
   }
 }
 
+const MD_REASONS = {
+  not_firmware: 'mdWhy_not_firmware', damaged: 'mdWhy_damaged', unknown_model: 'mdWhy_unknown_model',
+  wrong_model: 'mdWhy_wrong_model', model_not_supported: 'mdWhy_model_not_supported', byos_build: 'mdWhy_byos_build',
+  wrong_version: 'mdWhy_wrong_version', modified: 'mdWhy_modified', no_kernel: 'mdWhy_no_kernel',
+};
+
 function stepDetail(name, s, info, flow) {
   const d = selectedDevice();
   if (s.status === 'failed') {
     const e = flow.error;
+    // what the refused file is (another player, another version, a ByOS build...), from byos-cli
+    if (e?.reason && Object.hasOwn(MD_REASONS, e.reason)) {
+      return t(MD_REASONS[e.reason], { label: info?.firmware?.label ?? '', file: info?.firmware?.file ?? 'r3ii_2025.upt' });
+    }
     if (name === 'firmware' && e?.code === 'verify') return t('updFwWrong', { file: info?.firmware?.file ?? 'r3ii_2025.upt' });
     if (name === 'firmware' && e?.code === 'no_device') return t('updFwOffline');
     if (name === 'build') return `${t('updBuildFailed')} ${e?.message ?? ''}`.trim();
@@ -692,6 +1017,7 @@ function renderUpdates() {
   $('btn-fw-file').textContent = t(f.steps.firmware.status === 'done' ? 'updPickOther' : 'updPickFile');
   // Start Over: when there is a build, or a step failed (never while something runs)
   $('btn-upd-clean').hidden = !!u.running || !info || !(f.steps.build.status === 'done' || f.phase === 'failed' || f.phase === 'done');
+  renderPlayer();
   renderByosCheck();
 }
 
@@ -720,6 +1046,27 @@ function demoUpdates(name) {
     default: break;
   }
   if (['building', 'sending', 'installing', 'done', 'failed', 'wifi', 'ready', 'bc-available', 'bc-downloading'].includes(name)) info.firmware_ready = true;
+  // the players and the optional kernel (demo "player": nothing named it; "conflict": an R1 on the
+  // cable while the R3 II was chosen; "kernel": the ByOS kernel switched on after its warning)
+  info.model = 'r3ii_2025';
+  info.models = [
+    { id: 'r3ii_2025', name: 'HiBy R3 II (2025)', supported: true, buildable: true, recovery: 'none',
+      stock: { label: 'HiBy R3 II (2025), official firmware v1.3 of 2 March 2026', version: '1.3', file: 'r3ii_2025.upt', size: 46759936,
+        md5: '0d16d09c1458dd2f2cdaf38d0047917a', page: 'https://store.hiby.com/apps/help-center' },
+      identify: { usb_audio_product: 'R3II_2025' } },
+    { id: 'r1', name: 'HiBy R1', supported: false, buildable: false, recovery: 'vol_up', stock: null, identify: { usb_audio_product: 'R1' } },
+  ];
+  info.firmware.label = 'HiBy R3 II (2025), official firmware v1.3 of 2 March 2026';
+  state.player = { manual: name === 'player' ? null : 'r3ii_2025',
+    signals: name === 'player' ? [{ source: 'usb', model: null, detail: 'USB storage product=R1' }]
+      : name === 'conflict' ? [{ source: 'adb', model: 'r1', detail: 'usr/share/web/hostname=R1' }] : [] };
+  if (name === 'kernel' || name === 'kernel-off' || name === 'kernel-sheet') {
+    info.kernel = { model: 'r3ii_2025', version: 'Linux version 4.4.94+ (byos@k4)', size: 3776576, source: 'https://github.com/Grohle/hibyos/tree/v0.9.0/os/kernel44' };
+  }
+  state.kernel = name === 'kernel' ? { on: true, acknowledged: true } : { on: false, acknowledged: false };
+  // the two questions, open as they appear (for screenshots)
+  if (name === 'kernel-sheet') setTimeout(() => { kernelSheet(); }, 300);
+  if (name === 'player-sheet') { state.player = { manual: null, signals: [] }; setTimeout(() => { askPlayer(); }, 300); }
   // the ByOS check above the steps
   if (name === 'bc-available') { doneTo(2); state.bc = { phase: 'available', current: '0.9.0', latest: '0.9.1', size: 5514631 }; }
   if (name === 'bc-downloading') state.bc = { phase: 'downloading', current: '0.9.0', latest: '0.9.1', done: 2200000, total: 5514631 };
@@ -727,18 +1074,46 @@ function demoUpdates(name) {
   state.tab = 'updates';
 }
 
-// ---- the Updates tab: a newer ByOS (bundle-update) and Start Over (build-clean) -------------------
+// ---- the Updates tab: a newer ByOS (bundle-update), ByOS versions and Start Over (build-clean) -------
 
-// state.bc: phase idle | checking | available | uptodate | downloading | done | failed
+// Beta Versions: the one switch in About (app updates and ByOS files); the Updates tab shows the same one.
+async function loadByosBetas() {
+  if (!au.s) {
+    try { au.s = await api('/api/app-update'); } catch { /* the switch stays off */ }
+  }
+  state.bv.betas = !!au.s?.betas;
+  renderByosBetaSwitch();
+  return state.bv.betas;
+}
+
+function renderByosBetaSwitch() {
+  const cb = $('bc-betas');
+  if (!cb) return;
+  cb.checked = !!state.bv.betas;
+  cb.disabled = !!state.upd.running || state.bv.busy || state.bv.loading || (!!au.s && !au.s.supported);
+}
+
+async function setByosBetas(on) {
+  state.bv.betas = !!on;
+  try {
+    au.s = await api('/api/app-update/betas', { method: 'POST', body: { on: !!on } });
+    state.bv.betas = !!au.s?.betas;
+  } catch { /* keep the old choice */ }
+  if (!state.bv.betas && state.bc.phase === 'available' && /-beta/.test(state.bc.latest ?? '')) state.bc = { phase: 'idle', betas: false };
+  renderByosCheck();
+  if (state.bv.open) await loadByosVersions();
+}
+
 async function checkByos() {
   const u = state.upd;
   if (u.running || u.demo || ['checking', 'downloading'].includes(state.bc.phase)) return;
-  state.bc = { phase: 'checking' };
+  const betas = await loadByosBetas();
+  state.bc = { phase: 'checking', betas };
   renderByosCheck();
-  const final = await runCli('bundle-update', { check: true }, { quiet: true });
-  if (!final.ok) state.bc = { phase: 'failed', error: final };
-  else if (final.available) state.bc = { phase: 'available', current: final.current, latest: final.latest, size: final.size };
-  else state.bc = { phase: 'uptodate', current: final.current };
+  const final = await runCli('bundle-update', { check: true, betas }, { quiet: true });
+  if (!final.ok) state.bc = { phase: 'failed', error: final, betas };
+  else if (final.available) state.bc = { phase: 'available', current: final.current, latest: final.latest, size: final.size, betas };
+  else state.bc = { phase: 'uptodate', current: final.current, betas };
   renderByosCheck();
 }
 
@@ -752,7 +1127,7 @@ async function getByos() {
   renderByosCheck();
   renderUpdates();
   try {
-    const final = await runCli('bundle-update', {}, {
+    const final = await runCli('bundle-update', { pick: bc.latest }, {
       title: t('bcGet', { latest: bc.latest }),
       onStarted: (job) => { u.job = job; },
       onEvent: (ev) => {
@@ -764,16 +1139,84 @@ async function getByos() {
       },
     });
     if (final.ok) {
-      state.bc = { phase: 'done', current: final.current };
+      state.bc = { phase: 'done', current: final.current, betas: bc.betas };
       // the build of the older files no longer counts: the steps start again from build-info
       state.upd.flow = emptyFlow();
-    } else state.bc = final.code === 'cancelled' ? { ...bc, phase: 'available' } : { phase: 'failed', error: final };
+    } else state.bc = final.code === 'cancelled' ? { ...bc, phase: 'available' } : { phase: 'failed', error: final, betas: bc.betas };
   } finally {
     u.running = false;
     u.job = null;
     renderByosCheck();
     await loadBuildInfo();
+    if (state.bv.open) await loadByosVersions();
   }
+}
+
+async function loadByosVersions() {
+  const b = state.bv;
+  if (b.loading || b.busy) return;
+  b.open = true;
+  b.loading = true; b.error = null;
+  renderByosCheck();
+  let final;
+  try {
+    const betas = await loadByosBetas();
+    final = await runCli('bundle-update', { list: true, betas }, { quiet: true });
+  } catch (e) {
+    final = { ok: false, code: e.code ?? 'internal', message: e.message };
+  }
+  b.loading = false;
+  if (!final.ok) { b.error = final; b.list = null; }
+  else {
+    b.list = Array.isArray(final.versions) ? final.versions : [];
+    b.error = null;
+    if (b.sel && !b.list.some((x) => x.version === b.sel)) b.sel = null;
+  }
+  renderByosCheck();
+}
+
+async function pickByosVersion(version) {
+  const u = state.upd;
+  const b = state.bv;
+  if (u.running || u.demo || b.busy || b.loading) return;
+  const fw = u.info?.firmware?.version ?? '';
+  const ok = await sheet({ title: t('bcPickTitle', { v: version }), body: t('bcPickBody', { v: version, fw }), okText: t('bcUse', { v: version }) });
+  if (!ok.ok) return;
+  u.running = true; b.busy = true; b.sel = version; b.done = 0; b.total = 0; b.fail = null;
+  renderByosCheck();
+  renderUpdates();
+  let picked = false;
+  try {
+    const final = await runCli('bundle-update', { pick: version }, {
+      title: t('bcPickJob', { v: version }),
+      onStarted: (job) => { u.job = job; },
+      onEvent: (ev) => {
+        if (ev.event === 'progress' && ev.total > 0) {
+          b.done = ev.done; b.total = ev.total;
+          renderByosCheck();
+        }
+      },
+    });
+    if (final.ok) {
+      state.bc = { phase: 'done', current: final.current, betas: b.betas };
+      state.upd.flow = emptyFlow();
+      b.sel = null; b.fail = null;
+      picked = true;
+    } else if (final.code !== 'cancelled') {
+      b.fail = final;
+    }
+  } finally {
+    u.running = false; u.job = null; b.busy = false;
+    renderByosCheck();
+    renderUpdates();
+  }
+  if (picked) await loadBuildInfo();
+  if (picked && state.bv.open) await loadByosVersions();
+}
+
+function cancelByosPick() {
+  const job = state.upd.job;
+  if (job?.id) api(`/api/jobs/${job.id}/cancel`, { method: 'POST', body: {} }).catch(() => {});
 }
 
 // "Start Over": the build steps go (byos-cli build-clean); the checked official firmware stays.
@@ -819,6 +1262,65 @@ function renderByosCheck() {
   get.hidden = bc.phase !== 'available';
   get.disabled = state.upd.running;
   if (bc.phase === 'available') get.textContent = t('bcGet', { latest: bc.latest });
+  renderByosBetaSwitch();
+  renderByosVersions();
+}
+
+function renderByosVersions() {
+  const b = state.bv;
+  const details = $('bc-versions');
+  if (!details) return;
+  if (details.open !== !!b.open) details.open = !!b.open;
+  const st = $('bv-status');
+  const list = $('bv-list');
+  const current = state.upd.info?.hibyos_version ?? state.bc.current ?? '';
+  st.className = 'au-vstatus';
+  if (b.loading && !b.list) st.textContent = t('bcVersionsLoading');
+  else if (!b.list && b.error) { st.textContent = t('bcListFailed', { msg: errorMessage(b.error) }); st.className = 'au-vstatus fail'; }
+  else if (b.list && !b.list.length) st.textContent = t('bcVersionsNone');
+  else st.textContent = '';
+  const rows = (b.list ?? []).map((x) => {
+    const row = el('button', { class: 'au-vrow', type: 'button', role: 'option', 'aria-selected': String(x.version === b.sel) },
+      el('span', { class: 'v', text: x.version }));
+    if (x.beta) row.append(el('span', { class: 'badge', text: t('auBeta') }));
+    if (x.version === current) row.append(el('span', { class: 'inst', text: t('bcBadgeActive') }));
+    const day = fmtDay(x.published);
+    if (day) row.append(el('span', { class: 'd', text: day }));
+    row.disabled = b.loading || b.busy;
+    row.addEventListener('click', () => {
+      b.sel = b.sel === x.version ? null : x.version;
+      b.fail = null;
+      renderByosVersions();
+    });
+    return row;
+  });
+  list.replaceChildren(...rows);
+  const sel = b.list?.find((x) => x.version === b.sel) ?? null;
+  const det = $('bv-detail');
+  det.hidden = !sel;
+  if (!sel) {
+    $('bv-use').disabled = true;
+    $('bv-cancel').hidden = true;
+    return;
+  }
+  const active = sel.version === current;
+  const picking = b.busy && b.sel === sel.version;
+  $('bv-title').textContent = t('auVersionTitle', { v: sel.version });
+  $('bv-notes').textContent = t('bcPickHint');
+  const pct = b.total > 0 ? Math.floor((b.done * 100) / b.total) : 0;
+  $('bv-bar').hidden = !picking;
+  if (picking) $('bv-fill').style.width = `${pct}%`;
+  const hint = $('bv-hint');
+  hint.className = 'au-vhint';
+  if (b.fail && !b.busy) { hint.textContent = errorMessage(b.fail); hint.className = 'au-vhint fail'; }
+  else if (picking) hint.textContent = t('bcPicking', { v: sel.version, pct });
+  else if (active) hint.textContent = t('bcPickActive');
+  else hint.textContent = '';
+  const use = $('bv-use');
+  use.hidden = picking || active;
+  use.disabled = b.loading || b.busy || state.upd.running;
+  use.textContent = t('bcUse', { v: sel.version });
+  $('bv-cancel').hidden = !picking;
 }
 
 // ---- About ByOS Desktop: its own update (server.mjs /api/app-update) ------------------------------
@@ -831,7 +1333,9 @@ async function auCall(p, body) {
   } catch (e) {
     au.s = { ...(au.s ?? {}), state: 'failed', error: { code: e.code ?? 'http', message: e.message } };
   }
+  if (au.s && typeof au.s.betas === 'boolean') state.bv.betas = !!au.s.betas;
   renderAbout();
+  renderByosCheck();
   clearTimeout(au.poll);
   if (au.s?.state === 'downloading' || au.s?.state === 'checking') au.poll = setTimeout(() => auCall('/api/app-update'), 300);
   return au.s;
@@ -859,8 +1363,22 @@ async function auMain() {
   return undefined;
 }
 
+function renderAppBanner() {
+  const banner = $('app-banner');
+  if (!banner) return;
+  const s = au.s;
+  const show = !!s && !au.restarting && (s.state === 'available' || s.state === 'ready');
+  banner.hidden = !show;
+  if (!show) return;
+  $('app-banner-text').textContent = s.state === 'available'
+    ? t('auBannerAvailable', { v: s.latest, cur: s.current ?? '' })
+    : t('auBannerReady', { v: s.latest });
+  $('app-banner-action').textContent = t('auBannerAction');
+}
+
 function renderAbout() {
   const s = au.s;
+  renderAppBanner();
   $('about-dot').hidden = !(s && (s.state === 'available' || s.state === 'ready'));
   if (!$('about').open && !s) return;
   $('au-version').textContent = s?.current ? t('auVersion', { v: s.current }) : '';
@@ -874,6 +1392,10 @@ function renderAbout() {
   check.disabled = s?.state === 'checking';
   $('au-auto').checked = s?.auto !== false;
   $('au-auto').disabled = !s?.supported;
+  $('au-betas').checked = !!s?.betas;
+  $('au-betas').disabled = !s?.supported;
+  $('au-versions').hidden = !s?.supported;
+  renderVersions();
   $('au-bar').hidden = s?.state !== 'downloading';
   const notes = s?.notes ? (s.notes[getLang()] ?? s.notes.en ?? '') : '';
   $('au-notes').hidden = !notes || !['available', 'downloading', 'ready'].includes(s?.state);
@@ -906,7 +1428,8 @@ function renderAbout() {
     case 'ready':
       st.textContent = t('auReady', { v: s.latest });
       main.hidden = false;
-      main.textContent = t('auRestart');
+      // a version picked in the list (an older one too): "Restart to Use 0.8.0"
+      main.textContent = s.picked ? t('auRestartTo', { v: s.latest }) : t('auRestart');
       break;
     case 'failed': {
       const e = s.error ?? {};
@@ -919,7 +1442,196 @@ function renderAbout() {
   }
 }
 
-const STRINGS_KEYS = Object.fromEntries(['offline', 'http', 'rate_limited', 'untrusted', 'mismatch', 'storage', 'unsupported'].map((c) => [`auErr_${c}`, 1]));
+const STRINGS_KEYS = Object.fromEntries(['offline', 'http', 'rate_limited', 'untrusted', 'mismatch', 'storage', 'unsupported', 'unknown', 'installed', 'busy']
+  .map((c) => [`auErr_${c}`, 1]));
+const auErr = (e) => t(Object.hasOwn(STRINGS_KEYS, `auErr_${e?.code}`) ? `auErr_${e.code}` : 'auErr_internal', { min: e?.minutes ?? 60 });
+
+// Beta Versions: turned on, the check runs again so a newer beta shows at once.
+async function auBetas(on) {
+  const s = await auCall('/api/app-update/betas', { on });
+  if (!on && state.bc.phase === 'available' && /-beta/.test(state.bc.latest ?? '')) state.bc = { phase: 'idle', betas: false };
+  if (on && s?.supported && ['idle', 'uptodate', 'failed'].includes(s.state)) await auCall('/api/app-update/check', {});
+  renderByosCheck();
+  if (state.bv.open) await loadByosVersions();
+}
+
+// All Versions: GitHub's list (read once with the check), a version's notes from its signed index.
+const auv = { sel: null, info: null, loading: false };
+
+async function auVersionsOpened() {
+  if (!$('au-versions').open || au.s?.versions || auv.loading) return;
+  auv.loading = true;
+  renderVersions();
+  await auCall('/api/app-update/versions', {});
+  auv.loading = false;
+  renderVersions();
+}
+
+async function auSelect(version) {
+  auv.sel = version;
+  auv.info = null;
+  renderVersions();
+  let info;
+  try {
+    info = await api('/api/app-update/version', { method: 'POST', body: { version } });
+  } catch (e) {
+    info = { version, error: { code: e.code, message: e.message } };
+  }
+  if (auv.sel === version) { auv.info = info; renderVersions(); }
+}
+
+async function auInstallPicked() {
+  const s = au.s;
+  const v = auv.sel;
+  if (!v) return;
+  // the picked version is downloaded: Restart to Use it
+  if (s?.picked && s.latest === v && s.state === 'ready') { auMain(); return; }
+  try {
+    au.s = await api('/api/app-update/pick', { method: 'POST', body: { version: v } });
+    renderAbout();
+    clearTimeout(au.poll);
+    if (au.s?.state === 'downloading') au.poll = setTimeout(() => auCall('/api/app-update'), 300);
+  } catch (e) {
+    auv.info = { ...(auv.info ?? { version: v }), error: { code: e.code, message: e.message } };
+    renderVersions();
+  }
+}
+
+function fmtDay(d) {
+  const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(d ?? '');
+  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).toLocaleDateString(getLang(), { year: 'numeric', month: 'short', day: 'numeric' }) : '';
+}
+
+function renderVersions() {
+  const s = au.s;
+  const list = s?.versions ?? null;
+  const st = $('au-vstatus');
+  const box = $('au-vlist');
+  st.className = 'au-vstatus';
+  if (auv.loading && !list) st.textContent = t('auVersionsLoading');
+  else if (!list && s?.listError) { st.textContent = auErr(s.listError); st.className = 'au-vstatus fail'; }
+  else if (list && !list.length) st.textContent = t('auVersionsNone');
+  else st.textContent = '';
+  if (auv.sel && list && !list.some((v) => v.version === auv.sel)) { auv.sel = null; auv.info = null; }
+  box.replaceChildren(...(list ?? []).map((v) => {
+    const row = el('button', { class: 'au-vrow', type: 'button', role: 'option', 'aria-selected': String(v.version === auv.sel) },
+      el('span', { class: 'v', text: v.version }));
+    if (v.beta) row.append(el('span', { class: 'badge', text: t('auBeta') }));
+    if (v.installed) row.append(el('span', { class: 'inst', text: t('auInstalled') }));
+    row.append(el('span', { class: 'd', text: fmtDay(v.published) }));
+    row.addEventListener('click', () => auSelect(v.version));
+    return row;
+  }));
+  const det = $('au-vdetail');
+  det.hidden = !auv.sel;
+  if (!auv.sel) return;
+  const info = auv.info;
+  const cur = list?.find((v) => v.version === auv.sel);
+  $('au-vtitle').textContent = t('auVersionTitle', { v: auv.sel });
+  $('au-vnotes').textContent = !info ? t('auVersionsLoading') : (info.notes?.[getLang()] ?? info.notes?.en ?? '');
+  const hint = $('au-vhint');
+  hint.className = 'au-vhint';
+  const btn = $('au-vinstall');
+  $('au-vdrop').hidden = true;
+  btn.hidden = true;
+  btn.disabled = false;
+  btn.className = 'btn';
+  if (cur?.installed) { hint.textContent = t('auPickInstalled'); return; }
+  if (info?.error) { hint.textContent = auErr(info.error); hint.className = 'au-vhint fail'; }
+  else if (info && !info.supported) { hint.textContent = t('auErr_unsupported'); hint.className = 'au-vhint fail'; return; }
+  else hint.textContent = info && !info.newer ? t('auPickOlder', { v: auv.sel, cur: s.current }) : '';
+  if (!info || info.error?.code === 'untrusted') return;
+  btn.hidden = false;
+  const mine = s?.picked && s.latest === auv.sel;
+  if (mine && s.state === 'downloading') {
+    btn.disabled = true;
+    btn.textContent = t('auPickDownloading', { pct: s.total ? Math.floor((s.done * 100) / s.total) : 0 });
+  } else if (mine && s.state === 'ready') {
+    btn.className = 'btn primary';
+    btn.textContent = t('auRestartTo', { v: auv.sel });
+    $('au-vdrop').hidden = false; // stay on the running version: the download is dropped
+  } else {
+    btn.disabled = ['checking', 'downloading'].includes(s?.state) || !!au.restarting;
+    btn.textContent = t('auPickInstall', { v: auv.sel });
+  }
+}
+
+// ---- About › Permissions: what Windows lets ByOS do (server.mjs /api/permissions) ---------------
+// Wi-Fi (Windows Firewall), the network type, USB (the HiBy's ADB interface). Read when the
+// section is opened; each problem has one fix, and only the firewall one asks Windows (UAC).
+
+const pm = { s: null, loading: false, busy: null };
+
+async function pmLoad() {
+  if (pm.loading) return;
+  pm.loading = true;
+  renderPermissions();
+  try {
+    pm.s = await api('/api/permissions');
+  } catch (e) {
+    pm.s = { error: e.message };
+  }
+  pm.loading = false;
+  renderPermissions();
+}
+
+async function pmFix(what) {
+  pm.busy = what;
+  renderPermissions();
+  try {
+    if (what === 'firewall') pm.s = await api('/api/permissions/firewall', { method: 'POST', body: {} });
+    else await api('/api/permissions/open', { method: 'POST', body: { what } });
+  } catch (e) {
+    pm.s = { ...(pm.s ?? {}), result: 'failed' };
+  }
+  pm.busy = null;
+  renderPermissions();
+}
+
+function renderPermissions() {
+  const st = $('pm-status');
+  const list = $('pm-list');
+  if (!st || !list) return;
+  const s = pm.s;
+  st.className = 'au-vstatus';
+  list.replaceChildren();
+  list.hidden = true;
+  if (!s) { st.textContent = pm.loading ? t('pmChecking') : ''; return; }
+  if (s.error) { st.textContent = s.error; st.className = 'au-vstatus fail'; return; }
+  if (!s.supported) { st.textContent = t('pmUnsupported'); return; }
+  st.textContent = pm.loading ? t('pmChecking') : s.result === 'cancelled' ? t('pmCancelled') : s.result === 'failed' ? t('pmFailed') : '';
+  if (s.result === 'failed' || s.result === 'cancelled') st.className = 'au-vstatus fail';
+  list.hidden = false;
+  const row = (title, help, stateText, cls, fix) => {
+    const r = el('div', { class: 'pm-row' },
+      el('h4', { text: title }),
+      el('span', { class: `pm-state ${cls}`, text: stateText }),
+      el('p', { text: help }));
+    if (fix) {
+      r.append(el('button', {
+        class: 'btn', type: 'button', text: pm.busy === fix.what ? t('pmWaiting') : fix.text, disabled: !!pm.busy,
+        onclick: () => pmFix(fix.what),
+      }));
+    }
+    list.append(r);
+  };
+  const fw = {
+    allowed: [t('pmAllowed'), 'ok'], missing: [t('pmNotAllowed'), ''], blocked: [t('pmBlocked'), 'fail'], unknown: [t('pmUnknown'), ''],
+  }[s.firewall] ?? [t('pmUnknown'), ''];
+  row(t('pmWifi'), `${t('pmWifiHelp')}${s.install === 'portable' ? ` ${t('pmWifiPortable')}` : ''}`, fw[0], fw[1],
+    s.firewall !== 'allowed' && s.canFix ? { what: 'firewall', text: t('pmAllow') } : null);
+  const net = {
+    private: [t('pmPrivate'), 'ok'], public: [t('pmPublic'), 'fail'], none: [t('pmNoNetwork'), ''], unknown: [t('pmUnknown'), ''],
+  }[s.network] ?? [t('pmUnknown'), ''];
+  row(t('pmNetwork'), s.network === 'public' ? t('pmPublicHelp') : t('pmNetworkHelp'), net[0], net[1],
+    s.network === 'public' ? { what: 'network', text: t('pmOpenNetwork') } : null);
+  const usb = {
+    ready: [t('pmUsbReady'), 'ok'], no_driver: [t('pmUsbNoDriver'), 'fail'], storage_only: [t('pmUsbStorage'), ''],
+    not_connected: [t('pmUsbNone'), ''], unknown: [t('pmUnknown'), ''],
+  }[s.usb] ?? [t('pmUnknown'), ''];
+  row(t('pmUsb'), s.usb === 'no_driver' ? t('pmUsbDriverHelp') : s.usb === 'storage_only' ? t('bannerUsbStorage') : t('pmUsbHelp'), usb[0], usb[1],
+    s.usb === 'no_driver' ? { what: 'devices', text: t('pmOpenDevices') } : null);
+}
 
 // ---- sheets -------------------------------------------------------------------------------------
 
@@ -1036,12 +1748,12 @@ function renderDeviceList() {
     const busy = state.jobs.some((j) => j.state === 'running') && d.id === state.selectedId;
     const li = el('li', {},
       el('button', {
-        class: `side-item device${d.id === state.selectedId && state.view !== 'computer' ? ' selected' : ''}${offline ? ' offline' : ''}`,
+        class: `side-item device${d.id === state.selectedId && state.view === 'device' ? ' selected' : ''}${offline ? ' offline' : ''}`,
         onclick: () => { selectDevice(d.id); showDevice(); },
         title: offline ? t('notConnected') : '',
       },
       el('span', { class: `ico ${d.transport === 'wifi' ? 'ico-wifi' : 'ico-usb'}` }),
-      el('span', { class: 'dev-name', text: d.name }),
+      el('span', { class: 'dev-name', text: d.name ?? 'HiBy' }),
       busy ? el('span', { class: 'spinner' }) : offline ? el('span', { class: 'dev-meta', text: '—' }) : null));
     list.append(li);
   }
@@ -1050,14 +1762,18 @@ function renderDeviceList() {
 function renderMain() {
   const d = selectedDevice();
   const pc = state.view === 'computer';
+  const hub = state.view === 'hub';
   $('computer-view').hidden = !pc;
-  $('empty-state').hidden = pc || !!d;
-  $('device-view').hidden = pc || !d;
+  $('hub-view').hidden = !hub;
+  $('empty-state').hidden = pc || hub || !!d;
+  $('device-view').hidden = pc || hub || !d;
+  if (!hub) for (const b of document.querySelectorAll('.side-hub')) b.classList.remove('selected');
   if (pc) { renderMedia(); return; }
+  if (hub) { renderHub(); return; }
   if (!d) return;
   $('dev-name').textContent = d.name;
   const parts = [`${t('byosVersion')} ${d.byos_version ?? '?'}`, d.transport === 'wifi' ? t('wifi') : t('usb')];
-  if (d.reachable === false) parts.push(t('notConnected'));
+  if (d.reachable === false) parts.push(d.last_seen ? `${t('notConnected')} (${ageText(d.last_seen)})` : t('notConnected'));
   $('dev-sub').textContent = parts.join(' · ');
   for (const b of document.querySelectorAll('#tabs button')) {
     b.setAttribute('aria-selected', String(b.dataset.tab === state.tab));
@@ -1069,6 +1785,7 @@ function renderMain() {
   renderUpdates();
   renderMedia();
   renderSync();
+  renderCompanion();
 }
 
 function renderBanner() {
@@ -1079,7 +1796,22 @@ function renderBanner() {
   let text = null;
   const s = state.status;
   const sd = s?.sd?.sd_state ?? selectedDevice()?.sd_state;
-  if (state.statusError) {
+  const sel = selectedDevice();
+  if (sel && sel.reachable === false) {
+    // the remembered HiBy, out of reach: its pages show what was last read from it
+    text = state.reconnecting ? t('hbReconnecting', { name: sel.name ?? 'HiBy' })
+      : state.reconnectError ? `${t('hbOfflineNever', { name: sel.name ?? 'HiBy' })} ${state.reconnectError}` : t('hbOfflineNever', { name: sel.name ?? 'HiBy' });
+    if (sel.transport === 'wifi' && !state.reconnecting) {
+      action.hidden = false;
+      action.textContent = t('hbTryAgain');
+      action.onclick = () => reconnect();
+    }
+  } else if (sel && sel.state === 'sync_not_running' && !state.statusError) {
+    text = t('err_daemon_not_running');
+    action.hidden = false;
+    action.textContent = t('startSync');
+    action.onclick = () => loadStatus(true);
+  } else if (state.statusError) {
     text = state.statusError.daemonDown ? t('err_daemon_not_running') : errorMessage(state.statusError);
     if (state.statusError.daemonDown && selectedDevice()?.transport === 'usb') {
       action.hidden = false;
@@ -1245,6 +1977,8 @@ function wire() {
     renderMain();
     renderLcd();
     renderAbout();
+    renderPermissions();
+    renderRunnerBanner();
   });
 
   $('btn-refresh-devices').addEventListener('click', () => refreshDevices());
@@ -1260,6 +1994,14 @@ function wire() {
   $('btn-upd-go').addEventListener('click', () => buildAndInstall());
   $('btn-bc-check').addEventListener('click', () => checkByos());
   $('btn-bc-get').addEventListener('click', () => getByos());
+  $('bc-betas').addEventListener('change', (e) => setByosBetas(e.target.checked));
+  $('bc-versions').addEventListener('toggle', (e) => {
+    state.bv.open = e.target.open;
+    if (state.bv.open && !state.bv.list && !state.bv.loading && !state.bv.busy) loadByosVersions();
+    else renderByosVersions();
+  });
+  $('bv-use').addEventListener('click', () => { if (state.bv.sel) pickByosVersion(state.bv.sel); });
+  $('bv-cancel').addEventListener('click', () => cancelByosPick());
   $('btn-upd-clean').addEventListener('click', () => startOver());
 
   // About ByOS Desktop
@@ -1268,11 +2010,18 @@ function wire() {
     $('about').showModal();
     if (!au.s) auCall('/api/app-update');
   });
+  $('app-banner-action').addEventListener('click', () => $('btn-about').click());
   $('au-close').addEventListener('click', () => $('about').close());
   $('about').addEventListener('click', (e) => { if (e.target === $('about')) $('about').close(); });
   $('au-check').addEventListener('click', () => auCall('/api/app-update/check', {}));
   $('au-main').addEventListener('click', () => auMain());
   $('au-auto').addEventListener('change', (e) => auCall('/api/app-update/auto', { on: e.target.checked }));
+  $('au-betas').addEventListener('change', (e) => auBetas(e.target.checked));
+  $('au-versions').addEventListener('toggle', () => auVersionsOpened());
+  // About › Permissions: read again each time it is opened (the user may have changed Windows' settings)
+  $('pm-section').addEventListener('toggle', (e) => { if (e.target.open) pmLoad(); });
+  $('au-vinstall').addEventListener('click', () => auInstallPicked());
+  $('au-vdrop').addEventListener('click', () => auCall('/api/app-update/cancel', {}));
   $('btn-upd-cancel').addEventListener('click', () => cancelUpdate());
   $('btn-fw-file').addEventListener('click', () => $('fw-input').click());
   $('fw-input').addEventListener('change', (e) => { useFirmwareFile(e.target.files?.[0]); e.target.value = ''; });
@@ -1318,6 +2067,8 @@ function wire() {
 async function main() {
   let saved = null;
   try { saved = localStorage.getItem('byos.lang'); } catch { /* storage may be blocked */ }
+  // the player chosen by hand earlier (a detection never overwrites it)
+  try { state.player.manual = localStorage.getItem('byos.model') || null; } catch { /* storage may be blocked */ }
   const forced = new URLSearchParams(location.search).get('lang');
   setLang(forced ?? saved ?? detectLang(navigator.languages));
   readLocation();
@@ -1325,12 +2076,15 @@ async function main() {
   wire();
   const ctx = {
     t, el, getLang, api, runCli, sheet, errorMessage, selectedDevice, deviceSpec, fmtBytes, setTab, saveLocation, appState: state,
-    showComputer, showDevice, syncFromComputer, libraryChanged,
+    showComputer, showDevice, syncFromComputer, libraryChanged, showHub, openPlaylists, reconnect, ageText, hubRedraw,
   };
   initMedia(ctx);
   initSync(ctx, { icon, ICONS, toast, messageCard, ageText });
+  initCompanion(ctx, { icon, ICONS, toast, messageCard });
+  initHub(ctx, { renderMixes: renderMixesCard });
   try {
     state.info = await api('/api/info');
+    link.boot = state.info.boot ?? null;
     const badge = $('mode-badge');
     if (state.info.mock) { badge.hidden = false; badge.textContent = t('mockBadge'); }
     if (state.info.error) { badge.hidden = false; badge.className = 'badge warn'; badge.textContent = t('cliMissing'); badge.title = state.info.error; }
@@ -1347,8 +2101,11 @@ async function main() {
         const target = sel.split(',').map((x) => `${x}, ${x} *, ${x}::backdrop`).join(', ');
         sheet?.insertRule(`${target} { animation-play-state: paused !important; animation-delay: -${ms}ms !important; }`, sheet.cssRules.length);
       }
-      const tab = demo.startsWith('sync-') ? await demoSync(demo, params) : await demoMedia(demo, params);
+      const tab = demo.startsWith('sync-') ? await demoSync(demo, params)
+        : demo.startsWith('hub-') ? await demoHub(demo, params)
+        : demo.startsWith('comp-') || demo.startsWith('spot-') ? await demoCompanion(demo, params) : await demoMedia(demo, params);
       if (tab === 'computer') state.view = 'computer';
+      else if (tab === 'hub') { state.view = 'hub'; state.hubStart = demo.replace(/^hub-/, ''); }
       else if (tab) { state.tab = tab; state.view = 'device'; }
       else demoUpdates(demo);
     }
@@ -1356,14 +2113,25 @@ async function main() {
   renderLcd();
   renderMain();
   if (state.view === 'computer') computerOpened();
-  refreshDevices();
+  await refreshDevices();
+  if (state.view === 'hub') { hubOpened(state.hubStart ?? 'podcasts'); demoHubAfter(); }
   // the app's own update: at most once a day, silent unless a newer version is found
   const demo = state.info?.mock ? new URLSearchParams(location.search).get('demo') : null;
   if (demo === 'about') {
-    // demo mode only: About with the made-up update found (README, screenshots)
+    // demo mode only: About with the made-up update found (README, screenshots). &beta=0|1 sets
+    // Beta Versions, &versions=1 opens All Versions, &pick=VERSION selects one in it, &install=1
+    // installs it (download and check: Restart to Use).
+    const params = new URLSearchParams(location.search);
+    if (params.has('beta')) await auCall('/api/app-update/betas', { on: params.get('beta') === '1' });
     await auCall('/api/app-update/check', {});
     renderAbout();
     $('about').showModal();
+    if (params.get('versions') === '1' || params.has('pick')) {
+      $('au-versions').open = true;
+      await auVersionsOpened();
+      if (params.has('pick')) await auSelect(params.get('pick'));
+      if (params.has('pick') && params.get('install') === '1') await auInstallPicked();
+    }
   } else auCall('/api/app-update/check', { quiet: true });
 }
 

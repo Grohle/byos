@@ -1,0 +1,67 @@
+#!/bin/sh
+# K4 debug hook (VM only): dump kernel/module/memory state to the serial console,
+# optionally set up zram swap and apply memory pressure. Config: /etc/k4.conf
+[ "$1" = start ] || exit 0
+MODE=info; ZRAM_MB=32; ALG=lz4; HOG_MB=64; HOG_STEP=2; HOG_DELAY=400; HOG_HOLD=30; WAIT=25
+[ -f /etc/k4.conf ] && . /etc/k4.conf
+C=/dev/console
+say() { echo "K4: $*" > $C; }
+dump() { say "---- $1"; sh -c "$2" 2>&1 | sed "s/^/K4|$1| /" > $C; }
+mem() { grep -E "^(MemTotal|MemFree|MemAvailable|Buffers|Cached|SwapTotal|SwapFree|AnonPages|Shmem|Slab|SUnreclaim|KernelStack|PageTables|CmaTotal)" /proc/meminfo | tr -s " " | tr "\n" " "; }
+(
+  i=0; while [ $i -lt 180 ] && ! pidof hiby_player >/dev/null; do sleep 1; i=$((i+1)); done
+  say "hiby_player pid=$(pidof hiby_player) after ${i}s; settling ${WAIT}s"
+  sleep $WAIT
+  dump version "cat /proc/version; cat /proc/cmdline"
+  dump lsmod "cat /proc/modules"
+  dump nmods "wc -l < /proc/modules"
+  dump meminfo "cat /proc/meminfo"
+  dump swaps "cat /proc/swaps || echo NO_PROC_SWAPS"
+  dump cpufreq "ls /sys/devices/system/cpu/cpu0/ 2>&1; for f in /sys/devices/system/cpu/cpu0/cpufreq/*; do [ -f \$f ] && echo \$f=\$(cat \$f 2>&1); done; ls /sys/devices/system/cpu/cpufreq 2>&1"
+  dump zramsys "ls /sys/block/ ; ls -la /dev/zram* 2>&1; cat /sys/block/zram0/comp_algorithm 2>&1"
+  dump pagetype "cat /proc/pagetypeinfo 2>&1 | head -30; cat /proc/buddyinfo"
+  dump vm "for f in swappiness min_free_kbytes overcommit_memory; do echo \$f=\$(cat /proc/sys/vm/\$f 2>&1); done"
+  dump ps "ps"
+  dump fb "ls -la /dev/fb* ; cat /proc/fb"
+  dump dmesgerr "dmesg | grep -i -E \"unknown symbol|disagrees|invalid module|error|fail|oops|bug:|warning|call trace\" | head -60"
+  dump dmesgtail "dmesg | tail -40"
+  if [ -d /sys/devices/system/cpu/cpu0/cpufreq ]; then
+    CF=/sys/devices/system/cpu/cpu0/cpufreq
+    # clock registers that must NOT follow CDIV: PLLs, I2S (AIC), LCD, MSC1, SFC, OST control
+    cpmregs() { for a in 0x10000010 0x10000014 0x10000060 0x10000070 0x1000007c 0x10000080 0x10000064 0x100000a4 0x10000074; do printf "%s=%s " $a $(devmem $a 32); done; printf "ostccr=%s\n" $(devmem 0x12000000 32); }
+    say "cpm_before: $(cpmregs)"
+    dump cpufreq_cycle "echo userspace > $CF/scaling_governor; for f in \$(cat $CF/scaling_available_frequencies) 1104000; do echo \$f > $CF/scaling_setspeed; echo set=\$f cpccr=\$(devmem 0x10000000 32) cur=\$(cat $CF/scaling_cur_freq) hw=\$(cat $CF/cpuinfo_cur_freq); done; echo performance > $CF/scaling_governor; echo gov=\$(cat $CF/scaling_governor) cur=\$(cat $CF/cpuinfo_cur_freq); cat $CF/stats/time_in_state; cat $CF/stats/total_trans; dmesg | grep -i cpufreq"
+    echo userspace > $CF/scaling_governor; echo 368000 > $CF/scaling_setspeed
+    say "cpm at 368 MHz: cpccr=$(devmem 0x10000000 32) $(cpmregs)"
+    echo performance > $CF/scaling_governor
+    say "cpm_after: $(cpmregs)"
+  fi
+  if [ "$MODE" = zram ] || [ "$MODE" = pressure_zram ]; then
+    say "zram setup: alg=$ALG size=${ZRAM_MB}M"
+    [ -e /dev/zram0 ] || { [ -f /sys/block/zram0/dev ] && mknod /dev/zram0 b $(sed "s/:/ /" /sys/block/zram0/dev); }
+    dump zramsetup "cat /sys/block/zram0/comp_algorithm; echo $ALG > /sys/block/zram0/comp_algorithm; cat /sys/block/zram0/comp_algorithm; echo 1 > /sys/block/zram0/max_comp_streams; echo ${ZRAM_MB}M > /sys/block/zram0/disksize; cat /sys/block/zram0/disksize; mkswap /dev/zram0; swapon /dev/zram0; echo swapon_rc=\$?; echo 100 > /proc/sys/vm/swappiness; cat /proc/swaps"
+  fi
+  case "$MODE" in pressure*)
+    say "pressure start: hog ${HOG_MB}MB step ${HOG_STEP} delay ${HOG_DELAY}ms hold ${HOG_HOLD}s; MEM $(mem)"
+    /usr/bin/k4memhog $HOG_MB $HOG_STEP $HOG_DELAY $HOG_HOLD > /tmp/hog.log 2>&1 &
+    HOG=$!
+    t=0
+    while kill -0 $HOG 2>/dev/null; do
+      sleep 2; t=$((t+2))
+      say "t=$t hog=\"$(tail -n1 /tmp/hog.log)\" player=$(pidof hiby_player || echo DEAD) MEM $(mem) ZRAM $(cat /sys/block/zram0/mm_stat 2>/dev/null)"
+      [ $t -gt 400 ] && kill $HOG
+    done
+    wait $HOG; say "hog exit=$? last=\"$(tail -n1 /tmp/hog.log)\""
+    dump swaps2 "cat /proc/swaps"
+    dump mmstat "echo orig_data_size compr_data_size mem_used_total mem_limit mem_used_max zero_pages num_migrated; cat /sys/block/zram0/mm_stat 2>&1; cat /sys/block/zram0/io_stat 2>&1"
+    dump oom "dmesg | grep -i -E \"oom|out of memory|killed process\" "
+    dump ps2 "ps"
+    say "player after pressure: $(pidof hiby_player || echo DEAD)"
+    sleep 15
+    ticks() { awk '{print $14+$15}' /proc/$(pidof hiby_player)/stat 2>/dev/null; }
+    say "player +15s: $(pidof hiby_player || echo DEAD) cpu_ticks=$(ticks) MEM $(mem)"
+    sleep 25; say "player +40s: $(pidof hiby_player || echo DEAD) cpu_ticks=$(ticks)"
+  ;; esac
+  say "PROBE_DONE"
+) &
+exit 0

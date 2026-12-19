@@ -504,5 +504,19 @@ static const struct trp TR_UK[] = {
     { "SYNC_PEERS_HELP", "Телефони, які можуть під’єднуватися через Wi-Fi. Торкніться телефона, щоб забути його." },
     { "SYNC_USB_HELP", "Під’єднайте HiBy до комп’ютера кабелем USB і відкрийте програму ByOS для комп’ютера: вона під’єднується сама, поки відкрита ця сторінка (і 10 хвилин після виходу з неї). Через USB пара не потрібна." },
     { "SYNC_PAIR_HELP", "На телефоні (та сама мережа Wi-Fi) відкрийте програму ByOS і виберіть цей HiBy. На обох екранах з’явиться 6-значний код: якщо коди збігаються, торкніться «Дозволити». Не закривайте цю сторінку; вона чекає 5 хвилин." },
+    /* dialogs (15-12) */
+    { "Apagado por inactividad", "Автовимкнення" },
+    { "El HiBy lleva un rato sin usarse y se apagará para ahorrar batería.", "HiBy деякий час не використовується і вимкнеться, щоб заощадити заряд." },
+    { "Apagar", "Вимкнути" },
+    { "No apagar", "Не вимикати" },
+    { "¿Usar la salida de línea?", "Використати лінійний вихід?" },
+    { "La salida de línea da el volumen al máximo. Quita los auriculares y conecta un amplificador antes de seguir.", "Лінійний вихід працює на повній гучності. Перш ніж продовжити, від’єднайте навушники й під’єднайте підсилювач." },
+    { "Continuar", "Продовжити" },
+    { "No se puede reproducir", "Не вдається відтворити" },
+    { "El formato no es compatible o el archivo está dañado.", "Формат не підтримується або файл пошкоджено." },
+    { "Batería baja", "Низький заряд" },
+    { "Queda un %d %% de batería. Conecta el cargador.", "Залишилося %d %% заряду. Під’єднайте зарядний пристрій." },
+    { "Batería agotada", "Батарея розряджена" },
+    { "El HiBy se va a apagar. Conéctalo para cargarlo.", "HiBy вимикається. Під’єднайте його для заряджання." },
     { 0, 0 }
 };

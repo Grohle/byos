@@ -14,7 +14,8 @@
  * reconnects. Idle CPU: zero (poll() with long timeouts).
  *
  *   hibybudsd                 normal (started by the shell; one instance, /tmp/hibybudsd.pid)
- *   hibybudsd --fake          simulated AirPods Pro 2 + Galaxy Buds2 Pro + AirPods Max (no BT)
+ *   hibybudsd --fake          simulated AirPods Pro 2 + Galaxy Buds2 Pro + AirPods Max + Nothing Ear (a) + Soundcore P40i / Life Q30
+ *                             + Bose QC35 II / QC Ultra Earbuds (2nd Gen) (no BT)
  *   hibybudsd --matrix        print the supported-models matrix (docs/HEADPHONES.md)
  *   hibybudsd --list          print the recognised BlueZ devices and exit (read-only)
  *   hibybudsd --probe MAC     open the control channel of MAC, print the state for 15 s, exit
@@ -347,6 +348,7 @@ static void known_load(void)
         struct dev *d = dev_add(a); if (!d) break;
         d->rfch = ch;
         if (br == BB_APPLE && id) { const struct buds_model *m = aap_model_by_id((unsigned)id); if (m) { bud_set_model(&d->b, m); d->b.br = &BRAND_APPLE; } }
+        if (br == BB_BOSE && id) { const struct buds_model *m = bose_model_by_id((unsigned)id); if (m) { bud_set_model(&d->b, m); d->b.br = &BRAND_BOSE; } }   /* product id read over BMAP [0.3] */
     }
     fclose(f);
 }
@@ -607,21 +609,27 @@ static void command(const char *line)
 }
 
 /* ------------------------------------------------------------------ fake devices */
-static struct bsim SIM[4];
+static struct bsim SIM[8];
 static void fake_setup(void)
 {
-    static const struct { const char *addr, *name; int brand, id, conn; } F[4] = {
+    static const struct { const char *addr, *name; int brand, id, conn; } F[8] = {
         { "F0:5C:77:A1:02:14", "AirPods Pro", BB_APPLE, 0x2014, 1 },
         { "F0:5C:77:5A:07:02", "Galaxy Buds2 Pro (A1B2)", BB_SAMSUNG, 7, 0 },
         { "F0:5C:77:A1:0A:0A", "AirPods Max", BB_APPLE, 0x200A, 0 },
         { "F0:5C:77:4E:B1:62", "Nothing Ear (a)", BB_NOTHING, 0xB162, 0 },
+        { "F0:5C:77:A1:39:55", "Soundcore P40i", BB_SOUNDCORE, 0x3955, 0 },
+        { "F0:5C:77:A1:30:28", "Soundcore Life Q30", BB_SOUNDCORE, 0x3028, 0 },
+        { "F0:5C:77:B0:40:20", "Bose QC35 II", BB_BOSE, 0x4020, 0 },
+        { "F0:5C:77:B0:40:62", "Bose QC Ultra Earbuds", BB_BOSE, 0x4062, 0 },
     };
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 8; i++) {
         const struct buds_model *m = F[i].brand == BB_APPLE ? aap_model_by_id((unsigned)F[i].id) : F[i].brand == BB_SAMSUNG ? sam_model_by_id(F[i].id) : 0;
         if (F[i].brand == BB_NOTHING) for (unsigned k = 0; k < sizeof NOTHING_MODELS / sizeof *NOTHING_MODELS; k++) if (NOTHING_MODELS[k].m.id == F[i].id) m = &NOTHING_MODELS[k].m;
+        if (F[i].brand == BB_SOUNDCORE) m = sc_model_by_id(F[i].id);
+        if (F[i].brand == BB_BOSE) m = bose_model_by_id((unsigned)F[i].id);
         struct dev *d = dev_add(F[i].addr);
         if (!d || !m) continue;
-        bud_set_model(&d->b, m); d->b.br = F[i].brand == BB_APPLE ? &BRAND_APPLE : F[i].brand == BB_SAMSUNG ? &BRAND_SAMSUNG : &BRAND_NOTHING; if (d->b.br->fill) d->b.br->fill(&d->b);
+        bud_set_model(&d->b, m); d->b.br = F[i].brand == BB_APPLE ? &BRAND_APPLE : F[i].brand == BB_SAMSUNG ? &BRAND_SAMSUNG : F[i].brand == BB_SOUNDCORE ? &BRAND_SOUNDCORE : F[i].brand == BB_BOSE ? &BRAND_BOSE : &BRAND_NOTHING; if (d->b.br->fill) d->b.br->fill(&d->b);
         buds_cpy(d->b.s.name, sizeof d->b.s.name, F[i].name);
         bsim_init(&SIM[i], m, F[i].name);
         if (F[i].brand == BB_APPLE && m->caps & BC_BATT_ONE) { SIM[i].t.batt[0] = 72; SIM[i].t.chg[0] = 0; }

@@ -1,0 +1,96 @@
+diff --git a/build.sh b/build.sh
+index 5149c7e..fe26cff 100755
+--- a/build.sh
++++ b/build.sh
+@@ -104,6 +104,8 @@ mkdir -p "$OUT"
+ "${MUSL}strip" "$OUT/r1screen"
+ [ -x "$BUSYBOX" ] || { echo "no static busybox at $BUSYBOX" >&2; exit 1; }
+ sed -e "s#@BUSYBOX@#$BUSYBOX#" -e "s#@INIT@#$INITFILE#" -e "s#@RADIOS@#$I/radios.sh#" -e "s#@USBNET@#$I/usbnet.sh#" "$I/list.in" > "$OUT/initramfs.list"
++# K1: zram swap helper, sourced by init-r3ii and init-prod
++echo "file /zram.sh $I/zram.sh 0644 0 0" >> "$OUT/initramfs.list"
+ if [ -n "$PROD" ]; then
+   B=$HERE/boot
+   printf 'file /r1boot.sh %s 0755 0 0\nfile /r1screen %s 0755 0 0\nfile /logo.jpeg %s 0644 0 0\n' \
+diff --git a/initramfs/init-prod b/initramfs/init-prod
+index d44de14..a21ebb1 100644
+--- a/initramfs/init-prod
++++ b/initramfs/init-prod
+@@ -13,6 +13,7 @@ dump() {
+ }
+ . /radios.sh
+ . /usbnet.sh
++. /zram.sh
+ R=/rootfs
+ mark() { case "$(uname -r)" in 6.18*|7.*) devmem 0x1000303c 32 0xa55a; devmem 0x10003008 32 $1 ;; esac; }
+ mark 0x14170001
+@@ -84,6 +85,9 @@ if ubiattach -m 6 -d 1 /dev/ubi_ctrl > /tmp/ubi 2>&1; then
+ else
+     dump ubiattach-failed cat /tmp/ubi
+ fi
++# zram swap (os/kernel K1): settings from userdata, /usr/data/zram.conf
++zram_conf $R/usr/data/zram.conf
++zram_start
+ mark 0x14170003
+ mount -t proc proc $R/proc
+ mount -t sysfs sys $R/sys
+diff --git a/initramfs/init-r3ii b/initramfs/init-r3ii
+index 110178b..b166390 100755
+--- a/initramfs/init-r3ii
++++ b/initramfs/init-r3ii
+@@ -40,6 +40,7 @@ dump() {
+     "$@" 2>&1 | while IFS= read -r l; do k "$l"; done
+ }
+ . /radios.sh
++. /zram.sh
+ R=/rootfs
+ C=/card
+ D=$C/r3ii-6.18
+@@ -365,7 +366,8 @@ inventory() {
+         cat /proc/cmdline
+         echo "=== mtd"; cat /proc/mtd
+         echo "=== mounts"; cat /proc/mounts
+-        echo "=== meminfo"; head -5 /proc/meminfo
++        echo "=== meminfo"; head -5 /proc/meminfo; grep -E "^Swap" /proc/meminfo
++        echo "=== swap"; cat /proc/swaps; zram_stat
+         echo "=== deferred"; cat /sys/kernel/debug/devices_deferred
+         echo "=== platform drivers"; ls /sys/bus/platform/drivers
+         echo "=== interrupts"; cat /proc/interrupts
+@@ -431,6 +433,9 @@ if [ -n "$RECOVER" ]; then
+ fi
+ mark 0x23170002
+ dbgtools
++# zram swap (os/kernel K1): settings from the card, r3ii-6.18/zram.conf
++[ -n "$CARD" ] && zram_conf $D/zram.conf
++zram_start && st "$(zram_stat)"
+ 
+ if [ -n "$FW" ]; then
+     if [ -n "$CARD" ] && [ -e $D/wifi-azw372 ]; then
+@@ -458,6 +463,7 @@ if [ -n "$CARD" ]; then
+     n=0
+     while :; do
+         dmesg > $D/boot.log
++        zram_sample >> $D/zram.log
+         [ $n = 6 ] || [ $n = 30 ] && inventory && cp /tmp/inventory.txt $D/inventory.txt
+         sync
+         n=$((n + 1))
+diff --git a/initramfs/mkbusybox.sh b/initramfs/mkbusybox.sh
+index 54d32b2..e961c4b 100644
+--- a/initramfs/mkbusybox.sh
++++ b/initramfs/mkbusybox.sh
+@@ -17,6 +17,7 @@ mknod mount mountpoint mv nc pidof pkill pgrep poweroff printf ps readlink
+ reboot rm rmdir route sed seq setsid sleep sort stat strings sync tail tee
+ test [ [[ timeout top touch tr true tty ubiattach udhcpc udhcpd umount
+ uname uniq uptime usleep vi watchdog wc which xargs yes gzip gunzip zcat
++mkswap swapon swapoff
+ "
+ rm -rf "$OUT"
+ mkdir -p "$OUT"
+@@ -53,7 +54,7 @@ for o in STATIC LFS SHOW_USAGE FEATURE_SH_MATH FEATURE_SH_MATH_64 \
+   FEATURE_FANCY_HEAD FEATURE_FANCY_TAIL FEATURE_DMESG_PRETTY \
+   FEATURE_SYSLOG FEATURE_DEVPTS FEATURE_UTMP FEATURE_PIDFILE FEATURE_KILL_DELAY \
+   FEATURE_USE_TERMIOS FEATURE_PS_ADDITIONAL_COLUMNS DESKTOP LONG_OPTS \
+-  BUSYBOX FEATURE_INSTALLER; do
++  FEATURE_SWAPON_PRI BUSYBOX FEATURE_INSTALLER; do
+   set_y "$o"
+ done
+ sed -i "s|^CONFIG_CROSS_COMPILER_PREFIX=.*|CONFIG_CROSS_COMPILER_PREFIX=\"$MUSL\"|" .config

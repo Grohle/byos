@@ -6,7 +6,8 @@ import org.hibyos.install.ErrorInfo
 sealed interface Link {
     data object Idle : Link
     data object Searching : Link
-    data class Connecting(val device: SyncDevice) : Link
+    /** [quiet]: the app connects to the remembered player by itself; the screens stay usable meanwhile. */
+    data class Connecting(val device: SyncDevice, val quiet: Boolean = false) : Link
 
     /** The player shows a 6-digit code; the user types it here. [waiting]: code sent, waiting for Allow. */
     data class Pairing(val device: SyncDevice, val code: String = "", val waiting: Boolean = false, val wrong: Boolean = false) : Link
@@ -248,13 +249,18 @@ data class SyncState(
     val reconnecting: Int = 0,
     /** How many attempts the reconnection in progress makes (shown as "n of [reconnectOf]"). */
     val reconnectOf: Int = 0,
+    /**
+     * The remembered player the app looked for by itself and did not find (its name): the
+     * screens say so with a Retry, without an error alert.
+     */
+    val autoMiss: String? = null,
 ) {
     val connected: Link.Connected? get() = link as? Link.Connected
     val target: String get() = destPath ?: dest.path
 
     /** Work is running: leaving the screen is held back. */
     val busy: Boolean
-        get() = link is Link.Searching || link is Link.Connecting || (link is Link.Pairing && link.waiting) ||
+        get() = link is Link.Searching || (link is Link.Connecting && !link.quiet) || (link is Link.Pairing && link.waiting) ||
             transfer.running || library is LibraryPhase.Loading || update is UpdatePhase.Sending || browser.working ||
             ota.running || rescan == Rescan.Running || libWorking || browser.download?.running == true || playlists.working
 }

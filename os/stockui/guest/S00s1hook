@@ -1,0 +1,32 @@
+#!/bin/sh
+# S1 testbed hook (emulator only, never shipped). Added to a private copy of the
+# rootfs by os/stockui/mkvm.py; runs first in rcS, so the work happens in a
+# background subshell.
+#
+# The guest shell itself needs NO hook: stock inittab already respawns
+# "-/bin/sh" on the console (ttyS2); run_vm.sh makes that UART a bidirectional
+# QEMU socket and vmsh.py talks to it. (UART0/ttyS0 is NOT free: it is the
+# Bluetooth HCI UART, used by bt_init's brcm_patchram_plus and by hiby_player.)
+#
+# This hook only runs /data/mnt/sd_0/s1/autorun.sh (emulated SD) once the SD is
+# mounted, for measurements that must start at boot.
+case "$1" in start) ;; *) exit 0 ;; esac
+
+s1_autorun()
+{
+    i=0
+    while [ $i -lt 120 ]; do
+        grep -qE " (/usr)?/data/mnt/sd_0 " /proc/mounts 2>/dev/null && break
+        sleep 1
+        i=$((i + 1))
+    done
+    for d in /data/mnt/sd_0 /usr/data/mnt/sd_0; do
+        if [ -f $d/s1/autorun.sh ]; then
+            sh $d/s1/autorun.sh > /tmp/s1_autorun.log 2>&1
+            break
+        fi
+    done
+}
+
+( s1_autorun ) </dev/null >/dev/null 2>&1 &
+exit 0

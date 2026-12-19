@@ -8,7 +8,7 @@
     <string name="sync_home_footer">Para un reproductor que ya tiene ByOS, por Wi-Fi. Los pasos de arriba son solo para la primera instalación.</string>
 
     <string name="sync_unavailable_title">No disponible en esta versión de la app</string>
-    <string name="sync_unavailable_text">Esta versión de ByOS Install todavía no puede hablar con ByOS Sync. Busca una versión más nueva de la app.</string>
+    <string name="sync_unavailable_text">Esta versión de ByOS todavía no puede hablar con ByOS Sync. Busca una versión más nueva de la app.</string>
 
     <string name="sync_player_h">En el reproductor</string>
     <string name="sync_p1">Conéctalo a la misma red Wi-Fi que este teléfono.</string>
