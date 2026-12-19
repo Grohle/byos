@@ -313,3 +313,96 @@ and writing the player's settings struct through `/proc/<pid>/mem`:
 - Safety net in the shell: if the player's level has not moved 600 ms after a wheel turn, the shell
   applies the steps itself through `volume` (HiBy Link's setVolume sequence), within `volmax`, never
   with line out or the screen off, and logs it with the warning state.
+
+## 12. Library v12: the stock Bluetooth options (2026-12-19)
+
+The owner: "faltan todas las opciones de bluetooth stock". Inventory: `STOCK_SETTINGS_INVENTORY.md` §3.
+Same method as §2/§9: the jump tables `0x7f09c0`/`0x7f0bfc`, plus HiBy's own Bluetooth list
+`lg_bt_listview` (list builder `0x4bd980`, tap handler `0x4bd120`, value text `0x4be120`, switch
+state `0x4be4a0`), its Codec sub-list (`vg_listview_bt_type`: builder `0x4be980` over the 10
+labels returned by `0x42b500`, tap `0x4beac0`) and its `bt_vol_adjust` dialog (`0x523640`). Then
+checked in the X1600 VM, against the stock UI on a clean image built from the user's own `.upt`.
+
+**What HiBy's Bluetooth page has on the R3 II v1.3** (stock VM screenshot, same as the builder):
+Bluetooth (with the device name as its subtitle), Bluetooth audio input, Bluetooth Volume Sync,
+Codec, Bluetooth volume adjust, Search devices, Paired devices, Available devices. Nothing else:
+no aptX switch, no absolute-volume switch, no device-name editor. Per device: connect,
+disconnect (`if_disconnect`), unpair (`if_unpair`), which ByOS already has.
+
+| Stock option | Key | id | `user.ini` | Values | get / set case | What `setting_set` does (side effects) | Applies | Evidence | ByOS |
+|---|---|---|---|---|---|---|---|---|---|
+| **Codec** | `btcodec` | `0x43` | `0x454` | 0..9 = index of HiBy's Codec list: 0 "LDAC (audio quality)" = LDAC/`LDAC_HQ`, 1 "LDAC Standard" = LDAC/`LDAC_SQ`, 2 "Prefer LDAC connection (Auto)" = LDAC/`LDAC_ABR` (**default**), 3 UAT 1.2M, 4 UAT 900K, 5 UAT 600K, 6 UAT TWS, 7 aptX, 8 AAC, 9 SBC | `0x42a760` / `0x42bdac` | if `v` differs: store, then `0x47e8c0(v)`: table `0x7fe6f0` (10 × {codec, eqmid}), rewrites `/usr/data/alsa.conf` in place (`codec "<LDAC\|UAT\|UAT_TWS\|aptX\|AAC\|SBC>"`, and `ldac_eqmid "LDAC_HQ\|SQ\|ABR"` or `uat_eqmid "UAT_1200\|900\|600"` for LDAC/UAT; the other lines untouched), then, with headphones connected (`0x491320`, BlueZ "AudioSink") or else a source (`0x491240`), sends `BT:CODEC:<mac> <codec>` to sys_server (`0x727c00`; sys_server calls bluealsa `SelectCodec`). **No range check**: `v` indexes a 10-entry table, so the library checks 0..9. The player re-applies it on every Bluetooth start (`BLUETOOTH_ON_MSG`, `0x4900b8` → `0x490118`) | file at once; a connected headphone switches through sys_server [I]; otherwise at the next connection (the bluealsa ALSA plugin reads `codec`/`*_eqmid` when the player opens `bt_alsa_sink`) | [V] static; [V] VM: same bytes as the stock UI | Bluetooth › AUDIO › Codec; headphones page › Preferred Codec |
+| **Bluetooth Volume Sync** | `btvolsync` | `0x88` | `0x8b0` | 0 / 1 (**default 1**) | `0x42a570` / `0x42c68c` | store, `0x47d1a0(v)` → `0x735b00`: output-device byte `0x9a2925`. With it set and the Bluetooth output active (`0x47cf60() == 5`), `volume_apply` (`0x47d0c0`) sends `BT:ABSVOL:<mac> <v·127/100>` to the headphones (`0x727880`) and the output device skips its software attenuation (`0x735aa0`). No range check in the player | at once (next volume change) | [V] static + VM | Bluetooth › AUDIO › Volume Sync |
+| Bluetooth absolute volume | — | — | — | — | — | the label `bt_abs_vol` is in `bluetooth.ini` but no code uses it (0 occurrences in the R3 II and R1 players). Absolute volume **is** Volume Sync. The inventory's candidate `0x61` is HiBy Link's connection method (its QR-code page, `0x524fb4`) | — | [V] | = Volume Sync |
+| aptX on/off | — | `0x2e` | `0x3b0` | 0 / 1 | `0x42a87c` / `0x42c384` | `0x47e840`: `system("bt_aptx on\|off")` | — | [V]: no `setting_set(0x2e)` anywhere in the UI; the list's `aptx` key is the Codec row. Unused on this firmware | not shown: aptX is Codec value 7 |
+| Bluetooth volume adjust | — | — | — | Increase / Decrease | dialog `0x523640`, buttons `0x523360` (+) / `0x523120` (−) | `0x491c00("VolumeUp"\|"VolumeDown")`: with headphones connected, `BT:CONTROL:<mac> VolumeUp 0` to sys_server (`0x727820`), which drives BlueZ `org.bluez.MediaControl1` (its gdbus proxy has `VolumeUp`/`VolumeDown`) [I] | at once, needs headphones | [V] UI path; [I] sys_server; VM: this BlueZ has `MediaControl1.VolumeUp/Down` | headphones page › HEADPHONE VOLUME (ByOS calls `MediaControl1` itself; no library) |
+| Device name | — | — | — | read only | — | `/usr/resource/bt_name` read by `0x47ede0`, shown as the Bluetooth row's subtitle (`0x4be1d8`). `bt_name` is known to the row matcher but never added by the builder: no editor | — | [V] + stock screenshot | already: "Now discoverable as «…»" (BlueZ alias) |
+| Bluetooth audio input (receiver) | — | `0x25` | `0x39c` | 0 / 1 | `0x42a8c4` / `0x42c1f0` (shares the busy guard `0x96958c` with `bt`) | 1: unless refused by `0x437420`, `0x47e5e0("a2dp-sink")` (`BT:A2DPPROFILE`; sys_server restarts bluealsa as `-p a2dp-sink`) and `0x7318c0`; 0: `0x7319c0` and back to `a2dp-source`. Owned by the view `hiby_bt_input`: it sets 1 on open (`0x5224bc`), keeps the system awake (`0x48ddc0(0x14, 1)`), disconnects connected headphones, polls every 250 ms (`0x521d40`, metadata and state) and sets 0 on exit after disconnecting the phone (`0x522d34`) | — | [V] static; VM stock: `0x39c` 0→1→0, bluealsa restarted `-p a2dp-sink` and back, class "Rendering, Audio" | **not exposed** (below) |
+
+`0x24` (`0x398`) is the "Bluetooth output active" state the player sets itself from its message
+handlers (`0x4632c8`, `0x4650f4`: output switch `0x732940("bluetooth")`), not a user option.
+
+**Library rows** (`st_opt[]`, `SF_OPT`: if a jump-table case differs, only that key is missing):
+```c
+{ "btcodec",   0x43, 0, 9, SF_OPT, 0, 0, STC(0x42a760, 0x42bdac, 0x416b10, 0x418370) },
+{ "btvolsync", 0x88, 0, 1, SF_OPT, 0, 0, STC(0x42a570, 0x42c68c, 0x416920, 0x418208) },
+```
+R1 V2.0 has the same ids, offsets and code (codec function `0x4705e0` opens the same
+`/usr/data/alsa.conf` with the same 10-entry table at `0x7995a0`; Volume Sync `0x46ed00` → the
+byte flag). `os/stockui/r1port/tablecheck.py src/hibymod_disp.c <player> r3|r1`: 105 checks, 0
+mismatches on both players. Thread: `btvolsync` is a store and a byte: **S [V]**. `btcodec` is
+file I/O on `alsa.conf`, a walk of the player's connected-device list (no lock, as the stock UI
+thread does) and one datagram to sys_server: **S [I]**, the same class as HiBy Link's calls.
+`hs_ini_get` knows both offsets. Nothing in `hibyset.inc.c` / `hibysetctl` needed changing
+otherwise (any key name passes through).
+
+**ByOS UI** (`src/wireless.inc.c`, Settings › Bluetooth is the same page): with Bluetooth on, an
+AUDIO section between MY DEVICES and OTHER DEVICES (Codec → a check list in HiBy's order in three
+groups LDAC / UAT / OTHER; Volume Sync switch); on a connected headphone's page an AUDIO section
+(Codec in Use, read from bluealsa's `org.bluealsa.PCM1.Codec`; Preferred Codec → the same list)
+and HEADPHONE VOLUME (Volume Up / Volume Down). Shown only when the library lists the keys (an
+older library: no AUDIO section). With Bluetooth off only the switch shows, as in HiBy's page.
+PC renders: `bash tests/bt_render.sh` (`BT_ALL=1`: the 13 languages, fails on any cut text).
+
+**VM check (2026-12-19, X1600 VM, ByOS testbed + library v12 + this shell):**
+- `hibysetctl check` ok; `list` has `btcodec=2`, `btvolsync=1` (the stock defaults; the clean
+  stock image has the same bytes).
+- `set btcodec 0..9` with Bluetooth off: each reads back through `get` and `user.ini`, the only
+  byte that changes in `user.ini` is `0x454`, and `alsa.conf` gets exactly the table above (e.g.
+  3 → `codec "UAT"` + `uat_eqmid "UAT_1200"`; 8 → `codec "AAC"`, eqmid lines untouched).
+  `set btcodec 10` / `-1` → `-ERANGE`, nothing called; same value → "sin cambios".
+- `set btvolsync 0/1`: only `0x8b0` changes; `2` / `-1` → `-ERANGE`.
+- Bluetooth on from the ByOS page: the player rewrites `alsa.conf` with the stored codec (as it
+  does on the stock image); from the ByOS page Volume Sync off → `0x8b0` = 0; Codec › "Quality
+  Priority" → `0x454` = 0, `ldac_eqmid "LDAC_HQ"`; › AAC → `0x454` = 8, `codec "AAC"`.
+- Same actions in HiBy's own UI on a clean stock image: Volume Sync off → only `0x8b0` 1→0; "LDAC
+  (audio quality)" → only `0x454` 2→0 and the `ldac_eqmid` line; AAC → only `0x454` 0→8 and the
+  `codec` line. Identical to ByOS.
+- Bluetooth off again: switch only; `set btcodec 5` / `2` still work; the player kept its pid.
+- `org.bluealsa` answers `GetManagedObjects` at `/org/bluealsa` (empty without headphones; the
+  PCM paths are `/org/bluealsa/hci0/dev_XX_…/a2dpsrc/sink`); `MediaControl1.VolumeUp` on a missing
+  device fails cleanly (ByOS shows a toast).
+- Not testable in the VM (no headphones): the live codec switch, Codec in Use, AVRCP volume
+  commands and absolute volume. See the device checks below.
+
+**Receiver mode (not exposed yet).** `setting_set(0x25, 1)` alone switches bluealsa to sink, but
+the stock view owns the rest of the mode (keep-awake, its 250 ms poll that follows the phone,
+disconnecting headphones, cleanup on exit) and nothing in the VM can stream to it, so who starts
+playback when a phone connects is not known. Next step with a phone on the device: from ByOS,
+`hibysetctl` cannot reach it (no key); test HiBy's own page first, then decide between a `btsink`
+key plus a ByOS "Waiting for connection" page, or opening HiBy's page.
+
+### Device checks (owner, Black Pearls)
+1. `hibysetctl list | grep -E 'btcodec|btvolsync'` → two lines. `cat /usr/data/alsa.conf`.
+2. Connect the Black Pearls (Settings › Bluetooth). Open their page: **Codec in Use** shows the
+   codec bluealsa negotiated (LDAC if they offer it, else AAC/SBC).
+3. Play music. Bluetooth › Codec › each LDAC entry, then AAC, then SBC: the sound may drop for a
+   moment and resume; Codec in Use follows (wait ~5 s). Listen: LDAC "Quality Priority" is the
+   cleanest, SBC the dullest. Read back `hibysetctl get btcodec` and `grep -E 'codec|eqmid'
+   /usr/data/alsa.conf` after each. A codec the headphones do not support keeps the old one.
+4. Volume Sync on: the wheel changes the headphones' own level (at volume 0 the headphones are
+   silent, and some headphones show or announce the level); off: the HiBy lowers the signal and the headphones' own level stays where
+   it was. `hibysetctl get btvolsync`.
+5. Headphones page › Volume Up / Volume Down: the headphones beep or change level, like their
+   own buttons.
+6. Turn Bluetooth off and on: `alsa.conf` keeps the chosen codec; the headphones reconnect with it.

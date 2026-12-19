@@ -16,6 +16,11 @@
  *     RemoveDevice); la busqueda la mantiene un bluetoothctl con "scan on" (bluez la para si su
  *     cliente se va). El agente de emparejado es el bt-agent de HiBy (NoInputNoOutput, PIN 0000).
  *     Al conectar se escribe /data/bt_lastused.txt como sys_server (reconexion al arrancar).
+ *   - Opciones de audio Bluetooth de HiBy (libreria v12): codec preferido "btcodec" y
+ *     "Bluetooth Volume Sync" "btvolsync" por el ajuste del reproductor (reescribe alsa.conf y
+ *     avisa a sys_server, como su lista de fabrica); codec en uso leido de bluealsa (D-Bus);
+ *     subir/bajar el volumen de los auriculares con MediaControl1 de bluez (AVRCP), lo mismo que
+ *     el dialogo bt_vol_adjust de HiBy pide a sys_server. Ver docs/research_settings_api.md §12.
  * Todo lo lento va en dos hilos (Wi-Fi y BT) con su cola; la interfaz solo copia una foto del
  * estado cuando cambia y nunca espera. Solo se sondea mientras la app esta visible. */
 #include <spawn.h>
@@ -52,13 +57,15 @@ struct wl_state {
     char bbusy[18];                       /* direccion con una operacion en curso */
     /* ajustes del reproductor */
     int hs_ok, airplay, dlna, hibylink;
+    int btcodec, btvolsync;               /* libreria v12: -1 = esta libreria/firmware no los ofrece */
+    char acodec[16], acodec_dev[18];      /* codec en uso (bluealsa) y de que auriculares */
     /* aviso para la interfaz (clave de tr() + argumento) */
     unsigned msg_seq; const char *msg_key; char msg_arg[64];
 };
 static struct wl_state WS;                /* lo escriben los hilos (con wl_mu) */
 static struct wl_state wv;                /* foto para la interfaz */
 static pthread_mutex_t wl_mu = PTHREAD_MUTEX_INITIALIZER, wl_hs_mu = PTHREAD_MUTEX_INITIALIZER;
-static volatile int wl_vis;               /* 0 oculta, 1 raiz, 2 Wi-Fi, 3 Bluetooth */
+static volatile int wl_vis;               /* 0 oculta, 1 raiz, 2 Wi-Fi, 3 Bluetooth, 4 codec de Bluetooth */
 static volatile double wl_disc_until;     /* buscar dispositivos BT hasta (ms) */
 static int wl_started;
 
@@ -72,7 +79,7 @@ static void wl_touch(void) { pthread_mutex_lock(&wl_mu); WS.gen++; pthread_mutex
 
 /* colas de trabajos (una por hilo) */
 enum { J_REFRESH = 1, J_HSREAD, J_HSSET, J_WTOGGLE, J_WSCAN, J_WJOIN, J_WFORGET,
-       J_BTOGGLE, J_BCONNECT, J_BDISCONNECT, J_BFORGET };
+       J_BTOGGLE, J_BCONNECT, J_BDISCONNECT, J_BFORGET, J_BVOL };
 struct wl_job { int op, iv; char a[72], b[72]; };
 struct wl_q { pthread_mutex_t mu; pthread_cond_t cv; struct wl_job j[8]; int h, t; };
 static struct wl_q wl_qw = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, {{0}}, 0, 0 };
@@ -276,18 +283,21 @@ static int wl_hs_set(const char *name, int v)
 }
 static void wl_hs_read(void)
 {
-    struct hs_kv kv[32];
+    struct hs_kv kv[64];                  /* la libreria v12 ya da mas de 32 claves */
     pthread_mutex_lock(&wl_hs_mu);
-    int n = hs_list(kv, 32);
+    int n = hs_list(kv, 64);
     pthread_mutex_unlock(&wl_hs_mu);
     pthread_mutex_lock(&wl_mu);
     WS.hs_ok = n > 0;
+    if (n > 0) WS.btcodec = WS.btvolsync = -1;     /* solo lo que esta libreria ofrece */
     for (int i = 0; i < n; i++) {
         if (!strcmp(kv[i].name, "wifi")) WS.wset = kv[i].val;
         else if (!strcmp(kv[i].name, "bt")) WS.bset = kv[i].val;
         else if (!strcmp(kv[i].name, "airplay")) WS.airplay = kv[i].val;
         else if (!strcmp(kv[i].name, "dlna")) WS.dlna = kv[i].val;
         else if (!strcmp(kv[i].name, "hibylink")) WS.hibylink = kv[i].val;
+        else if (!strcmp(kv[i].name, "btcodec") && kv[i].val >= 0 && kv[i].val <= 9) WS.btcodec = kv[i].val;
+        else if (!strcmp(kv[i].name, "btvolsync")) WS.btvolsync = kv[i].val != 0;
     }
     WS.gen++;
     pthread_mutex_unlock(&wl_mu);
@@ -454,12 +464,12 @@ static void *wl_wifi_thread(void *arg)
  * byte by byte; 96 KB was cut in busy places and the devices at the end (often the
  * headphones just put in pairing mode) never showed. Only the pages actually used count. */
 #define WL_DBUS_CAP (384 * 1024)               /* pedido en cada lectura y devuelto al acabar */
-static int wl_bt_call(char *out, int cap, int timeout_ms, const char *path, const char *method, const char *arg1, const char *arg2, const char *arg3)
+static int wl_dbus_call(const char *dest, char *out, int cap, int timeout_ms, const char *path, const char *method, const char *arg1, const char *arg2, const char *arg3)
 {
     char to[32]; snprintf(to, sizeof to, "--reply-timeout=%d", timeout_ms);
     char *argv[12]; int n = 0;
     argv[n++] = (char *)WL_DBUS; argv[n++] = "--system"; argv[n++] = "--print-reply"; argv[n++] = to;
-    argv[n++] = "--dest=org.bluez"; argv[n++] = (char *)path; argv[n++] = (char *)method;
+    argv[n++] = (char *)dest; argv[n++] = (char *)path; argv[n++] = (char *)method;
     if (arg1) argv[n++] = (char *)arg1;
     if (arg2) argv[n++] = (char *)arg2;
     if (arg3) argv[n++] = (char *)arg3;
@@ -468,6 +478,29 @@ static int wl_bt_call(char *out, int cap, int timeout_ms, const char *path, cons
     char en[96];
     if (rc != 0 || wlp_dbus_error(out, en, sizeof en)) { lg("bt: %s %s -> %d %s", method, path, rc, out[0] ? strtok(out, "\n") : ""); return -1; }
     return 0;
+}
+static int wl_bt_call(char *out, int cap, int timeout_ms, const char *path, const char *method, const char *arg1, const char *arg2, const char *arg3)
+{
+    return wl_dbus_call("--dest=org.bluez", out, cap, timeout_ms, path, method, arg1, arg2, arg3);
+}
+/* codec en uso hacia unos auriculares conectados: lo dice bluealsa (su PCM A2DP). Una sola
+ * llamada pequena (un objeto por auricular conectado); sin bluealsa o sin flujo, vacio */
+static void wl_bt_codec_now(const struct wl_dev *dv, int n)
+{
+    int k = -1;
+    for (int i = 0; i < n; i++) if (dv[i].connected && dv[i].paired && dv[i].audio) { k = i; break; }
+    char cd[16] = "";
+    if (k >= 0) {
+        char *o = malloc(16384);
+        if (o && !wl_dbus_call("--dest=org.bluealsa", o, 16384, 3000, "/org/bluealsa", "org.freedesktop.DBus.ObjectManager.GetManagedObjects", 0, 0, 0))
+            wlp_bluealsa_codec(o, dv[k].addr, cd, sizeof cd);
+        free(o);
+    }
+    pthread_mutex_lock(&wl_mu);
+    if (strcmp(WS.acodec, cd) || (k >= 0 && strcmp(WS.acodec_dev, dv[k].addr))) WS.gen++;
+    wlp_cpy(WS.acodec, sizeof WS.acodec, cd);
+    wlp_cpy(WS.acodec_dev, sizeof WS.acodec_dev, k >= 0 ? dv[k].addr : "");
+    pthread_mutex_unlock(&wl_mu);
 }
 /* un proceso con ese nombre (comm) vivo */
 static int wl_proc_alive(const char *name)
@@ -519,6 +552,7 @@ static void wl_bt_refresh(void)
     memcpy(WS.devs, dv, sizeof WS.devs); WS.ndevs = n;
     WS.gen++;
     pthread_mutex_unlock(&wl_mu);
+    if (!rc) wl_bt_codec_now(dv, n);
     double took = now_ms() - t0;
     lg("bt: estado en %.0f ms (%s, %d dispositivos)", took, ad.found ? (ad.powered ? "encendido" : "apagado") : "sin bluez", n);
     wl_bt_slow = took > 3000;
@@ -699,6 +733,13 @@ static void *wl_bt_thread(void *arg)
                 wl_bt_refresh(); wl_bt_busy(0); last = now_ms();
                 break;
             }
+            case J_BVOL:                           /* a = direccion, iv = +1 subir / -1 bajar */
+                /* lo que hace el dialogo bt_vol_adjust de HiBy: BT:CONTROL:<mac> VolumeUp|VolumeDown
+                 * a sys_server, que llama a MediaControl1 de bluez (orden AVRCP a los auriculares) */
+                wl_dev_path(j.a, path, sizeof path);
+                if (wl_bt_call(out, sizeof out, 4000, path, j.iv > 0 ? "org.bluez.MediaControl1.VolumeUp" : "org.bluez.MediaControl1.VolumeDown", 0, 0, 0))
+                    wl_msg("No se pudo cambiar el volumen de los auriculares", 0);
+                break;
             }
         }
         /* busqueda solo con la pagina de Bluetooth a la vista (y un tiempo maximo) */
@@ -731,6 +772,7 @@ static void wireless_preload(void)
     if (wl_started) return;
     wl_started = 1;
     WS.wset = WS.bset = -1;
+    WS.btcodec = WS.btvolsync = -1;
     pthread_t a, b;
     if (!pthread_create(&a, 0, wl_wifi_thread, 0)) pthread_detach(a);
     if (!pthread_create(&b, 0, wl_bt_thread, 0)) pthread_detach(b);
@@ -893,13 +935,32 @@ static void wl_icon(uint16_t *d, int x, int y, int ic, int ytop)
 }
 
 /* ------------------------------------------------------------------ paginas (modelo) */
-enum { WR_NAV, WR_TOGGLE, WR_NET, WR_DEV, WR_ACTION, WR_INFO, WR_TEXT };
+enum { WR_NAV, WR_TOGGLE, WR_NET, WR_DEV, WR_ACTION, WR_INFO, WR_TEXT, WR_CHOICE };   /* CHOICE: lista con marca a la derecha */
 enum { WF_LOCK = 1, WF_CHECK = 2, WF_INFOBTN = 4, WF_RED = 8, WF_BUSY = 16, WF_DIM = 32 };
 enum { RID_NONE, RID_WIFI_TOG, RID_BT_TOG, RID_NAV_WIFI, RID_NAV_BT, RID_AIRPLAY, RID_DLNA, RID_LINK, RID_OTHER,
-       RID_NAV_SAVED, RID_FORGET, RID_JOIN, RID_CONNECT, RID_DISCONNECT, RID_SAVED0 = 100, RID_NET0 = 1000, RID_DEV0 = 2000 };
-enum { P_ROOT, P_WIFI, P_BT, P_NET, P_DEV, P_SAVED };
+       RID_NAV_SAVED, RID_FORGET, RID_JOIN, RID_CONNECT, RID_DISCONNECT, RID_NAV_CODEC, RID_VOLSYNC, RID_VOLUP, RID_VOLDN,
+       RID_SAVED0 = 100, RID_NET0 = 1000, RID_DEV0 = 2000, RID_CODEC0 = 3000 };
+enum { P_ROOT, P_WIFI, P_BT, P_NET, P_DEV, P_SAVED, P_CODEC };
+/* codec del ajuste btcodec (0..9: el indice de la lista "Codec" de HiBy, ver hibymod_disp.c);
+ * corto = valor de la fila "Codec" */
+static const char *wl_codec_name(int i, int shortn)
+{
+    switch (i) {
+    case 0: return shortn ? tr("WL_LDAC_HQ_S") : tr("WL_LDAC_HQ");
+    case 1: return shortn ? tr("WL_LDAC_SQ_S") : tr("WL_LDAC_SQ");
+    case 2: return shortn ? tr("WL_LDAC_ABR_S") : tr("WL_LDAC_ABR");
+    case 3: return "UAT 1.2M";
+    case 4: return "UAT 900K";
+    case 5: return "UAT 600K";
+    case 6: return "UAT TWS";
+    case 7: return "aptX";
+    case 8: return "AAC";
+    case 9: return "SBC";
+    }
+    return "";
+}
 struct wrow { int kind, id, on, flags, lvl, icon; char t[72], v[64]; };
-struct wsec { const char *hdr; int spin; char foot[200]; int first, n; };
+struct wsec { const char *hdr; int spin; char foot[400]; int first, n; };   /* 400: las ayudas en ruso/tailandes pasan de 300 bytes */
 struct wpage { int kind; char title[72]; const char *back; struct wsec s[6]; int ns; struct wrow r[96]; int nr; char param[72]; };
 
 static struct wsec *wp_sec(struct wpage *pg, const char *hdr)
@@ -1056,6 +1117,14 @@ static void wl_build(struct wpage *pg, int kind, const char *param)
                 wlp_cpy(r->v, sizeof r->v, dv->connected ? tr("Conectado") : tr("No conectado"));
             }
         }
+        /* ajustes de audio de HiBy (lista de fabrica: "Codec", "Bluetooth Volume Sync"); solo si
+         * la libreria los ofrece en este firmware */
+        if (wv.hs_ok && (wv.btcodec >= 0 || wv.btvolsync >= 0)) {
+            wp_sec(pg, "AUDIO");
+            if (wv.btcodec >= 0) { r = wp_row(pg, WR_NAV, RID_NAV_CODEC, tr("Códec")); wlp_cpy(r->v, sizeof r->v, wl_codec_name(wv.btcodec, 1)); }
+            if (wv.btvolsync >= 0) { r = wp_row(pg, WR_TOGGLE, RID_VOLSYNC, tr("Sincronizar volumen")); r->on = wv.btvolsync; }
+            wp_foot(pg, tr("WL_BT_AUDIO_HELP"));
+        }
         struct wsec *s = wp_sec(pg, "OTROS DISPOSITIVOS"); s->spin = wv.ad.discovering || wl_disc_pid > 0;
         int idx[WL_MAXDEV], n = 0;
         /* sin clase de dispositivo = solo Bluetooth LE (balizas, "Update-XXXX", la identidad LE de
@@ -1091,7 +1160,33 @@ static void wl_build(struct wpage *pg, int kind, const char *param)
                     !strncmp(dv->icon, "computer", 8) ? tr("Ordenador") : !strncmp(dv->icon, "input", 5) ? tr("Entrada") : tr("Otro"));
             if (dv->connected && dv->has_rssi) { r = wp_row(pg, WR_INFO, 0, tr("Señal")); snprintf(r->v, sizeof r->v, "%d dBm", dv->rssi); }
             if (!dv->audio) wp_foot(pg, tr("WL_BT_NOAUDIO"));
+            if (dv->audio && dv->connected && dv->paired) {
+                /* codec: el que suena ahora (bluealsa) y el preferido (ajuste del reproductor, global) */
+                wp_sec(pg, "AUDIO");
+                r = wp_row(pg, WR_INFO, 0, tr("Códec en uso"));
+                wlp_cpy(r->v, sizeof r->v, wv.acodec[0] && !strcmp(wv.acodec_dev, dv->addr) ? wv.acodec : "-");
+                if (wv.hs_ok && wv.btcodec >= 0) { r = wp_row(pg, WR_NAV, RID_NAV_CODEC, tr("Códec preferido")); wlp_cpy(r->v, sizeof r->v, wl_codec_name(wv.btcodec, 1)); }
+                /* el dialogo "Bluetooth volume adjust" de HiBy: ordenes de volumen a los auriculares */
+                wp_sec(pg, "VOLUMEN DE LOS AURICULARES");
+                wp_row(pg, WR_ACTION, RID_VOLUP, tr("Subir volumen"));
+                wp_row(pg, WR_ACTION, RID_VOLDN, tr("Bajar volumen"));
+                wp_foot(pg, tr("WL_BT_VOL_HELP"));
+            }
         } else { wp_row(pg, WR_TEXT, 0, tr("Dispositivo no disponible")); }
+    } else if (kind == P_CODEC) {
+        /* la lista "Codec" de HiBy, en su orden (el valor es el indice) */
+        wlp_cpy(pg->title, sizeof pg->title, tr("Códec"));
+        static const char *const hdr[3] = { "LDAC", "UAT", "OTROS" };
+        static const int first[4] = { 0, 3, 7, 10 };
+        for (int g = 0; g < 3; g++) {
+            wp_sec(pg, hdr[g]);
+            for (int i = first[g]; i < first[g + 1]; i++) {
+                struct wrow *r = wp_row(pg, WR_CHOICE, RID_CODEC0 + i, wl_codec_name(i, 0));
+                r->on = wv.btcodec == i;
+                if (wv.btcodec < 0) r->flags |= WF_DIM;
+            }
+        }
+        wp_foot(pg, tr("WL_CODEC_HELP"));
     }
 }
 
@@ -1179,6 +1274,10 @@ static void wl_render(uint16_t *d, const struct wpage *pg, int sel)
                 }
                 break;
             case WR_ACTION: tc = r->flags & WF_RED ? WC_RED : WC_BLUE; break;
+            case WR_CHOICE:                        /* marca azul a la derecha, como las listas de Ajustes */
+                if (r->on) wl_check(d, W - 46, cy - 5, WC_BLUE, ytop);
+                right = W - 52;
+                break;
             case WR_TEXT:
                 tc = WC_GRAY;
                 if (r->flags & WF_BUSY) { wl_spinner(d, 33, cy, 7.5f, t0, 12, ytop); tx = 50; }
@@ -1400,7 +1499,24 @@ static int wl_tap(struct wpage *pg, const struct wrow *r, int x)
         }
         break;
     }
+    case P_CODEC:
+        if (id >= RID_CODEC0 && id < RID_CODEC0 + 10) {
+            int v = id - RID_CODEC0;
+            if (wv.btcodec < 0 || v == wv.btcodec) break;
+            pthread_mutex_lock(&wl_mu); WS.btcodec = v; WS.gen++; pthread_mutex_unlock(&wl_mu);   /* optimista */
+            wl_push(&wl_qw, J_HSSET, v, "btcodec", 0);
+            lg("wireless: codec preferido -> %d (%s)", v, wl_codec_name(v, 1));
+        }
+        break;
     case P_BT:
+        if (id == RID_NAV_CODEC) { wl_page(P_CODEC, 0, pg->title); break; }
+        if (id == RID_VOLSYNC) {
+            int v = !r->on;
+            pthread_mutex_lock(&wl_mu); WS.btvolsync = v; WS.gen++; pthread_mutex_unlock(&wl_mu);
+            wl_toggle_anim(id, v);
+            wl_push(&wl_qw, J_HSSET, v, "btvolsync", 0);
+            break;
+        }
         if (id == RID_BT_TOG) {
             if (wv.bpend) break;
             int v = !r->on;
@@ -1420,6 +1536,8 @@ static int wl_tap(struct wpage *pg, const struct wrow *r, int x)
     case P_DEV: {
         int i = wl_dev_by_addr(pg->param); if (i < 0) break;
         const struct wl_dev *dv = &wv.devs[i];
+        if (id == RID_NAV_CODEC) { wl_page(P_CODEC, 0, pg->title); break; }
+        if (id == RID_VOLUP || id == RID_VOLDN) { wl_push(&wl_qb, J_BVOL, id == RID_VOLUP ? 1 : -1, dv->addr, 0); break; }
         if (wv.bbusy[0]) { toast(tr("Espera a que termine la conexión")); break; }
         if (id == RID_CONNECT || id == RID_DISCONNECT) {
             pthread_mutex_lock(&wl_mu); wlp_cpy(WS.bbusy, sizeof WS.bbusy, dv->addr); WS.gen++; pthread_mutex_unlock(&wl_mu);
@@ -1472,7 +1590,7 @@ static void wl_page(int kind, const char *param, const char *back)
     if (wl_depth >= 5) return;
     struct wpage *pg = &wl_pages[wl_depth++];
     int vis0 = wl_vis;
-    wl_vis = kind == P_ROOT ? 1 : kind == P_BT || kind == P_DEV ? 3 : 2;
+    wl_vis = kind == P_ROOT ? 1 : kind == P_BT || kind == P_DEV ? 3 : kind == P_CODEC ? 4 : 2;   /* 4: sin busqueda de BT */
     if (kind == P_BT) { wl_disc_until = now_ms() + 180000; wl_disc_restarts = 0; wl_push(&wl_qb, J_REFRESH, 0, 0, 0); }
     if (kind == P_WIFI) wl_push(&wl_qw, J_WSCAN, 0, 0, 0);
     float scroll0 = wl_scroll; wl_scroll = 0; wl_pull = 0;

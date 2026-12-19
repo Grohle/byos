@@ -15,6 +15,11 @@
  *   ids/offsets are in docs/research_settings_api.md §9):
  *     bright 1..100 (%)   bklon 0/1 (1 = screen turns off after bkltime)   bkltime 10..120 (s)
  *     idle 0/1 (power off when idle)   idlemin 1..10 (min)   update 0 manual / 1 auto (library scan)
+ *   Library v12 (Bluetooth, research_settings_api.md §12):
+ *     btcodec 0..9 preferred codec: 0 LDAC quality, 1 LDAC standard, 2 LDAC auto, 3 UAT 1.2M,
+ *       4 UAT 900K, 5 UAT 600K, 6 UAT TWS, 7 aptX, 8 AAC, 9 SBC (rewrites /usr/data/alsa.conf;
+ *       switches a connected headphone at once)
+ *     btvolsync 0/1 Bluetooth Volume Sync (AVRCP absolute volume)
  *   hs_ini_get(name, &v): the SAVED value of any of these keys, read from /usr/data/user.ini
  *   (instant, no library needed; may lag behind a change not yet written by the player).
  *
@@ -160,6 +165,8 @@ static const struct { const char *k; short off, lo, hi; } hs_ini_tab[] = {
     { "playmode", 0x250, 0, 3 }, { "volume", 0x23c, 0, 255 }, { "volmax", 0x238, 0, 255 }, { "speed", 0x710, 50, 200 },
     { "bright", 0x18, 1, 100 }, { "bklon", 0x3d4, 0, 1 }, { "bkltime", 0x10, 10, 120 }, { "idle", 0x26c, 0, 1 }, { "idlemin", 0x14, 1, 10 },
     { "update", 0x20, 0, 1 }, { "lang", 0x08, 0, 12 },
+    /* library v12 (research_settings_api.md §12): Bluetooth codec choice 0..9, Volume Sync 0/1 */
+    { "btcodec", 0x454, 0, 9 }, { "btvolsync", 0x8b0, 0, 1 },
 };
 static int hs_ini_get(const char *name, int *val)
 {

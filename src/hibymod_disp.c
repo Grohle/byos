@@ -2707,6 +2707,19 @@ static const struct st_opt {
      * umbral de la salida y abre volume_long_time_high.dlg, que queda debajo de las pantallas de
      * ByOS: la rueda "no hacia nada". ByOS tiene su propio limite (vollimit.inc.c): lo desarma */
     { "volwarn",   0x77,   0,   1, SF_OPT,      0,     0,     STC(0x42a608, 0x42bfdc, 0x4169b8, 0x41850c) },
+    /* v12: Bluetooth (docs/research_settings_api.md §12). Lo que hace la lista de fabrica
+     * lg_bt_listview, sin su interfaz.
+     *   btcodec 0x43 (user.ini 0x454): codec preferido, el indice de su lista "Codec" (0 LDAC
+     *     calidad / LDAC_HQ, 1 LDAC estandar / LDAC_SQ, 2 LDAC automatico / LDAC_ABR, 3 UAT_1200,
+     *     4 UAT_900, 5 UAT_600, 6 UAT_TWS, 7 aptX, 8 AAC, 9 SBC). setting_set(0x43) NO comprueba el
+     *     rango e indexa una tabla de 10 entradas (0x47e8c0): el rango lo pone lo/hi aqui. Reescribe
+     *     /usr/data/alsa.conf (codec, ldac_eqmid / uat_eqmid) y, con unos auriculares conectados,
+     *     manda BT:CODEC:<mac> <codec> a sys_server (SelectCodec de bluealsa: al momento).
+     *   btvolsync 0x88 (0x8b0): "Bluetooth Volume Sync" = volumen absoluto: con salida Bluetooth,
+     *     volume_apply manda BT:ABSVOL a los auriculares y no atenua en el HiBy. Sin rango en el
+     *     reproductor. Ambas son un caso propio de setting_set (sin cerrojo de ocupado). */
+    { "btcodec",   0x43,   0,   9, SF_OPT,      0,     0,     STC(0x42a760, 0x42bdac, 0x416b10, 0x418370) },
+    { "btvolsync", 0x88,   0,   1, SF_OPT,      0,     0,     STC(0x42a570, 0x42c68c, 0x416920, 0x418208) },
 };
 #define ST_NOPT ((int)(sizeof st_opt / sizeof st_opt[0]))
 #define ST_ID_LINEOUT 0x2d
