@@ -13,10 +13,13 @@
  *   - under pressure it escalates, each step with its own cool-down:
  *       1. cut ByOS's helpers (covers, tags, mixes, network unless the radio is playing) and free
  *          the reclaimable kernel objects (never the page cache: that is the code everyone needs);
- *       2. ask the shell to restart itself in place (it does so at the home screen) and cut the
- *          headphone helpers;
- *       3. kill the shell if it is still big (its supervisor restarts it; the screen keeps its
- *          last image meanwhile);
+ *          low free memory alone gets only this step, less often while it frees nothing;
+ *       2. only while code is being re-read from flash (thrash) and only for a shell big enough to
+ *          gain from it: ask the shell to restart itself in place (it does so at its idle home
+ *          screen), at most once every 10 min and less often each time (SHELL_REJUV_KB, L2_GAP_*);
+ *          under severe thrash the headphone helpers go too;
+ *       3. kill the shell if it is still big and no longer beats, or near OOM (its supervisor
+ *          restarts it; the screen keeps its last image meanwhile), at most every 10 min;
  *       4. only if the device is truly frozen (severe pressure AND the shell, which beats at
  *          least every 300 ms, has not beaten for a minute although it runs), let the hardware
  *          watchdog restart it: a restart in ~30 s beats a frozen player. Heavy but working use
@@ -78,10 +81,37 @@
 #define PRESS_RR    900     /* was 600: ordinary code re-reads hovered around it */
 #define SEV_RR      2000    /* was 1500; the measured stall was ~5000/s */
 #define L1_AFTER    3       /* s of pressure */
-#define L2_AFTER    10
+#define L2_AFTER    10      /* (the old step 2: s of pressure; now L2_THRASH_S of heavy thrash) */
 #define L3_AFTER    40      /* s of severe pressure */
 #define L4_STALL    60      /* s without a shell heartbeat (while it runs) under severe pressure */
 #define SHELL_BIG_KB 6000
+/* 19-12 (owner, 1.2.5, music + Bluetooth): 10:58-11:02 MemAvailable sat at 3.0-3.2 MB with only
+ * 3-174 refaults/s: little free memory, but no thrash (the working set fits, nothing is re-read
+ * from flash). Every second under PRESS_KB counted as pressure, so step 2 asked the shell to
+ * restart once a minute for five minutes (and cut the headphone daemon, which the shell starts
+ * again: churn); the owner saw ByOS freeze and restart each time he went home. Restarting a ~6 MB
+ * shell gains ~1-1.5 MB for a few minutes (fresh it is ~4.5 MB and it reloads fonts, icons and the
+ * wallpaper from flash, which under real pressure means more refaults). So:
+ *   - thrash (refaults) is what escalates; a low MemAvailable alone only runs step 1 (helpers,
+ *     kernel objects), whose interval doubles while it frees nothing;
+ *   - step 2 needs L2_THRASH_S s of heavy thrash (above SEV_RR: the 10:55 start of the episode,
+ *     ~2200 then ~1600 refaults/s for a minute, is not that) AND a shell big enough for a restart
+ *     to gain something (SHELL_REJUV_KB), then backs off: 10 min, 20, 40, 60 between requests
+ *     (back to 10 after 30 min calm); its helper cuts at most once a minute. The shell restarts only on its home screen with nobody touching it for 20 s
+ *     (hibyshell.c maybe_rejuvenate): never inside an app, never under the user's finger;
+ *   - the headphone helpers (hibybudsd, dbus-monitor) are cut only under severe thrash;
+ *   - step 3 (kill a shell that is big and no longer beats, or near OOM) at most every 10 min; a
+ *     shell that still beats is killed after L3_HARD s of severe thrash only once until the memory
+ *     is calm again (guard_test: 5 kills in 50 min of continuous thrash before, 1 now). */
+#define L2_THRASH_S     30   /* s of heavy thrash (refaults above SEV_RR) before step 2 */
+#define SHELL_REJUV_KB  5600 /* below this a restart frees < ~1 MB: not worth a visible restart */
+#define L1_GAP_MIN      20   /* s between step 1 runs while they free something */
+#define L1_GAP_MAX      300  /* ... and at most this when they free nothing */
+#define L1_USEFUL_KB    256  /* step 1 "freed something": a helper cut or this much more available */
+#define L2_GAP_FIRST    600  /* s after a step 2 request before the next one; doubles each time */
+#define L2_GAP_MAX      3600
+#define L3_GAP          600  /* s between two step 3 kills */
+#define CALM_RESET_S    1800 /* s of calm after which the back-offs start again from the beginning */
 
 static int wd = -1;
 static volatile sig_atomic_t stopping;
@@ -351,8 +381,11 @@ static int run(void)
     wd_open();
 
     struct sample prev; while (sample(&prev)) sleep(1);
-    double t_prev = mono(), last_l1 = -1e9, last_l2 = -1e9, last_l3 = -1e9, last_status = 0, last_protect = -1e9;
-    int press_s = 0, sev_s = 0, stall_s = 0;
+    double t_prev = mono(), last_l1 = -1e9, last_l2 = -1e9, last_l3 = -1e9, last_kill = -1e9, last_status = 0, last_protect = -1e9;
+    int press_s = 0, sev_s = 0, stall_s = 0, calm_s = 0;
+    int l1_gap = L1_GAP_MIN, l2_gap = L2_GAP_FIRST;
+    double last_l2_skip_log = -1e9, last_l2_try = -1e9;
+    int hthr_s = 0, hard_done = 0;              /* s of heavy thrash; a busy shell was killed (step 3) */
     uint32_t beat = 0; double beat_t = mono();
     long rr_acc = 0; int rr_n = 0, avail_min = 1 << 30;
     for (;;) {
@@ -366,10 +399,21 @@ static int run(void)
         prev = s; t_prev = t;
         rr_acc += rr; rr_n++; if (s.avail < avail_min) avail_min = (int)s.avail;
 
-        int press = s.avail < PRESS_KB || rr > PRESS_RR;
-        int sev = s.avail < SEV_KB || rr > SEV_RR;
-        if (s.avail >= CALM_KB && rr < PRESS_RR / 2) { press_s = 0; sev_s = 0; }
-        else { if (press) press_s++; else if (press_s > 0) press_s--; if (sev) sev_s++; else if (sev_s > 0) sev_s--; }
+        int press = s.avail < PRESS_KB || rr > PRESS_RR;           /* step 1: cheap, invisible */
+        int thr = rr > PRESS_RR;                                   /* thrash: code re-read from flash */
+        /* severe: heavy thrash, thrash with little left, or near the kernel's OOM killer */
+        int sev3 = rr > SEV_RR || (thr && s.avail < SEV_KB) || s.avail < CRIT_KB;
+        int sev = s.avail < SEV_KB || rr > SEV_RR;                 /* step 4 (frozen + watchdog): as before */
+        if (s.avail >= CALM_KB && rr < PRESS_RR / 2) {
+            press_s = 0; sev_s = 0; hthr_s = 0; hard_done = 0;
+            if (++calm_s >= CALM_RESET_S) { l1_gap = L1_GAP_MIN; l2_gap = L2_GAP_FIRST; }
+        }
+        else {
+            calm_s = 0;
+            if (press) press_s++; else if (press_s > 0) press_s--;
+            if (sev3) sev_s++; else if (sev_s > 0) sev_s--;
+            if (rr > SEV_RR) hthr_s++; else if (hthr_s > 0) hthr_s--;
+        }
 
         /* frozen? the shell's heartbeat (shared with the display library). Mapped before the
          * protect pass below: protect() needs it to tell "sounding" from "paused". */
@@ -382,19 +426,37 @@ static int run(void)
         /* boot: everything is loading (many normal re-reads); no action in the first 90 s */
         { struct timespec up; clock_gettime(CLOCK_MONOTONIC, &up); if (up.tv_sec < 90) { press_s = sev_s = 0; continue; } }
 
-        if (press_s >= L1_AFTER && t - last_l1 > 20) {
-            last_l1 = t; struct cut c = { 1, sev };
+        if (press_s >= L1_AFTER && t - last_l1 > l1_gap) {
+            last_l1 = t; struct cut c = { 1, sev3 };
             int k = for_procs(kill_helpers, &c);
             write_str("/proc/sys/vm/drop_caches", "2");
-            logl(0, "pressure: %ld KB free, %ld refaults/s -> step 1: %d helpers cut, kernel objects freed", s.avail, rr, k);
+            struct sample a; long gain = sample(&a) ? 0 : a.avail - s.avail;
+            /* nothing to cut and nothing freed: the memory is simply in use. Run it less often
+             * (dropping the kernel's file objects every 20 s only makes it read them back) */
+            int was = l1_gap;
+            l1_gap = k || gain >= L1_USEFUL_KB ? L1_GAP_MIN : l1_gap * 2 > L1_GAP_MAX ? L1_GAP_MAX : l1_gap * 2;
+            logl(0, "pressure: %ld KB free, %ld refaults/s -> step 1: %d helpers cut, kernel objects freed (+%ld KB)%s", s.avail, rr, k, gain,
+                 l1_gap != was ? (l1_gap > was ? ", next step 1 later" : ", next step 1 sooner") : "");
         }
-        if (press_s >= L2_AFTER && t - last_l2 > 60) {
-            last_l2 = t; struct cut c = { 2, sev };
+        if (hthr_s >= L2_THRASH_S && t - last_l2 > l2_gap && t - last_l2_try >= 60) {
+            last_l2_try = t;                                       /* the helpers at most once a minute here */
+            int sh = 0; for_procs(find_shell, &sh);
+            int rss = sh ? rss_kb_of(sh) : -1;
+            struct cut c = { sev3 ? 2 : 1, sev3 };                 /* headphone helpers: only when severe */
             int k = for_procs(kill_helpers, &c);
-            int f = open(REJUV_REQ, O_WRONLY | O_CREAT | O_CLOEXEC, 0644); if (f >= 0) close(f);
-            logl(1, "pressure for %d s: %ld KB free, %ld refaults/s -> step 2: shell asked to restart itself, %d helpers cut", press_s, s.avail, rr, k);
+            if (sh && rss >= SHELL_REJUV_KB) {
+                last_l2 = t;
+                int f = open(REJUV_REQ, O_WRONLY | O_CREAT | O_CLOEXEC, 0644); if (f >= 0) close(f);
+                logl(1, "thrash for %d s: %ld KB free, %ld refaults/s -> step 2: shell (%d KB) asked to restart itself at its idle home screen, %d helpers cut; next request not before %d min",
+                     hthr_s, s.avail, rr, rss, k, l2_gap / 60);
+                l2_gap = l2_gap * 2 > L2_GAP_MAX ? L2_GAP_MAX : l2_gap * 2;
+            } else if (t - last_l2_skip_log > 300) {
+                last_l2_skip_log = t;
+                logl(1, "thrash for %d s: %ld KB free, %ld refaults/s -> step 2 skipped: the shell holds %d KB, a restart would not help; %d helpers cut",
+                     hthr_s, s.avail, rr, rss, k);
+            }
         }
-        if (sev_s >= L3_AFTER && t - last_l3 > 120) {
+        if (sev_s >= L3_AFTER && t - last_l3 > 120 && t - last_kill > L3_GAP) {
             int sh = 0; for_procs(find_shell, &sh);
             int rss = sh ? rss_kb_of(sh) : -1;
             /* A shell that still beats is in use (the user may be inside an app): killing it was a
@@ -405,11 +467,12 @@ static int run(void)
             /* ...but not forever: with Bluetooth on (player +3 MB) and the BT page open the device
              * thrashed for 10+ min (3.5 MB free, ~5000 refaults/s, adb could not even fork) while
              * the shell kept beating inside the app and never reached its safe restart point. */
-            if (sh && rss > SHELL_BIG_KB && beating && s.avail >= CRIT_KB && sev_s < L3_HARD) {
-                if (t - last_l3 > 60) { last_l3 = t - 60; logl(0, "severe for %d s: %ld KB free, %ld refaults/s -> shell in use, not restarted (asked to restart itself)", sev_s, s.avail, rr); }
-                int f = open(REJUV_REQ, O_WRONLY | O_CREAT | O_CLOEXEC, 0644); if (f >= 0) close(f);
+            if (sh && rss > SHELL_BIG_KB && beating && s.avail >= CRIT_KB && (sev_s < L3_HARD || hard_done)) {
+                /* the restart request is step 2's (with its back-off), not one every second here */
+                if (t - last_l3 > 60) { last_l3 = t - 60; logl(0, "severe for %d s: %ld KB free, %ld refaults/s -> shell in use, not restarted", sev_s, s.avail, rr); }
             } else if (sh && rss > SHELL_BIG_KB) {
-                last_l3 = t;
+                last_l3 = t; last_kill = t;
+                if (beating && s.avail >= CRIT_KB) hard_done = 1;     /* killing it again would not help */
                 kill(sh, SIGKILL);
                 logl(1, "severe for %d s: %ld KB free, %ld refaults/s -> step 3: shell (%d KB) restarted", sev_s, s.avail, rr, rss);
             }

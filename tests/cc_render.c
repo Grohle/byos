@@ -40,6 +40,7 @@ static void npx_snapshot(struct np_info *o, uint16_t *cov, int *cov_ok) { *o = s
 static struct { struct sprite icon[3]; } apps[1];
 static int app_by_id(const char *id) { (void)id; return -1; }
 static int has_statusbar(const uint16_t *img) { (void)img; return 0; }
+static void sbl_note(void (*fn)(uint16_t *), const uint16_t *d) { (void)fn; (void)d; }   /* live status bar (hibyshell.c) */
 enum { PW_SAVE, PW_NORMAL, PW_PERF };
 static int pw_mode = PW_NORMAL, pw_nocharge;
 static int au_filt_cur;

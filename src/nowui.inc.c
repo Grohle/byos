@@ -837,8 +837,12 @@ static int nu_poll(void)
 {
     static double last_full, last_stat;
     double now = now_ms(); int r = 0, cf;
+    /* the bar follows HiBy's (volume number, clock, battery, icons) within ~0.3 s, not every 5 s
+     * (live bar, hibyshell.c sbl_*): its blend over the page is Now Playing's own */
+    { static uint32_t sb_gen; sbl_sample();
+      if (sbl_gen != sb_gen) { sb_gen = sbl_gen; last_stat = now; nu_page_status(); r |= NB_STAT; } }
     struct np_info n; nu_snap(&n, 0, 0, &cf);
-    if (n.source == NP_SRC_NONE) return 0;
+    if (n.source == NP_SRC_NONE) return r;           /* (r: the bar, above) */
     if (n.track_id != nu.ni.track_id) {
         if (nu.pend_id != n.track_id) { nu.pend_id = n.track_id; nu.pend_t = now; }
         if (cf || now - nu.pend_t > 1500) {                    /* con su caratula (o sin ella tras 1,5 s) */
@@ -850,7 +854,7 @@ static int nu_poll(void)
             last_full = now;
             return -1;
         }
-        return 0;
+        return r;
     }
     /* reproducir/pausa (respetando lo que se acaba de tocar) */
     int held = nu.hold;                   /* reproducir/pausa tocado aqui: ya se anclo al tocar */
