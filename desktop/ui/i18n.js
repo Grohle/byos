@@ -1280,6 +1280,77 @@ const MODELS = {
 };
 for (const l of Object.keys(MODELS)) Object.assign(STRINGS[l], MODELS[l]);
 
+// The page and its runner (lib/runner-link.mjs), and About › Permissions (lib/permissions.mjs).
+const RUNNER = {
+  en: {
+    err_runner_unreachable: 'ByOS lost contact with its background program. It is reconnecting.',
+    err_session: 'This window no longer belongs to the running ByOS. Close it and open ByOS again.',
+    runnerReconnecting: 'Reconnecting to ByOS…',
+    runnerGone: 'ByOS is not answering. Close this window and open ByOS again.',
+    pairFirewallHint: 'If your HiBy is on the same Wi-Fi, Windows may be keeping ByOS from hearing it: see About ByOS › Permissions.',
+    pmTitle: 'Permissions', pmChecking: 'Asking Windows…', pmUnsupported: 'These permissions are for the Windows program.',
+    pmCancelled: 'Windows did not get your permission, so nothing was changed.', pmFailed: 'Windows could not make the change.',
+    pmWaiting: 'Waiting for Windows…', pmUnknown: 'Unknown',
+    pmWifi: 'Find your HiBy over Wi-Fi', pmAllowed: 'Allowed', pmNotAllowed: 'Not allowed yet', pmBlocked: 'Blocked',
+    pmWifiHelp: 'ByOS asks the network where your HiBy is, and the HiBy answers. Windows Firewall lets those answers in for ByOS only with your permission: one rule, for private networks only. Windows asks you to confirm.',
+    pmWifiPortable: 'This copy of ByOS runs without being installed: the permission is for this version only. Install ByOS to keep it after updates.',
+    pmAllow: 'Allow…',
+    pmNetwork: 'Network type', pmPrivate: 'Private', pmPublic: 'Public', pmNoNetwork: 'No network',
+    pmNetworkHelp: 'ByOS finds your HiBy on private networks, such as your home Wi-Fi.',
+    pmPublicHelp: 'Windows treats this network as public, so it keeps ByOS from finding your HiBy here. If this is your home network, set it to Private in Windows.',
+    pmOpenNetwork: 'Network Settings',
+    pmUsb: 'USB cable', pmUsbReady: 'Ready', pmUsbNoDriver: 'No driver', pmUsbStorage: 'USB drive mode', pmUsbNone: 'No HiBy connected',
+    pmUsbHelp: 'ByOS reaches your HiBy over the cable with Windows\' own USB driver: there is nothing to install.',
+    pmUsbDriverHelp: 'Windows did not set up the HiBy\'s USB connection. In Device Manager, right-click "ADB Interface", choose Update driver › Browse my computer › Let me pick, then "WinUSB Device".',
+    pmOpenDevices: 'Device Manager',
+  },
+  fr: {
+    err_runner_unreachable: 'ByOS a perdu le contact avec son programme en arrière-plan. Il se reconnecte.',
+    err_session: 'Cette fenêtre n\'appartient plus au ByOS en cours. Fermez-la et rouvrez ByOS.',
+    runnerReconnecting: 'Reconnexion à ByOS…',
+    runnerGone: 'ByOS ne répond pas. Fermez cette fenêtre et rouvrez ByOS.',
+    pairFirewallHint: 'Si votre HiBy est sur le même Wi-Fi, Windows empêche peut-être ByOS de l\'entendre : voir À propos de ByOS › Autorisations.',
+    pmTitle: 'Autorisations', pmChecking: 'Question à Windows…', pmUnsupported: 'Ces autorisations concernent le programme Windows.',
+    pmCancelled: 'Windows n\'a pas reçu votre autorisation : rien n\'a été changé.', pmFailed: 'Windows n\'a pas pu faire la modification.',
+    pmWaiting: 'En attente de Windows…', pmUnknown: 'Inconnu',
+    pmWifi: 'Trouver votre HiBy en Wi-Fi', pmAllowed: 'Autorisé', pmNotAllowed: 'Pas encore autorisé', pmBlocked: 'Bloqué',
+    pmWifiHelp: 'ByOS demande au réseau où est votre HiBy, et le HiBy répond. Le pare-feu Windows ne laisse entrer ces réponses pour ByOS qu\'avec votre autorisation : une seule règle, pour les réseaux privés uniquement. Windows vous demande de confirmer.',
+    pmWifiPortable: 'Cette copie de ByOS fonctionne sans être installée : l\'autorisation ne vaut que pour cette version. Installez ByOS pour la garder après les mises à jour.',
+    pmAllow: 'Autoriser…',
+    pmNetwork: 'Type de réseau', pmPrivate: 'Privé', pmPublic: 'Public', pmNoNetwork: 'Aucun réseau',
+    pmNetworkHelp: 'ByOS trouve votre HiBy sur les réseaux privés, comme le Wi-Fi de la maison.',
+    pmPublicHelp: 'Windows considère ce réseau comme public : il empêche donc ByOS d\'y trouver votre HiBy. Si c\'est le réseau de votre maison, passez-le en Privé dans Windows.',
+    pmOpenNetwork: 'Paramètres réseau',
+    pmUsb: 'Câble USB', pmUsbReady: 'Prêt', pmUsbNoDriver: 'Aucun pilote', pmUsbStorage: 'Mode clé USB', pmUsbNone: 'Aucun HiBy connecté',
+    pmUsbHelp: 'ByOS joint votre HiBy par le câble avec le pilote USB de Windows : rien à installer.',
+    pmUsbDriverHelp: 'Windows n\'a pas configuré la connexion USB du HiBy. Dans le Gestionnaire de périphériques, clic droit sur « ADB Interface », Mettre à jour le pilote › Parcourir mon poste › Choisir, puis « Périphérique WinUSB ».',
+    pmOpenDevices: 'Gestionnaire de périphériques',
+  },
+  es: {
+    err_runner_unreachable: 'ByOS ha perdido el contacto con su programa en segundo plano. Se está reconectando.',
+    err_session: 'Esta ventana ya no pertenece al ByOS que está abierto. Ciérrala y vuelve a abrir ByOS.',
+    runnerReconnecting: 'Reconectando con ByOS…',
+    runnerGone: 'ByOS no responde. Cierra esta ventana y vuelve a abrir ByOS.',
+    pairFirewallHint: 'Si tu HiBy está en la misma Wi-Fi, puede que Windows no deje a ByOS oírlo: mira Acerca de ByOS › Permisos.',
+    pmTitle: 'Permisos', pmChecking: 'Preguntando a Windows…', pmUnsupported: 'Estos permisos son del programa para Windows.',
+    pmCancelled: 'Windows no recibió tu permiso, así que no se ha cambiado nada.', pmFailed: 'Windows no pudo hacer el cambio.',
+    pmWaiting: 'Esperando a Windows…', pmUnknown: 'Desconocido',
+    pmWifi: 'Encontrar tu HiBy por Wi-Fi', pmAllowed: 'Permitido', pmNotAllowed: 'Aún no permitido', pmBlocked: 'Bloqueado',
+    pmWifiHelp: 'ByOS pregunta a la red dónde está tu HiBy, y el HiBy responde. El Firewall de Windows solo deja entrar esas respuestas para ByOS con tu permiso: una sola regla, solo para redes privadas. Windows te pide que lo confirmes.',
+    pmWifiPortable: 'Esta copia de ByOS funciona sin instalar: el permiso vale solo para esta versión. Instala ByOS para conservarlo tras las actualizaciones.',
+    pmAllow: 'Permitir…',
+    pmNetwork: 'Tipo de red', pmPrivate: 'Privada', pmPublic: 'Pública', pmNoNetwork: 'Sin red',
+    pmNetworkHelp: 'ByOS encuentra tu HiBy en redes privadas, como la Wi-Fi de casa.',
+    pmPublicHelp: 'Windows trata esta red como pública, así que no deja a ByOS encontrar tu HiBy en ella. Si es la red de tu casa, ponla como Privada en Windows.',
+    pmOpenNetwork: 'Configuración de red',
+    pmUsb: 'Cable USB', pmUsbReady: 'Listo', pmUsbNoDriver: 'Sin controlador', pmUsbStorage: 'Modo memoria USB', pmUsbNone: 'Ningún HiBy conectado',
+    pmUsbHelp: 'ByOS llega a tu HiBy por el cable con el controlador USB propio de Windows: no hay nada que instalar.',
+    pmUsbDriverHelp: 'Windows no ha configurado la conexión USB del HiBy. En el Administrador de dispositivos, clic derecho en «ADB Interface», Actualizar controlador › Buscar en mi equipo › Elegir, y luego «Dispositivo WinUSB».',
+    pmOpenDevices: 'Administrador de dispositivos',
+  },
+};
+for (const l of Object.keys(RUNNER)) Object.assign(STRINGS[l], RUNNER[l]);
+
 export const LANGS = { en: 'English', fr: 'Français', es: 'Español' };
 
 let lang = 'en';

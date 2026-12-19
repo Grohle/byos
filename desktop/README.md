@@ -29,10 +29,56 @@ the runner and everything it started. It carries its own Node.js, a reduced Java
 adb, so nothing has to be installed (THIRD_PARTY_NOTICES.md, 7.5).
 
 Build it: `gradlew :cli:fatJar` (android/hibyos-install), `bash tools/wsl/zbuild_desktop_exe.sh
-<version>` (the launcher, `windows/launcher.c`), then `python tools/package_desktop.py --version
-<version>` (its docstring lists the Node.js zip, the `jlink` command and the platform-tools it
-packs). The program is not code-signed yet: Windows SmartScreen may ask for **More info › Run
-anyway** the first time.
+<version>` (the launcher and installer, `windows/launcher.c` and `windows/setup.c`), then
+`python tools/package_desktop.py --version <version>` (its docstring lists the Node.js zip, the
+`jlink` command and the platform-tools it packs). It writes `ByOS.exe` and `ByOS-Setup.exe`, the
+same file under two names. The program is not code-signed yet: Windows SmartScreen may ask for
+**More info › Run anyway** the first time.
+
+### Installing it (`ByOS-Setup.exe`)
+
+`ByOS-Setup.exe` installs ByOS for the current Windows user, without administrator rights, into
+`%LOCALAPPDATA%\Programs\ByOS`: a Start menu shortcut, a desktop shortcut if ticked, and an entry
+in **Settings › Apps** with its uninstaller. On the same page it offers **Let ByOS find your HiBy
+over Wi-Fi** (see Permissions below). The installed `ByOS.exe` is the launcher alone, with the
+app's files next to it, always at the same paths. Data stays where it always was
+(`%APPDATA%\ByOS`, `%LOCALAPPDATA%\ByOS`, `%LOCALAPPDATA%\ByOS Desktop`); uninstalling keeps it
+unless **Also delete my ByOS data on this PC** is ticked. Updates install in place: the downloaded
+`ByOS.exe` sees the installation, swaps its files in (all or nothing) and starts the installed
+program. A `ByOS.exe` started by hand next to an installation runs the installed ByOS, or
+updates it when it is newer. Without an installation, `ByOS.exe` runs portable as before.
+Command line: `ByOS-Setup.exe --quiet [--desktop] [--firewall-rule]`,
+`ByOS.exe --uninstall [--quiet] [--delete-data]`.
+
+### Running, logs, and when the runner stops
+
+`%LOCALAPPDATA%\ByOS Desktop\server.log` (appended; the previous one is `server.old.log` past
+2 MB) says how the runner started and how it ended (an exception, a signal, the exit code), and
+when and why the launcher stopped or restarted it. The launcher follows the window by its Edge
+profile, not by the Edge process it started (Edge may hand a window to another of its processes).
+A runner that stops while the window is open is started again on the same address and session
+(at most 5 times in 2 minutes); the page shows **Reconnecting to ByOS…** and carries on. A second
+start of ByOS brings the open window to the front.
+
+The window's Edge profile (`%LOCALAPPDATA%\ByOS Desktop\window`) is private: Edge runs it with
+`--disable-sync` (no sync service, so nothing of it goes to Microsoft's sync servers, even for a
+profile that 0.10.0 had signed in with sync on) and `--disable-features=msImplicitSignin,
+AutofillServerCommunication` (a new profile is not signed in with the Windows account, and the
+page's form signatures are not sent to Edge's autofill service). An account already in the profile
+is left as it is. Only that Edge process gets these flags.
+
+### Permissions (About ByOS › Permissions)
+
+- **Wi-Fi**: byos-cli finds HiBy players with a UDP broadcast and reads their UDP answers. Windows
+  Firewall lets those answers in for ByOS's `java.exe` only through a short "answer to a broadcast"
+  allowance, which a Block rule (left by answering Cancel to Windows' question) turns off. **Allow…**
+  runs `ByOS.exe --firewall add` with Windows' permission prompt (UAC): it removes the rules
+  Windows made for that `java.exe` and adds one: inbound, UDP, private networks, local subnet.
+  The runner (`node.exe`) listens on 127.0.0.1 only and needs no rule.
+- **Network type**: on a network Windows calls Public the rule does not apply; **Network Settings**
+  opens Windows' page to set it to Private.
+- **USB cable**: Windows binds its own WinUSB driver to the HiBy's ADB interface (class ff/42/01):
+  nothing to install. If Windows did not, the page says how to pick "WinUSB Device" in Device Manager.
 
 ### Updating the app
 

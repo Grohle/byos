@@ -14,6 +14,7 @@ import { demoSync, initSync, renderSync, syncDeviceChanged, syncKind, syncTabOpe
 import { companionTabOpened, demoCompanion, initCompanion, renderCompanion, renderMixesCard } from '/companion.js';
 import { demoHub, demoHubAfter, hubLinkBack, hubOpened, hubPage, hubReconnecting, hubRedraw, HUB_PAGES, initHub, renderHub } from '/hub.js';
 import { linkChange, mergeDevices, pickSelected } from '/device-pick.js';
+import { afterReconnect, failureCode, isUnreachable, retryDelay, UNREACHABLE } from '/runner-link.js';
 
 const TOKEN = document.querySelector('meta[name="byos-token"]').content;
 const $ = (id) => document.getElementById(id);
@@ -87,30 +88,101 @@ function kindOf(entry) {
 // ---- runner API --------------------------------------------------------------------------
 
 async function api(path, { method = 'GET', body, raw } = {}) {
-  const res = await fetch(path, {
-    method,
-    headers: { 'X-ByOS-Token': TOKEN, ...(raw ? {} : { 'Content-Type': 'application/json' }) },
-    body: raw ?? (body === undefined ? undefined : JSON.stringify(body)),
-  });
+  let res;
+  try {
+    res = await fetch(path, {
+      method,
+      headers: { 'X-ByOS-Token': TOKEN, ...(raw ? {} : { 'Content-Type': 'application/json' }) },
+      body: raw ?? (body === undefined ? undefined : JSON.stringify(body)),
+    });
+  } catch (e) {
+    // no answer at all: the runner is not there (it stopped, or the launcher is starting it again)
+    if (!isUnreachable(e)) throw e;
+    runnerLost();
+    throw Object.assign(new Error(t('err_runner_unreachable')), { code: UNREACHABLE, unreachable: true });
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { status: res.status, code: data.code });
   return data;
 }
 
-// Follows one job to its end. Returns the final result/error line.
+// ---- the runner: lost and found again ------------------------------------------------------------
+// When a request gets no answer, the page says "Reconnecting to ByOS…" and looks for its runner.
+// The launcher starts a runner that stopped again, on the same address and session: the same
+// runner (same boot id) carries on; a new one means a reload (the old one's jobs are gone).
+
+const link = { lost: false, attempt: 0, timer: 0, boot: null };
+
+function runnerLost() {
+  if (link.lost || au.restarting) return;
+  link.lost = true;
+  link.attempt = 0;
+  renderRunnerBanner();
+  clearTimeout(link.timer);
+  link.timer = setTimeout(lookForRunner, retryDelay(0));
+}
+
+async function lookForRunner() {
+  let info = null;
+  try {
+    const r = await fetch('/api/info', { headers: { 'X-ByOS-Token': TOKEN } });
+    if (r.ok) info = await r.json();
+  } catch { /* still away */ }
+  if (!info) {
+    link.attempt++;
+    renderRunnerBanner();
+    link.timer = setTimeout(lookForRunner, retryDelay(link.attempt));
+    return;
+  }
+  if (afterReconnect(link.boot, info) === 'reload') { location.reload(); return; }
+  link.lost = false;
+  renderRunnerBanner();
+  refreshDevices();
+}
+
+function renderRunnerBanner() {
+  const b = $('runner-banner');
+  if (!b) return;
+  b.hidden = !link.lost;
+  $('runner-banner-text').textContent = link.attempt >= 15 ? t('runnerGone') : t('runnerReconnecting');
+}
+
+// Follows one job to its end. Returns the final result/error line. A stream that breaks while
+// the runner is away ends the job as "runner_unreachable": EventSource would otherwise try again
+// for ever, and the device list said "Searching for your HiBy…" for good (seen 19-12 on 0.10.0).
 function follow(id, job) {
   return new Promise((resolve) => {
-    const es = new EventSource(`/api/jobs/${id}/events?token=${encodeURIComponent(TOKEN)}`);
-    es.onmessage = (m) => onJobEvent(job, JSON.parse(m.data));
-    es.addEventListener('end', (m) => {
-      es.close();
-      resolve(JSON.parse(m.data));
-    });
-    es.onerror = () => {
-      if (es.readyState === EventSource.CLOSED) {
-        resolve({ v: 1, event: 'error', ok: false, code: 'internal', message: 'Lost contact with the runner' });
-      }
+    let seen = 0;
+    const open = () => {
+      let skip = seen; // a stream opened again sends the job's lines from the start
+      const es = new EventSource(`/api/jobs/${id}/events?token=${encodeURIComponent(TOKEN)}`);
+      es.onmessage = (m) => {
+        if (skip > 0) { skip--; return; }
+        seen++;
+        onJobEvent(job, JSON.parse(m.data));
+      };
+      es.addEventListener('end', (m) => {
+        es.close();
+        resolve(JSON.parse(m.data));
+      });
+      es.onerror = async () => {
+        es.close();
+        // the same runner still has the job (a hiccup): follow it again; otherwise the job is lost
+        try {
+          const r = await fetch('/api/info', { headers: { 'X-ByOS-Token': TOKEN } });
+          const info = r.ok ? await r.json() : null;
+          if (info && afterReconnect(link.boot, info) === 'resume'
+            && (await fetch(`/api/jobs/${id}`, { headers: { 'X-ByOS-Token': TOKEN } })).ok) {
+            open();
+            return;
+          }
+        } catch { runnerLost(); }
+        resolve(link.lost
+          ? { v: 1, event: 'error', ok: false, code: UNREACHABLE, message: t('err_runner_unreachable') }
+          : { v: 1, event: 'error', ok: false, code: 'internal', message: 'Lost contact with the runner' });
+      };
     };
+    open();
   });
 }
 
@@ -134,7 +206,7 @@ async function runCli(command, params, opts = {}) {
     opts.onStarted?.(job);
     job.final = await follow(id, job);
   } catch (e) {
-    job.final = { v: 1, event: 'error', ok: false, code: e.code ?? (e.status === 503 ? 'no_cli' : 'usage'), message: e.message };
+    job.final = { v: 1, event: 'error', ok: false, code: failureCode(e), message: e.message };
   }
   job.state = job.final.ok ? 'done' : 'failed';
   job.markEnded();
@@ -196,7 +268,7 @@ function deviceSpec(d) {
 const selectedDevice = () => state.devices.find((d) => d.id === state.selectedId) ?? null;
 
 async function refreshDevices() {
-  if (state.scanning) return;
+  if (state.scanning || link.lost) return;
   state.scanning = true;
   renderDeviceList();
   const found = [];
@@ -517,7 +589,9 @@ async function pairFlow() {
     await refreshDevices();
     if (state.selectedId) loadStatus();
   } else if (final.code !== 'cancelled') {
-    await sheet({ title: t('pairTitle'), body: errorMessage(final), okText: t('ok'), noCancel: true });
+    // no HiBy heard on the network: on Windows the firewall may keep its answers out
+    const hint = final.code === 'no_device' && state.info?.platform === 'win32' ? ` ${t('pairFirewallHint')}` : '';
+    await sheet({ title: t('pairTitle'), body: `${errorMessage(final)}${hint}`, okText: t('ok'), noCancel: true });
   }
 }
 
@@ -1482,6 +1556,83 @@ function renderVersions() {
   }
 }
 
+// ---- About › Permissions: what Windows lets ByOS do (server.mjs /api/permissions) ---------------
+// Wi-Fi (Windows Firewall), the network type, USB (the HiBy's ADB interface). Read when the
+// section is opened; each problem has one fix, and only the firewall one asks Windows (UAC).
+
+const pm = { s: null, loading: false, busy: null };
+
+async function pmLoad() {
+  if (pm.loading) return;
+  pm.loading = true;
+  renderPermissions();
+  try {
+    pm.s = await api('/api/permissions');
+  } catch (e) {
+    pm.s = { error: e.message };
+  }
+  pm.loading = false;
+  renderPermissions();
+}
+
+async function pmFix(what) {
+  pm.busy = what;
+  renderPermissions();
+  try {
+    if (what === 'firewall') pm.s = await api('/api/permissions/firewall', { method: 'POST', body: {} });
+    else await api('/api/permissions/open', { method: 'POST', body: { what } });
+  } catch (e) {
+    pm.s = { ...(pm.s ?? {}), result: 'failed' };
+  }
+  pm.busy = null;
+  renderPermissions();
+}
+
+function renderPermissions() {
+  const st = $('pm-status');
+  const list = $('pm-list');
+  if (!st || !list) return;
+  const s = pm.s;
+  st.className = 'au-vstatus';
+  list.replaceChildren();
+  list.hidden = true;
+  if (!s) { st.textContent = pm.loading ? t('pmChecking') : ''; return; }
+  if (s.error) { st.textContent = s.error; st.className = 'au-vstatus fail'; return; }
+  if (!s.supported) { st.textContent = t('pmUnsupported'); return; }
+  st.textContent = pm.loading ? t('pmChecking') : s.result === 'cancelled' ? t('pmCancelled') : s.result === 'failed' ? t('pmFailed') : '';
+  if (s.result === 'failed' || s.result === 'cancelled') st.className = 'au-vstatus fail';
+  list.hidden = false;
+  const row = (title, help, stateText, cls, fix) => {
+    const r = el('div', { class: 'pm-row' },
+      el('h4', { text: title }),
+      el('span', { class: `pm-state ${cls}`, text: stateText }),
+      el('p', { text: help }));
+    if (fix) {
+      r.append(el('button', {
+        class: 'btn', type: 'button', text: pm.busy === fix.what ? t('pmWaiting') : fix.text, disabled: !!pm.busy,
+        onclick: () => pmFix(fix.what),
+      }));
+    }
+    list.append(r);
+  };
+  const fw = {
+    allowed: [t('pmAllowed'), 'ok'], missing: [t('pmNotAllowed'), ''], blocked: [t('pmBlocked'), 'fail'], unknown: [t('pmUnknown'), ''],
+  }[s.firewall] ?? [t('pmUnknown'), ''];
+  row(t('pmWifi'), `${t('pmWifiHelp')}${s.install === 'portable' ? ` ${t('pmWifiPortable')}` : ''}`, fw[0], fw[1],
+    s.firewall !== 'allowed' && s.canFix ? { what: 'firewall', text: t('pmAllow') } : null);
+  const net = {
+    private: [t('pmPrivate'), 'ok'], public: [t('pmPublic'), 'fail'], none: [t('pmNoNetwork'), ''], unknown: [t('pmUnknown'), ''],
+  }[s.network] ?? [t('pmUnknown'), ''];
+  row(t('pmNetwork'), s.network === 'public' ? t('pmPublicHelp') : t('pmNetworkHelp'), net[0], net[1],
+    s.network === 'public' ? { what: 'network', text: t('pmOpenNetwork') } : null);
+  const usb = {
+    ready: [t('pmUsbReady'), 'ok'], no_driver: [t('pmUsbNoDriver'), 'fail'], storage_only: [t('pmUsbStorage'), ''],
+    not_connected: [t('pmUsbNone'), ''], unknown: [t('pmUnknown'), ''],
+  }[s.usb] ?? [t('pmUnknown'), ''];
+  row(t('pmUsb'), s.usb === 'no_driver' ? t('pmUsbDriverHelp') : s.usb === 'storage_only' ? t('bannerUsbStorage') : t('pmUsbHelp'), usb[0], usb[1],
+    s.usb === 'no_driver' ? { what: 'devices', text: t('pmOpenDevices') } : null);
+}
+
 // ---- sheets -------------------------------------------------------------------------------------
 
 let sheetBusy = Promise.resolve();
@@ -1826,6 +1977,8 @@ function wire() {
     renderMain();
     renderLcd();
     renderAbout();
+    renderPermissions();
+    renderRunnerBanner();
   });
 
   $('btn-refresh-devices').addEventListener('click', () => refreshDevices());
@@ -1865,6 +2018,8 @@ function wire() {
   $('au-auto').addEventListener('change', (e) => auCall('/api/app-update/auto', { on: e.target.checked }));
   $('au-betas').addEventListener('change', (e) => auBetas(e.target.checked));
   $('au-versions').addEventListener('toggle', () => auVersionsOpened());
+  // About › Permissions: read again each time it is opened (the user may have changed Windows' settings)
+  $('pm-section').addEventListener('toggle', (e) => { if (e.target.open) pmLoad(); });
   $('au-vinstall').addEventListener('click', () => auInstallPicked());
   $('au-vdrop').addEventListener('click', () => auCall('/api/app-update/cancel', {}));
   $('btn-upd-cancel').addEventListener('click', () => cancelUpdate());
@@ -1929,6 +2084,7 @@ async function main() {
   initHub(ctx, { renderMixes: renderMixesCard });
   try {
     state.info = await api('/api/info');
+    link.boot = state.info.boot ?? null;
     const badge = $('mode-badge');
     if (state.info.mock) { badge.hidden = false; badge.textContent = t('mockBadge'); }
     if (state.info.error) { badge.hidden = false; badge.className = 'badge warn'; badge.textContent = t('cliMissing'); badge.title = state.info.error; }

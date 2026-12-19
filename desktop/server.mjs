@@ -2,7 +2,7 @@
 // ByOS desktop scaffold: a tiny local runner. It serves the UI in ui/ on 127.0.0.1 and runs
 // byos-cli for it (lib/cli.mjs). Node.js only, no packages. See README.md.
 //
-//   node server.mjs [--mock] [--cli PATH] [--port N] [--open] [--config DIR] [--adb PATH]
+//   node server.mjs [--mock] [--cli PATH] [--port N] [--open] [--config DIR] [--adb PATH] [--log FILE]
 
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import {
@@ -18,6 +18,8 @@ import { buildArgs, cliConfigDir, DESKTOP_DIR, Job, resolveCli, UsageError } fro
 import { checkPath } from './lib/btp-path.mjs';
 import { parsePnp } from './lib/models.mjs';
 import { AppUpdater, UpdateError } from './lib/app-update.mjs';
+import { EXIT_PORT_TAKEN, EXIT_SOCKET_CLOSED, installCrashLogging, lifeLogger } from './lib/lifecycle.mjs';
+import { permissionState, permissionsScript, RULE_NAME } from './lib/permissions.mjs';
 import { DEMO_API, DEMO_DOWNLOADS, DEMO_OTHERS, demoRelease } from './mock/app-update-mock.mjs';
 import {
   cacheFile, checkChanges, DEVICE_ID, defaultIncomingDir, defaultSettingsDir, imageType, incomingTarget, isDir, organizeFile, SESSION, Settings,
@@ -55,6 +57,8 @@ const STATIC = {
   '/hub.css': ['hub.css', 'text/css; charset=utf-8'],
   // which HiBy the app shows: the remembered one stays when out of reach (shared with the tests)
   '/device-pick.js': ['../lib/device-pick.mjs', 'text/javascript; charset=utf-8'],
+  // the page and its runner: failed requests, reconnecting (shared with the tests)
+  '/runner-link.js': ['../lib/runner-link.mjs', 'text/javascript; charset=utf-8'],
 };
 const MAX_INCOMING = 4 * 1024 ** 3 - 1;
 const MAX_UPLOAD = 4 * 1024 ** 3 - 1; // FAT32 file limit
@@ -222,6 +226,10 @@ export function createApp(options = {}) {
   const usbQuery = options.usbQuery ?? (options.mock
     ? async () => JSON.stringify([{ id: 'USB\\VID_32BB&PID_0004\\HiBy_R1', cls: 'USB', service: 'USBSTOR', desc: 'R1' }])
     : windowsUsbQuery);
+  // About › Permissions: what Windows lets ByOS do (lib/permissions.mjs)
+  const permissions = options.permissions ?? (options.mock ? demoPermissions() : windowsPermissions(options, resolved));
+  // This runner's id: a page that sees another one after a reconnect loads again (its jobs are gone)
+  const boot = randomBytes(8).toString('hex');
   const jobs = new Map();
   // One queue per device spec: hibysync serves one session, so jobs for the same HiBy run one
   // at a time, while another HiBy is not held up. "devices" (discovery) needs no session and
@@ -355,7 +363,24 @@ export function createApp(options = {}) {
           mock: !!options.mock,
           platform: process.platform,
           version: updater.version,
+          boot,
+          // the Windows program: "installed" (ByOS-Setup.exe) or "portable" (ByOS.exe alone)
+          install: options.installMode ?? null,
         });
+      }
+      // ---- About › Permissions: the state of each (read-only), and the fixes the page may ask for.
+      // The page names no program, rule or path: only which fix.
+      if (url.pathname.startsWith('/api/permissions')) {
+        if (req.method === 'GET' && url.pathname === '/api/permissions') return send(res, 200, await permissions.status());
+        if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
+        const body = await readJson(req);
+        if (url.pathname === '/api/permissions/firewall') return send(res, 200, await permissions.allowFirewall());
+        if (url.pathname === '/api/permissions/open') {
+          if (!['network', 'devices'].includes(body.what)) throw new UsageError('what: network or devices');
+          permissions.open(body.what);
+          return send(res, 200, { ok: true });
+        }
+        return send(res, 404, { error: 'not found' });
       }
       // ---- the app's own update (lib/app-update.mjs). The page only says what to do: no path,
       // link or file name is ever taken from it.
@@ -855,6 +880,7 @@ export function createApp(options = {}) {
   return {
     server,
     token,
+    boot,
     resolved,
     updater,
     jobs,
@@ -944,6 +970,55 @@ function demoUpdater() {
   return new AppUpdater({ version: d.current, home, keys: [d.key.pub], api: DEMO_API, downloads: DEMO_DOWNLOADS, fetch: d.fetch });
 }
 
+// About › Permissions on Windows. javaPath: the java.exe byos-cli runs on (the program's own
+// runtime). The fix runs the program's elevated helper, "ByOS.exe --firewall add": one UAC prompt,
+// one fixed rule (lib/permissions.mjs, desktop/windows/launcher.c firewall_helper).
+function windowsPermissions(options, resolved) {
+  const appDir = options.appDir ?? null;
+  const javaPath = appDir ? path.join(appDir, 'runtime', 'java', 'bin', 'java.exe')
+    : resolved.kind === 'jar' && path.isAbsolute(resolved.program ?? '') ? `${resolved.program.replace(/\.exe$/i, '')}.exe` : null;
+  const ps = (script, timeout) => new Promise((resolve) => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { timeout, windowsHide: true, maxBuffer: 1 << 20 },
+      (err, stdout) => resolve({ err, code: err?.code ?? 0, out: String(stdout ?? '') }));
+  });
+  async function status() {
+    if (process.platform !== 'win32' || !javaPath) return { supported: false };
+    const r = await ps(permissionsScript(javaPath), 30000);
+    const st = permissionState(r.err && !r.out ? null : r.out.trim() || null);
+    return { supported: true, canFix: !!options.launcher, install: options.installMode ?? null, rule: RULE_NAME, ...st };
+  }
+  return {
+    status,
+    async allowFirewall() {
+      if (process.platform !== 'win32' || !options.launcher || !appDir) throw new UsageError('only the Windows program can ask Windows for this');
+      const q = (x) => `'${String(x).replace(/'/g, "''")}'`;
+      // -Verb RunAs: Windows' own permission prompt (UAC). Declined: 1223 (ERROR_CANCELLED).
+      const script = `try { $p = Start-Process -FilePath ${q(options.launcher)} -ArgumentList @('--firewall','add','--app-dir',${q(`"${appDir}"`)}) -Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode } catch { exit 1223 }`;
+      const r = await ps(script, 180000);
+      const code = typeof r.code === 'number' ? r.code : 1;
+      return { ...(await status()), result: code === 0 ? 'done' : code === 1223 ? 'cancelled' : 'failed' };
+    },
+    open(what) {
+      if (process.platform !== 'win32') return;
+      const [cmd, args] = what === 'network' ? ['explorer.exe', ['ms-settings:network-status']] : ['mmc.exe', ['devmgmt.msc']];
+      const c = spawn(cmd, args, { detached: true, stdio: 'ignore' });
+      c.on('error', () => {});
+      c.unref();
+    },
+  };
+}
+
+// The demo: Wi-Fi not allowed yet until "Allow" is pressed, a private network, the HiBy on USB.
+function demoPermissions() {
+  let firewall = process.env.BYOS_MOCK_FIREWALL ?? 'missing';
+  const status = () => ({ supported: true, canFix: true, install: 'installed', rule: RULE_NAME, firewall, network: 'private', networks: [{ alias: 'Wi-Fi', category: 'private' }], usb: 'ready' });
+  return {
+    status: async () => status(),
+    async allowFirewall() { firewall = 'allowed'; return { ...status(), result: 'done' }; },
+    open() {},
+  };
+}
+
 function parseArgs(argv) {
   const o = { port: 0 }; // a random free port unless --port is given
   for (let i = 0; i < argv.length; i++) {
@@ -958,6 +1033,12 @@ function parseArgs(argv) {
     // given by the Windows launcher: this program's version and %LOCALAPPDATA%\ByOS Desktop
     else if (a === '--app-version') o.appVersion = argv[++i];
     else if (a === '--app-home') o.appHome = argv[++i];
+    // also from the launcher: where this runner writes how it starts and ends (appending), the
+    // program (for its elevated firewall helper), its folder, and how it was installed
+    else if (a === '--log') o.log = argv[++i];
+    else if (a === '--launcher') o.launcher = argv[++i];
+    else if (a === '--app-dir') o.appDir = argv[++i];
+    else if (a === '--install-mode') o.installMode = argv[++i] === 'installed' ? 'installed' : 'portable';
     else if (a === '--help' || a === '-h') o.help = true;
     else throw new Error(`unknown option ${a}`);
   }
@@ -987,30 +1068,63 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     process.exit(1);
   }
   if (o.help) {
-    console.log('node server.mjs [--mock] [--cli PATH] [--port N] [--open] [--config DIR] [--adb PATH] [--url-file PATH] [--app-version V --app-home DIR]');
+    console.log('node server.mjs [--mock] [--cli PATH] [--port N] [--open] [--config DIR] [--adb PATH] [--url-file PATH] [--log FILE] [--app-version V --app-home DIR]');
     process.exit(0);
   }
+  // How this runner starts and ends, appended to --log (server.log next to the Windows program):
+  // never again a runner that is gone without a word (lib/lifecycle.mjs).
+  const log = lifeLogger(o.log);
+  const started = Date.now();
+  let stopping = false;
+  let app = null;
+  const stop = (why = 'asked to stop') => {
+    if (stopping) return;
+    stopping = true;
+    log(`stopping: ${why}`);
+    (app ? app.close() : Promise.resolve()).then(() => process.exit(0), () => process.exit(0));
+  };
+  installCrashLogging(process, log, { stop, started });
+  // The launcher starts the runner again on the same address after it stopped: the same token
+  // (passed in the environment, not on the command line) keeps the window's session valid.
+  const tokenEnv = process.env.BYOS_SERVER_TOKEN;
+  delete process.env.BYOS_SERVER_TOKEN; // byos-cli never sees it
+  if (typeof tokenEnv === 'string' && /^[0-9a-f]{32,128}$/.test(tokenEnv)) o.token = tokenEnv;
+  log(`start: ByOS ${o.appVersion ?? 'dev'}, Node.js ${process.version}, ${o.installMode ?? 'not the Windows program'}${o.port ? `, port ${o.port} asked` : ''}${o.token ? ', same session as before' : ''}`);
   const swept = sweepStaleTemp();
   if (swept) console.log(`Removed ${swept} temporary upload folder(s) left by an earlier run.`);
   // "Restart to Update": this runner ends; the launcher sees updates\restart and starts the new program
-  o.onRestart = () => stop();
-  const app = createApp(o);
+  o.onRestart = () => stop('restart to update');
+  app = createApp(o);
   if (app.resolved.error) console.warn(`Warning: ${app.resolved.error}`);
-  const base = await app.listen(o.port);
+  let base;
+  try {
+    base = await app.listen(o.port);
+  } catch (e) {
+    log(`cannot listen on port ${o.port || 'any'}: ${e.code ?? e.message}`);
+    process.exit(e.code === 'EADDRINUSE' ? EXIT_PORT_TAKEN : 1);
+  }
+  // After the start, an error or a close of the listening socket is said, and a socket that
+  // closed by itself ends the runner (the launcher starts it again) instead of leaving a runner
+  // that answers nobody.
+  app.server.on('error', (e) => log(`server error: ${e.code ?? ''} ${e.message}`));
+  app.server.on('close', () => {
+    if (stopping) return;
+    log('the listening socket closed by itself');
+    process.exit(EXIT_SOCKET_CLOSED);
+  });
   // The address carries the token once; the page then keeps it in an HttpOnly cookie.
   const url = `${base}?t=${app.token}`;
-  console.log(`ByOS: ${url}  (byos-cli: ${app.resolved.kind ?? 'missing'})`);
+  // With --url-file (the Windows launcher), the token is only in that file, not in the log.
+  console.log(`ByOS: ${o.urlFile ? base : url}  (byos-cli: ${app.resolved.kind ?? 'missing'})`);
   console.log('Keep this address private: it gives full access to the connected HiBy.');
   console.log('Press Ctrl+C to stop.');
+  log(`listening on ${base}`);
   if (o.open) openWindow(url);
   // The Windows launcher (desktop/windows/launcher.c) reads the address from here; only this user can read it.
   if (o.urlFile) writeFileSync(o.urlFile, `${url}\n`, { mode: 0o600 });
-  let stopping = false;
-  const stop = () => {
-    if (stopping) return;
-    stopping = true;
-    app.close().then(() => process.exit(0));
-  };
-  process.on('SIGINT', stop);
-  process.on('SIGTERM', stop);
+  // BYOS_TEST_CRASH (tests only): how a runner that fails is logged
+  const crash = process.env.BYOS_TEST_CRASH;
+  if (crash === 'throw') setTimeout(() => { throw new Error('test crash'); }, 50);
+  if (crash === 'reject') setTimeout(() => { Promise.reject(new Error('test rejection')); }, 50);
+  if (crash === 'close') setTimeout(() => app.server.close(), 50);
 }

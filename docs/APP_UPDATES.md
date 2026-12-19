@@ -80,6 +80,16 @@ the steps to publish an app release.
   opening About; a dot also appears next to About.
 - When the window opens, the app checks quietly at most once a day (switch "Check for updates once
   a day" in the same window).
+- **Installed with `ByOS-Setup.exe`** (`%LOCALAPPDATA%\Programs\ByOS`, entry in Settings › Apps):
+  the update is the same signed `ByOS.exe`. Started by **Restart to Update**, it sees the
+  installation and updates it in place (its files unpacked next to it, then swapped in, all or
+  nothing), records the new version in Settings › Apps and starts the installed program, which then
+  removes the downloaded exe. The program's paths never change, so Windows Firewall's rule for its
+  `java.exe` (About › Permissions) stays valid. A `ByOS.exe` started by hand next to an
+  installation runs the installed ByOS, or updates it when it is newer. Versions published before
+  the installer (0.10.0 and older), picked in All Versions, run portable as they always did.
+  `ByOS-Setup.exe` is published next to `ByOS.exe` (the same file under another name); the signed
+  description names `ByOS.exe`, which is what every version downloads.
 - The checked program is kept as `%LOCALAPPDATA%\ByOS Desktop\updates\ByOS-X.Y.Z.exe`. **Restart to
   Update** closes the window and starts it; it unpacks itself (a few seconds) and removes the older
   version's folder. A copy of an older `ByOS.exe` started later (for example from the Downloads
@@ -222,7 +232,7 @@ same version; Windows' numeric file version is X.Y.Z.0 and the text version keep
 3. Publish, **not** as latest:
 
    ```
-   gh release create desktop-vX.Y.Z out/release/ByOS.exe out/release/desktop-vX.Y.Z/byos-app-update.json --repo Grohle/hibyos --title "ByOS Desktop X.Y.Z" --notes-file out/release/desktop-X.Y.Z.md --latest=false
+   gh release create desktop-vX.Y.Z out/release/ByOS.exe out/release/ByOS-Setup.exe out/release/desktop-vX.Y.Z/byos-app-update.json --repo Grohle/hibyos --title "ByOS Desktop X.Y.Z" --notes-file out/release/desktop-X.Y.Z.md --latest=false
    ```
 
 After publishing, the latest release must still be the ByOS firmware release

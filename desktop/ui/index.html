@@ -81,6 +81,11 @@
         <span id="app-banner-text"></span>
         <button class="btn" id="app-banner-action"></button>
       </div>
+      <!-- the runner stopped: the launcher starts it again, the page reconnects (app.js runnerLost) -->
+      <div class="banner app-banner runner-banner" id="runner-banner" role="status" aria-live="polite" hidden>
+        <i class="spinner" aria-hidden="true"></i>
+        <span id="runner-banner-text"></span>
+      </div>
       <section class="empty-state" id="empty-state">
         <div class="hero-device" aria-hidden="true"></div>
         <h1 data-i18n="connectTitle"></h1>
@@ -341,6 +346,12 @@
           <p class="au-vhint" id="au-vhint"></p>
           <div class="au-vbuttons"><button class="btn" id="au-vdrop" hidden data-i18n="cancel"></button><button class="btn" id="au-vinstall"></button></div>
         </div>
+      </details>
+      <!-- what Windows lets ByOS do, with a fix for each (lib/permissions.mjs) -->
+      <details class="au-versions pm-section" id="pm-section">
+        <summary data-i18n="pmTitle"></summary>
+        <p class="au-vstatus" id="pm-status" role="status" aria-live="polite"></p>
+        <div class="au-settings pm-list" id="pm-list"></div>
       </details>
       <p class="muted small-text" data-i18n="auFoot"></p>
       <div class="sheet-buttons">
