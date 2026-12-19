@@ -100,6 +100,16 @@ def find_overlay(cli):
     raise PatchError("the ByOS files (overlay folder) were not found next to the patcher")
 
 
+def find_kernel_overlay(overlay):
+    """overlay_kernel/: files that go into the firmware only with the ByOS kernel (the boot
+    guard's userland half, docs/research_bootloader.md section 10), next to overlay/."""
+    for c in (os.path.join(os.path.dirname(overlay), "overlay_kernel"), os.path.join(BASE, "overlay_kernel"),
+              os.path.join(HERE, "overlay_kernel"), os.path.join(HERE, "..", "overlay_kernel")):
+        if os.path.isfile(os.path.join(c, "etc", "init.d", "S00bootguard")):
+            return os.path.abspath(c)
+    raise PatchError("the ByOS kernel's files (overlay_kernel folder) were not found next to the patcher")
+
+
 def hibyos_version(overlay):
     t = open(os.path.join(overlay, "usr", "bin", "hibymod"), "rb").read().decode("utf-8", "replace")
     m = re.search(r"ByOS (\d+(?:\.\d+)+)", t)
@@ -405,6 +415,8 @@ def patch(upt_path, out_dir=None, overlay=None, build_id=None, model=None, kerne
     except (OSError, ValueError, KeyError, vendor_edits.EditError) as e:
         raise PatchError(f"cannot read the list of edits (vendor_edits.json): {e}")
     n = apply_overlay(root, overlay, img.mtime, {e["path"] for e in edits})
+    if kinfo is not None:                     # the boot guard's userland half, only with the ByOS kernel
+        n += apply_overlay(root, find_kernel_overlay(overlay), img.mtime, {e["path"] for e in edits})
     info(f"{n} ByOS files added or replaced")
     n = apply_vendor_edits(img, root, edits, img.mtime, lambda m: None)
     info(f"{n} official files edited in place (start-up scripts and screen layouts)")

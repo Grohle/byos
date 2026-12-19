@@ -106,6 +106,13 @@ class Bundle private constructor(private val zip: ZipFile, val file: File, json:
     /** The optional, experimental ByOS kernel images these files carry (none in most bundles). */
     val kernels: List<BundleKernel>
 
+    /**
+     * Files added to the root filesystem only together with a ByOS kernel, right after [overlay]
+     * (the boot guard's userland half, tools/hibyos_patcher.py find_kernel_overlay()). Empty in
+     * bundles made before it existed.
+     */
+    val kernelOverlay: List<BundleFile>
+
     /** Where newer bundles are announced (a signed index), or null when this bundle names none. */
     val updateIndex: String?
 
@@ -161,6 +168,7 @@ class Bundle private constructor(private val zip: ZipFile, val file: File, json:
             if (!f.path.startsWith("kernel/")) throw BundleException("bad kernel path in the ByOS bundle")
             BundleKernel(km, f, Json.str(m, "version"), Json.optStr(m, "source")?.let { s -> httpsUrl(s) })
         }
+        kernelOverlay = files(json["kernel_overlay"], "kernel_overlay/")
         val up = json["updates"]?.let { Json.obj(it) }
         updateIndex = up?.let { Json.optStr(it, "index") }?.let { httpsUrl(it) }
         updateApi = up?.let { Json.optStr(it, "api") }?.let { httpsUrl(it) }
@@ -287,7 +295,7 @@ class Bundle private constructor(private val zip: ZipFile, val file: File, json:
     /** Checks every file of the bundle against the sizes and SHA-256 of bundle.json. */
     fun verifyAll() {
         val buf = ByteArray(1 shl 16)
-        for (f in overlay + sd + kernels.map { it.file }) {
+        for (f in overlay + sd + kernels.map { it.file } + kernelOverlay) {
             val md = sha256()
             var total = 0L
             open(f.entry).use {

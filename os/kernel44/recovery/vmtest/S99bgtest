@@ -1,0 +1,29 @@
+#!/bin/sh
+# VM TEST ONLY (recovery_vm.sh pk-healthy): runs the new hibyguard early, before the system is
+# healthy, to show the watchdog hand-over with the kernel's boot guard, and mirrors its log to
+# the console. Stage 2 (the start after the first reset) asks for an intentional restart
+# before the system is healthy ("hibyguard reboot"). Never part of a firmware.
+[ "$1" = start ] || exit 0
+H=/usr/bin/hibyguard_test
+(
+    st=$(cat /usr/data/bgtest_stage 2>/dev/null || echo 0); st=$((st + 1))
+    echo $st > /usr/data/bgtest_stage; sync
+    echo "bgtest: stage $st, /proc/bootguard: $(cat /proc/bootguard 2>/dev/null)" > /dev/kmsg
+    $H run
+    if [ "$st" = 2 ]; then
+        sleep 3
+        echo "bgtest: intentional restart before healthy: hibyguard reboot ($(cat /proc/bootguard))" > /dev/kmsg
+        $H reboot
+    fi
+    n=0
+    while :; do
+        sleep 1
+        [ -f /tmp/hibymod/guard.log ] || continue
+        c=$(wc -l < /tmp/hibymod/guard.log)
+        if [ "$c" -gt "$n" ]; then
+            tail -n $((c - n)) /tmp/hibymod/guard.log | while read -r l; do echo "hibyguard: $l" > /dev/kmsg; done
+            n=$c
+        fi
+    done
+) </dev/null >/dev/null 2>&1 &
+exit 0

@@ -1,0 +1,7 @@
+# ByOS boot guard (patches/0006): watchdog from core_initcall, boot counter in "ota" block 2,
+# stock recovery after 2 starts in a row that never reported /tmp/bootguard.healthy
+CONFIG_BYOS_BOOTGUARD=y
+CONFIG_BYOS_BOOTGUARD_MAX_FAILS=2
+CONFIG_BYOS_BOOTGUARD_DEADLINE=300
+CONFIG_BYOS_BOOTGUARD_WDT_TIMEOUT=60
+# CONFIG_BYOS_BOOTGUARD_TEST_HANG is not set

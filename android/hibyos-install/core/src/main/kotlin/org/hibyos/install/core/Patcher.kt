@@ -251,7 +251,13 @@ object Patcher {
             for ((i, step) in bundle.steps.withIndex()) {
                 when (step) {
                     is Step.Normalize -> normalize(root)
-                    is Step.Overlay -> overlayCount += applyOverlay(root, img.mtime, step.mayReplace, edited)
+                    is Step.Overlay -> {
+                        overlayCount += applyOverlay(root, img.mtime, step.mayReplace, edited, bundle.overlay)
+                        // the boot guard's userland half goes in only with the ByOS kernel
+                        if (kinfo != null) {
+                            overlayCount += applyOverlay(root, img.mtime, step.mayReplace, edited, bundle.kernelOverlay)
+                        }
+                    }
                     is Step.Edit -> {
                         applyEdit(img, root, step)
                         editCount++
@@ -466,9 +472,10 @@ object Patcher {
             }
         }
 
-        fun applyOverlay(root: Inode, mtime: Long, mayReplace: List<String>?, edited: Set<String>): Int {
+        fun applyOverlay(root: Inode, mtime: Long, mayReplace: List<String>?, edited: Set<String>,
+                         files: List<BundleFile>): Int {
             var count = 0
-            for (f in bundle.overlay) {
+            for (f in files) {
                 val data = bundle.read(f)
                 val parts = f.path.split('/')
                 var node = root
