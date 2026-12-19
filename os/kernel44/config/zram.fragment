@@ -1,0 +1,8 @@
+# K4 zram: compressed swap in RAM. Linux 4.4 zram has its own LZO and LZ4
+# backends (drivers/block/zram/zcomp_lzo.c, zcomp_lz4.c), no crypto API.
+# ABI analysis: docs/research_kernel44_zram.md (SWAP changes no structure a
+# stock module dereferences except through exported helpers; see the table).
+CONFIG_SWAP=y
+CONFIG_ZSMALLOC=y
+CONFIG_ZRAM=y
+CONFIG_ZRAM_LZ4_COMPRESS=y

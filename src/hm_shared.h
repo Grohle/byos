@@ -10,9 +10,30 @@
 #define HM_FIFO       "/tmp/hibymod_disp"
 #define HM_SOCK       "/tmp/hibymod_input.sock"
 #define HM_FRAMES     "/dev/shm/hibymod_frames"  /* [0] imagen del shell, [1] ultimo fotograma del reproductor */
+/* Model (compile time). Default: HiBy R3 II (2025), 320x480 panel; the shell draws at the panel's
+ * size. -DHM_MODEL_R1: HiBy R1, 480x800 panel; the shell keeps its 320-wide layouts on a logical
+ * 320x533 screen and the library scales it by 1.5 into the panel (src/hm_scale.h). HM_W/HM_H are
+ * always the shell's (logical) screen, frames[] and HM_HOME use it; HM_PW/HM_PH are the panel. */
+#ifdef HM_MODEL_R1
+#define HM_W 320
+#define HM_H 533
+#define HM_PW 480
+#define HM_PH 800
+#else
 #define HM_W 320
 #define HM_H 480
+#define HM_PW HM_W
+#define HM_PH HM_H
+#endif
 #define HM_FRAME_BYTES (HM_W * HM_H * 2)
+#define HM_PFRAME_BYTES (HM_PW * HM_PH * 2)
+/* highest value of the player's digital filter setting (0x21, user.ini 0x3c0): ES9219 0..1 (the R3 II
+ * player turns 2 into 0), CS43131 of the R1 0..2 (fast roll-off, slow roll-off, minimum phase) */
+#ifdef HM_MODEL_R1
+#define HM_FILTER_HI 2
+#else
+#define HM_FILTER_HI 1
+#endif
 #define HM_OV_MAX (100 * 100)
 #define HM_VLOG 16
 
@@ -26,6 +47,7 @@
  *      (la atiende un hilo aparte; ver playctl.inc.c pc_play_list y docs/research_play_list.md)
  *  'S' (v7) leer/cambiar un ajuste del reproductor pedido en /tmp/hibymod_setreq; respuesta en
  *      /tmp/hibymod_setres (hilo aparte; ver hibyset.inc.c y docs/research_settings_api.md)
+ *  'A' (v10) actividad para el bloqueo automatico del reproductor (solo con HM_CAP_ACTIVITY en caps)
  */
 struct hm_state {
     volatile uint32_t magic;
@@ -70,6 +92,7 @@ struct hm_state {
         uint32_t frames_at_open;         /* pcm_frames al abrir */
         uint32_t nseeks, seek_ms, seek_frames;
         uint32_t seek_lo, seek_hi;       /* desplazamiento de la ultima lseek */
+        uint32_t start_ms;               /* posicion inicial pedida con 'L' (pos=), 0 = desde el principio */
     } np_open[8];
     /* salida PCM (tinyalsa por ioctl en hw:0 o libasound: BT/DAC USB) */
     volatile uint32_t pcm_open;          /* 1 con el PCM abierto (tambien en pausa) */
@@ -102,8 +125,47 @@ struct hm_state {
     /* cerrojo de secuencia de frames[1] (impar = la libreria lo esta escribiendo). Una libreria
      * anterior lo deja a 0: el shell copia como siempre. Ver fr1_copy() en hibyshell.c. */
     volatile uint32_t fr1_seq;
+    /* HiBy dialogs that ByOS draws as its own sheets (dlgpop.inc.c). The shell lists the files it
+     * handles ("|confirm.dlg|notice.dlg|"); when the player opens one of them (dlg_pend_ms = when,
+     * CLOCK_MONOTONIC ms | 1) the library freezes the panel like 'C' at the player's next frame
+     * (within 1 s), so the dialog's first frame never reaches it, and counts dlg_holds. The shell
+     * then shows its sheet over the frozen screen, or gives the screen back ('R') if the dialog is
+     * not there. An older shell leaves dlg_watch empty: nothing changes. */
+    char dlg_watch[240];
+    volatile uint32_t dlg_pend_ms, dlg_holds;
+    /* dac app (15-12): formato ALSA del PCM abierto (SNDRV_PCM_FORMAT_*, +1; 0 = no se sabe) y
+     * medidor de pico para los VU de la app DAC (src/dacamp.inc.c). La libreria solo mide si el
+     * shell lo pidio hace < 3 s (vu_req_ms = su reloj CLOCK_MONOTONIC en ms): sin nadie mirando
+     * no cuesta nada. vu_l / vu_r: pico de la ultima escritura, 0..32767; vu_ms: cuando;
+     * vu_dsd: 1 = DSD nativo (formato DSD_*), 2 = DoP (marcadores 0x05/0xFA en S24/S32). */
+    volatile uint32_t pcm_fmt, vu_req_ms, vu_ms, vu_l, vu_r, vu_dsd;
+    /* v9 (1.2.4): the stock UI's threads behind ByOS (docs/research_stock_ui_shutdown.md). Added AT
+     * THE END: an older shell does not see them; an older library leaves them 0 (park_ver = 0: the
+     * shell never asks to park and shows no counter).
+     *  svc_niced: polling/service threads of the stock UI the library gave nice +10 (always on).
+     *  pcm_xruns / pcm_xrun_ms: audio underruns since the player started (a PCM write answered
+     *    EPIPE) in the middle of a track, and when the last one was (CLOCK_MONOTONIC ms).
+     *    pcm_xruns_tc: the same at a track start or right after a skip (an audio file opened or a
+     *    drop < 3 s before): the player lets the ring run dry between tracks, which tinyalsa
+     *    recovers by itself; counted apart so the first number means real dropouts.
+     *  Parking (experimental, Settings > Developer, off by default): while the shell owns the
+     *    screen it keeps park_lease_ms = "park until" (its CLOCK_MONOTONIC ms) a few seconds ahead
+     *    and FUTEX_WAKEs it after a change; 0 = stop now. The library then holds the parkable
+     *    threads at their next sleep and lets them all go when the lease runs out, on 'R'/'H', when
+     *    a stock service may need them, or for good (park_off = 1 until the player restarts) when a
+     *    thread that must run stops answering. park_n = threads held now; park_events = times
+     *    parking started; park_trips = liveness trips. */
+    volatile uint32_t svc_niced, pcm_xruns, pcm_xrun_ms;
+    volatile uint32_t park_ver, park_lease_ms, park_n, park_off, park_events, park_trips;
+    volatile uint32_t pcm_xruns_tc;
+    /* v10: what this library can do, added AT THE END (an older library leaves it 0).
+     *  HM_CAP_ACTIVITY: 'A' calls the player's own activity function (zeroes its Auto-Lock and
+     *  Auto Power-Off idle counters), checked against this player build; the shell then sends 'A'
+     *  instead of its input-event notice. */
+    volatile uint32_t caps;
 };
-#define HM_NP_MAGIC 0x3550504eu   /* "NPP5" */
+#define HM_CAP_ACTIVITY 1u
+#define HM_NP_MAGIC 0x3650504eu   /* "NPP6" */
 #define HM_NP_SLOTS 8
 #define HM_HOME "/dev/shm/hibymod_home"   /* imagen actual del launcher (RGB565 320x480) */
 

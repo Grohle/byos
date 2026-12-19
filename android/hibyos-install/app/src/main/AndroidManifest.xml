@@ -2,8 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- HTTPS to HiBy's download link and to the project's releases (when asked, and the app's
-         own update check at most once a day unless turned off), and the player's own Wi-Fi
-         transfer on the local network. Nothing else. -->
+         own update check at most once a day unless turned off), the player's own Wi-Fi
+         transfer on the local network and, when the user asks for them, AutoEq, Spotify,
+         LRCLIB, iTunes Search, MusicBrainz and the Cover Art Archive. Nothing else. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- To hand a checked update of this app to Android's installer (the user confirms it). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -39,6 +40,14 @@
             </intent-filter>
             <!-- "Share" from any app (Files, Gallery, Downloads...): the files go to Send Files.
                  One instance only (singleTask), so that a share reaches the open connection. -->
+            <!-- Spotify's sign-in comes back to the app (the user's own Spotify app lists this
+                 redirect, docs/COMPANION_SYNC.md 4.1). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="byos-companion" android:host="spotify-callback" />
+            </intent-filter>
             <intent-filter android:label="@string/sync_share_label">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />

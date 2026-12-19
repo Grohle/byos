@@ -497,6 +497,79 @@ class CliTest {
         assertTrue((na.last["message"] as String).contains("adb"))
     }
 
+    // ------------------------------------------------------------------ the remembered HiBy ("ByOS link")
+
+    /** adb as the HiBy answers it: [port] is what `forward tcp:0` gives, `hibysync id` prints the id. */
+    private fun adbRunner(calls: MutableList<List<String>>, port: () -> Int, onServe: () -> Unit = {}) = ProcessRunner { cmd, _ ->
+        calls += cmd
+        val args = cmd.drop(1).filter { it != "-s" && it != "SER123" }
+        when (args.firstOrNull()) {
+            "devices" -> 0 to "List of devices attached\nSER123\tdevice product:r3 model:R3II transport_id:1\n\n"
+            "forward" -> 0 to if (args.contains("--remove")) "" else "${port()}\n"
+            "shell" -> when {
+                args[1].contains("exec \$b id") -> 0 to dev.deviceId.joinToString("") { "%02x".format(it) } + "\n"
+                args[1].contains("serve") -> { onServe(); 0 to "" }
+                else -> 0 to ""
+            }
+            else -> 1 to "?"
+        }
+    }
+
+    @Test
+    fun usbHibyWithSyncStoppedIsListedByItsId() {
+        // before: no id, "reachable": false, so the app showed an unusable second entry
+        val closed = ServerSocket(0).use { it.localPort }
+        val calls = ArrayList<List<String>>()
+        val r = run("devices", "--usb-only", env = mapOf("ADB" to "fake-adb"), runner = adbRunner(calls, { closed }), device = null)
+        assertEquals(r.raw, 0, r.code)
+        val d = r.events("device").single()
+        assertEquals(dev.deviceId.joinToString("") { "%02x".format(it) }, d["id"])
+        assertEquals(true, d["reachable"]); assertEquals(false, d["paired"]); assertEquals("sync_not_running", d["state"])
+        // not remembered: ByOS Sync is not started behind the user's back
+        assertFalse(calls.any { c -> c.any { it.contains("serve") } })
+    }
+
+    @Test
+    fun rememberedUsbHibyGetsSyncStartedAndIsListedOnce() {
+        pairOk()
+        val closed = ServerSocket(0).use { it.localPort }
+        var running = false
+        val calls = ArrayList<List<String>>()
+        val runner = adbRunner(calls, { if (running) usbPort else closed }) { running = true }
+        val r = run("devices", "--wait", "300", "--discovery", "127.0.0.1:${deadUdpPort()}", env = mapOf("ADB" to "fake-adb"), runner = runner, device = null)
+        assertEquals(r.raw, 0, r.code)
+        val list = r.events("device")
+        // one entry: the USB one, not also the remembered Wi-Fi record "not connected"
+        assertEquals(r.raw, 1, list.size)
+        val d = list.single()
+        assertEquals("usb", d["transport"]); assertEquals(true, d["reachable"]); assertEquals(true, d["paired"])
+        assertEquals(true, d["started"]); assertNull(d["state"]); assertEquals("mounted", d["sd_state"])
+        assertTrue(calls.any { c -> c.any { it.contains("serve --idle-exit 300 --detach") } })
+        // --no-start leaves it as it is
+        running = false
+        val n = run("devices", "--usb-only", "--no-start", env = mapOf("ADB" to "fake-adb"), runner = runner, device = null)
+        assertEquals("sync_not_running", n.events("device").single()["state"])
+        assertFalse(running)
+    }
+
+    @Test
+    fun rememberedWifiHibyIsCheckedAtItsLastAddress() {
+        pairOk()
+        // no UDP answer (a firewall, or broadcasts dropped): before, always "not connected"
+        val r = run("devices", "--wifi-only", "--wait", "300", "--discovery", "127.0.0.1:${deadUdpPort()}", device = null)
+        assertEquals(r.raw, 0, r.code)
+        val d = r.events("device").single()
+        assertEquals(true, d["reachable"]); assertEquals(true, d["paired"]); assertEquals("127.0.0.1:$wifiPort", d["address"])
+        assertEquals("mounted", d["sd_state"]); assertTrue(d["last_seen"] is Long)
+        // gone from its address: still listed (remembered), not reachable
+        val closed = ServerSocket(0).use { it.localPort }
+        val devices = File(cfg, "devices.json")
+        devices.writeText(devices.readText().replace("127.0.0.1:$wifiPort", "127.0.0.1:$closed"))
+        val off = run("devices", "--wifi-only", "--wait", "300", "--discovery", "127.0.0.1:${deadUdpPort()}", device = null)
+        val o = off.events("device").single()
+        assertEquals(false, o["reachable"]); assertEquals(true, o["paired"]); assertEquals("HiBy R3 II", o["name"])
+    }
+
     // ------------------------------------------------------------------ library database
 
     private fun schema(): List<SchemaEntry> {
@@ -546,6 +619,104 @@ class CliTest {
         assertEquals(1, run("db-push", newDb.path).code)
         val st = run("status")
         assertEquals(true, (st.last["db"] as Map<*, *>)["staged"])
+    }
+
+    // ------------------------------------------------------------------ Library, Organize and Send to HiBy (OrganizeCommands)
+
+    @Test
+    fun mediaListsPodcastsBooksAndVideos() {
+        SynthAudio.write(dev.sd, "Podcasts/Radio Show/2026-12-01 First one.mp3", ByteArray(1000))
+        SynthAudio.write(dev.sd, "Podcasts/Radio Show/2026-12-08 Second one.mp3", ByteArray(2000))
+        SynthAudio.write(dev.sd, "Podcasts/.stream/0000abcd.mp3", ByteArray(10))
+        SynthAudio.write(dev.sd, "Podcasts/ByOS Podcasts.opml", """<opml><body><outline type="rss" text="Radio Show" xmlUrl="https://x/feed"/>
+            <outline type="rss" text="Not &amp; Downloaded" xmlUrl="https://y/feed"/></body></opml>""".toByteArray())
+        SynthAudio.write(dev.sd, "Audiobooks/Dune/01.mp3", ByteArray(500))
+        SynthAudio.write(dev.sd, "Audiobooks/Dune/02.mp3", ByteArray(500))
+        SynthAudio.write(dev.sd, "Audiobooks/Single.m4b", ByteArray(700))
+        SynthAudio.write(dev.sd, "Books/Frank Herbert - Dune.epub", ByteArray(300))
+        SynthAudio.write(dev.sd, "Books/notes.txt", ByteArray(30))
+        SynthAudio.write(dev.sd, "Video/Clips/Concert.mp4", ByteArray(900))
+        val r = run("media-ls")
+        assertEquals(r.raw, 0, r.code)
+        assertEquals(2L, r.last["podcasts"]); assertEquals(2L, r.last["episodes"]); assertEquals(2L, r.last["audiobooks"])
+        assertEquals(2L, r.last["ebooks"]); assertEquals(1L, r.last["videos"])
+        val doc = Json.obj(Json.parse(File(r.last["file"] as String).readText()))
+        val pods = Json.arr(doc["podcasts"]).map { Json.obj(it) }
+        val show = pods.first { it["show"] == "Radio Show" }
+        assertEquals(true, show["subscribed"]); assertEquals("https://x/feed", show["feed"])
+        val eps = Json.arr(show["episodes"]).map { Json.obj(it) }
+        assertEquals(listOf("Second one", "First one"), eps.map { it["title"] }); assertEquals("2026-12-08", eps[0]["date"])
+        assertEquals(0, Json.arr(pods.first { it["show"] == "Not & Downloaded" }["episodes"]).size)
+        val eb = Json.arr(doc["ebooks"]).map { Json.obj(it) }.first { it["format"] == "EPUB" }
+        assertEquals("Frank Herbert", eb["author"]); assertEquals("Dune", eb["title"])
+        assertEquals(setOf("Dune", "Single"), Json.arr(doc["audiobooks"]).map { Json.obj(it)["name"] }.toSet())
+    }
+
+    @Test
+    fun organizeScanFetchApplyStagesTheRegeneratedLibrary() {
+        // a library as the HiBy built it, with two spellings of one artist
+        dev.liveDb.parentFile.mkdirs()
+        SqliteWriter(dev.liveDb).write(schema()) { if (it == "VERSION_TABLE") listOf(SqlRow(1, listOf(20181015L))) else emptyList() }
+        val base = File(dir, "base.db")
+        run("db-pull", base.path)
+        val music = File(dir, "card")
+        SynthAudio.write(music, "Music/ACDC/Back/01.flac", SynthAudio.flac(SynthAudio.Tags("Hells Bells", "ACDC", "Back in Black")))
+        SynthAudio.write(music, "Music/ACDC/Back/02.flac", SynthAudio.flac(SynthAudio.Tags("Shoot", "AC/DC", "Back in Black")))
+        SynthAudio.write(music, "Music/Muse/Abs/01.flac", SynthAudio.flac(SynthAudio.Tags("Apocalypse", "Muse", "Absolution")))
+        val built = File(dir, "built.db")
+        assertEquals(0, run("db-build", "--base", base.path, "--music", music.path, "--sd-root", music.path, "--out", built.path, device = null).code)
+        built.copyTo(dev.liveDb, overwrite = true)
+        music.copyRecursively(dev.sd, overwrite = true)
+        val idx = run("lib-index", "--pull")
+        assertEquals(idx.raw, 0, idx.code)
+        val id = dev.deviceId.joinToString("") { "%02x".format(it) }
+        // scan: no device needed with --device-id
+        val scan = run("org-scan", "--device-id", id, device = null)
+        assertEquals(scan.raw, 0, scan.code)
+        assertEquals(1L, scan.last["artist_groups"]); assertEquals(2L, scan.last["covers_missing"]); assertEquals(3L, scan.last["lyrics_missing"])
+        val doc = Json.obj(Json.parse(File(scan.last["file"] as String).readText()))
+        val g = Json.obj(Json.arr(doc["artists"]).single())
+        assertEquals(100L, Json.obj(Json.arr(g["variants"]).single())["pct"])
+        // fetch without network: every item "not_found", nothing breaks
+        val fetch = run("org-fetch", "--kind", "lyrics", "--device-id", id, env = mapOf("BYOS_META_OFFLINE" to "1"), device = null)
+        assertEquals(fetch.raw, 0, fetch.code); assertEquals(3L, fetch.last["not_found"]); assertEquals(3, fetch.events("entry").size)
+        // a cover and lyrics as if found
+        val covers = Json.arr(doc["covers"]).map { Json.obj(it) }
+        val muse = covers.first { it["folder"] == "Music/Muse/Abs" }
+        File(cfg, "cache/organize/$id/found/covers").mkdirs()
+        File(cfg, "cache/organize/$id/found/covers/${muse["key"]}.jpg").writeBytes(byteArrayOf(0xff.toByte(), 0xd8.toByte(), 1, 2, 3, 4, 5, 6, 7, 8))
+        val song = Json.arr(doc["lyrics"]).map { Json.obj(it) }.first { (it["path"] as String).endsWith("Back/01.flac") }
+        File(cfg, "cache/organize/$id/found/lyrics").mkdirs()
+        File(cfg, "cache/organize/$id/found/lyrics/${song["key"]}.lrc").writeText("[00:01.00]Hells bells\n")
+        // a song whose .lrc is already on the card (the Music app's) but not in the database: kept, only linked
+        val song2 = Json.arr(doc["lyrics"]).map { Json.obj(it) }.first { (it["path"] as String).endsWith("Back/02.flac") }
+        File(cfg, "cache/organize/$id/found/lyrics/${song2["key"]}.lrc").writeText("[00:01.00]found online\n")
+        File(dev.sd, "Music/ACDC/Back/02.lrc").writeText("[00:01.00]the user's own\n")
+        val g1 = Json.obj(Json.arr(g["variants"]).single())["name"] as String
+        val plan = File(dir, "plan.json")
+        plan.writeText(JsonOut.encode(linkedMapOf("aliases" to mapOf(g1 to g["canonical"]), "covers" to listOf(muse["key"]), "lyrics" to listOf(song["key"], song2["key"]))))
+        val liveBefore = dev.liveDb.readBytes()
+        val ap = run("org-apply", "--plan", plan.path)
+        assertEquals(ap.raw, 0, ap.code)
+        assertEquals(true, ap.last["staged"]); assertEquals(true, ap.last["restart_needed"]); assertEquals(1L, ap.last["covers_put"]); assertEquals(1L, ap.last["lyrics_put"]); assertEquals(1L, ap.last["lyrics_kept"])
+        assertTrue(File(dev.sd, "Music/Muse/Abs/cover.jpg").isFile)
+        assertEquals("[00:01.00]Hells bells\n", File(dev.sd, "Music/ACDC/Back/01.lrc").readText())
+        assertEquals("[00:01.00]the user's own\n", File(dev.sd, "Music/ACDC/Back/02.lrc").readText())
+        // the old library is kept on this computer, the live one untouched until the restart
+        assertArrayEquals(liveBefore, File(ap.last["backup"] as String).readBytes())
+        assertArrayEquals(liveBefore, dev.liveDb.readBytes())
+        val staged = File(dev.data, "hibymod/sync/db/staged.db")
+        val after = org.hibyos.install.core.library.LibraryIndex.fromSnapshot(staged, null)
+        assertEquals(2, after.artists.size)
+        assertTrue(after.tracks.first { it.path.endsWith("Abs/01.flac") }.hasArt)
+        assertTrue(after.tracks.first { it.path.endsWith("Back/01.flac") }.lyrics)
+        assertTrue(after.tracks.first { it.path.endsWith("Back/02.flac") }.lyrics)
+        // the app's cached index already shows it; the renames are kept for the next time
+        assertTrue(File(cfg, "cache/library/$id/index.json").readText().contains("\"lrc\":true"))
+        assertTrue(File(cfg, "cache/organize/$id/aliases.json").readText().contains(g1.replace("/", "\\/")) ||
+            File(cfg, "cache/organize/$id/aliases.json").readText().contains(g1))
+        // a plan made for another HiBy is refused
+        assertEquals(1, run("org-apply", "--plan", plan.path, "--device-id", "0000000000000000").code)
     }
 
     // ------------------------------------------------------------------ updates
@@ -644,6 +815,110 @@ class CliTest {
         assertNotNull(r.last["md5"])
         assertFalse(File(cfg, "cache/firmware/firmware.ok").exists())
         assertEquals(false, run("build-info", device = null).last["firmware_ready"])
+    }
+
+    // ------------------------------------------------------------------ players and the optional ByOS kernel
+
+    @Test
+    fun buildInfoNamesThePlayersAndTheExactOfficialFirmware() {
+        val r = run("build-info", device = null)
+        assertEquals(r.raw, 0, r.code)
+        assertEquals("r3ii_2025", r.last["model"])
+        val models = (r.last["models"] as List<*>).map { it as Map<*, *> }
+        val r3 = models.first { it["id"] == "r3ii_2025" }
+        assertEquals(true, r3["supported"])
+        assertEquals(true, r3["buildable"])
+        val stock = r3["stock"] as Map<*, *>
+        assertEquals("HiBy R3 II (2025), official firmware v1.3 of 2 March 2026", stock["label"])
+        assertEquals("0d16d09c1458dd2f2cdaf38d0047917a", stock["md5"])
+        assertEquals(46759936L, stock["size"])
+        assertTrue((stock["page"] as String).startsWith("https://store.hiby.com/"))
+        val r1 = models.first { it["id"] == "r1" }
+        assertEquals(false, r1["supported"])
+        assertNull("nothing is offered for a player coming soon", r1["stock"])
+        assertEquals("vol_up", r1["recovery"])
+    }
+
+    @Test
+    fun aWrongFileSaysWhatItIs() {
+        val junk = File(dir, "notes.upt"); junk.writeBytes(data(70_000))
+        val r = run("firmware-fetch", "--from", junk.path, device = null)
+        assertEquals(r.raw, 6, r.code)
+        assertEquals("not_firmware", r.last["reason"])
+        assertEquals("HiBy R3 II (2025), official firmware v1.3 of 2 March 2026", r.last["expected"])
+        assertTrue(r.raw, r.last["message"].toString().contains("not a HiBy firmware file"))
+    }
+
+    @Test
+    fun theR1IsComingSoonAndNothingIsBuiltForIt() {
+        for (cmd in listOf("firmware-fetch", "build")) {
+            val r = run(cmd, "--model", "r1", device = null)
+            assertEquals(r.raw, 6, r.code)
+            assertEquals("model_not_supported", r.last["reason"])
+            assertTrue(r.raw, r.last["message"].toString().contains("coming soon"))
+        }
+        val unknown = run("build", "--model", "r9", device = null)
+        assertEquals("usage", unknown.last["code"])
+        assertEquals("unknown_model", unknown.last["reason"])
+    }
+
+    @Test
+    fun theByosKernelNeedsAnExplicitYes() {
+        val r = run("build", "--kernel", "byos", device = null)
+        assertEquals(r.raw, "usage", r.last["code"])
+        assertEquals("kernel_not_accepted", r.last["reason"])
+        assertTrue(r.last["message"].toString().contains("not recommended"))
+        val bad = run("build", "--kernel", "other", device = null)
+        assertEquals("usage", bad.last["code"])
+        val stray = run("build", "--kernel-image", File(dir, "x").path, device = null)
+        assertEquals("usage", stray.last["code"])
+        val accepted = run("build", "--kernel", "byos", "--accept-kernel-risk", device = null)
+        if (run("build-info", device = null).last["kernel"] == null) {
+            // these ByOS files carry no ByOS kernel: said so before anything is built
+            assertEquals(accepted.raw, "no_kernel", accepted.last["reason"])
+        } else {
+            // the built-in ByOS files carry one (a release bundle given with -PhibyosBundle): the
+            // kernel is accepted and the build stops only because there is no firmware yet
+            assertEquals(accepted.raw, "usage", accepted.last["code"])
+            assertTrue(accepted.raw, accepted.last["message"].toString().contains("no official firmware"))
+        }
+    }
+
+    private fun probe(web: String, res: String, device: String) =
+        "@@BYOS@@ /usr/share/web/hostname\n$web\n\n@@BYOS@@ /usr/resource/hostname\n$res\n@@BYOS@@ /usr/resource/config.json\n" +
+            "{\"company\":\"HiBy\",\"device\":\"$device\",\"version\":\"1.3\"}\n@@BYOS@@ /etc/hibymod_build\n\n@@BYOS@@ end\n"
+
+    private fun detect(answer: String): Run = run("model-detect", "--adb", "adb", device = null, runner = ProcessRunner { cmd, _ ->
+        when {
+            "devices" in cmd -> 0 to "List of devices attached\nHiBy R3II_2025\tdevice usb:1-1 product:x model:R3II_2025\n"
+            "shell" in cmd -> 0 to answer
+            else -> 1 to "unexpected"
+        }
+    })
+
+    @Test
+    fun modelDetectReadsThePlayersOwnFiles() {
+        val r3 = detect(probe("R3II_2025", "HiBy R3II", "R3II_2025"))
+        assertEquals(r3.raw, 0, r3.code)
+        assertEquals("r3ii_2025", r3.last["model"])
+        assertEquals(false, r3.last["ask"])
+        assertEquals(true, r3.last["supported"])
+        assertEquals("HiBy R3II_2025", r3.last["serial"])
+        assertEquals(3, (r3.last["signals"] as List<*>).size)
+
+        val r1 = detect(probe("R1", "HiBy R1", "R1"))
+        assertEquals("r1", r1.last["model"])
+        assertEquals(false, r1.last["supported"])
+
+        // files that disagree, or nothing readable: never guessed
+        val mixed = detect(probe("R1", "HiBy R3II", "R3II_2025"))
+        assertNull(mixed.last["model"])
+        assertEquals(true, mixed.last["conflict"])
+        assertEquals(true, mixed.last["ask"])
+        val none = detect("sh: cat: not found\n")
+        assertNull(none.last["model"])
+        assertEquals(true, none.last["ask"])
+        assertEquals(false, none.last["conflict"])
     }
 
     @Test

@@ -1,0 +1,53 @@
+K4: 4.4 OOM killer: before killing the chosen victim, check whether the
+memory came back meanwhile (previous victim finished exiting) and if so do
+not kill. Fixes the second, spurious kill seen with zram (player killed with
+24 MB free right after memhog). GPL-2.0, ByOS.
+
+diff -ruN a/mm/oom_kill.c b/mm/oom_kill.c
+--- a/mm/oom_kill.c	2026-12-18 13:51:36.158452663 +0100
++++ b/mm/oom_kill.c	2026-12-18 13:51:49.228786700 +0100
+@@ -661,6 +661,31 @@
+ }
+ EXPORT_SYMBOL_GPL(unregister_oom_notifier);
+ 
++/*
++ * K4: last-second check after a victim has been chosen. The allocator's own
++ * last-chance attempt in __alloc_pages_may_oom() runs before
++ * select_bad_process(); if the previous victim finishes exiting in between
++ * (exit_mm() frees its memory, then clears TIF_MEMDIE so it no longer stops
++ * the scan), a second, innocent task is killed although the memory is back.
++ * Seen in the VM with zram swap: memhog killed, 22 ms later the player killed
++ * with 24 MB free (the victim's exit is slower when it has to free many swap
++ * slots). Upstream 4.6+ reworked this with the OOM reaper; on 4.4 a watermark
++ * check right before killing is enough.
++ */
++static bool oom_memory_came_back(struct oom_control *oc)
++{
++	struct zoneref *z;
++	struct zone *zone;
++	enum zone_type high_zoneidx = gfp_zone(oc->gfp_mask);
++
++	if (!oc->zonelist)
++		return false;
++	for_each_zone_zonelist_nodemask(zone, z, oc->zonelist, high_zoneidx, oc->nodemask)
++		if (zone_watermark_ok(zone, oc->order, high_wmark_pages(zone), high_zoneidx, 0))
++			return true;
++	return false;
++}
++
+ /**
+  * out_of_memory - kill the "best" process when we run out of memory
+  * @oc: pointer to struct oom_control
+@@ -725,6 +750,12 @@
+ 		panic("Out of memory and no killable processes...\n");
+ 	}
+ 	if (p && p != (void *)-1UL) {
++		if (oom_memory_came_back(oc)) {
++			pr_warn("oom: memory came back before killing %s (%d): not killing\n",
++				p->comm, task_pid_nr(p));
++			put_task_struct(p);
++			return true;
++		}
+ 		oom_kill_process(oc, p, points, totalpages, NULL,
+ 				 "Out of memory");
+ 		/*

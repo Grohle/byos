@@ -1,6 +1,11 @@
 """mkrepo.py - genera el repositorio de la tienda (repo/index.json + repo/icons/) a partir de .hpk.
 
   python tools/mkrepo.py out/apps/hola.hpk out/apps/navegador.hpk [--tag apps-1] [--featured ID,...]
+  python tools/mkrepo.py --keep out/apps/org.byos.onlinemusic.yt-1.0.0.hpk     (anade o actualiza una)
+
+Sin --keep el indice se rehace entero con los paquetes dados; con --keep las apps del index.json
+actual que no se pasan ahora se conservan tal cual (con su sha256 y su URL), y solo se anaden o
+actualizan las dadas.
 
 Cada paquete se publica como asset de la release de GitHub TAG con el nombre <id>-<version>.hpk
 (gh release upload TAG FICHERO --clobber); el indice y los iconos van en la rama main y se sirven
@@ -16,6 +21,8 @@ ap.add_argument("--tag", default="apps-1")
 ap.add_argument("--featured", default="org.hibymod.navegador")
 ap.add_argument("--testing", default="org.hibymod.navegador",
                 help="ids en pruebas: se listan con available=false y sin hpk/sha256 (no instalables)")
+ap.add_argument("--keep", action="store_true",
+                help="conserva las apps del index.json actual que no se pasan ahora")
 ap.add_argument("--out", default=os.path.join(os.path.dirname(__file__), "..", "repo"))
 ap.add_argument("--dist", default=os.path.join(os.path.dirname(__file__), "..", "out", "repo_assets"))
 a = ap.parse_args()
@@ -52,6 +59,13 @@ for x in apps:
     if x["id"] in testing:
         x["available"] = False
         for k in ("hpk", "sha256"): x.pop(k)
+if a.keep:
+    try:
+        old = json.load(open(os.path.join(a.out, "index.json"), encoding="utf-8")).get("apps", [])
+    except FileNotFoundError:
+        old = []
+    new = {x["id"] for x in apps}
+    apps += [x for x in old if x["id"] not in new]
 apps.sort(key=lambda x: (not x["featured"], x["name"]["es"].lower()))
 idx = {"format": 1, "name": {"es": "ByOS", "en": "ByOS", "fr": "ByOS"},
        "homepage": "https://github.com/%s" % REPO, "apps": apps}

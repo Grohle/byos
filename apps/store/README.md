@@ -25,6 +25,11 @@ apps are newer. The screenshots show the real ByOS repository, fetched live from
   - **Search**: filters by name and description (any case, with or without accents);
   - **Installed**: your apps with version and location (HiBy or SD card), UPDATE when a new
     version exists (the tab shows a red badge with the count), and the **repositories**.
+- **Apps included with ByOS** (1.2): they are part of ByOS, so they are updated with it. When
+  Software Update has a new ByOS version, they show **UPDATE** with "Updates with ByOS", and the
+  updates list starts with a **ByOS x.y.z** row; both open Settings › General › Software Update.
+  The store checks quietly when it opens if the last check is more than 6 hours old (with Wi-Fi
+  and an SD card).
 - **App page** (slides in from the right): 96 px icon, name, author, **GET / UPDATE / OPEN**,
   size, version and memory, description, a notice if the app pauses the music, and
   repository, category and identifier.

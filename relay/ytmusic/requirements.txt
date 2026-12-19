@@ -1,0 +1,3 @@
+# Python dependencies of the hibytube relay (install in a venv):
+ytmusicapi>=1.10
+yt-dlp>=2025.11.12

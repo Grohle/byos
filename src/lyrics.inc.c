@@ -202,7 +202,7 @@ static void cover_search(char *const *paths, int n, const char *artist, const ch
         struct pkt p;
         if (!read_pkt(&p, now_ms() < toast_until + 40 ? 30 : 400) || !p.down) continue;
         int x = p.x, y = p.y; while (cur_down && read_pkt(&p, 3000)) {}
-        if (y >= 456 && cur_y < y - 20) return;
+        if (y >= YB(456) && cur_y < y - 20) return;
         if (y < 94 && x < 100) return;
         if (y < 94 && x > W - 90) {                       /* buscar a mano: otros terminos */
             /* sobre copias: Cancelar no deja texto a medias; un campo vacio vale (buscar solo
@@ -274,7 +274,7 @@ static void lx_kill(pid_t *pid) { if (*pid > 0) { kill(*pid, SIGTERM); int st; w
 
 /* ---- busqueda (estado compartido por la pantalla suelta y por Reproduciendo) */
 static struct lrc_cand lc[LC_MAX];
-static int nlc, lc_want, lc_rc = 1;             /* lc_rc: -1 buscando, 0 hay, 1 nada, 2 red, 99 sin hibynet */
+static int nlc, lc_want, lc_rc = 1;             /* lc_rc: -1 buscando, 0 hay, 1 nada, 2 red, 98 cortado (memoria), 99 sin hibynet */
 static pid_t lc_pid, lc_get_pid; static int lc_get_i = -1;
 static char lc_artist[128], lc_title[160], lc_album[128];
 static void lc_cancel(void) { lx_kill(&lc_pid); lx_kill(&lc_get_pid); lc_get_i = -1; if (lc_rc < 0) lc_rc = 1; }
@@ -304,7 +304,7 @@ static int lc_poll(void)
     out[n > 0 ? n : 0] = 0;
     nlc = lrc_parse_results(out, lc, LC_MAX);
     nlc = lrc_rank(lc, nlc, lc_want, lc_artist, lc_title);
-    lc_rc = nlc ? 0 : r == 0 || r == 1 ? 1 : r == 99 || r == 98 ? 99 : 2;
+    lc_rc = nlc ? 0 : r == 0 || r == 1 ? 1 : r == 98 ? 98 : r == 99 ? 99 : 2;   /* 98: cortado (la memoria, medido 15-12): no "falta hibynet" */
     lg("letras: %d resultados (salida %d)", nlc, r);
     return 1;
 }
@@ -553,7 +553,7 @@ static void lyrics_render(uint16_t *d, const char *q, float sc, int sel)
     for (int i = 0; i < W * H; i++) d[i] = 0;
     if (lc_rc == -1) lx_spinner_msg(d, 220, tr("Buscando letras"));
     else if (!nlc) {
-        const char *m = lc_rc == 2 ? tr("No se pudo conectar. Comprueba la Wi-Fi.") : lc_rc == 99 ? tr("Falta el componente de red (hibynet)") : tr("No se encontraron letras. Prueba a cambiar la búsqueda.");
+        const char *m = lc_rc == 2 ? tr("No se pudo conectar. Comprueba la Wi-Fi.") : lc_rc == 99 ? tr("Falta el componente de red (hibynet)") : lc_rc == 98 ? tr("No hay memoria suficiente") : tr("No se encontraron letras. Prueba a cambiar la búsqueda.");
         lx_empty(d, 170, m, lc_rc == 2 ? tr("Reintentar") : tr("Editar búsqueda"), rgb(152, 152, 159), rgb(28, 28, 30));
     } else {
         int y = LX_LIST_Y0 - (int)sc, h = nlc * LX_ROW;
@@ -624,7 +624,7 @@ static int lyrics_preview(const char *audio, int i)
         int wait = 100; if (v.L.synced && ck.playing) { int nx = lrc_next_in(&v.L, pos, off); if (nx >= 0 && nx < wait) wait = nx; }
         if (!read_pkt(&p, anim ? 0 : wait) || !p.down) continue;
         int sx = p.x, sy = p.y, h = -1, moved = 0, off0 = off; float psc0 = psc;
-        if (sy >= 456 && sx > 60 && sx < W - 60) { while (cur_down && read_pkt(&p, 1000)) {} if (sy - cur_y > 20) break; continue; }
+        if (sy >= YB(456) && sx > 60 && sx < W - 60) { while (cur_down && read_pkt(&p, 1000)) {} if (sy - cur_y > 20) break; continue; }
         if (sy < 94 && sx < 120) { drain_until_up(); break; }
         if (sy >= H - 62) h = 4;
         else if (v.L.synced && !follow && sy >= card && sy < card + 36 && sx < 50) h = 3;
@@ -733,7 +733,7 @@ static void lyrics_search(const char *path, const char *artist, const char *titl
             }
         }
         if (moved) continue;
-        if (y >= 456 && cur_y < y - 20) break;
+        if (y >= YB(456) && cur_y < y - 20) break;
         if (y < 94 && x < 100) break;
         if ((y < 94 && x > W - 90) || (!nlc && lc_rc != -1 && lc_rc != 2 && lc_rc != 99 && y > 180 && y < 320)) {
             if (line_edit(tr("Título"), tr("Título"), t, sizeof t) && line_edit(tr("Artista"), tr("Artista"), a, sizeof a)) { lc_start(a, t, "", want); sc = 0; }

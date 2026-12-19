@@ -36,7 +36,7 @@
 #endif
 
 #ifndef HPK_HIBYMOD_VERSION
-#define HPK_HIBYMOD_VERSION "0.1.0"      /* version del shell que instala (min_hibymod <= esta) */
+#define HPK_HIBYMOD_VERSION "0.2.0"      /* version del shell que instala (min_hibymod <= esta); 0.2.0: clave provides */
 #endif
 #define HPK_BUF (64 * 1024)               /* bufer de copia */
 #define HPK_MAX_ENTRIES 4096
@@ -418,6 +418,7 @@ static int hpk_mf_parse(char *txt, struct hpk_info *in)
         else if (!strcmp(k, "homepage")) hpk_cpy(in->homepage, sizeof in->homepage, v);
         else if (!strcmp(k, "refresh")) in->refresh_full = !strcmp(v, "full");
         else if (!strcmp(k, "back")) in->back_app = !strcmp(v, "app");
+        else if (!strcmp(k, "provides")) hpk_cpy(in->provides, sizeof in->provides, strlen(v) >= sizeof in->provides ? "!" : v);
         /* claves desconocidas: se ignoran (compatibilidad hacia delante) */
     }
     for (int i = 1; i < 3; i++) {
@@ -443,6 +444,8 @@ static int hpk_mf_parse(char *txt, struct hpk_info *in)
         if (*e || k < 0 || k > (1L << 20)) return hpk_fail(HPK_E_MANIFEST, "ram_kb");
         in->ram_kb = (int)k;
     }
+    for (const char *q = in->provides; *q; q++)     /* un nombre de servicio: a-z 0-9 _ - */
+        if (!((*q >= 'a' && *q <= 'z') || (*q >= '0' && *q <= '9') || *q == '_' || *q == '-')) return hpk_fail(HPK_E_MANIFEST, "provides");
     if (hpk_vercmp(in->min_hibymod, HPK_HIBYMOD_VERSION) > 0) return hpk_fail(HPK_E_NEWER, in->min_hibymod);
     return 0;
 }

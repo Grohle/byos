@@ -45,6 +45,9 @@
 #endif
 
 #define OTA_URL_LATEST "https://github.com/Grohle/hibyos/releases/latest/download/hibyos-update.json"
+/* beta channel: a fixed release whose hibyos-update.json is replaced by every beta AND every stable
+ * release, so a player on it always gets the newest of both (docs/OTA.md, "Channels") */
+#define OTA_URL_BETA "https://github.com/Grohle/hibyos/releases/download/ota-beta/hibyos-update.json"
 #define OTA_JSON_MAX (64 * 1024)
 #define OTA_PAYLOAD_MAX (64LL * 1024 * 1024)
 #define OTA_TAR_FILES_MAX 8192
@@ -826,7 +829,7 @@ struct ota_state {
     struct ota_info info; int have_info;     /* verified (under mu) */
     char *json;                              /* verified JSON text (under mu), for the changelog */
     char installed[24], firmware[24], prev[24];
-    long long last_check; int auto_on;
+    long long last_check; int auto_on, beta;
 };
 static struct ota_state ota_st = { .mu = PTHREAD_MUTEX_INITIALIZER };
 
@@ -901,14 +904,18 @@ static void ota_versions_refresh(void)
     ota_path(b, sizeof b, "ota/previous/payload/VERSION"); ota_first_line(b, ota_st.prev, sizeof ota_st.prev);
     if (!ota_ver_ok(ota_st.prev)) ota_st.prev[0] = 0;
 }
-/* ota.conf: "auto 0|1", "last_check <epoch>" */
+/* ota.conf: "auto 0|1", "last_check <epoch>", "beta 0|1". Without a "beta" line the channel is the
+ * one the installed payload was built for (shell/channel: "beta" in beta payloads) */
 static void ota_conf_load(void)
 {
-    char p[256]; snprintf(p, sizeof p, "%s/ota.conf", OP.hm);
+    char p[256]; snprintf(p, sizeof p, "%s/shell/channel", OP.hm);
+    char ch[16] = ""; ota_first_line(p, ch, sizeof ch); ota_st.beta = !strcmp(ch, "beta");
+    snprintf(p, sizeof p, "%s/ota.conf", OP.hm);
     FILE *f = fopen(p, "r"); char l[128];
     while (f && fgets(l, sizeof l, f)) {
         long long v;
-        if (sscanf(l, "auto %lld", &v) == 1) ota_st.auto_on = v != 0;
+        if (sscanf(l, "beta %lld", &v) == 1) ota_st.beta = v != 0;
+        else if (sscanf(l, "auto %lld", &v) == 1) ota_st.auto_on = v != 0;
         else if (sscanf(l, "last_check %lld", &v) == 1) ota_st.last_check = v;
     }
     if (f) fclose(f);
@@ -917,7 +924,7 @@ static void ota_conf_save(void)
 {
     char p[256], t[270]; snprintf(p, sizeof p, "%s/ota.conf", OP.hm); snprintf(t, sizeof t, "%s.tmp", p);
     FILE *f = fopen(t, "w"); if (!f) return;
-    fprintf(f, "auto %d\nlast_check %lld\n", ota_st.auto_on, ota_st.last_check);
+    fprintf(f, "auto %d\nlast_check %lld\nbeta %d\n", ota_st.auto_on, ota_st.last_check, ota_st.beta);
     if (fclose(f) || rename(t, p)) unlink(t);
 }
 
@@ -1060,7 +1067,7 @@ static void op_check(void)
     snprintf(out, sizeof out, "%s/hibyos-update.json.new", d); snprintf(part, sizeof part, "%s.part", out);
     snprintf(fin, sizeof fin, "%s/hibyos-update.json", d);
     unlink(out); unlink(part);
-    int rc = ota_net_get(OP.url, out, 0, 0);
+    int rc = ota_net_get(ota_st.beta && !strcmp(OP.url, OTA_URL_LATEST) ? OTA_URL_BETA : OP.url, out, 0, 0);
     if (rc == -2) { unlink(out); op_load(); return; }
     if (rc != 0) { unlink(out); ota_set(OS_ERROR, ota_wifi_up() ? OE_NET : OE_NONET); return; }
     if (ota_adopt_json(out, &err)) { unlink(out); lg("ota: update.json refused (%d)", err); ota_set(OS_ERROR, err); return; }

@@ -141,6 +141,7 @@ static void fs_header(uint16_t *d, const char *title, int back, const char *righ
     if (right) { int w = tw_n(right, 24, -1); draw_text(d, W - 16 - w, 66, right, 24, rgb(10, 132, 255), 0, 0, H); }
     for (int x = 0; x < W; x++) d[(LIST_Y - 1) * W + x] = rgb(38, 38, 40);
 }
+static uint16_t fs_row_tmp[W * 40];            /* fila temporal del icono (se suelta en reposo) */
 static void fs_row(uint16_t *d, int y, int icon, int type, const char *name, const char *sub, int chevron, int sel)
 {
     int y0 = LIST_Y, y1 = H - bar_h();
@@ -150,7 +151,7 @@ static void fs_row(uint16_t *d, int y, int icon, int type, const char *name, con
     static uint16_t ib[40 * 40];
     for (int i = 0; i < 40 * 40; i++) ib[i] = 0;
     {
-        static uint16_t tmp[W * 40];
+        uint16_t *tmp = fs_row_tmp;
         for (int yy = 0; yy < 40; yy++) for (int x = 0; x < 48; x++) { int sy = y + 8 + yy - 4; tmp[yy * W + x] = (sy >= 0 && sy < H) ? d[sy * W + x] : 0; }
         uint16_t *t2 = tmp - 0;
         if (icon == 0) icon_folder(t2, 12, 4); else if (icon == 1) icon_file(t2, 12, 4, type);
@@ -423,9 +424,9 @@ static void image_viewer(int idx)
     for (;;) {
         char path[800]; snprintf(path, sizeof path, "%s/%s", cwd, ents[idx].name);
         for (int i = 0; i < W * H; i++) fr0[i] = 0;
-        draw_text(fr0, (W - tw_n(tr("Cargando…"), 14, -1)) / 2, 240, tr("Cargando…"), 14, rgb(142, 142, 147), 0, 0, H);
+        draw_text(fr0, (W - tw_n(tr("Cargando…"), 14, -1)) / 2, H / 2, tr("Cargando…"), 14, rgb(142, 142, 147), 0, 0, H);
         present();
-        char *argv[] = { ASSETS "/hibywall", path, "/tmp/hibymod/view.raw", "320", "480", "fit", 0 };
+        char *argv[] = { ASSETS "/hibywall", path, "/tmp/hibymod/view.raw", XSTR(W), XSTR(H), "fit", 0 };
         pid_t pid; int ok = 0, stt;
         if (!posix_spawn(&pid, argv[0], 0, 0, argv, environ)) {
             while (waitpid(pid, &stt, WNOHANG) == 0) { msleep(20); st->shell_beat++; }
@@ -456,7 +457,7 @@ static void image_viewer(int idx)
                 if (n >= 0 && n < nents) { idx = n; break; }
                 continue;
             }
-            if (sy >= 456 || (chrome && sy < 74 && sx < 60)) return;
+            if (sy >= YB(456) || (chrome && sy < 74 && sx < 60)) return;
             chrome = !chrome;
         }
     }
@@ -556,7 +557,7 @@ static void text_editor(const char *path, const char *name)
             int ol = tx.len, r = kb_touch(&p, &tx, fr0, tx_redraw, 1); if (tx.len != ol) dirty = 1;
             if (r != K_HOME) continue;
             home = 1;                                     /* inicio con el teclado abierto */
-        } else if (p.y >= 456) {                          /* desde abajo: inicio (como en la lista) */
+        } else if (p.y >= YB(456)) {                          /* desde abajo: inicio (como en la lista) */
             double tw = now_ms();
             while (cur_down && !home && now_ms() - tw < 400) { read_pkt(&p, 20); if (hy - cur_y > 12) home = 1; }
         }
@@ -648,7 +649,7 @@ static void files_app(int ix, int iy)
         if (!p.down) continue;
         int sx = p.x, sy = p.y; double ts = now_ms();
         /* desde abajo: inicio (la ventana sigue al dedo; mantener 1 s: multitarea) */
-        if (sy >= 456) {
+        if (sy >= YB(456)) {
             int up = 0; double tw = now_ms();
             while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); if (sy - cur_y > 12) up = 1; }
             if (up) { fs_render(fr0, -1); if (own_home_gesture(sx, sy, app_by_id("files"))) { fs_gone = 1; break; } fs_present(-1); continue; }

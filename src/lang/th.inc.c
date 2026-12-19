@@ -506,5 +506,19 @@ static const struct trp TR_TH[] = {
     { "SYNC_PEERS_HELP", "โทรศัพท์ที่เชื่อมต่อผ่าน Wi-Fi ได้ แตะเครื่องใดเครื่องหนึ่งเพื่อลืม" },
     { "SYNC_USB_HELP", "เชื่อมต่อ HiBy กับคอมพิวเตอร์ด้วยสาย USB แล้วเปิดแอป ByOS บนคอมพิวเตอร์ แอปจะเชื่อมต่อเองขณะที่หน้านี้เปิดอยู่ (และอีก 10 นาทีหลังออกจากหน้านี้) ไม่ต้องจับคู่เมื่อใช้ USB" },
     { "SYNC_PAIR_HELP", "บนโทรศัพท์ (เครือข่าย Wi-Fi เดียวกัน) เปิดแอป ByOS แล้วเลือก HiBy เครื่องนี้ รหัส 6 หลักจะแสดงบนทั้งสองหน้าจอ ถ้าตรงกัน ให้แตะอนุญาต เปิดหน้านี้ค้างไว้ หน้านี้จะพร้อมอยู่ 5 นาที" },
+    /* dialogs (15-12) */
+    { "Apagado por inactividad", "ปิดเครื่องอัตโนมัติ" },
+    { "El HiBy lleva un rato sin usarse y se apagará para ahorrar batería.", "HiBy ไม่ได้ใช้งานมาระยะหนึ่ง และจะปิดเครื่องเพื่อประหยัดแบตเตอรี่" },
+    { "Apagar", "ปิดเครื่อง" },
+    { "No apagar", "เปิดไว้" },
+    { "¿Usar la salida de línea?", "ใช้ไลน์เอาต์หรือไม่" },
+    { "La salida de línea da el volumen al máximo. Quita los auriculares y conecta un amplificador antes de seguir.", "ไลน์เอาต์จะออกเสียงที่ระดับสูงสุด ถอดหูฟังและต่อแอมป์ก่อนดำเนินการต่อ" },
+    { "Continuar", "ดำเนินการต่อ" },
+    { "No se puede reproducir", "เล่นไม่ได้" },
+    { "El formato no es compatible o el archivo está dañado.", "ไม่รองรับรูปแบบนี้ หรือไฟล์เสียหาย" },
+    { "Batería baja", "แบตเตอรี่ต่ำ" },
+    { "Queda un %d %% de batería. Conecta el cargador.", "แบตเตอรี่เหลือ %d %% โปรดเสียบที่ชาร์จ" },
+    { "Batería agotada", "แบตเตอรี่หมด" },
+    { "El HiBy se va a apagar. Conéctalo para cargarlo.", "HiBy กำลังจะปิดเครื่อง โปรดเชื่อมต่อเพื่อชาร์จ" },
     { 0, 0 }
 };

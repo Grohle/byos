@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Device › Backups (ui/BackupScreen.kt, connected/Backups.kt): the HiBy's ByOS backups. -->
+<resources>
+    <string name="byos_bk_title">Backups</string>
+    <string name="byos_bk_sub">Save the HiBy’s set-up to Google Drive or the phone</string>
+    <string name="byos_bk_now">Back Up Now</string>
+    <string name="byos_bk_open">Restore from a File…</string>
+    <string name="byos_bk_open_sub">From Google Drive, Files or a download</string>
+    <string name="byos_bk_footer">A backup holds everything you set up on the HiBy: settings, the Home Screen and its order, Control Center, filters and EQ presets, music sources, radio stations, podcasts, app stores and headphones. The HiBy keeps it on its card; save a copy here to keep it safe.</string>
+    <string name="byos_bk_on_hiby">On the HiBy</string>
+    <string name="byos_bk_list_footer">Tap a backup to save it to Google Drive or the phone, share it, restore it or delete it.</string>
+    <string name="byos_bk_none">The HiBy has no backups yet.</string>
+    <string name="byos_bk_with_accounts">with accounts</string>
+    <string name="byos_bk_auto">Weekly</string>
+    <string name="byos_bk_before">Before a restore</string>
+    <string name="byos_bk_user">Yours</string>
+    <string name="byos_bk_restore_this">Restore on the HiBy</string>
+    <string name="byos_bk_restore_footer">The HiBy shows the backup and asks before it restores it; it keeps a copy of what it has now. ByOS starts again afterwards.</string>
+    <string name="byos_bk_save_phone">Save to Google Drive or the Phone…</string>
+    <string name="byos_bk_delete">Delete from the HiBy</string>
+    <string name="byos_bk_save_as">Save As…</string>
+    <string name="byos_bk_share">Share…</string>
+    <string name="byos_bk_holds">It holds: %1$s.</string>
+    <string name="byos_bk_no_secrets">Backups made from the phone never include your account sign-ins. To include them, back up on the HiBy (Settings › General › Backup).</string>
+    <string name="byos_bk_k_home">Home and settings</string>
+    <string name="byos_bk_k_sound">sound</string>
+    <string name="byos_bk_k_filters">filters</string>
+    <string name="byos_bk_k_sources">music sources</string>
+    <string name="byos_bk_k_radio">radio</string>
+    <string name="byos_bk_k_podcasts">podcasts</string>
+    <string name="byos_bk_k_store">app stores</string>
+    <string name="byos_bk_k_headphones">headphones</string>
+    <string name="byos_bk_k_history">history</string>
+    <string name="byos_bk_k_wallpaper">wallpaper</string>
+    <string name="byos_bk_k_accounts">accounts</string>
+    <string name="byos_bk_k_apps">app data</string>
+    <string name="byos_bk_loading">Looking at the HiBy’s backups…</string>
+    <string name="byos_bk_making">The HiBy is making a backup…</string>
+    <string name="byos_bk_fetching">Copying the backup to the phone…</string>
+    <string name="byos_bk_sending">Sending the backup to the HiBy…</string>
+    <string name="byos_bk_confirm">Confirm on the HiBy</string>
+    <string name="byos_bk_saved">Saved: %1$s</string>
+    <string name="byos_bk_made">Backup made on the HiBy: %1$s</string>
+    <string name="byos_bk_restored">Restored %1$s. ByOS is starting again on the HiBy.</string>
+    <string name="byos_bk_partial">Restored, but some settings could not be: %1$s</string>
+    <string name="byos_bk_declined">Not restored: “Not now” was tapped on the HiBy (%1$s).</string>
+    <string name="byos_bk_pending">Sent (%1$s). The HiBy will ask when it is on.</string>
+    <string name="byos_bk_err_bad">This file is not a usable ByOS backup</string>
+    <string name="byos_bk_err_save">The backup could not be saved there</string>
+    <string name="byos_bk_err_noanswer">The HiBy did not answer</string>
+    <string name="byos_bk_err_make">The HiBy could not make the backup</string>
+    <string name="byos_bk_hint_update">Update the HiBy to ByOS 1.2 or newer and keep it on.</string>
+</resources>

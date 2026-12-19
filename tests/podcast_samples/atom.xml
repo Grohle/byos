@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title type="text">Atom Cast</title>
+  <subtitle>Short talks.</subtitle>
+  <link rel="self" href="https://atom.example.net/feed.atom"/>
+  <link rel="alternate" href="https://atom.example.net/"/>
+  <logo>/logo.png</logo>
+  <author><name>Ada Example</name><email>ada@example.net</email></author>
+  <entry>
+    <title>Talk B</title>
+    <id>urn:uuid:b</id>
+    <updated>2025-03-02T10:00:00Z</updated>
+    <published>2025-03-01T09:30:00.5+01:00</published>
+    <summary type="html">&lt;p&gt;Second talk&lt;/p&gt;</summary>
+    <link rel="enclosure" href="media/b.ogg" type="audio/ogg" length="1234567"/>
+  </entry>
+  <entry>
+    <title>Talk A</title>
+    <id>urn:uuid:a</id>
+    <updated>2025-02-01T09:00:00Z</updated>
+    <link rel="alternate" href="https://atom.example.net/a"/>
+    <link rel="enclosure" href="https://atom.example.net/media/a.mp3" type="audio/mpeg"/>
+  </entry>
+</feed>

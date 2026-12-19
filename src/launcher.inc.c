@@ -19,7 +19,7 @@
 #define DOTS_Y (DOCK_Y - 13)
 
 enum { ACT_TAP, ACT_PLANE, ACT_STREAM, ACT_FILES, ACT_SETTINGS, ACT_STORE, ACT_EXT, ACT_MUSIC, ACT_BOOKS, ACT_FREEMUSIC, ACT_BUDS,
-       ACT_WIRELESS, ACT_RADIO, ACT_SOON };
+       ACT_WIRELESS, ACT_RADIO, ACT_SOON, ACT_DAC, ACT_PODCASTS };
 struct hpk_info;
 /* definidas en launcher_touch.inc.c (definiciones provisionales de C, mismo objeto) */
 static double toast_until;
@@ -33,10 +33,10 @@ struct lapp {
 };
 static struct lapp apps[40] = {
     { "music",      "Música",        ACT_MUSIC,  116, 425 },   /* app propia; (ax, ay) = la de fabrica */
-    /* Ajustes lo tiene TODO (Wi-Fi, Bluetooth, USB/DAC y la personalizacion son paginas suyas).
-     * Los antiguos iconos "Inalambrico", "Personalizar" y "DAC USB" ya no existen ("wireless" y
-     * "dac" valen como alias de "settings": ver app_by_id). El codigo de Inalambrico sigue: es la
-     * pagina Wi-Fi/Bluetooth de Ajustes (wireless_sub). */
+    /* Ajustes lo tiene TODO (Wi-Fi, Bluetooth, USB y la personalizacion son paginas suyas).
+     * Los antiguos iconos "Inalambrico" y "Personalizar" ya no existen ("wireless" vale como alias
+     * de "settings": ver app_by_id). El codigo de Inalambrico sigue: es la pagina Wi-Fi/Bluetooth
+     * de Ajustes (wireless_sub). "dac" vuelve a ser una app (15-12): dacamp.inc.c. */
     { "settings",   "Ajustes",       ACT_SETTINGS, 202, 425 },
     { "radio",      "Radio",         ACT_RADIO,    0,   0 },   /* emisoras por internet (Radio Browser + propias) */
     { "books",      "Libros",        ACT_BOOKS,  117,  74 },   /* lector propio (TXT/EPUB) */
@@ -48,8 +48,10 @@ static struct lapp apps[40] = {
     { "freemusic",  "Vinyl",         ACT_FREEMUSIC, 0,  0 },   /* Vinyl: musica libre (Internet Archive, Jamendo, repositorios) */
     { "headphones", "Auriculares",   ACT_BUDS,     0,   0 },   /* AirPods, Galaxy Buds, Nothing... */
     { "gutenberg",  "Gutenberg",     ACT_BOOKS,    1,   0 },   /* Libros abierto en su tienda (audiolibros + libros) */
+    { "dac",        "DAC",           ACT_DAC,      0,   0 },   /* dac app (15-12): el modo DAC USB como un ampli de valvulas (dacamp.inc.c) */
+    { "podcasts",   "Podcasts",      ACT_PODCASTS, 0,   0 },   /* Podcasts (15-12): directorio, suscripciones, descargas y escucha (podcast.inc.c) */
 };
-static int napps = 12;              /* internas + instaladas (register_installed_apps) */
+static int napps = 14;              /* internas + instaladas (register_installed_apps) */
 #define NAPPS napps
 static const char *app_label(int a) { int l = lang3(); return apps[a].names3[l] && apps[a].names3[l][0] ? apps[a].names3[l] : tr(apps[a].label); }
 
@@ -74,12 +76,12 @@ static int sz_idx(void) { return L.icon <= 48 ? 0 : L.icon >= 64 ? 2 : 1; }
 static int app_find(const char *id) { for (int i = 0; i < NAPPS; i++) if (!strcmp(apps[i].id, id)) return i; return -1; }
 static int app_by_id(const char *id)
 {
-    if (!strcmp(id, "dac") || !strcmp(id, "wireless")) id = "settings";
+    if (!strcmp(id, "wireless")) id = "settings";
     return app_find(id);
 }
 /* Apps incluidas que NO son del sistema base: vienen instaladas, pero se pueden desinstalar (salen
  * del inicio) y volver a instalar desde Apps, como las que se bajan de un repositorio. */
-static const char *const sys_removable[] = { "gutenberg", "freemusic", "headphones" };
+static const char *const sys_removable[] = { "gutenberg", "freemusic", "headphones", "dac", "podcasts" };
 #define NSYSREM ((int)(sizeof sys_removable / sizeof *sys_removable))
 static unsigned char app_removed[40];        /* por indice de apps[] (solo internas: indices fijos) */
 static int app_sys_removable(int a)
@@ -132,7 +134,7 @@ static void lconf_default(void)
     L.labels = L.dots = L.dockbg = 1; L.dim = 0;
     /* ORDEN OFICIAL de una instalacion nueva (LCONF_ORDER lo aplica una vez a las ya instaladas) */
     static const char *const p0[] = { "settings", "files", "radio", "appstore",
-                                      "tidal", "qobuz", "gutenberg", "freemusic" };
+                                      "tidal", "qobuz", "gutenberg", "freemusic", "dac", "podcasts" };
     static const char *const d0[] = { "books", "headphones", "nowplaying", "music" };
     for (unsigned i = 0; i < sizeof p0 / sizeof *p0; i++) { int a = app_find(p0[i]); if (a >= 0) L.page[0][L.pn[0]++] = a; }
     for (unsigned i = 0; i < sizeof d0 / sizeof *d0; i++) { int a = app_find(d0[i]); if (a >= 0) L.dock[L.dn++] = a; }
@@ -162,18 +164,25 @@ static void boot_id(char *b, int n)
 }
 static void cell_xy(int idx, int *x, int *y);
 static void dock_xy(int idx, int n, int *x, int *y);
-static void mirror_sig_write(const uint16_t *img)
+/* The signature is taken in two steps: mirror_save() samples the points while the mirror frame is
+ * still in memory, releases the frame, and only writes the file once it knows the PNG changed. */
+static int mirror_sig_sample(const uint16_t *img, int pts[8][2], uint16_t px[8])
 {
-    int pts[8][2], n = 0;
+    int n = 0;
     for (int i = 0; i < L.pn[0] && n < 3; i++) { int x, y; cell_xy(i, &x, &y); pts[n][0] = x + L.icon / 2; pts[n][1] = y + L.icon / 4; n++; }
     for (int i = 0; i < L.dn && n < 5; i++) { int x, y; dock_xy(i, L.dn, &x, &y); pts[n][0] = x + L.icon / 2; pts[n][1] = y + L.icon / 4; n++; }
     pts[n][0] = 6; pts[n][1] = DOCK_Y - 30; n++;              /* fondo (borde izquierdo) */
     pts[n][0] = W - 6; pts[n][1] = DOCK_Y - 60; n++;          /* fondo (borde derecho) */
+    for (int i = 0; i < n; i++) px[i] = img[pts[i][1] * W + pts[i][0]];
+    return n;
+}
+static void mirror_sig_write(int pts[8][2], const uint16_t px[8], int n)
+{
     char bid[64]; boot_id(bid, sizeof bid);
     FILE *f = fopen(ASSETS "/mirror.next.sig", "w"); if (!f) return;
     fprintf(f, "%s\n", bid);
     for (int i = 0; i < n; i++) {
-        uint16_t p = img[pts[i][1] * W + pts[i][0]];
+        uint16_t p = px[i];
         fprintf(f, "%d %d %d %d %d 26\n", pts[i][0], pts[i][1], (p >> 11) * 255 / 31, ((p >> 5) & 63) * 255 / 63, (p & 31) * 255 / 31);
     }
     fclose(f);
@@ -211,6 +220,7 @@ static void lconf_save(void)
     fprintf(f, "lang %s\nkb %d %d %d\nkbs %d\ncorners %d\nvolui %d\n", ui_lang_sys ? "sys" : lang_code(), kb_cfg_height, kb_cfg_numrow, kb_cfg_layout,
             kb_cfg_layouts, ui_corners, vol_ui);
     fprintf(f, "sync %d\n", sync_wifi_on);        /* ByOS Sync: conexiones por Wi-Fi (sync.inc.c) */
+    fprintf(f, "park %d\n", park_on);             /* 1.2.4: pausar servicios de HiBy sin uso (experimental) */
     /* a prueba de cortes (UBIFS casi lleno, reinicio justo despues): solo se sustituye el
      * fichero si se escribio entero y llego al disco; el anterior queda como .bak */
     int bad = ferror(f) || fflush(f) || fsync(fileno(f));
@@ -252,6 +262,7 @@ static void lconf_load0(void)
         else if (!strcmp(t, "corners")) { char *v = strtok(0, " \t\r\n"); ui_corners = v ? atoi(v) != 0 : 1; }
         else if (!strcmp(t, "volui")) { char *v = strtok(0, " \t\r\n"); vol_ui = v ? atoi(v) != 0 : 0; }
         else if (!strcmp(t, "sync")) { char *v = strtok(0, " \t\r\n"); sync_wifi_on = v ? atoi(v) != 0 : 0; }
+        else if (!strcmp(t, "park")) { char *v = strtok(0, " \t\r\n"); park_on = v ? atoi(v) != 0 : 0; }
         else if (!strcmp(t, "lang")) { char *v = strtok(0, " \t\r\n"); int l = v ? lang_from_code(v) : -1; if (l >= 0) { ui_lang = l; ui_lang_sys = 0; } }
         else if (!strcmp(t, "kb")) { char *a = strtok(0, " \t\r\n"), *b = strtok(0, " \t\r\n"), *c = strtok(0, " \t\r\n");
             if (a && b && c) { int lv = atoi(c); kb_cfg_height = atoi(a) % 3; kb_cfg_numrow = atoi(b) != 0; kb_cfg_layout = lang_ok(lv) ? lv : LANG_EN; got_kb = 1; } }
@@ -705,7 +716,9 @@ static const uint16_t *sb_source(void)
 static void compose_statusbar_on(uint16_t *dst, const uint16_t *bg)
 {
     if (bg != dst) memcpy(dst, bg, 30 * W * 2);
-    const uint16_t *src = sb_source();
+    static uint16_t sb_tmp[30 * W];                     /* the bar + the headphone battery (buds.inc.c) */
+    memcpy(sb_tmp, sb_source(), sizeof sb_tmp); buds_sb_draw(sb_tmp);
+    const uint16_t *src = sb_tmp;
     for (int y = 0; y < 30; y++) {
         uint16_t *d = dst + y * W; const uint16_t *s = src + y * W;
         int k = 22 + y * 10 / 30;
@@ -870,7 +883,7 @@ static void launcher_enter_ex(int instant)
     memcpy(fr0, fr0_shm, HM_FRAME_BYTES);        /* la imagen congelada (inicio de fabrica) */
     launcher_on = 1;
     V.scroll = cur_page * W; V.pressed_app = -1; V.drag_app = -1; V.edit = 0;
-    if (instant) { launcher_present(); lg("launcher activo (directo)"); return; }
+    if (instant) { launcher_present(); lg("launcher activo (directo)"); mem_trim("inicio directo"); return; }
     /* fundido corto desde el inicio de fabrica */
     uint16_t *from = img_under, *to = img_sheet;          /* reutilizados: no hay hoja abierta */
     have_under = 0;
@@ -886,6 +899,7 @@ static void launcher_enter_ex(int instant)
     }
     launcher_present();
     lg("launcher activo");
+    mem_trim("vuelta al inicio");               /* fundido y zoom: sus lienzos ya no hacen falta */
 }
 
 /* imagen del launcher para la libreria (sustituye al inicio de fabrica al volver):
@@ -938,6 +952,9 @@ static void mirror_save(void)
         uint16_t p = img_sheet[30 * W + i];
         rgbb[i * 3] = (uint8_t)((p >> 11) * 255 / 31); rgbb[i * 3 + 1] = (uint8_t)(((p >> 5) & 63) * 255 / 63); rgbb[i * 3 + 2] = (uint8_t)((p & 31) * 255 / 31);
     }
+    /* sample the signature BEFORE the frame goes: drop_pages() really zeroes it since 5dae822 */
+    int sig_pts[8][2]; uint16_t sig_px[8]; int sig_n = mirror_sig_sample(img_sheet, sig_pts, sig_px);
+    drop_pages(img_sheet, sizeof img_sheet);   /* solo era el fotograma del espejo */
     stbi_write_png_compression_level = 3;
     int len = 0;
     unsigned char *png = stbi_write_png_to_mem(rgbb, W * 3, W, H - 30, 3, &len);
@@ -959,9 +976,9 @@ static void mirror_save(void)
         f = open(MIRROR_PNG ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (f >= 0 && write(f, png, len) == len && !fsync(f) && !close(f)) {
             rename(MIRROR_PNG ".tmp", MIRROR_PNG);
-            mirror_sig_write(img_sheet);
+            mirror_sig_write(sig_pts, sig_px, sig_n);
             lg("espejo del inicio actualizado (se vera tras reiniciar)");
         } else if (f >= 0) close(f);
-    } else if (access(ASSETS "/mirror.sig", F_OK) && access(ASSETS "/mirror.next.sig", F_OK)) mirror_sig_write(img_sheet);
+    } else if (access(ASSETS "/mirror.sig", F_OK) && access(ASSETS "/mirror.next.sig", F_OK)) mirror_sig_write(sig_pts, sig_px, sig_n);
     STBIW_FREE(png);
 }

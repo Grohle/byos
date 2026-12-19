@@ -182,6 +182,13 @@ static int ota_auto_ui;
 static void apply_ota_auto(void) { ota_st.auto_on = ota_auto_ui; ota_conf_save(); }
 #endif
 
+/* canal beta: cambiarlo vuelve a buscar en el canal nuevo */
+static int ota_beta_ui;
+static void apply_ota_beta(void)
+{
+    ota_st.beta = ota_beta_ui; ota_conf_save();
+    if (!ota_st.busy) { ota_last_op = OTA_OP_CHECK; ota_st.quiet = 0; ota_start_ui(OTA_OP_CHECK); }
+}
 static void page_ota(struct spage *p)
 {
     *p = (struct spage){ otr("OTA_TITLE") };   /* short form: the bar title has 150 px */
@@ -256,6 +263,8 @@ static void page_ota(struct spage *p)
     ota_auto_ui = ota_st.auto_on;
     p->secs[n++] = (struct ssec){ 0, otr("OTA_AUTO_HELP"), { ROW(otr("Buscar automáticamente"), R_TOGGLE, &ota_auto_ui, 0, 0, apply_ota_auto, 0, 0) }, 1 };
 #endif
+    ota_beta_ui = ota_st.beta;
+    p->secs[n++] = (struct ssec){ 0, otr("OTA_BETA_HELP"), { ROW(otr("Versiones beta"), R_TOGGLE, &ota_beta_ui, 0, 0, busy ? 0 : apply_ota_beta, 0, 0) }, 1 };
     if (ota_st.prev[0] && !busy && s != OS_DONE && s != OS_DOWNLOADING && s != OS_PAUSED)
         p->secs[n++] = (struct ssec){ 0, 0, { ROW(otr("Restaurar versión anterior"), R_ACTION, 0, 0, 0, act_ota_rollback, 0, 0) }, 1 };
     /* firmware completo desde la SD */
@@ -263,4 +272,5 @@ static void page_ota(struct spage *p)
     for (int i = 0; i < nfw && i < 5; i++) p->secs[n].rows[p->secs[n].n++] = ROW(fws[i].label, R_ACTION, 0, 0, 0, fw_act[i], 0, 0);
     p->nsec = n + 1;
 }
-static void nav_ota(void) { fw_scan(); ota_init(); open_page(page_ota, "General"); }
+static void ota_prep(void) { fw_scan(); ota_init(); }
+static void nav_ota(void) { ota_prep(); open_page(page_ota, "General"); }

@@ -19,13 +19,24 @@ import java.util.TimeZone
  *   HIBYOS_EXPORT_PYTHON  a Python with Pillow, for the SD-card files (default "python")
  *   HIBYOS_SD             optional: a folder that contains ByOS/ (skips make_payload.py)
  *   HIBYOS_WORK           optional: where to put the results
+ *   HIBYOS_KERNEL         optional: a ByOS kernel image (os/kernel44/build.sh): the same comparison
+ *                         with the optional ByOS kernel in the bundle and in the patcher
  */
 class RealFirmwareTest {
     private val buildId = "0123456789abcdef0123456789abcdef"
     private val epoch = 1767225600L
 
     @Test
-    fun sameResultAsThePythonPatcher() {
+    fun sameResultAsThePythonPatcher() = compare(null)
+
+    @Test
+    fun sameResultWithTheByosKernel() {
+        val k = System.getenv("HIBYOS_KERNEL")
+        assumeTrue("HIBYOS_KERNEL is not set", k != null)
+        compare(File(k!!))
+    }
+
+    private fun compare(kernel: File?) {
         val fw = System.getenv("HIBYOS_FIRMWARE")
         val repoPath = System.getenv("HIBYOS_REPO")
         assumeTrue("HIBYOS_FIRMWARE and HIBYOS_REPO are not set", fw != null && repoPath != null)
@@ -33,7 +44,7 @@ class RealFirmwareTest {
         val repo = File(repoPath!!)
         val python = System.getenv("HIBYOS_PYTHON") ?: "python"
         val exportPython = System.getenv("HIBYOS_EXPORT_PYTHON") ?: "python"
-        val work = TestUtil.tempDir("real")
+        val work = TestUtil.tempDir(if (kernel == null) "real" else "real-kernel")
 
         // 1. the bundle, generated now from the Python definitions
         val bundleFile = File(work, "bundle.zip")
@@ -41,14 +52,16 @@ class RealFirmwareTest {
             "--repo", repo.path, "--out", bundleFile.path, "--work", File(work, "sd").path,
             "--index", File(work, "index.json").path))
         System.getenv("HIBYOS_SD")?.let { export += listOf("--sd", it) }
+        if (kernel != null) export += listOf("--kernel", kernel.path)
         println(TestUtil.run(export, mapOf("PYTHONIOENCODING" to "utf-8")))
 
         // 2. the Python patcher, with a fixed build id and date
         val pyOut = File(work, "py")
         val t0 = System.currentTimeMillis()
-        val log = TestUtil.run(listOf(python, File(repo, "tools/hibyos_patcher.py").path, firmware.path,
-            "--out-dir", pyOut.path, "--no-pause", "--build-id", buildId),
-            mapOf("SOURCE_DATE_EPOCH" to epoch.toString(), "PYTHONIOENCODING" to "utf-8"))
+        val pyCmd = arrayListOf(python, File(repo, "tools/hibyos_patcher.py").path, firmware.path,
+            "--out-dir", pyOut.path, "--no-pause", "--build-id", buildId)
+        if (kernel != null) pyCmd += listOf("--kernel", "byos", "--kernel-image", kernel.path, "--accept-kernel-risk")
+        val log = TestUtil.run(pyCmd, mapOf("SOURCE_DATE_EPOCH" to epoch.toString(), "PYTHONIOENCODING" to "utf-8"))
         val pyMs = System.currentTimeMillis() - t0
         println(log)
         val pyFile = File(pyOut, "r3ii_2025.upt")
@@ -67,9 +80,10 @@ class RealFirmwareTest {
             assertTrue("the test firmware is not the one the bundle supports", id.matches(bundle.firmware))
             assertEquals(bundle.firmware.sha256, id.sha256)
             assertEquals(bundle.firmware.size, id.size)
+            val kdata = if (kernel == null) null else bundle.read(bundle.kernelFor(bundle.model.id)!!.file)
             Patcher.patch(firmware, bundle, ktFile, File(work, "tmp"),
                 PatchOptions(buildId = buildId, epochSeconds = epoch,
-                    utcOffsetSeconds = TimeZone.getDefault().getOffset(epoch * 1000) / 1000),
+                    utcOffsetSeconds = TimeZone.getDefault().getOffset(epoch * 1000) / 1000, kernel = kdata),
                 PatchListener { stage, f ->
                     stages[stage] = f
                     val o = stage.overall(f)
@@ -93,6 +107,8 @@ class RealFirmwareTest {
         assertEquals(pyFile.length(), result.size)
         assertEquals(TestUtil.md5Of(pyFile), result.md5)
         assertEquals(buildId, result.buildId)
+        assertEquals(kernel != null, result.kernel != null)
+        if (kernel != null) println("EQUIVALENCE kernel: ${result.kernel!!.record}")
         assertTrue("progress went backwards", monotonic)
         assertEquals(Stage.values().toSet(), stages.keys)
         for ((s, f) in stages) assertEquals("stage $s did not finish", 1.0, f, 1e-9)

@@ -29,6 +29,7 @@ marked **Uncertain**.
 | `patcher-windows` | `ByOS-Patcher.exe` (and the zip that contains it): the same patcher frozen with PyInstaller, with a Python runtime inside, and a copy of the `firmware` files. |
 | `hpk:org.hibymod.navegador` | The "Browser" app package: `bin/nsfb` (NetSurf), `bin/navegador` (launcher), `res/` (NetSurf resources), `ca.pem`. |
 | `hpk:org.hibymod.hola` | The "Hello" sample app package: `bin/hola`. |
+| `hpk:org.byos.onlinemusic.yt` | The "Online Music" service package of the App Store: `bin/omusic-yt` (section 8). It is not part of the firmware files or of the SD payload. |
 | `byos-cli` | `byos-cli.jar`: the command-line client for computers (section 7). Not yet handled by `tools/notices.py`; the jar carries its own copy of the notices. |
 
 ## 2. Which component is in which file set
@@ -142,11 +143,11 @@ The two patcher packages contain a copy of the `firmware` files, so everything l
 - Licence: dual, at the recipient's choice: `Apache-2.0 OR GPL-2.0-or-later`.
 - Copyright: `Copyright The Mbed TLS Contributors`
 - Where: `hibynet` in the SD payload; `bin/nsfb` in the Browser app (as the TLS back end of
-  curl).
+  curl); `bin/omusic-yt` in the Online Music package (section 8).
 - Licence text: `LICENSES/MbedTLS-LICENSE.txt` (the upstream `LICENSE` file, which contains
   both licence texts). `LICENSES/Apache-2.0.txt` and `LICENSES/GPL-2.0.txt` are the same
   two texts as separate files.
-- Notes: in `hibynet` Mbed TLS is used under the Apache License 2.0. In the Browser app it
+- Notes: in `hibynet` and in `bin/omusic-yt` Mbed TLS is used under the Apache License 2.0. In the Browser app it
   is linked into NetSurf, which is under GPL version 2 only (see 5.1); there it is used
   under its GPL-2.0-or-later option. The optional `3rdparty/everest` code of the Mbed TLS
   archive is not enabled in either build.
@@ -194,6 +195,20 @@ The two patcher packages contain a copy of the `firmware` files, so everything l
   that are part of the firmware files and of `hibyshell`. The notice is given as a
   courtesy.
 - Licence text: `LICENSES/OFL-1.1-Inter.txt`
+
+### 3.11 AutoEq equalization profiles (data)
+
+- Version: AutoEq `master`, results fetched 2026-12-15 by `tools/autoeq_bundle.py` (the list of
+  models is `tools/autoeq_bundle.txt`).
+- Upstream: https://github.com/jaakkopasanen/AutoEq
+- Licence: MIT (SPDX `MIT`).
+- Copyright: `Copyright (c) 2018-2022 Jaakko Pasanen`. The profiles are computed by AutoEq from
+  measurements published by oratory1990, crinacle, Rtings, Super Review and others, as named
+  next to each profile on the player.
+- Where: `shell/autoeq/` in the SD payload (60 `ParametricEQ.txt` files and their `INDEX`), read by
+  the PEQ's AutoEq search; the rest of the catalogue is downloaded on demand from the same
+  repository.
+- Licence text: `LICENSES/AutoEq-LICENSE.txt`
 
 ## 4. Component in the "Hello" app (`org.hibymod.hola`)
 
@@ -563,3 +578,58 @@ Each one's licence travels with it in the unpacked folder (`licenses/`, `runtime
 - Tools used only to build (Zig/clang, Python packages such as Pillow, the NetSurf build
   tools apart from the generated code mentioned in 5.2): not distributed.
 - The fonts installed on the player, which `hibyshell` loads at run time: not distributed.
+
+## 8. Components in the "Online Music" package (`org.byos.onlinemusic.yt`)
+
+`bin/omusic-yt` is the service program of the Online Music app that the ByOS App Store
+offers (`apps/ytmusic`). It is distributed only inside that package: the firmware files and
+the SD payload do not contain it. It is built from ByOS's own code (`apps/ytmusic/*.c` and
+the HTTPS client `src/hibynet_core.inc.c`) and statically linked with:
+
+- Mbed TLS 2.28.9 (3.7), used under the Apache License 2.0;
+- musl libc and the Zig runtime (3.1, 3.2).
+
+It has no copy of the Mozilla CA certificate list: it reads the one of the SD payload (3.8).
+Licence texts in the package: `licenses/` (`MbedTLS-LICENSE.txt`, `Apache-2.0.txt`,
+`musl-COPYRIGHT.txt`, `Zig-LICENSE.txt`, `LLVM-LICENSE.txt`).
+
+
+## 9. Linux kernel (optional ByOS kernel)
+
+ByOS can, **only when the user turns it on and accepts its warning**, put its own build of the
+player's Linux kernel in the firmware instead of HiBy's (the Patcher's `--kernel byos`, the
+"ByOS kernel" switch of ByOS for Android and ByOS Desktop). It is experimental and not
+recommended. It is not part of any file set unless a release says so: a release that carries it
+names it in the signed list of the ByOS files (`hibyos-install-bundle.json`, `kernels` of
+`bundle.json`) or as `kernel/<player>/xImage` in the Patcher packages.
+
+- Component: Linux 4.4.94 from the Ingenic X1600 SDK, built by `os/kernel44/build.sh`
+  (profile `k4-cpufreq-nodtb`). Its version string reads `Linux version 4.4.94+ (byos@k4)`.
+- Licence: GNU General Public License, version 2 (`LICENSES/GPL-2.0.txt`).
+- Copyright: Linus Torvalds and the Linux kernel contributors; Ingenic Semiconductor Co., Ltd.
+  for the X1600 SDK changes; the compas-kernel contributors (Starnished66, after Jepl4r's
+  hiby-custom-kernel; MatthewBriggs/hiby-r1-linux-kernel-compiling) for the kit patches; the
+  ByOS contributors for `os/kernel44/patches/` and the configuration.
+- **Complete corresponding source code** (written offer). Everything needed to rebuild the
+  exact image is public:
+  - the SDK tarball `ingenic-linux-kernel4.4.94-x1600-v6.0-20240606.tar.bz2`, sha256
+    `3e8c101b7c12667dcfed888e2eda63cfa833c6e20f22569e2b646c40f8523641`, mirrored at
+    https://github.com/Starnished66/compas-kernel/releases/tag/sdk-x1600-v6.0-20240606;
+  - the compas-kernel patches at commit `7154e8a928fe4e839787f5aa7d36766abc5b0f1c` of
+    https://github.com/Starnished66/compas-kernel (each patch's sha256 is in `build.sh`);
+  - `os/kernel44/` of https://github.com/Grohle/byos (`build.sh`, `config/*.fragment`,
+    `patches/`, `tools/`) at the commit the release names as the kernel's source: the `source`
+    link next to the kernel in the signed list of the ByOS files (`kernels` of `bundle.json`),
+    which is the release tag of that ByOS version unless the kernel was added to the release
+    later. The kernel added to ByOS 1.2.4 (sha256
+    `409c689b5fffa51d199ab13c155fe6562acf32523a09f4263b4567161f420480`) was built from commit
+    `0598aea809fe34cfead2362723a98765d1a91d71`:
+    https://github.com/Grohle/byos/tree/0598aea809fe34cfead2362723a98765d1a91d71/os/kernel44.
+  For three years after a release that carries the kernel, the ByOS project gives the same
+  source to anyone who asks, through the project's issue tracker.
+- **The device tree is not distributed.** The published image is built with profile
+  `k4-cpufreq-nodtb`: no device tree inside, an empty slot at the end of its compressed kernel.
+  The Patcher and the apps take HiBy's device tree out of the stock kernel of the user's own
+  firmware, check it against the one `tools/models.json` names, and write it into that slot
+  on the user's computer or phone. It is HiBy's work, not ByOS's, and not covered by this
+  notice.

@@ -15,6 +15,11 @@
  *   ids/offsets are in docs/research_settings_api.md §9):
  *     bright 1..100 (%)   bklon 0/1 (1 = screen turns off after bkltime)   bkltime 10..120 (s)
  *     idle 0/1 (power off when idle)   idlemin 1..10 (min)   update 0 manual / 1 auto (library scan)
+ *   Library v12 (Bluetooth, research_settings_api.md §12):
+ *     btcodec 0..9 preferred codec: 0 LDAC quality, 1 LDAC standard, 2 LDAC auto, 3 UAT 1.2M,
+ *       4 UAT 900K, 5 UAT 600K, 6 UAT TWS, 7 aptX, 8 AAC, 9 SBC (rewrites /usr/data/alsa.conf;
+ *       switches a connected headphone at once)
+ *     btvolsync 0/1 Bluetooth Volume Sync (AVRCP absolute volume)
  *   hs_ini_get(name, &v): the SAVED value of any of these keys, read from /usr/data/user.ini
  *   (instant, no library needed; may lag behind a change not yet written by the player).
  *
@@ -37,6 +42,7 @@
 #define HIBYSET_INC_C
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -59,7 +65,10 @@ static int hs_timeout_for(const char *name)
 struct hs_res { int id, rc, val, ms; char key[24]; char msg[120]; };
 struct hs_kv { char name[16]; int val; };
 
-static int hs_write(const char *op, const char *key, int val, int flags)
+static int hs_write_v(const char *op, const char *key, int val, int flags, const char *vals);
+static int hs_write(const char *op, const char *key, int val, int flags) { return hs_write_v(op, key, val, flags, 0); }
+/* vals: "a,b,c" for op=getv/setv (library v10: eqbands, msebv, peq; see hibymod_disp.c st_vec) */
+static int hs_write_v(const char *op, const char *key, int val, int flags, const char *vals)
 {
     static int seq;
     /* unique across processes too (several CLI runs in the same second) */
@@ -72,6 +81,7 @@ static int hs_write(const char *op, const char *key, int val, int flags)
     if (key) fprintf(f, "key=%s\n", key);
     fprintf(f, "val=%d\n", val);
     if (flags & HS_FORCE) fprintf(f, "force=1\n");
+    if (vals && !strchr(vals, '\n')) fprintf(f, "vals=%s\n", vals);
     if (fclose(f)) { unlink(tmp); return -EIO; }
     unlink(HS_RES);                       /* a stale answer must never match */
     if (rename(tmp, HS_REQ)) { int e = -errno; unlink(tmp); return e; }
@@ -151,10 +161,12 @@ static int hs_check(void)
 static const struct { const char *k; short off, lo, hi; } hs_ini_tab[] = {
     { "bt", 0x394, 0, 1 }, { "wifi", 0x3c8, 0, 1 }, { "dlna", 0x3d0, 0, 1 }, { "airplay", 0x3cc, 0, 1 }, { "hibylink", 0x3b4, 0, 1 },
     { "gain", 0x24c, 0, 1 }, { "mseb", 0x420, 0, 1 }, { "lineout", 0x280, 0, 1 }, { "usbmode", 0x274, 0, 2 }, { "balance", 0x254, -10, 10 },
-    { "gapless", 0x234, 0, 1 }, { "fade", 0x3c4, 0, 1 }, { "filter", 0x3c0, 0, 1 }, { "sleep", 0x270, 0, 1 }, { "sleepmin", 0x0c, 5, 120 },
+    { "gapless", 0x234, 0, 1 }, { "fade", 0x3c4, 0, 1 }, { "filter", 0x3c0, 0, HM_FILTER_HI }, { "sleep", 0x270, 0, 1 }, { "sleepmin", 0x0c, 5, 120 },
     { "playmode", 0x250, 0, 3 }, { "volume", 0x23c, 0, 255 }, { "volmax", 0x238, 0, 255 }, { "speed", 0x710, 50, 200 },
     { "bright", 0x18, 1, 100 }, { "bklon", 0x3d4, 0, 1 }, { "bkltime", 0x10, 10, 120 }, { "idle", 0x26c, 0, 1 }, { "idlemin", 0x14, 1, 10 },
     { "update", 0x20, 0, 1 }, { "lang", 0x08, 0, 12 },
+    /* library v12 (research_settings_api.md §12): Bluetooth codec choice 0..9, Volume Sync 0/1 */
+    { "btcodec", 0x454, 0, 9 }, { "btvolsync", 0x8b0, 0, 1 },
 };
 static int hs_ini_get(const char *name, int *val)
 {

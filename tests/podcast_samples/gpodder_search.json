@@ -1,0 +1,2 @@
+[{"url": "http://feeds.example.org/gp1", "title": "GP One", "author": "Studio (studio@example.org)", "description": "d", "subscribers": 1843, "logo_url": "https://img.example.org/gp1.jpg", "scaled_logo_url": "https://gpodder.example/logo/64/gp1", "website": "https://example.org"},
+ {"url": "", "title": "broken"}]

@@ -1,0 +1,4 @@
+# TEST ONLY (VM): the kernel hangs before init right after the boot guard armed; 60 s deadline.
+# Never publish an image built with this fragment.
+CONFIG_BYOS_BOOTGUARD_TEST_HANG=y
+CONFIG_BYOS_BOOTGUARD_DEADLINE=60

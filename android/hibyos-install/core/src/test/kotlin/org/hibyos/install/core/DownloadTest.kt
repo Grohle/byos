@@ -6,6 +6,7 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -244,6 +245,98 @@ class DownloadTest {
         assertFalse(BundleUpdater.isNewer("0.6.1", "0.6.1"))
         assertFalse(BundleUpdater.isNewer("0.6", "0.6.0"))
         assertFalse(BundleUpdater.isNewer("0.6.0", "0.6.1"))
+        // beta ordering: beta < beta.2 < same release < next beta
+        assertTrue(BundleUpdater.isNewer("1.2.3-beta.2", "1.2.3-beta"))
+        assertTrue(BundleUpdater.isNewer("1.2.3", "1.2.3-beta.2"))
+        assertTrue(BundleUpdater.isNewer("1.2.4-beta", "1.2.3"))
+        assertFalse(BundleUpdater.isNewer("1.2.3-beta", "1.2.3"))
+        assertTrue(BundleUpdater.isBeta("1.2.3-beta"))
+        assertTrue(BundleUpdater.isBeta("1.2.3-beta.2"))
+        assertFalse(BundleUpdater.isBeta("1.2.3"))
+        assertTrue(BundleUpdater.isVersion("1.2.3-beta.2"))
+        assertFalse(BundleUpdater.isVersion("1.2.3-rc1"))
+        assertEquals("1.2.3-beta", BundleUpdater.tagVersion("v1.2.3-beta"))
+        assertNull(BundleUpdater.tagVersion("v1.2.3-rc1"))
+        assertNull(BundleUpdater.tagVersion("install-v1.2.3"))
+        assertEquals("https://api.github.com/repos/Grohle/hibyos/releases?per_page=100",
+            BundleUpdater.releasesApi("https://github.com/Grohle/hibyos/releases/download/"))
+        assertNull(BundleUpdater.releasesApi("http://127.0.0.1:1/download/"))
+    }
+
+    @Test
+    fun listsPublishedBundleReleasesBetasIncluded() {
+        fun rel(tag: String, pre: Boolean = false, draft: Boolean = false, index: Boolean = true) =
+            """{"tag_name":"$tag","draft":$draft,"prerelease":$pre,"published_at":"2026-12-17T10:00:00Z",""" +
+                """"assets":[${if (index) "{\"name\":\"hibyos-install-bundle.json\"}" else "{\"name\":\"other.zip\"}"}]}"""
+        val list = ("[" + listOf(
+            rel("v1.2.3-beta", pre = true),
+            rel("v1.2.3-beta.2", pre = true),
+            rel("v1.2.2-beta", pre = true),
+            rel("v1.2.3"),
+            rel("v1.2.4-beta", pre = false),          // beta tag not marked pre-release: never
+            rel("v1.2.4", pre = true),                // pre-release with a stable version: never
+            rel("v1.2.5", draft = true),
+            rel("v1.2.6", index = false),
+            rel("ota-beta", pre = true),
+            rel("v1.0.0", pre = false),
+            "\"not a release\""
+        ).joinToString(",") + "]").toByteArray()
+        val all = BundleUpdater.releases(list)
+        assertEquals(listOf("1.2.3", "1.2.3-beta.2", "1.2.3-beta", "1.2.2-beta", "1.0.0"), all.map { it.version })
+        assertEquals(listOf(false, true, true, true, false), all.map { it.beta })
+        assertEquals("2026-12-17", all[0].published)
+        assertEquals("v1.2.3-beta", all[2].tag)
+        assertEquals(listOf("1.2.3", "1.0.0"), BundleUpdater.visible(all, false).map { it.version })
+        assertEquals(all, BundleUpdater.visible(all, true))
+        expect(DownloadException.Kind.NOT_A_FILE) { BundleUpdater.releases("<html>".toByteArray()) }
+    }
+
+    @Test
+    fun checksThatAReleaseIndexBelongsToItsTag() {
+        val data = makeBundle("rel.zip")
+        val prefix = "$base/download/"
+        val tag = "v1.2.4-beta"
+        files["/download/$tag/hibyos-install-bundle.json"] =
+            index("1.2.4-beta", prefix + "$tag/bundle.zip", data.size.toLong(), sha256Hex(data))
+        val rel = BundleRelease(tag, "1.2.4-beta", beta = true, published = "2026-12-17")
+        val r = BundleUpdater.releaseIndex(rel, keys, prefix)
+        assertEquals("1.2.4-beta", r.version)
+        assertEquals(prefix + "$tag/bundle.zip", r.url)
+        // a signed index of another version or with a link under another release is refused
+        files["/download/$tag/hibyos-install-bundle.json"] =
+            index("1.2.3", prefix + "$tag/bundle.zip", data.size.toLong(), sha256Hex(data))
+        expect(DownloadException.Kind.UNTRUSTED) { BundleUpdater.releaseIndex(rel, keys, prefix) }
+        files["/download/$tag/hibyos-install-bundle.json"] =
+            index("1.2.4-beta", prefix + "v1.2.3-beta/bundle.zip", data.size.toLong(), sha256Hex(data))
+        expect(DownloadException.Kind.UNTRUSTED) { BundleUpdater.releaseIndex(rel, keys, prefix) }
+    }
+
+    @Test
+    fun bundleStoreKeepsTheChosenVersionAndCanReturnToBuiltIn() {
+        val baseBytes = makeBundle("base.zip") { it.version = "1.2.1" }
+        val newerBytes = makeBundle("newer.zip") { it.version = "1.2.2" }
+        val olderBytes = makeBundle("older.zip") { it.version = "1.2.0" }
+        val store = BundleStore(File(dir, "store"))
+        val base = store.builtin("v1") { baseBytes.inputStream() }
+        assertEquals("1.2.1", base.hibyosVersion)
+        // an updated bundle newer than the built-in one is used
+        store.updatedFile.writeBytes(newerBytes)
+        store.current(base).bundle.use { assertEquals("1.2.2", it.hibyosVersion) }
+        fun keep(c: BundleStore.Current): String =
+            if (c.builtIn) c.bundle.hibyosVersion else c.bundle.use { it.hibyosVersion }
+        // an older bundle is ignored (and removed) unless it was picked explicitly
+        store.updatedFile.writeBytes(olderBytes)
+        assertEquals("1.2.1", keep(store.current(base)))
+        assertFalse(store.updatedFile.exists())
+        store.updatedFile.writeBytes(olderBytes)
+        store.chosenFile.writeText("1.2.0")
+        assertEquals("1.2.0", keep(store.current(base)))
+        // picking the built-in version goes back to the files shipped with the app
+        store.pick(base, "1.2.1").use { b -> assertEquals("1.2.1", b.hibyosVersion) }
+        assertFalse(store.updatedFile.exists())
+        assertFalse(store.chosenFile.exists())
+        assertEquals("1.2.1", store.current(base).bundle.hibyosVersion)
+        base.close()
     }
 
     @Test

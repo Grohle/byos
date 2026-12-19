@@ -22,7 +22,60 @@ Windows. The same code runs with `python3` on macOS and Linux.
 The result is `ByOS-<version>/r3ii_2025.upt`, next to the input file. The input is never
 modified. Any other input file is refused (md5 check) and nothing is written.
 Options: `--out-dir DIR` (another output folder), `--no-pause` (Windows: do not wait for
-Enter at the end).
+Enter at the end), `--model ID` (your player, see "Players"), `--list-models`, and the
+optional ByOS kernel (`--kernel byos`, see below).
+
+## Players (`tools/models.json`)
+
+One table names every player ByOS knows and the exact official firmware a clean install of
+each starts from: label, version, date, file, size, MD5, SHA-256, the images' MD5, HiBy's
+download links and page, the names that identify the model, the kernel partition size and
+how HiBy's recovery starts. The Patcher reads it (`tools/byos_models.py`);
+`android/hibyos-install/tools/export_bundle.py` copies it into `bundle.json` ("models",
+"model"), so ByOS (Android) and byos-cli / ByOS Desktop use the same data. A player with
+`"supported": false` (the HiBy R1 today) is listed as "coming soon" and never installed; its
+stock fields stay `null` until they are measured on HiBy's own file.
+
+Before anything is read the Patcher prints which file it starts from ("HiBy R3 II (2025),
+official firmware v1.3 of 2 March 2026 (r3ii_2025.upt, 46,759,936 bytes, md5 …)") and HiBy's
+page. A file that is not that one is identified and refused with what it is: not a HiBy
+firmware, damaged (an image fails its own md5 chain), a player ByOS does not know, another
+player (`--model` given) or a player coming soon, a ByOS build (it carries
+`/etc/hibymod_build`), another version, or a changed file. A `.upt` does not name its player
+(same header, same image names on the R3 II and the R1): the model and version are read from
+`usr/share/web/hostname` and `usr/resource/config.json` inside its root file system.
+
+## Optional ByOS kernel (experimental, not recommended)
+
+`--kernel byos [--kernel-image XIMAGE] --accept-kernel-risk` puts the kernel built by
+`os/kernel44/build.sh --profile k4-cpufreq-nodtb` in the `.upt` instead of HiBy's. Without
+`--accept-kernel-risk` the warning is shown and the Patcher asks to type "yes" (or refuses when
+it cannot ask). The image (`--kernel-image`, or `kernel/<player>/xImage` of a Patcher package
+built with `build_patcher.py --kernel-image`) must be a uImage with right CRCs, the stock
+image's loader fields (load/entry address, type, name), fit the kernel partition of
+`tools/models.json`, carry the version string `Linux version 4.4.94+ (byos@…`, and carry **no
+device tree**: an empty 32 KiB slot at the end of its compressed kernel and no FDT blob
+anywhere (an image built with a device tree inside is refused).
+
+The device tree comes from the user's own firmware. The Patcher decompresses the stock kernel
+of the `.upt` (already md5-checked), takes its built-in DTB, checks it against
+`kernel.dtb` of `tools/models.json` (size, md5, sha256: the R3 II (2025) and the R1 stock DTBs
+are the same, 15,833 bytes, md5 `e5c1217c3bc7b517bf1152d2bf4b36f0`), writes it into the slot
+in place and recomputes the gzip CRC32 and the uImage data and header CRCs, then re-reads the
+result. The image keeps its size; the kernel finds the DTB as a raw appended DTB (how this
+works: `os/kernel44/README.md`, "Publishable image").
+
+The kernel block of `ota_update.in` gets the new md5/size, the written file is verified
+against the intended kernel, and `/etc/hibymod_build` gets a second line:
+`kernel=byos 4.4.94+ (byos@k4) #1 PREEMPT … sha256=<published image> dtb_md5=<device tree>`.
+Without `--kernel` the output is byte for byte what it was before this option existed. The
+kernel is GPL-2.0: its source offer is in `THIRD_PARTY_NOTICES.md`, section 9.
+
+With the ByOS kernel the Patcher also adds the files of `overlay_kernel/`, right after
+`overlay/`. Today that is only `etc/init.d/S00bootguard`, the userland half of the kernel's boot
+guard: it reports healthy and offers the recovery key. Builds with HiBy's kernel never get it.
+In the app bundle these files are `kernel_overlay` (`export_bundle.py`, `Bundle.kt`) and are
+applied the same way. Design and VM evidence: `docs/research_bootloader.md` §10–§11.
 
 ## How it works
 

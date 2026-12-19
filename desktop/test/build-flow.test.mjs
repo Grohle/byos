@@ -37,6 +37,10 @@ function run(args, e, flow, step) {
 test('buildArgs: the build commands, with nothing the page could steer', () => {
   assert.deepEqual(buildArgs('build-info', {}), ['build-info']);
   assert.deepEqual(buildArgs('bundle-update', { check: true }), ['bundle-update', '--check']);
+  assert.deepEqual(buildArgs('bundle-update', { check: true, betas: true }), ['bundle-update', '--check', '--betas']);
+  assert.deepEqual(buildArgs('bundle-update', { list: true, betas: true }), ['bundle-update', '--betas', '--list']);
+  assert.deepEqual(buildArgs('bundle-update', { pick: '1.2.3-beta' }), ['bundle-update', '--pick', '1.2.3-beta']);
+  assert.deepEqual(buildArgs('bundle-update', { pick: '1.2.3-beta.2' }), ['bundle-update', '--pick', '1.2.3-beta.2']);
   assert.deepEqual(buildArgs('firmware-fetch', {}), ['firmware-fetch']);
   const picked = path.join(tmp, 'firmware.upt');
   assert.deepEqual(buildArgs('firmware-fetch', { from: picked }), ['firmware-fetch', '--from', picked]);
@@ -50,6 +54,9 @@ test('buildArgs: the build commands, with nothing the page could steer', () => {
     ['build-send', { device: '192.168.1.20' }],
     ['firmware-fetch', { from: 'relative.upt' }],
     ['firmware-fetch', { from: 42 }],
+    ['bundle-update', { pick: 'v1.2.3' }],
+    ['bundle-update', { pick: '1.2.3;rm' }],
+    ['bundle-update', { pick: 123 }],
     ['patch', {}],
   ]) {
     assert.throws(() => buildArgs(cmd, params), UsageError, `${cmd} ${JSON.stringify(params)}`);
@@ -255,4 +262,32 @@ test('runner: a picked firmware file goes through /api/firmware only, and the te
   } finally {
     await app.close();
   }
+});
+
+
+test('ByOS versions: betas with the switch on, and choosing one to build or reinstall', async () => {
+  const e = env();
+  const stable = await run(['bundle-update', '--list'], e);
+  assert.equal(stable.final.ok, true);
+  assert.equal(stable.final.current, '0.9.0');
+  assert.deepEqual(stable.final.versions.map((v) => v.version), ['0.9.1', '0.9.0', '0.8.0']);
+  const all = await run(['bundle-update', '--list', '--betas'], e);
+  assert.deepEqual(all.final.versions.map((v) => v.version), ['0.9.2-beta', '0.9.1', '0.9.0', '0.8.0']);
+  assert.equal(all.final.versions[0].beta, true);
+  assert.equal(all.final.versions.find((v) => v.version === '0.9.0').active, true);
+  const check = await run(['bundle-update', '--check', '--betas'], e);
+  assert.equal(check.final.latest, '0.9.2-beta');
+  assert.equal(check.final.beta, true);
+  const picked = await run(['bundle-update', '--pick', '0.9.2-beta'], e);
+  assert.equal(picked.final.current, '0.9.2-beta');
+  assert.equal(picked.final.picked, true);
+  assert.equal((await run(['build-info'], e)).final.hibyos_version, '0.9.2-beta');
+  const list2 = await run(['bundle-update', '--list', '--betas'], e);
+  assert.equal(list2.final.versions.find((v) => v.version === '0.9.2-beta').active, true);
+  // back to the built-in files (no download) and to an older published stable version
+  assert.equal((await run(['bundle-update', '--pick', '0.9.0'], e)).final.current, '0.9.0');
+  assert.equal((await run(['build-info'], e)).final.hibyos_version, '0.9.0');
+  assert.equal((await run(['bundle-update', '--pick', '0.9.1'], e)).final.current, '0.9.1');
+  assert.equal((await run(['build-info'], e)).final.hibyos_version, '0.9.1');
+  assert.equal((await run(['bundle-update', '--pick', '9.9.9'], e)).final.ok, false);
 });

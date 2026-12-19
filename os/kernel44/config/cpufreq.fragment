@@ -1,0 +1,12 @@
+# K4 cpufreq: the cpufreq core and governors, and our X1600 CPCCR-divider
+# driver (patches/0001-x1600-cpufreq-cpccr-divider.patch). Default governor
+# performance: the CPU stays at the stock 1104 MHz unless user space asks.
+CONFIG_CPU_FREQ=y
+CONFIG_CPU_FREQ_STAT=y
+CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE=y
+CONFIG_CPU_FREQ_GOV_PERFORMANCE=y
+CONFIG_CPU_FREQ_GOV_POWERSAVE=y
+CONFIG_CPU_FREQ_GOV_USERSPACE=y
+CONFIG_CPU_FREQ_GOV_ONDEMAND=y
+CONFIG_CPU_FREQ_GOV_CONSERVATIVE=y
+CONFIG_X1600_CPUFREQ=y
