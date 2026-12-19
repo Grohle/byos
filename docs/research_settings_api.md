@@ -249,3 +249,111 @@ Also seen, not proposed: usbmode value **2 = "Dock"** (`"adb"` label) exists in 
 6. P7 USB mode last, from Wi-Fi adb or no adb: "DAC USB" icon → alert → mode changes; the PC re-enumerates.
 7. Error path: with the library removed (or v6), toggles revert after the timeout and the toast says the player is not responding; Sound shows the "not responding" footer.
 8. Date & time: set a time ±1 min, check the status bar clock and `hwclock -r` after a reboot.
+
+## 10. Library v10: ByOS's own sound editors (2026-12-15)
+
+Settings › Sound no longer opens HiBy's editors: **Equalizer** (on/off, the 10 styles as chips, a
+10-band curve with vertical sliders), **MSEB** (on/off, adjustment range ±20/±40/±100, the 10
+tuning sliders with their captions, own presets) and **Parametric EQ** (on/off, response graph with
+draggable band points, per band on/type/frequency/gain/Q, preamp, presets). UI:
+`src/sound_ed.inc.c`; PC renders: `bash tests/sound_render.sh` (`SE_ALL=1`: all 13 languages, text
+cut check). HiBy's editors stay as a fallback: with an older library the editor says so and offers
+"Open HiBy's editor".
+
+What the stock editors do, found statically (all [V] unless marked):
+
+| Editor | Storage | Apply | Library v10 |
+|---|---|---|---|
+| EQ styles | `eqpreset` (0x18, 0x268): `setting_set` **only stores** (case `0x42c034`) | the style list calls `eq_apply(p)` `0x503620`: if EQ on and the track is ≤ 48 kHz (`slt rate, 0xbb81`, also at `0x438818`) it sends `table[p][i] + level[p]` to the engine (`geq_band_gain`, `0x484f40`), else turns it off | `eqpreset` now calls `0x503620(v)` after storing (`SF_EQAPPLY`): before, choosing a style in ByOS did nothing until the EQ was switched off and on |
+| EQ names | index → name table `0x81c8f0` (`0x4ea594`): 0 Custom, 1 Pop, 2 Blues, 3 Classic, 4 Jazz, 5 Rock, 6 Dance, 7 Metal, 8 Voice, 9 flat | — | `O_EQPRESET` fixed (it assumed eq.ini's list order: "Flat" played a V curve) |
+| EQ curves | `float[10][10]` at `0x93bb6c` (defaults `0x81e400`), file `/data/eq.ini` = int `0xff` + 400 bytes, read at boot (`0x5039c0`), written **only at power-off** (`0x42a4c0` → `0x503a80`). Per-style integer level `0x3a` (10 × int32 at `0x3e8`, pointer argument) | `0x503760(p, src)` = memcpy + `eq_apply` | `setv eqbands` (10 × 0.1 dB, −120..120) writes the custom curve, applies it if style 0 is playing, saves eq.ini (`0x503a80`); `getv eqbands` = the 100 values in RAM |
+| MSEB values | `setting_get(0x41)` = struct+`0x428`, 10 × int32 in 0..range (centre = range/2); range `0x40` (40/80/200); preset index `0x42` (`0x450`) | `mseb_apply(v)` `0x4811a0`: `v % (range+1) − range/2` → engine params `master_temp, bass0, bass1, thickness, vocal, female, male_vocal, female_vocal, instruments, air` (`0x4850a0`). Its editor calls it after each move (`0x54fc54`) | `msebrange` key; `setv msebv` stores the 10 values, sets preset 0 (manual, as its editor) [I], applies, saves user.ini (`0x42a2a0`); `getv msebv` (+ `range=`, `preset=`) |
+| PEQ | `/data/peq/<name>.peq`: int `0xff` + 0x2d4 bytes {float preamp; 10 × {float fc, q, gain; int type (0 low shelf, 1 peak, 2 high shelf), on}; UTF-16 name[0x104]}; a file not starting with 0xff is parsed as AutoEQ `ParametricEQ.txt` (`0x4fada0`). `none.peq` = the active set, loaded at boot if PEQ is on (`0x4fb120`). On/off `0x8d` (`0x8c4`): `setting_set` only stores | `peq_apply(s)` `0x4faf80` (preamp `0x4854c0`, bands `0x485360`); its switch (`0x4fd3c0`) = `setting_set(0x8d)` + `peq_enable(v)` `0x485220` + apply `none.peq` | `peqon` key with that sequence (`SF_PEQ`); `setv peq` (51 ints: preamp×10, then fc×10, q×100, gain×10, type, on) applies when on. The shell writes `none.peq` and the preset files itself |
+
+Every new function is checked by its first 16 bytes (`st_sig10[]`, plus the EQ table address
+inside `0x503620`) and the jump-table cases of the ids it reads: on another firmware only that part
+answers `-ENOEXEC`. Thread: the same engine-parameter path as MSEB on/off (`0x485000`), plus
+`fopen`/`fwrite` of the player's own files: classified **S [I]**.
+
+`hibysetctl getv KEY` / `setv KEY a,b,c` test them on the device.
+
+### Device verification (not done yet)
+1. `hibysetctl getv eqbands`: 100 values; styles 1..9 match `0x81e400`; `getv msebv`: matches
+   user.ini `0x428`.
+2. Settings › Sound › Equalizer: tap Rock with music playing (≤ 48 kHz) → audible change; drag a
+   band → chips jump to Custom and the curve sounds; reboot → curve kept (eq.ini).
+3. MSEB: range ±100, move "Bass extension" fully → audible; reboot → kept. Save/load/delete a preset.
+4. PEQ: switch on, drag a point → audible; reboot with PEQ on → same sound (none.peq at boot).
+   Open HiBy's own PEQ editor once to check it shows the same bands (format check).
+5. `disp.log` shows at most ~4 `st:` lines/s while dragging.
+
+## 11. EU high-volume warning armed (`volwarn`, library v11)
+
+Found while chasing "the volume wheel does nothing" (16 Dec 2026), checked on the device by reading
+and writing the player's settings struct through `/proc/<pid>/mem`:
+
+- The wheel handler `0x44a460` computes the new level (clamped to `volmax`), then asks
+  `0x535de0`. When setting **`0x77`** (struct `0x758`, "warning armed") is 1 and the new level is
+  above the current output's threshold (`0x42a0a0`: table `0x9695d4`, 7 ints, filled from
+  `config.json` `warn_vol` — on the R3 II: 34 headphone jack, 28 balanced, 101 elsewhere, so never
+  over Bluetooth), it opens `volume_long_time_high.dlg` and **refuses the change, up or down**.
+- The player arms it at every start when setting `0x7a` (`0x77c`) is 1 (`0x42cdf4`), whatever
+  `vol_warn_enable` says in `config.json`. Its dialog's buttons store 0 or 1 (`0x535c24`, `0x535b50`).
+- Under ByOS screens that dialog is invisible, so the wheel looked dead. `volwarn` = id `0x77`,
+  get case `0x42a608`, set case `0x42bfdc` (a plain store). `vollimit.inc.c` sets it to 0 when it
+  reads 1: at start, every minute, while idle and on every wheel key (the player re-arms it when
+  an app starts). ByOS's own limit replaces HiBy's warning.
+- ByOS's own limit (`volmax` 50) opens its own centred modal window (`syspop.inc.c` kind 2,
+  drawn by `vollimit.inc.c`) when the wheel tries to pass 50. It follows the wheel steps locally
+  as well as the published level, because a quick burst reached 50 before the library's level
+  updated and no warning was shown ("static volume"). Settings › Sound also has the
+  `High volume warning (EU)` switch: disabling it turns this window off and returns `volmax` to
+  100 (the limit is only in effect while the warning is on and not accepted). State file
+  `vlim.state` is `on ack seconds warn`; old three-field files load with `warn=1`.
+- Safety net in the shell: if the player's level has not moved 600 ms after a wheel turn, the shell
+  applies the steps itself through `volume` (HiBy Link's setVolume sequence), within `volmax`, never
+  with line out or the screen off, and logs it with the warning state.
+
+## 12. How the player loads and saves `user.ini`, and why it can come back with factory settings
+
+Found 19 Dec 2026 after the owner's R3 II (ByOS 1.2.5) came back with HiBy's factory settings
+(light theme, first-run wizard, region and time zone asked again) after forced power-offs.
+Disassembly of v1.3 (md5 above) [V], VM checks [V-vm] (X1600 VM, `os/stockui`).
+
+- **Save** `0x42a2a0`: `fopen(L"/data/user.ini", "wb")` (truncates), `fwrite(struct, 1, 0xad0)`,
+  `fclose`. No `fsync`, no temporary file and rename. Called by every `setting_set` case and on
+  track/state changes; `0x42a4c0` (power-off path) sets struct `0x414` = 1 and saves once more.
+- **Load** `0x42ae40` (from `0x42b040`, at start): `fopen("rb")`, read 4 bytes; if the first word
+  is not `0xff` (missing file, empty file, zeros) it returns -1. Otherwise it reads up to 0xad0
+  bytes, clears `0x4bc..0x6c4` and `0x484`; version word `0x4` = `0x0134fe6e` → done. Other
+  versions: a short file is migrated (`0x42ab20` defaults, then the old bytes over them, version
+  stamped, saved); a full-size one is kept as is.
+- **Load failed** (`0x42b110`): `0x42ab20` fills the struct with the defaults (theme `0x1c` = 1 =
+  light, version `0x4` = **0**, region `0x814` and time zone `0x818` = ""), **saves it with
+  version 0**, then sets the version in memory only. So a file in that state on disk is
+  recognisable until the player's next save.
+- **No deliberate reset after an unclean start**: nothing in the load path looks at how the
+  previous session ended (`0x414` is only written at power-off). The only causes of the factory
+  settings are a file without the `0xff` header (missing/empty/zero) and the factory reset.
+- **First-run wizard** (VM, diff of `user.ini` across its three pages): Language writes `0x260`
+  (language) and `0x704`; Region writes `0x814` ("US"); Time zone writes `0x818..0x827`
+  ("America/New_York") and `0x77c` (EU volume warning off for the US); the zone is also
+  `/usr/data/localtime` (a symlink to `/usr/share/zoneinfo/...`) and `/usr/data/time_zone`, the
+  language `/usr/data/region` (`lang=en`). Region empty = defaults = wizard pending.
+- **Factory reset** (`restore.dlg` → `0x4eae80` → `0x480920`): `flash_erase /dev/mtd5 0x20000 1`,
+  `echo recovery_data|recovery_all > /data/recovery_all`, `reboot`; at the next start
+  `S39_recovery.recovery` runs `recovery_all.sh`, which deletes every entry of `/data` (except
+  `usrlocal_media.db` with `recovery_data`), dot files excluded.
+- **Why it happened**: ByOS removes HiBy's `-o sync` from the `/usr/data` mount (`tools/build.py`,
+  for the music database). With writeback (`dirty_expire` 5 s, `dirty_writeback` 3 s in
+  `hibymod_tune.sh`) the truncation of `fopen("wb")` reaches the UBIFS journal before the new
+  data, so for a few seconds after every save a power cut leaves an **empty** file; the next start
+  loads the defaults (above). Forced power-offs while the player is being used (settings, volume,
+  tracks: each rewrites the file) hit that window often. Reproduced in the VM (section below in
+  `src/health.inc.c` and the 19-12 report): file emptied + power cut → wizard and light theme.
+- **What ByOS does now** (1.2.6, `src/health.inc.c`, `hibyos_install.sh` `userini_guard`): flushes
+  the file as soon as the player closes it (inotify `IN_CLOSE_WRITE` + `fsync`, at most once a second), keeps a
+  last-known-good copy (`/usr/data/hibymod/state/user.ini.good`, atomic), and puts it back before
+  the player starts when the file is damaged (missing, < 0xad0 bytes, no `0xff` header) or reset to
+  defaults (version 0, or region empty) — never after HiBy's own factory reset, which deletes the
+  copy with the rest of `/data`.

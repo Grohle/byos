@@ -89,6 +89,12 @@ w("good_noicon.hpk", tar([("manifest.ini", manifest(id="t.noicon")), E]))
 w("good_dotslash.hpk", tar([("./", b"", {"typ": b"5"}), ("./manifest.ini", manifest(id="t.dot")), ("./bin/app", elf())]))
 w("good_prefix.hpk", tar([("manifest.ini", manifest(id="t.prefix")), E,
                           ("deep.txt", b"x", {"prefix": "a" * 60 + "/" + "b" * 60})]))
+# --- proveedores de servicio (clave provides, contrato 0.2.0): docs/APP_FORMAT.md
+SVC = ("service.ini", "[en]\nsource=Test service\nhelp=Help\nnotice=Notice\n[es]\nsource=Servicio de prueba\n".encode())
+w("good_provider.hpk", tar([("manifest.ini", manifest(id="t.prov", min_h="0.2.0", extra="provides=onlinemusic\n")), I, E, SVC]))
+w("good_provider_other.hpk", tar([("manifest.ini", manifest(id="t.prov2", min_h="0.2.0", extra="provides=some-future_service1\n")), I, E]))
+# un paquete de antes de 0.2.0 con la forma del Navegador (refresh=full, stop_player=1): debe seguir entrando
+w("good_old_contract.hpk", tar([("manifest.ini", manifest(id="t.old", min_h="0.1.0", extra="refresh=full\nback=app\ncategory=internet\n")), I, E]))
 # --- maliciosos / rotos
 w("bad_traversal.hpk", tar([M, I, E, ("../evil.txt", b"pwned")]))
 w("bad_traversal2.hpk", tar([M, I, E, ("data/../../evil.txt", b"pwned")]))
@@ -125,6 +131,9 @@ w("bad_id_long.hpk", tar([("manifest.ini", manifest(id="a" * 49)), I, E]))
 w("bad_version.hpk", tar([("manifest.ini", manifest(version="1.0")), I, E]))
 w("bad_arch.hpk", tar([("manifest.ini", manifest(arch="mipsel-sf")), I, E]))
 w("bad_newer.hpk", tar([("manifest.ini", manifest(min_h="9.0.0")), I, E]))
+w("bad_provides.hpk", tar([("manifest.ini", manifest(min_h="0.2.0", extra="provides=Online Music!\n")), I, E]))
+w("bad_provides_long.hpk", tar([("manifest.ini", manifest(min_h="0.2.0", extra="provides=" + "a" * 24 + "\n")), I, E]))
+w("bad_provides_path.hpk", tar([("manifest.ini", manifest(min_h="0.2.0", extra="provides=../x\n")), I, E]))
 w("bad_exec_trav.hpk", tar([("manifest.ini", manifest(exec="../bin/app")), I, E]))
 w("bad_input.hpk", tar([("manifest.ini", manifest().replace(b"input=touch", b"input=mouse")), I, E]))
 w("bad_noname.hpk", tar([("manifest.ini", manifest().replace(b"name=Prueba\n", b"")), I, E]))

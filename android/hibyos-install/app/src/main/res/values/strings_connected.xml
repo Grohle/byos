@@ -9,7 +9,7 @@
     <string name="sync_home_footer">For a player that already runs ByOS, over Wi-Fi. The steps above are only for the first install.</string>
 
     <string name="sync_unavailable_title">Not in this version of the app</string>
-    <string name="sync_unavailable_text">This build of ByOS Install cannot talk to ByOS Sync yet. Look for a newer version of the app.</string>
+    <string name="sync_unavailable_text">This build of ByOS cannot talk to ByOS Sync yet. Look for a newer version of the app.</string>
 
     <string name="sync_player_h">On the player</string>
     <string name="sync_p1">Join the same Wi-Fi network as this phone.</string>

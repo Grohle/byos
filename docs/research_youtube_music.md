@@ -1,4 +1,13 @@
-# Research: "native YouTube Music" on the HiBy R3 II
+# Research: a native client for YouTube Music on the HiBy R3 II
+
+> **Implemented (18-12-2026):** see `docs/YT_MUSIC.md`. The app ships as **Online Music** (an
+> independent third-party client, not affiliated with, endorsed or sponsored by Google or
+> YouTube; YouTube and YouTube Music are trademarks of Google LLC). It lives in `hibyshell` and
+> works **directly on the device** by default: search, home, album/playlist/artist pages and
+> playback through YouTube Music's InnerTube API from `src/hibynet_yt.inc.c` +
+> `src/yt_inner.inc.c` (no relay, no PC, no account). The optional **Relay** tab keeps the
+> original `relay/ytmusic/hibytube.py` (ytmusicapi + yt-dlp + ffmpeg) for users who prefer it.
+> Tests and the renovated VM bench run are documented in `docs/YT_MUSIC.md`.
 
 Date: 2026-11-09. Inspiration: SimpMusic (Kotlin, Compose Multiplatform).
 Device constraints: Ingenic X1600 (MIPS32r2 LE, ~1 GHz, single core), 57 MB of RAM with ~7–10 MB free while `hiby_player` (~15 MB RSS) and `hibyshell` (~4.5 MB) are running, Linux 4.4, no swap and no JVM, 320x480 touch screen and WiFi.
@@ -202,17 +211,17 @@ Both are trivial on a relay and very expensive to do on the HiBy.
 - The practical risk for personal use is low: IP or account blocks. Even so:
   - **strictly personal** use;
   - no redistribution and no exposing the relay to the Internet;
-  - preferably without login, or with a secondary account. With YouTube Music **Premium**, the use is more defensible, the GVS PoToken is avoided and 256 kbps is available.
+  - preferably without login, or with a secondary account.
 - The offline copy (3c) is the one that clashes most with the ToS, because Premium only allows downloads inside its own app.
 
 ---
 
 ## 4. Recommendation and phased plan
 
-**Architecture: a relay on the LAN plus a native "YT Music" app in `hibyshell`, with the stock player as the audio engine.**
+**Architecture: a relay on the LAN plus a native app (shipped as "Online Music") in `hibyshell`, with the stock player as the audio engine.**
 
 ```
-[HiBy: hibyshell app "YT Music"]  --HTTP LAN-->  [relay: FastAPI + ytmusicapi + yt-dlp(+Deno, PoToken) + ffmpeg]
+[HiBy: hibyshell app "Online Music"]  --HTTP LAN-->  [relay: FastAPI + ytmusicapi + yt-dlp(+Deno, PoToken) + ffmpeg]
    | iOS keyboard already built, lists, RGB565 covers         | /search /home /album /playlist /next(radio) /cover /stream/<id>.opus
    v
 [stock hiby_player] <-- short URL http://relay:8765/stream/<id>.opus  (via local DLNA, m3u with URLs, or radio)
@@ -236,7 +245,7 @@ Both are trivial on a relay and very expensive to do on the HiBy.
   3. fallback: `-f 140` → m4a with faststart.
 - `GET /cover/<id>?w=96` → small JPEG, which the HiBy decodes with the IJG library that `hibywall` already uses.
 
-**App in `hibyshell`**: a "YouTube Music" icon, a search field using the existing iOS keyboard, a results list, and a tap that starts playback. For playback, in order of preference:
+**App in `hibyshell`**: its own launcher icon, a search field using the existing iOS keyboard, a results list, and a tap that starts playback. For playback, in order of preference:
 - DLNA to localhost, if phase 0 confirms it; this gives play, pause, seek and next;
 - a "YouTube.m3u" `.m3u` on the SD card plus a row in `M3U_TABLE` (like `hibymix`), opened with injected navigation.
 

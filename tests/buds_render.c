@@ -70,10 +70,13 @@ static volatile int wg_fresh;
 #include "i18n.inc.c"
 #include "text.inc.c"
 #include "buds_render_extract.inc"       /* fill_rrect, fill_circle, draw_wrapped (from the shell, as is) */
+#define BUDS_NO_SETTINGS 1
 #include "buds.inc.c"
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
+#define STB_IMAGE_IMPLEMENTATION
+#include "stb_image.h"
 static const char *outdir(void) { return getenv("BUDS_OUT") ? getenv("BUDS_OUT") : "out/buds_render"; }
 static void save(const uint16_t *src, const char *name)
 {
@@ -215,6 +218,62 @@ static void widget_mock(const char *name)
     }
     save(fr0, name);
 }
+/* status bar with the headphone battery (buds_sb_draw): the real bars of theme/topbar.py
+ * (theme/out/topbar_preview_1x.png: 6 bars of 30 px, 3 px apart) as the player draws them, the
+ * indicator in the codec slot, and the bar composed over a wallpaper as Home does it */
+static unsigned char *sb_png; static int sb_w, sb_h;
+static void sb_bar(uint16_t *bar, int k)
+{
+    for (int y = 0; y < 30; y++) for (int x = 0; x < W; x++) {
+        const unsigned char *q = sb_png + ((k * 33 + y) * sb_w + x) * 3;
+        bar[y * W + x] = rgb(q[0], q[1], q[2]);
+    }
+}
+static void sb_compose(uint16_t *dst, const uint16_t *src)   /* compose_statusbar_on (launcher.inc.c) */
+{
+    for (int y = 0; y < 30; y++) {
+        uint16_t *d = dst + y * W; const uint16_t *sr = src + y * W; int k = 22 + y * 10 / 30;
+        for (int x = 0; x < W; x++) {
+            uint16_t p = sr[x]; unsigned r = p >> 11, g = (p >> 5) & 63, b = p & 31;
+            unsigned a = r * 2 > g ? r * 2 : g; if (b * 2 > a) a = b * 2;
+            uint16_t bg = dim565(d[x], k);
+            if (!a) { d[x] = bg; continue; }
+            unsigned na = 63 - a, br = (bg >> 11) * na / 63 + r, bgc = ((bg >> 5) & 63) * na / 63 + g, bb = (bg & 31) * na / 63 + b;
+            if (br > 31) br = 31; if (bgc > 63) bgc = 63; if (bb > 31) bb = 31;
+            d[x] = (uint16_t)(br << 11 | bgc << 5 | bb);
+        }
+    }
+}
+static void sb_render(const char *name, const char *addr)
+{
+    if (!sb_png) { int c; sb_png = stbi_load("theme/out/topbar_preview_1x.png", &sb_w, &sb_h, &c, 3); }
+    if (!sb_png || sb_w != W || sb_h < 6 * 33 - 3) { printf("no theme/out/topbar_preview_1x.png: status bar render skipped\n"); return; }
+    static uint16_t bar[30 * W]; char c[96];
+    for (int i = 0; i < W * H; i++) fr0[i] = rgb(16, 16, 20);
+    /* 1: the bar as HiBy draws it (headphones playing: "aptX HD" in the codec slot) */
+    int y = 8;
+    static const char *const lbl[6] = { "HiBy (sin indicador)", "Auriculares 80 %", "Auriculares 15 %", "Sobre el inicio", "Sobre el inicio, 15 %", "Barra sin codec" };
+    for (int r = 0; r < 6; r++) {
+        sb_bar(bar, r == 5 ? 0 : 4);
+        if (r == 2 || r == 4) { snprintf(c, sizeof c, "60 %s fake 2 15 18\n", addr); cmd(c); } else if (r == 1 || r == 5) { snprintf(c, sizeof c, "61 %s fake 2 84 79\n", addr); cmd(c); }
+        msleep(1150); refresh();
+        if (r) buds_sb_draw(bar);
+        draw_text(fr0, 8, y + 10, lbl[r], 11, rgb(150, 150, 156), 0, 0, H);
+        if (r == 3 || r == 4) {
+            static uint16_t wl[30 * W]; for (int yy = 0; yy < 30; yy++) for (int x = 0; x < W; x++) wl[yy * W + x] = rgb(200 - x / 3, 80 + yy * 2, 120 + x / 4);
+            sb_compose(wl, bar); memcpy(fr0 + (y + 16) * W, wl, sizeof wl);
+        } else memcpy(fr0 + (y + 16) * W, bar, sizeof bar);
+        y += 52;
+    }
+    save(fr0, name);
+    /* the same bar on Home, 2x crop of the left half for reading the detail */
+    static uint16_t big[W * H];
+    for (int i = 0; i < W * H; i++) big[i] = rgb(16, 16, 20);
+    sb_bar(bar, 4); snprintf(c, sizeof c, "62 %s fake 2 84 79\n", addr); cmd(c); msleep(1150); refresh(); buds_sb_draw(bar);
+    for (int yy = 0; yy < 30 * 4; yy++) for (int x = 0; x < W; x++) big[(40 + yy) * W + x] = bar[(yy / 4) * W + 40 + x / 4];
+    draw_text(big, 8, 30, "x4: 40..120", 11, rgb(150, 150, 156), 0, 0, H);
+    char n2[80]; snprintf(n2, sizeof n2, "%s_zoom", name); save(big, n2);
+}
 int main(void)
 {
     (void)ui_lang_sys; (void)kb_cfg_height; (void)kb_cfg_numrow; (void)kb_cfg_layout; (void)kb_cfg_layouts;
@@ -284,6 +343,42 @@ int main(void)
         buds_cpy(bu_pop_addr, 18, N); bu_pop_t = now_ms(); bu_pop_gen++;
         wallpaper(fr0); bu_rec = 1; bu_nel = 0; buds_popup_draw(fr0, 1); bu_rec = 0; snprintf(n, sizeof n, "%s_25c_popup_nothing", lc[li]); layout_check(n, 0); save(fr0, n);
         snprintf(n, sizeof n, "%s_26_widget", lc[li]); widget_mock(n);
+        /* Soundcore (15-12): Life Q30 over-ears (sound modes and EQ writable), P40i (case, read-only) */
+        { const char *Q = "F0:5C:77:A1:30:28", *P4 = "F0:5C:77:A1:39:55";
+          cmd("50 F0:5C:77:A1:30:28 connect 0 0 0\n"); msleep(1900); refresh();
+          snprintf(n, sizeof n, "%s_27_soundcore_q30", lc[li]); page(BP_DEV, Q, 0, 0, "Auriculares", 0, n);
+          snprintf(n, sizeof n, "%s_27b_soundcore_q30_scrolled", lc[li]); page(BP_DEV, Q, 0, 0, "Auriculares", -1, n);
+          cmd("51 F0:5C:77:A1:30:28 eq 11 0 0\n"); msleep(300); refresh();
+          snprintf(n, sizeof n, "%s_28_soundcore_q30_eq", lc[li]); page(BP_EQ, Q, 0, 0, "Soundcore Life Q30", 0, n);
+          snprintf(n, sizeof n, "%s_28b_soundcore_q30_eq_end", lc[li]); page(BP_EQ, Q, 0, 0, "Soundcore Life Q30", -1, n);
+          buds_cpy(bu_pop_addr, 18, Q); bu_pop_t = now_ms(); bu_pop_on = 1; bu_pop_gen++;
+          wallpaper(fr0); bu_rec = 1; bu_nel = 0; buds_popup_draw(fr0, 1); bu_rec = 0; snprintf(n, sizeof n, "%s_29_popup_soundcore_q30", lc[li]); layout_check(n, 0); save(fr0, n);
+          if (li == 0) { sb_render("es_31_statusbar", Q); }
+          cmd("52 F0:5C:77:A1:39:55 connect 0 0 0\n"); msleep(1900); refresh();
+          snprintf(n, sizeof n, "%s_30_soundcore_p40i", lc[li]); page(BP_DEV, P4, 0, 0, "Auriculares", 0, n);
+          snprintf(n, sizeof n, "%s_30b_soundcore_p40i_eq", lc[li]); page(BP_EQ, P4, 0, 0, "Soundcore P40i", 0, n);
+          buds_cpy(bu_pop_addr, 18, P4); bu_pop_t = now_ms(); bu_pop_on = 1; bu_pop_gen++;
+          wallpaper(fr0); bu_rec = 1; bu_nel = 0; buds_popup_draw(fr0, 1); bu_rec = 0; snprintf(n, sizeof n, "%s_29b_popup_soundcore_p40i", lc[li]); layout_check(n, 0); save(fr0, n);
+          if (li == 0) { sb_render("es_31b_statusbar_p40i", P4); }
+          snprintf(n, sizeof n, "%s_26b_widget_soundcore", lc[li]); widget_mock(n); }
+        /* Bose (15-12): QC35 II (ANR off / low / high), QC Ultra Earbuds 2nd Gen (Quiet / Aware / Immersion) */
+        { const char *B35 = "F0:5C:77:B0:40:20", *BU = "F0:5C:77:B0:40:62";
+          cmd("70 F0:5C:77:B0:40:20 connect 0 0 0\n"); msleep(1900); refresh();
+          snprintf(n, sizeof n, "%s_40_bose_qc35", lc[li]); page(BP_DEV, B35, 0, 0, "Auriculares", 0, n);
+          snprintf(n, sizeof n, "%s_40b_bose_qc35_scrolled", lc[li]); page(BP_DEV, B35, 0, 0, "Auriculares", -1, n);
+          buds_cpy(bu_pop_addr, 18, B35); bu_pop_t = now_ms(); bu_pop_on = 1; bu_pop_gen++;
+          wallpaper(fr0); bu_rec = 1; bu_nel = 0; buds_popup_draw(fr0, 1); bu_rec = 0; snprintf(n, sizeof n, "%s_41_popup_bose_qc35", lc[li]); layout_check(n, 0); save(fr0, n);
+          cmd("71 F0:5C:77:B0:40:62 connect 0 0 0\n"); msleep(1900); refresh();
+          snprintf(n, sizeof n, "%s_42_bose_ultra_earbuds", lc[li]); page(BP_DEV, BU, 0, 0, "Auriculares", 0, n);
+          cmd("72 F0:5C:77:B0:40:62 noise 3 0 0\n"); msleep(400); refresh();
+          snprintf(n, sizeof n, "%s_43_bose_ultra_immersion", lc[li]); page(BP_DEV, BU, 0, 0, "Auriculares", 0, n);
+          cmd("73 F0:5C:77:B0:40:62 noise 1 0 0\n"); msleep(400); refresh();
+          buds_cpy(bu_pop_addr, 18, BU); bu_pop_t = now_ms(); bu_pop_on = 1; bu_pop_gen++;
+          wallpaper(fr0); bu_rec = 1; bu_nel = 0; buds_popup_draw(fr0, 1); bu_rec = 0; snprintf(n, sizeof n, "%s_44_popup_bose_ultra_earbuds", lc[li]); layout_check(n, 0); save(fr0, n);
+          snprintf(n, sizeof n, "%s_45_widget_bose", lc[li]); widget_mock(n);
+          if (li == 0) sb_render("es_46_statusbar_bose", BU);
+          snprintf(n, sizeof n, "%s_47_supported_bose", lc[li]); page(BP_SUPPB, "", BB_BOSE, 0, "Dispositivos compatibles", 0, n);
+          snprintf(n, sizeof n, "%s_47b_supported_bose_end", lc[li]); page(BP_SUPPB, "", BB_BOSE, 0, "Dispositivos compatibles", -1, n); }
     }
     /* empty state */
     ui_lang = LANG_EN; bvn = 0; { static struct bpage pg; memset(&pg, 0, sizeof pg); pg.kind = BP_LIST; bvh.pid = 1; bu_build(&pg); bu_scroll = 0; bu_rec = 1; bu_nel = 0; bu_render(fr0, &pg, -1); bu_rec = 0; layout_check("en_00_empty", BU_TOP); save(fr0, "en_00_empty"); }

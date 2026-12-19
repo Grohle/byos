@@ -197,7 +197,7 @@ static void card_to_home(const uint16_t *home, const uint16_t *img, int x0, int 
 static void player_card(uint16_t *d)
 {
     if (np_card(d)) return;                 /* la pagina real de Reproduciendo (nowui) */
-    static uint16_t cov[128 * 128]; struct np_info ni; int cok = 0;
+    static uint16_t cov[NP_COVER * NP_COVER]; struct np_info ni; int cok = 0;
     npx_snapshot(&ni, cov, &cok);
     for (int i = 0; i < W * H; i++) d[i] = rgb(22, 22, 24);
     if (cok) npx_blit_cover(d, cov, 40, 70, 240, 16);
@@ -223,7 +223,7 @@ static int sw_loop(const uint16_t *bg, const uint16_t *c0, const uint16_t *c1, i
         if (!read_pkt(&p, 300) || !p.down) continue;
         int tx = p.x, ty = p.y, mode = 0, lx = tx, ly = ty, hit = -1;
         double o0 = off, vx = 0, vy = 0, lt = now_ms(), lift = 0;
-        if (ty >= 456) { while (cur_down && read_pkt(&p, 1000)) {} res = SW_HOME; break; }
+        if (ty >= YB(456)) { while (cur_down && read_pkt(&p, 1000)) {} res = SW_HOME; break; }
         for (int i = 0; i < ncard; i++) { int x, y, w, h; card_geom(i, off, CARD_S, 0, &x, &y, &w, &h); if (tx >= x && tx < x + w && ty >= y - 30 && ty < y + h) hit = i; }
         int closable = hit == 0 && has_app;
         while (cur_down && read_pkt(&p, 3000)) {   /* hasta soltar: una pausa del dedo no es un toque */
@@ -515,7 +515,7 @@ static int top_gesture_off;                                /* dentro de Reproduc
 static int back_zone(int sx, int sy)
 {
     if (sy < G_TOP) return top_gesture_off ? 0 : (sx < W / 2 ? G.top : G.top_r) != GA_NONE ? 5 : 0;
-    if (sy >= 456) return 0;
+    if (sy >= YB(456)) return 0;
     if (sx < BK_WIDE) return sx < BK_EDGE ? 1 : 3;
     if (sx >= W - BK_WIDE) return sx >= W - BK_EDGE ? 2 : 4;
     return 0;
@@ -652,11 +652,11 @@ static int edge_dispatch(struct pkt *p, const uint16_t *v, int plane)
      * claramente hacia la derecha: asi el "atras" antiguo de HiBy nunca llega a dispararse */
     int wide = 0;
     int guard = !plane && sy >= G_TOP && sy < 100 && sx >= BK_WIDE && sx < W - BK_WIDE;          /* franja de guarda del panel antiguo */
-    if (sy >= 456) zone = 1; else if (sy < G_TOP || guard) zone = 3; else if (sx < BK_EDGE) zone = 4; else if (sx >= W - BK_EDGE) zone = 5;
+    if (sy >= YB(456)) zone = 1; else if (sy < G_TOP || guard) zone = 3; else if (sx < BK_EDGE) zone = 4; else if (sx >= W - BK_EDGE) zone = 5;
     else if (sx < BK_WIDE && G.left == GA_BACK) { zone = 4; wide = 1; }
     else if (sx >= W - BK_WIDE && G.right == GA_BACK) { zone = 5; wide = 1; }
     if (!zone) {
-        if (sy >= 420 || sy < 44 || sx < 48 || sx >= W - 48) lg("toque cerca del borde %d,%d: sin zona", sx, sy);
+        if (sy >= YB(420) || sy < 44 || sx < 48 || sx >= W - 48) lg("toque cerca del borde %d,%d: sin zona", sx, sy);
         return 0;
     }
     int act = zone == 1 ? (plane ? GA_HOME : G.bottom_app) : zone == 3 ? (sx < W / 2 ? G.top : G.top_r) : zone == 4 ? G.left : G.right;

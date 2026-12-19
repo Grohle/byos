@@ -165,7 +165,7 @@ static int sl_value(const struct srow *rw, int v0, int dx)      /* arrastre rela
 
 /* ------------------------------------------------------------------ iconos de las filas (iOS) */
 enum { IC_NONE, IC_WIFI, IC_BT, IC_STREAM, IC_USB, IC_GENERAL, IC_DISPLAY, IC_SOUND, IC_BATTERY, IC_LIBRARY,
-       IC_HOME, IC_GESTURE, IC_CC, IC_KB, IC_DEV, IC_SYNC, IC_N };
+       IC_HOME, IC_GESTURE, IC_CC, IC_KB, IC_DEV, IC_SYNC, IC_SCROB, IC_BUDS, IC_N };
 static struct sprite ic_spr[IC_N]; static int ic_loaded;
 static void ic_load(void)
 {
@@ -209,7 +209,7 @@ static void sp_icon(uint16_t *d, int x, int y, int ic)
 {
     static const uint8_t col[IC_N][3] = { { 0, 0, 0 }, { 10, 132, 255 }, { 10, 132, 255 }, { 52, 199, 89 }, { 88, 86, 214 }, { 142, 142, 147 },
         { 10, 132, 255 }, { 255, 45, 85 }, { 52, 199, 89 }, { 252, 61, 57 }, { 88, 86, 214 }, { 255, 149, 0 }, { 142, 142, 147 },
-        { 120, 120, 126 }, { 99, 99, 102 }, { 48, 176, 199 } };
+        { 120, 120, 126 }, { 99, 99, 102 }, { 48, 176, 199 }, { 213, 16, 7 }, { 142, 142, 147 } };
     if (ic <= 0 || ic >= IC_N) return;
     if (!ic_loaded) ic_load();
     uint16_t bg = rgb(col[ic][0], col[ic][1], col[ic][2]), w = 0xFFFF;
@@ -246,6 +246,14 @@ static void sp_icon(uint16_t *d, int x, int y, int ic)
         for (int r = 0; r < 2; r++) for (int k = 0; k < 5; k++) fill_rrect(d, (int)cx - 8 + k * 3 + r, (int)cy - 3 + r * 3, 2, 2, 0, w, 255);
         fill_rrect(d, (int)cx - 5, (int)cy + 3, 10, 2, 0, w, 255); break;
     case IC_SYNC: sync_glyph(d, cx, cy, 1.f, w); break;          /* ByOS Sync */
+    case IC_SCROB:                                             /* scrobbling: ondas a los dos lados de un punto */
+        fill_circle(d, cx, cy, 2.4f, w, 255);
+        for (int sd = -1; sd <= 1; sd += 2) for (int rg = 1; rg <= 2; rg++) for (int a = -45; a <= 45; a += 9) {
+            float t = a * 0.01745f, r = 2.5f + rg * 3.6f; fill_circle(d, cx + sd * cosf(t) * r, cy + sinf(t) * r, 0.85f, w, 255); }
+        break;
+    case IC_BUDS:                                              /* auriculares: diadema y dos almohadillas */
+        for (int a = 180; a <= 360; a += 6) { float t = a * 0.01745f; fill_circle(d, cx + cosf(t) * 7.5f, cy + 1 + sinf(t) * 7.5f, 0.95f, w, 255); }
+        fill_rrect(d, (int)cx - 10, (int)cy, 5, 8, 2, w, 255); fill_rrect(d, (int)cx + 5, (int)cy, 5, 8, 2, w, 255); break;
     case IC_DEV:                                               /* </> */
         sp_line(d, cx - 4, cy - 5, cx - 8.5f, cy, 0.95f, w); sp_line(d, cx - 8.5f, cy, cx - 4, cy + 5, 0.95f, w);
         sp_line(d, cx + 4, cy - 5, cx + 8.5f, cy, 0.95f, w); sp_line(d, cx + 8.5f, cy, cx + 4, cy + 5, 0.95f, w);
@@ -600,6 +608,7 @@ static void nav_cc(void), nav_power(void), nav_ota(void);
 
 #define ROW(t, ty, iv, op, no, f, v, g) (struct srow){ t, ty, iv, op, no, f, v, g }
 static void page_root(struct spage *p);   /* raiz y General: sysset.inc.c */
+static void page_ota(struct spage *p); static void ota_prep(void);   /* ota.inc.c */
 /* idiomas por su propio nombre (como iOS); los 13 del firmware de HiBy */
 static void page_lang(struct spage *p)
 {
@@ -619,7 +628,7 @@ static void page_lang(struct spage *p)
 static void page_home(struct spage *p)
 {
     *p = (struct spage){ "Inicio" };
-    p->hero = 186; p->hero_fn = home_hero;
+    p->hero = 186 + HP_PH - 144; p->hero_fn = home_hero;
     p->secs[0] = (struct ssec){ "DISEÑO", 0, { ROW("Tamaño de iconos", R_CHOICE, &set_icon_idx, O_ICON, 3, apply_home, 0, 0),
                                                ROW("Columnas", R_CHOICE, &set_cols_idx, O_COLS, 3, apply_home, 0, 0),
                                                ROW("Nombres de las apps", R_TOGGLE, &set_labels, 0, 0, apply_look, 0, 0),
@@ -669,12 +678,26 @@ static void page_kbs(struct spage *p)
     p->nsec = 2;
 }
 static const char *adb_footer(void) { return set_adb_mode == 2 ? "ADB_HELP_USB" : set_adb_mode == 1 ? "ADB_HELP_WIFI" : "ADB_HELP_OFF"; }
+/* 1.2.4: pause HiBy's unused pollers while ByOS is in front (hm_shared.h v9). Off = the lease goes
+ * to 0 at once and the shim lets every held thread go. Without a shim that supports it (park_ver
+ * 0) the row is dimmed. */
+static void park_lease(int on);
+static void apply_park(void) { lconf_save(); park_lease(park_on && st && st->capture && !st->held); }
+static const char *v_xruns(void)
+{
+    static char b[16];
+    snprintf(b, sizeof b, "%u", st && st->park_ver ? st->pcm_xruns : 0);
+    return st && st->park_ver ? b : "—";
+}
 static void page_dev(struct spage *p)
 {
     *p = (struct spage){ "Desarrollador" };
     p->secs[0] = (struct ssec){ "ADB", adb_footer(), { ROW("ADB", R_CHOICE, &set_adb_mode, O_ADB, 3, apply_adb, 0, 0),
                                                          ROW("Dirección", R_INFO, 0, 0, 0, 0, v_adb_addr, 0) }, set_adb_mode == 1 ? 2 : 1 };
-    p->nsec = 1;
+    struct srow pk = ROW("Pausar servicios sin uso", R_TOGGLE, &park_on, 0, 0, apply_park, 0, 0);
+    pk.dis = !st || !st->park_ver;
+    p->secs[1] = (struct ssec){ "EXPERIMENTAL", "PARK_HELP", { pk, ROW("Cortes de audio", R_INFO, 0, 0, 0, 0, v_xruns, 0) }, 2 };
+    p->nsec = 2;
 }
 /* ------------------------------------------------------------------ Audio y funciones ocultas
  * - Filtro digital del ES9219: 8 formas con el modulo parcheado (0.5.4+); sin parche solo 0/6.
@@ -689,10 +712,24 @@ static const char *const O_FILT8[] = { "Rápido, fase lineal", "Lento, fase line
 static const int V_FILT8[] = { 0, 1, 2, 3, 4, 6, 7 };
 static const char *const O_FILT2[] = { "Rápido, fase lineal", "Híbrido, fase mínima" };
 static const int V_FILT2[] = { 0, 6 };
+#ifdef HM_MODEL_R1
+/* HiBy R1: CS43131, 3 filters, through the player's own setting (0x21: applied by the player and
+ * kept in user.ini), not amixer: same names as the player's ("fast rolloff", "slow rolloff",
+ * "minimum phase"); translations in lang/dac_tr.inc.c */
+static const char *const O_FILT_CS[] = { "Caída rápida", "Caída lenta", "Fase mínima" };
+static const int V_FILT_CS[] = { 0, 1, 2 };
+static int hs_set(const char *name, int val);      /* hibyset.inc.c (included further down) */
+static int hs_get(const char *name, int *val);
+#endif
 static int au_filt_i, au_filt_max = -1, au_volwarn = 1, au_tfdb, au_tfimg, au_reboot;
 
 static int amixer_filter(int set)        /* set < 0: solo lee; devuelve el valor actual o -1 */
 {
+#ifdef HM_MODEL_R1
+    int cur = -1; au_filt_max = HM_FILTER_HI;
+    if (set >= 0) hs_set("filter", set);
+    return hs_get("filter", &cur) == 0 ? cur : -1;
+#endif
     char v[8]; snprintf(v, sizeof v, "%d", set);
     char *ga[] = { "/usr/bin/amixer", "-c", "0", "cget", "name=Digital Filter", 0 };
     char *sa[] = { "/usr/bin/amixer", "-c", "0", "-q", "cset", "name=Digital Filter", v, 0 };
@@ -702,7 +739,11 @@ static int amixer_filter(int set)        /* set < 0: solo lee; devuelve el valor
     char *m = strstr(out, "max="); if (m) au_filt_max = atoi(m + 4);
     char *c = strstr(out, ": values="); return c ? atoi(c + 9) : -1;
 }
+#ifdef HM_MODEL_R1
+static const int *filt_vals(int *n) { *n = 3; return V_FILT_CS; }
+#else
 static const int *filt_vals(int *n) { if (au_filt_max >= 7) { *n = 7; return V_FILT8; } *n = 2; return V_FILT2; }
+#endif
 static volatile int au_filt_cur = -1;
 static void *audio_boot_th(void *a)      /* amixer tarda: en segundo plano, nunca en la interfaz */
 {
@@ -773,6 +814,13 @@ static void act_reboot(void)
 
 /* ------------------------------------------------------------------ Centro de control (configurable) */
 static int cc_on[CT_N];
+static int cc_np_wide;                    /* definido en cc.inc.c: Reproduciendo ancho (3x2) */
+static int cc_layout_fits(const int *tl, int n, int npwide);
+static void apply_cc_np(void)
+{
+    if (!cc_layout_fits(cc_tiles, cc_ntiles, cc_np_wide)) { cc_np_wide = !cc_np_wide; toast(tr("No caben más controles: quita alguno")); return; }
+    lconf_save();
+}
 static void cc_sync(void) { memset(cc_on, 0, sizeof cc_on); for (int i = 0; i < cc_ntiles; i++) cc_on[cc_tiles[i]] = 1; }
 static void apply_cc(void)
 {
@@ -781,7 +829,7 @@ static void apply_cc(void)
     for (int i = 0; i < cc_ntiles; i++) if (cc_on[cc_tiles[i]]) keep[n++] = cc_tiles[i];
     for (int t = 0; t < CT_N; t++) if (cc_on[t]) { int have = 0; for (int i = 0; i < n; i++) have |= keep[i] == t; if (!have) keep[n++] = t; }
     for (int i = 0; i < n; i++) cells += keep[i] == CT_BT ? 2 : 1;
-    if (cells > CC_CELLS) {                      /* no cabe: se deshace el ultimo cambio */
+    if (cells > CC_CELLS || !cc_layout_fits(keep, n, cc_np_wide)) {   /* no cabe: se deshace el ultimo cambio */
         cc_sync(); toast(tr("No caben más controles: quita alguno")); return;
     }
     memcpy(cc_tiles, keep, sizeof(int) * (size_t)n); cc_ntiles = n; lconf_save();
@@ -789,10 +837,16 @@ static void apply_cc(void)
 static void apply_power(void) { pw_apply(); }
 static int set_nocharge;
 static void apply_nocharge(void) { pw_set_nocharge(set_nocharge); }
+/* limite de carga (power.inc.c): Desactivado / 80 / 85 / 90 % */
+static const char *const O_CHGLIM[] = { "Desactivado", "80 %", "85 %", "90 %" };
+static int set_chglim;
+static void apply_chglim(void) { pw_set_limit(set_chglim ? 75 + 5 * set_chglim : 0); }
+static void chglim_sync(void) { set_chglim = pw_limit == 80 ? 1 : pw_limit == 85 ? 2 : pw_limit == 90 ? 3 : 0; }
 static const char *const O_POWER[] = { "Ahorro", "Normal", "Rendimiento" };
 static void page_cc(struct spage *p)
 {
     *p = (struct spage){ "Centro de control" };
+    p->secs[3] = (struct ssec){ 0, "CC_WIDE_HELP", { ROW("Reproductor ancho", R_TOGGLE, &cc_np_wide, 0, 0, apply_cc_np, 0, 0) }, 1 };
     p->secs[0] = (struct ssec){ "CONTROLES", 0, {
         ROW("Modo avión", R_TOGGLE, &cc_on[8], 0, 0, apply_cc, 0, 0), ROW("Control de ruido", R_TOGGLE, &cc_on[9], 0, 0, apply_cc, 0, 0),
         ROW("Bluetooth", R_TOGGLE, &cc_on[3], 0, 0, apply_cc, 0, 0), ROW("Wi-Fi", R_TOGGLE, &cc_on[4], 0, 0, apply_cc, 0, 0),
@@ -803,7 +857,7 @@ static void page_cc(struct spage *p)
     p->secs[2] = (struct ssec){ "SONIDO", "CC_SOUND_HELP", {
         ROW("Ganancia", R_TOGGLE, &cc_on[CT_GAIN], 0, 0, apply_cc, 0, 0), ROW("MSEB", R_TOGGLE, &cc_on[CT_MSEB], 0, 0, apply_cc, 0, 0),
         ROW("Ecualizador", R_TOGGLE, &cc_on[CT_EQ], 0, 0, apply_cc, 0, 0), ROW("Temporizador", R_TOGGLE, &cc_on[CT_SLEEP], 0, 0, apply_cc, 0, 0) }, 4 };
-    p->nsec = 3;
+    p->nsec = 4;
 }
 static const char *const O_HZ[] = { "45 Hz (de serie)", "60 Hz" };
 static int set_hz_i;
@@ -813,11 +867,12 @@ static void page_power(struct spage *p)
     *p = (struct spage){ "Batería y energía" };
     p->secs[0] = (struct ssec){ 0, "POWER_HELP", { ROW("Modo de energía", R_CHOICE, &pw_mode, O_POWER, 3, apply_power, 0, 0) }, 1 };
     p->secs[1] = (struct ssec){ 0, "NOCHARGE_HELP", { ROW("Solo USB (no cargar)", R_TOGGLE, &set_nocharge, 0, 0, apply_nocharge, 0, 0) }, 1 };
-    p->nsec = 2;
+    p->secs[2] = (struct ssec){ 0, "CHGLIM_HELP", { ROW("Límite de carga", R_CHOICE, &set_chglim, O_CHGLIM, 4, apply_chglim, 0, 0) }, 1 };
+    p->nsec = 3;
     (void)set_hz_i; (void)O_HZ; (void)apply_hz;
 }
 static void nav_cc(void) { cc_sync(); open_page(page_cc, sp_root_name); }
-static void nav_power(void) { set_nocharge = pw_nocharge; set_hz_i = lcd_hz == 60; open_page(page_power, "Ajustes"); }
+static void nav_power(void) { set_nocharge = pw_nocharge; chglim_sync(); set_hz_i = lcd_hz == 60; open_page(page_power, "Ajustes"); }
 
 static const char *v_apps(void) { int n = 0; DIR *d = opendir("/usr/data/hibymod/apps"); struct dirent *e; while (d && (e = readdir(d))) if (e->d_name[0] != '.') n++; if (d) closedir(d); snprintf(sv_buf[3], 64, "%d", n); return sv_buf[3]; }
 /* sp_gone: se salio al inicio con el gesto de la barra; sp_self: app (launcher) que somos */
@@ -854,7 +909,7 @@ static void choice_page(const struct srow *rw, const char *back)
         if (!read_pkt(&p, demo ? 0 : (ps_busy() || now_ms() < toast_until + 40) ? 30 : 300)) continue;
         if (!p.down) continue;
         int x = p.x, yy = p.y;
-        if (yy >= 456 && sp_self >= 0) {                  /* desde abajo: inicio */
+        if (yy >= YB(456) && sp_self >= 0) {                  /* desde abajo: inicio */
             int up = 0; double tw = now_ms();
             while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); if (yy - cur_y > 12) up = 1; }
             if (up && own_home_gesture(x, yy, sp_self)) { sp_gone = 1; break; }
@@ -909,7 +964,7 @@ static void open_page(void (*build)(struct spage *), const char *back)
         int sx = p.x, sy = p.y; double ts = now_ms(); float s0 = sp_scroll; int moved = 0, ly = sy; double lt = ts;
         const struct srow *rw = 0; int hi = sp_hit(&pg, sx, sy, &rw);
         /* desde abajo: inicio (la ventana sigue al dedo; mantener 1 s: multitarea) */
-        if (sy >= 456 && sp_self >= 0) {   /* (sp_self < 0: abierta desde el modo edicion del inicio) */
+        if (sy >= YB(456) && sp_self >= 0) {   /* (sp_self < 0: abierta desde el modo edicion del inicio) */
             int up = 0; double tw = now_ms();
             while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); if (sy - cur_y > 12) up = 1; }
             if (up) {
@@ -1033,15 +1088,17 @@ static void settings_run(int ix, int iy, int mode)
     int a = last_app >= 0 && last_app < NAPPS ? last_app : app_by_id("settings");
     sp_self = a; sp_gone = 0;
     void (*root_fn)(struct spage *) = mode == 1 ? page_usb_root : mode == 2 ? page_pers
-        : mode == 3 ? page_power : mode == 4 ? page_sound : mode == 5 ? page_display : mode == 6 ? page_cc : page_root;
+        : mode == 3 ? page_power : mode == 4 ? page_sound : mode == 5 ? page_display : mode == 6 ? page_cc
+        : mode == 7 ? page_ota : page_root;
     /* paginas abiertas directamente (mantener pulsado en el Centro de control): lo mismo que
      * hace su fila de Ajustes antes de abrirla */
-    if (mode == 3) set_nocharge = pw_nocharge;
+    if (mode == 3) { set_nocharge = pw_nocharge; chglim_sync(); }
     if (mode == 4) audio_sync();
+    if (mode == 7) ota_prep();                       /* la tienda: ACTUALIZAR una app incluida */
     if (mode == 5) { int b = sysfs_get(BL_PATH, -1); ui_bright = b < 0 ? (ps_ok[PS_BRIGHT] ? ps_v[PS_BRIGHT] : 50) : b * 100 / 101;
                      if (ui_bright < 1) ui_bright = 1; if (ui_bright > 100) ui_bright = 100; }
     sp_root_name = mode == 2 ? "Personalizar" : "Ajustes";
-    int deep = mode >= 3 && mode <= 6;               /* pagina concreta: debajo, la raiz de Ajustes */
+    int deep = mode >= 3 && mode <= 7;               /* pagina concreta: debajo, la raiz de Ajustes */
     struct spage root; root_fn(&root);
     sp_scroll = 0;
     sp_render(img_app, &root, -1, deep ? sp_root_name : 0);

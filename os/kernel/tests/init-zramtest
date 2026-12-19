@@ -1,0 +1,48 @@
+#!/bin/sh
+# K1 zram runtime test, PID 1 of a QEMU malta initramfs (tests/zram_qemu.sh):
+# the real initramfs/zram.sh with its defaults, the K1 busybox applets, then
+# memory pressure past physical RAM and a data check after swap-in.
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev 2>/dev/null
+k() { echo "k1test: $*"; }
+. /zram.sh
+r=PASS
+fail() { echo "K1-FAIL: $*"; r=FAIL; }
+hog=$(sed -n 's/.*k1hog=\([0-9]*\).*/\1/p' /proc/cmdline)
+echo "=== $(uname -r) | $(grep MemTotal /proc/meminfo | tr -s ' ') | hog ${hog:=48} MiB"
+
+zram_start || fail "zram_start"
+grep -q '^/dev/zram0 ' /proc/swaps || fail "zram0 not in /proc/swaps"
+cat /proc/swaps
+echo "algorithm: $(cat /sys/block/zram0/comp_algorithm)"
+grep -q '\[lz4\]' /sys/block/zram0/comp_algorithm || fail "lz4 not selected"
+[ "$(cat /proc/sys/vm/swappiness)" = 80 ] || fail "swappiness"
+[ "$(cat /proc/sys/vm/page-cluster)" = 0 ] || fail "page-cluster"
+set -- $(cat /sys/block/zram0/mm_stat)
+[ "$4" = $((14 * 1024 * 1024)) ] || fail "mem_limit $4"
+[ "$(cat /sys/block/zram0/disksize)" = $((32 * 1024 * 1024)) ] || fail "disksize"
+zram_sample
+
+t0=$(cut -d' ' -f1 /proc/uptime)
+/memhog "$hog" 2 || fail "memhog exit $?"
+t1=$(cut -d' ' -f1 /proc/uptime)
+echo "memhog took $t0 -> $t1 s"
+zram_sample
+set -- $(cat /sys/block/zram0/mm_stat)
+[ "$1" -gt 0 ] || fail "nothing went to zram"
+[ "$5" -le "$4" ] || fail "max_used $5 above mem_limit $4"
+[ "$2" -gt 0 ] && echo "ratio orig/compr: $(($1 * 100 / $2))/100, max pool $(($5 / 1024)) KiB"
+grep -E "^(pswpin|pswpout|pgmajfault|compact_stall|compact_success) " /proc/vmstat
+
+zram_stop
+grep -q '^/dev/zram0 ' /proc/swaps && fail "zram0 still on after zram_stop"
+ZRAM=off
+zram_start
+grep -q '^/dev/zram0 ' /proc/swaps && fail "ZRAM=off ignored"
+ZRAM=on
+zram_start && grep -q '^/dev/zram0 ' /proc/swaps || fail "restart after stop"
+echo "K1-QEMU-$r"
+sync
+poweroff -f

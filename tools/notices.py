@@ -66,6 +66,7 @@ ARTEFACTS = {
         "LICENSES/glibc-LICENSES.txt",           # hibymod_disp.so
         "LICENSES/LGPL-2.1.txt",                 # glibc pieces in hibymod_disp.so
         "LICENSES/OFL-1.1-Inter.txt",            # digits and images drawn with Inter
+        "LICENSES/AutoEq-LICENSE.txt",           # shell/autoeq: the bundled AutoEq profiles
     ],
 
     # ByOS-Patcher-<version>-python.zip: Python scripts, vendor/pycdlib and a copy of overlay/.
@@ -118,6 +119,13 @@ ARTEFACTS = {
     # Hello sample app: bin/hola with the Terminus bitmap font.
     "hpk:org.hibymod.hola": _MIPS_RUNTIME + [
         "LICENSES/OFL-1.1-Terminus.txt",
+    ],
+
+    # Online Music service package (apps/ytmusic): bin/omusic-yt, an HTTPS client with Mbed TLS.
+    # It uses the CA list of the firmware (sd-payload), so it carries no copy of it.
+    "hpk:org.byos.onlinemusic.yt": _MIPS_RUNTIME + [
+        "LICENSES/MbedTLS-LICENSE.txt",
+        "LICENSES/Apache-2.0.txt",
     ],
 }
 

@@ -948,7 +948,7 @@ static int bk_toc(void)
         } else if (!read_pkt(&p, 400)) continue;
         if (!p.down) continue;
         int sx = p.x, sy = p.y; double ts = now_ms();
-        if (sy >= 456) {
+        if (sy >= YB(456)) {
             int up = 0; double tw = now_ms();
             while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); if (sy - cur_y > 12) up = 1; }
             if (up) { bk_toc_render(fr0, -1, cur); if (own_home_gesture(sx, sy, app_by_id(BK_APPID))) return -1; continue; }
@@ -1035,7 +1035,7 @@ static int bk_reader(void)
         if (!p.down) continue;
         int sx = p.x, sy = p.y; double ts = now_ms();
         /* desde abajo: inicio */
-        if (sy >= 456) {
+        if (sy >= YB(456)) {
             int up = 0; double tw = now_ms();
             while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); if (sy - cur_y > 12) up = 1; }
             if (up) { bk_save(1); bk_frame(rd_chrome ? 32 : 0); if (own_home_gesture(sx, sy, app_by_id(BK_APPID))) return 1; bk_show(); continue; }
@@ -1054,7 +1054,7 @@ static int bk_reader(void)
                 } else if (m == 1) bk_sheet();
                 bk_show(); continue;
             }
-            if (sy >= H - 66 && sy < 456 && sx < W - 80) {    /* barra de progreso */
+            if (sy >= H - 66 && sy < YB(456) && sx < W - 80) {    /* barra de progreso */
                 bk_anim = 1;
                 int x0 = 24, x1 = W - 92, tch = rd_ch, tpg = rd_pg;
                 while (cur_down) {
@@ -1299,7 +1299,7 @@ static void books_app_at(int ix, int iy)
         }
         if (!p.down) continue;
         int sx = p.x, sy = p.y; double ts = now_ms();
-        if (sy >= 456) {   /* desde abajo: inicio (la ventana sigue al dedo; mantener 1 s: multitarea) */
+        if (sy >= YB(456)) {   /* desde abajo: inicio (la ventana sigue al dedo; mantener 1 s: multitarea) */
             int up = 0; double tw = now_ms();
             while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); if (sy - cur_y > 12) up = 1; }
             if (up) { bk_lib_render(fr0, -1); if (own_home_gesture(sx, sy, app_by_id(BK_APPID))) { gone = 1; break; } bk_lib_present(-1); continue; }

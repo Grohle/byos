@@ -1,0 +1,67 @@
+--- nand_image.py
++++ nand_image.py	2026-12-18 12:08:36.915331500 +0100
+@@ -230,7 +230,7 @@
+         print(f"ota      off=0x{ota_off + off_in_ota:08x} value={value!r} (padded 256 B)")
+ 
+ 
+-def patch_rootfs_no_cywdhd(rootfs_path, workdir):
++def patch_rootfs_no_cywdhd(rootfs_path, workdir, skip_cywdhd=True, overlay=None):
+     """Return a rebuilt squashfs with module_driver/cywdhd.sh commented out.
+ 
+     The stock cywdhd.sh power-cycles the missing BCM4343 SDIO Wi-Fi chip for
+@@ -251,7 +251,7 @@
+         raise SystemExit(f"--skip-cywdhd: no module_driver init script in rootfs: {e}")
+     changed = False
+     out = []
+-    for line in lines:
++    for line in (lines if skip_cywdhd else []):
+         stripped = line.lstrip()
+         if "cywdhd.sh" in stripped and not stripped.startswith("#"):
+             indent = line[:len(line) - len(stripped)]
+@@ -259,11 +259,16 @@
+             changed = True
+         else:
+             out.append(line)
+-    with open(script, "w", encoding="utf-8", newline="\n") as fh:
+-        fh.writelines(out)
++    if skip_cywdhd:
++        with open(script, "w", encoding="utf-8", newline="\n") as fh:
++            fh.writelines(out)
++    if overlay:
++        # K4: copy a debug overlay (etc/init.d/S99k4probe, usr/bin/k4memhog, etc/k4.conf)
++        subprocess.run(["cp", "-a", overlay.rstrip("/") + "/.", root], check=True)
++        print(f"rootfs   overlay {overlay} copied")
+     out_img = os.path.join(workdir, "rootfs-nocywd.squashfs")
+     subprocess.run(["mksquashfs", root, out_img, "-comp", "lzo",
+-                    "-b", "131072", "-noappend", "-no-progress"],
++                    "-b", "131072", "-noappend", "-no-progress", "-all-root"],
+                    check=True, stdout=subprocess.DEVNULL)
+     print(f"rootfs   --skip-cywdhd: {'comment' if changed else 'kept'} cywdhd init; "
+           f"rebuilt {out_img}")
+@@ -285,6 +290,8 @@
+                     help="total flash data size in MiB (128 = 1 Gbit part)")
+     ap.add_argument("--upt", metavar="FILE",
+                     help="HiBy firmware .upt: extract its kernel and rootfs (MD5-verified)")
++    ap.add_argument("--overlay", metavar="DIR",
++                    help="K4: copy DIR on top of the rootfs (repacks squashfs)")
+     for name, _, _ in PARTITIONS:
+         if name != "ota":
+             ap.add_argument("--" + name, metavar="FILE")
+@@ -316,7 +323,7 @@
+ 
+     with tempfile.TemporaryDirectory(prefix="hiby-rootfs-") as tmproot:
+         rootfs_override = None
+-        if args.skip_cywdhd:
++        if args.skip_cywdhd or args.overlay:
+             src = args.rootfs
+             if not src and upt and "rootfs" in upt:
+                 src = os.path.join(tmproot, "rootfs-from-upt.squashfs")
+@@ -324,7 +331,7 @@
+                     rf.write(upt["rootfs"][1])
+             if not src:
+                 raise SystemExit("--skip-cywdhd needs --rootfs or --upt")
+-            rootfs_override = patch_rootfs_no_cywdhd(src, tmproot)
++            rootfs_override = patch_rootfs_no_cywdhd(src, tmproot, args.skip_cywdhd, args.overlay)
+ 
+         with open(args.out, "wb") as f:
+             f.truncate(total)

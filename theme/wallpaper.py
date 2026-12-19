@@ -37,7 +37,9 @@ def dither565(img):
     return img
 
 
-def aurora():
+def aurora(h=None):
+    """h: height of the area under the status bar (default H = 450, the R3 II; the R1 shell: 503)"""
+    H = h or globals()["H"]
     base = Image.new("RGB", (W, H), (5, 6, 26))
     layer = Image.new("RGB", (W, H), (0, 0, 0))
     d = ImageDraw.Draw(layer)

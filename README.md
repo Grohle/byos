@@ -28,11 +28,19 @@ HiBy's own music player and audio path exactly as they are and builds a new syst
 them:
 - an iOS-style home screen with a dock of four apps and a widgets page;
 - system-wide gestures and a multitasking switcher;
-- a Control Center with Airplane Mode, headphone noise control and Bluetooth;
-- a new Music app with synced lyrics, cover-art search and a tag editor;
-- Books (e-books and audiobooks), Vinyl (free music), Gutenberg, Radio, Headphones and Files;
+- a Control Center with Airplane Mode, headphone noise control, Bluetooth and a wide player;
+- a new Music app with synced lyrics, cover-art search, a tag editor, history and Last.fm /
+  ListenBrainz scrobbling;
+- its own sound editors (equalizer, MSEB, parametric EQ with AutoEq profiles) and a
+  tube-amp DAC app;
+- Books (e-books and audiobooks), Podcasts, Vinyl (free music), Gutenberg, Radio, Files and
+  **Online Music (beta)**;
 - an app store: the included apps come preinstalled and can be updated or uninstalled;
-- over-the-air updates from this project's releases;
+- backups of your settings, home screen, sound presets and sources, on the SD card, the
+  computer, the phone or Google Drive;
+- the **ByOS** app for the computer and the phone: the HiBy's library, playlists, organizing
+  (artist names, covers, lyrics), backups and installing ByOS;
+- over-the-air updates from this project's releases, with an optional beta channel;
 - a long list of fixes and hidden features unlocked from the stock firmware.
 
 Everything is written for a 57 MB RAM, 320×480 device and tested on the real player, frame
@@ -62,6 +70,7 @@ on these pages were taken on a real HiBy R3 II (2025).
 - [ADB and developer tools](#adb-and-developer-tools)
 - [Building from source](#building-from-source)
 - [How it works](#how-it-works)
+- [Porting ByOS to other players](#porting-byos-to-other-players)
 - [Known issues](#known-issues)
 - [Support the project](#support-the-project)
 - [Licence](#licence)
@@ -79,10 +88,13 @@ known limitations: see the **[app index](apps/README.md)**.
 | <img src="docs/media/apps/icons/gutenberg_64.png" width="32" alt=""> | [Gutenberg](apps/gutenberg/README.md) | Project Gutenberg books and LibriVox audiobooks, to download and read | Beta |
 | <img src="docs/media/apps/icons/freemusic_64.png" width="32" alt=""> | [Vinyl](apps/freemusic/README.md) | Free and Creative Commons music (Internet Archive, Jamendo, your own sources), with format and quality | Beta |
 | <img src="docs/media/apps/icons/radio_64.png" width="32" alt=""> | Radio ([docs/RADIO.md](docs/RADIO.md)) | Internet radio: the Radio Browser directory, a built-in list of European public radio (HLS included), your own sources and stations | Beta |
-| <img src="docs/media/apps/icons/settings_64.png" width="32" alt=""> | [Settings](apps/settings/README.md) | Player and system settings, USB DAC, home screen, gestures, Control Center, keyboard, updates (the old Customize app is now part of it) | Beta |
+| <img src="docs/media/apps/icons/podcasts_64.png" width="32" alt=""> | Podcasts ([docs/PODCASTS.md](docs/PODCASTS.md)) | 775 shows built in (Spanish, English and French first) that open without Wi-Fi, the Apple Podcasts directory, your own sources (RSS, OPML), follow, download, listen while it downloads, resume | Beta (new sources in 1.2) |
+| <img src="docs/media/apps/icons/ytmusic_64.png" width="32" alt=""> | [Online Music](apps/ytmusic/README.md) | **Available in the App Store, not built in.** Search and listen on the HiBy through its DAC: an independent third-party client for YouTube Music that runs on the device (no relay, PC or account needed; search, shelves, albums, artists, playlists), plus an optional LAN relay for personal account cookies | Beta (App Store) |
+| <img src="docs/media/apps/icons/dac_64.png" width="32" alt=""> | DAC ([docs/DAC_APP.md](docs/DAC_APP.md)) | USB DAC mode as a tube amp: tubes that warm up, nixie sample rate, VU needles on the real signal, gain and filter knobs | New in 1.1 |
+| <img src="docs/media/apps/icons/wavify_64.png" width="32" alt=""> | Wavify ([research](docs/research_spotify_client.md)) | The HiBy as a Spotify Connect speaker (Premium), your playlists and playlist import | Prototype (not on the home screen yet) |
+| <img src="docs/media/apps/icons/settings_64.png" width="32" alt=""> | [Settings](apps/settings/README.md) | Player and system settings, USB DAC, headphones, home screen, gestures, Control Center, keyboard, backups, updates (the old Customize app is now part of it) | Beta |
 | <img src="docs/media/apps/icons/wireless_64.png" width="32" alt=""> | [Wireless](apps/wireless/README.md) | Wi-Fi and Bluetooth | Beta |
-| <img src="docs/media/apps/icons/appstore_64.png" width="32" alt=""> | [Apps](apps/store/README.md) | App store: repositories, `.hpk` files, SD card installs, backups | Beta |
-| <img src="docs/media/apps/icons/headphones_64.png" width="32" alt=""> | [Headphones](apps/headphones/README.md) | AirPods, Galaxy Buds, Nothing, Sony, Soundcore and Fast Pair: battery, noise control | In development |
+| <img src="docs/media/apps/icons/appstore_64.png" width="32" alt=""> | [Apps](apps/store/README.md) | App store: repositories, `.hpk` files, SD card installs, backups, updates of the included apps | Beta |
 | <img src="docs/media/apps/icons/navegador_64.png" width="32" alt=""> | [Browser](apps/navegador/README.md) | NetSurf web browser | Experimental (blocked) |
 | <img src="docs/media/apps/icons/hola_64.png" width="32" alt=""> | [Hello](apps/hola/README.md) | Example app for developers | Stable (example) |
 
@@ -97,14 +109,22 @@ known limitations: see the **[app index](apps/README.md)**.
 > player has another version (in the stock menus: **System › About** shows the version;
 > **System › Firmware update** installs it).
 
-**No computer?** The Android app **[ByOS Install](android/hibyos-install/README.md)** does
+**No computer?** The Android app **[ByOS for Android](android/hibyos-install/README.md)** does
 steps 1 to 4 on your phone: it downloads the official v1.3, builds ByOS on the phone and
 sends it to the player over Wi-Fi (the player's own "Import Music via Wi-Fi" screen) or lets
 you copy it by hand. Get the APK and its SHA-256 from the project's releases page.
 
-**On Windows?** The **[ByOS Desktop](desktop/README.md)** app (preview) does the same from
+**On Windows?** The **[ByOS for Windows](desktop/README.md)** app (preview) does the same from
 your computer over the USB cable: it downloads the official v1.3 (or uses the file you pick),
 builds ByOS and installs it. It also manages the SD card, the music library and playlists.
+
+Both apps are now simply **ByOS** (**ByOS 1.3.0** for Android, **ByOS for Windows 0.10.0**):
+a **Library** of what is on the HiBy (music, podcasts, audiobooks, e-books, videos),
+**Playlists** with mixes made from your listening, **Organize** (unify artist names, find
+missing covers and lyrics, then send them to the HiBy with its library database regenerated),
+**backups**, and a HiBy that stays remembered when it is unplugged or changes Wi-Fi address.
+They find which player you have (or ask), and name the exact official firmware a clean install
+starts from. Turn on **Beta Versions** in About to also get the betas.
 Download `ByOS.exe` from the releases page and double-click it: one file,
 nothing else to install (it carries its own Node.js, Java and adb).
 
@@ -213,6 +233,12 @@ The result is `out/r3ii_2025.upt`. macOS cannot run the build directly: use opti
 
 ### Step 5. Install
 
+> ?? **Set HiBy's theme to Dark before installing (especially from scratch).** In the stock
+> settings, turn **Theme color off** and choose the **Dark** theme. Installing from scratch
+> while the player is in the light theme can fail to enter ByOS after the restart (you only
+> see HiBy's original menu). If that happens, switch the player to the Dark theme and restart
+> until this is fixed.
+
 1. On the player, open **System › Firmware update › Via SD-card** (the stock menu) and confirm.
 2. The player restarts and shows an update progress bar for **about 1 minute**.
    **Do not turn it off or remove the card.**
@@ -233,7 +259,9 @@ After installing:
 > tinted look, the home screen not taking over), open HiBy's stock settings, turn
 > **Theme color off** and choose the **Dark** theme, then restart. ByOS is drawn for
 > HiBy's dark theme without the colour tint. It sets both at every start, but a factory
-> reset brings back the defaults until the next restart.
+> reset brings back the defaults until the next restart. **Known issue:** a fresh install
+> done while the player is in the light theme may not enter ByOS at all (the original HiBy
+> menu appears); changing the theme to Dark and restarting recovers it.
 
 **First steps:**
 - Swipe up from the bottom bar to go home.
@@ -250,6 +278,15 @@ After installing:
 tap **Check for Updates**. ByOS downloads the update from this project's GitHub releases,
 checks its signature (ed25519) and installs it. Only ByOS's own files are downloaded,
 never HiBy's firmware.
+
+**Beta versions.** On the same page, turn on **Beta Updates** to get the betas (marked
+*Pre-release* on the releases page) as online updates too. Turn it off to stay on the stable
+versions; the next stable version then reaches you as usual. ByOS installed from a beta's SD
+files starts with the switch on. Details: [docs/OTA.md](docs/OTA.md) ("Channels").
+
+**The apps included with ByOS** (Podcasts, Headphones, DAC, Books, Vinyl...) are updated with
+ByOS itself: when a new version exists, the **Apps** store shows **UPDATE** on them and a
+**ByOS x.y.z** row, which opens Software Update.
 
 **By hand.** Each release says whether the firmware changed.
 - **Only the SD files changed:**
@@ -278,10 +315,11 @@ Centre, power mode, DAC filter and installed apps.
 | Problem | What to do |
 |---|---|
 | The build says *"This is not the supported official firmware"* | Your `.upt` is a different version or was changed. Download it again from HiBy. ByOS only patches the exact supported version, so that nothing unexpected is written to your player. |
-| HiBy's menus show over ByOS, the look is light or tinted, or the home screen does not appear | In HiBy's stock settings turn **Theme color off** and pick the **Dark** theme, then restart (see the note in Step 5). After a factory reset this is the usual cause. |
+| HiBy's menus show over ByOS, the look is light or tinted, or the home screen does not appear | In HiBy's stock settings turn **Theme color off** and pick the **Dark** theme, then restart (see the note in Step 5). After a factory reset this is the usual cause. Since 1.2.6 ByOS also works with HiBy's **Light** theme: if you pick Light in HiBy's own settings, ByOS keeps it and only HiBy's own pages are light. |
 | The screen turns off or the player switches off by itself | These are HiBy's **Auto-Lock** and **auto power-off when idle** (5 minutes by default after a reset). Change them in **Settings › Display & Brightness** and **Settings › General › Auto Power-Off**. |
 | The screen is frozen | Hold the power button for about 10 seconds until the player turns off, then turn it on again. |
-| The player keeps restarting | After three failed starts in a row ByOS starts in **safe mode**: HiBy's original look, without ByOS. To leave safe mode, use the `NORMAL` command below. |
+| The player keeps restarting | After three failed starts in a row ByOS starts in **safe mode**: HiBy's original look, without ByOS. A start fails when ByOS never got as far as its home screen, or when the player crashed in its first two minutes; switching the player off (even by holding the power button) once the ByOS home screen has appeared does not count. To leave safe mode, use the `NORMAL` command below. |
+| HiBy's settings were lost (light theme, language and region asked again) after the player was switched off by force | Since 1.2.6 ByOS keeps a copy of HiBy's settings and puts it back at the next start. HiBy's own **Restore factory settings** is respected. |
 | ByOS does not start at all | Use a command file (below). As a last resort, use `REINSTALL` with the official firmware at the root of the card. |
 | Something else went wrong | Look in the card's `hibymod/logs/` folder and in `ByOS/install.log`, and attach them to an [issue](https://github.com/Grohle/hibyos/issues). |
 
@@ -329,14 +367,20 @@ The player applies the command once and renames the file to `<name>.done`.
   - **up in either of them:** back to home.
 - **Control Center (iOS 26 style).** It opens following your finger over a blurred copy of
   the screen. It has:
-  - **Now Playing** with the real track, its cover and ⏮ ⏯ ⏭;
+  - **Now Playing** with the real track, its cover and ⏮ ⏯ ⏭. Touch and hold it (or use
+    Settings › Control Center) for the **wide player**: it takes the right-hand column too,
+    with a bigger cover, the format and quality, a progress bar and bigger controls;
   - a brightness slider that behaves like iOS;
   - **Airplane Mode**: turns Wi-Fi and Bluetooth off and, when you turn it off, back on only
     the ones that were on. If you are using ADB over Wi-Fi it asks first;
   - **Noise Control**: cycles the noise modes your connected headphones support (off,
     noise cancelling, transparency, adaptive). Without headphones, or with a model that has
     no noise control, it is dimmed and tells you why when tapped;
-  - a **Bluetooth** module with the connected device's name and battery;
+  - a **Bluetooth** module with the connected device's name and battery. With headphones
+    that have noise control (new in 1.2.1) its circle shows the current mode: tap it for the
+    next mode, touch and hold it for a card with all the modes of those headphones, under
+    their brand's names (AirPods: Noise Cancellation, Adaptive, Transparency; Bose: Quiet,
+    Immersion, Aware), and a link to their settings;
   - round controls: **USB only (don't charge the battery)**, **power mode**, **USB DAC**,
     Wireless, **DAC filter**, Files and Settings.
 
@@ -346,18 +390,90 @@ The player applies the command once and renames the file to `<name>.done`.
 - **Music app.** An Apple Music-style library:
   - albums in a cover grid; artists, songs, genres and recently added;
   - album pages, search, and a mini-player;
-  - mixes and "song radio" generated from your listening.
+  - mixes and "song radio" generated from your listening;
+  - **History** grouped by day and **Most played** (new in 1.1).
+- **Scrobbling** (new in 1.1, Settings › Scrobbling) to **Last.fm** and **ListenBrainz**:
+  a play counts after half the song or 4 minutes of real listening; plays wait offline (up to
+  2000) and are sent with their original time when Wi-Fi is back. Last.fm uses your own API
+  key for now (the page shows the steps and a QR); sign-in is approved on your phone with a QR.
+  See [docs/SCROBBLING.md](docs/SCROBBLING.md).
+- **Sound editors** (new in 1.1, Settings › Sound), replacing HiBy's: the **equalizer**
+  (styles and a 10-band curve), **MSEB** (its 10 controls, range and presets) and the
+  **parametric EQ** (drag the bands on the curve, presets, Equalizer APO / AutoEq files). The
+  PEQ can **search AutoEq** by headphone name (about 8,800 profiles), starting with the
+  headphones you have connected, and apply the result in one tap. 60 popular profiles (Truthear,
+  Moondrop, Sennheiser, Sony, Bose QuietComfort...) ship inside ByOS and work without Wi-Fi.
+- **DAC app** (new in 1.1). USB DAC mode as a vacuum-tube amp: a power switch that enters
+  and leaves DAC mode, tubes that warm up, nixie digits with the sample rate and bit depth the
+  computer sends, VU needles on the real signal and knobs for gain and the digital filter.
+- **Podcasts** (new in 1.1, more sources in 1.2). 775 popular shows are built in (Spanish,
+  English and French first, then other languages), so Discover opens at once and works
+  without Wi-Fi, by language and category. Search covers the Apple Podcasts directory, fyyd.de
+  and gpodder.net (no account). Add your own sources as in other podcast apps: a feed address,
+  an OPML file or a list. Download episodes to the card, start MP3/AAC episodes while they
+  download, resume where you left off, new-episode badges, OPML export. See
+  [docs/PODCASTS.md](docs/PODCASTS.md).
+- **Online Music (beta, available in the App Store)**. An app in the house style to search and
+  listen on the player through its DAC, with two source tabs. **It is not built into ByOS:**
+  the firmware has only a generic Online Music interface with no service in it, and no icon
+  for it. The service comes in a separate package, `org.byos.onlinemusic.yt`, that you install
+  from **Apps** (or from a `.hpk` on the card) and can uninstall like any other app. It is an
+  independent open-source client, not affiliated with, endorsed or sponsored by Google or
+  YouTube (YouTube and YouTube Music are trademarks of Google LLC); you are responsible for
+  using it in line with the terms of the service you connect to.
+  - **YouTube** (default, on the device): this tab connects to YouTube Music. Search (songs,
+    albums, artists, playlists), home shelves, album, playlist and artist pages, a queue with a
+    mini player and Now Playing integration, directly on the HiBy. The package's small static
+    backend talks to the InnerTube API (`IOS_PRODUCER`/`IOS`/`ANDROID_VR` player), downloads
+    AAC in bounded chunks, remuxes it to ADTS `.aac` with ID3 tags on the device, and the stock
+    player and DAC play it. No relay, computer or account is needed.
+  - **Relay** (optional): the same catalog through the open-source **hibytube** relay
+    (`relay/ytmusic/hibytube.py`, ytmusicapi + yt-dlp + ffmpeg) on a computer, Raspberry Pi or
+    NAS on the same Wi-Fi, useful for personal `--auth` cookies or as a fallback.
+  - Audio is cached on the SD card (300 MB LRU, clearable in the app's settings). 13
+    languages, its own icon, settings included in backups. Status **Beta**: tested on PC and in
+    the QEMU bench with real YouTube; final DAC/device verification is pending. See
+    [docs/YT_MUSIC.md](docs/YT_MUSIC.md) and the
+    [relay guide](relay/ytmusic/README.md).
+- **Backups** (new in 1.2, Settings › General › Back up). Saves your ByOS and player
+  settings, home screen and widgets, Control Center, gestures, keyboard, EQ, MSEB and PEQ
+  presets, Vinyl's music sources, app store repositories, radio stations, podcasts, reading
+  positions, listening history, headphones and the data of installed apps to
+  `ByOS/backup/` on the SD card, by hand or every week. Restore one on the HiBy, or keep and
+  restore them from the ByOS app on the computer or the phone, and from Google Drive. Before a
+  restore ByOS saves the current state, so a restore can be undone.
+- **HiBy's dialogs as ByOS sheets** (new in 1.1): auto power-off, confirmations, the Line Out
+  warning, notices, "can't play", working, shutting down and low battery. If ByOS does not
+  recognise a dialog within 1.5 s, HiBy's own shows as before.
 - **Lyrics and cover art search** from public sources (LRCLIB, iTunes, Cover Art Archive):
+  - **synced lyrics** in Now Playing, highlighted line by line; **Find lyrics** searches
+    LRCLIB, **Change lyrics** picks another result, **Adjust timing** shifts them with a
+    slider and saves the offset in the `.lrc`, and the tag editor has a full lyrics editor;
   - apply to the current song only or to the **whole album**;
   - covers are embedded into FLAC, MP3 and M4A files.
 - **Status bar.** Redrawn on every screen, HiBy's included:
   - the time;
   - icons at the same height;
   - a rounded battery;
-  - no icon when Wi-Fi or Bluetooth are off.
+  - no icon when Wi-Fi or Bluetooth are off;
+  - the connected headphones and their battery, in their own space (since 1.2.1 they no
+    longer touch the HiBy Link or volume icons).
 - **Volume indicator** (Settings › Sound › Volume Indicator): **HiBy** (default) shows the
   player's own volume bar on every screen, ByOS's included; **ByOS** shows an iOS volume
   pill that follows the real level (50 or 100 steps). The pill is still being polished.
+- **Volume wheel** (fixed in 1.2.1). HiBy's player turned its own high-volume warning back on
+  at every start; hidden under ByOS's screens, it made the wheel do nothing, up or down, above
+  the output's threshold. ByOS keeps that warning off (its own volume limit, below, replaces
+  it), and if the player ever ignores a turn of the wheel, ByOS applies the change itself and
+  writes it to its log.
+- **Volume limit** (Settings › Sound), as on iOS and as the EU asks: the volume stops at 50
+  until you confirm that you want more; after 20 hours of listening it asks again. It can be
+  turned off, with a confirmation. Going above 50 opens **its own centred window** (modal, over
+  any app or the home screen; it waits for an answer instead of timing out), even when the
+  wheel is turned in a quick burst: ByOS also follows the wheel steps, because the player's
+  published level lags behind. Its switch, **High volume warning (EU)**, turns that window off
+  (with a confirmation); turning it off does not leave the volume silently capped — the limit
+  only stays active while the warning can explain it.
 - **Rounded screen corners** on every screen, HiBy's included (Settings › Display &
   Brightness).
 - **Home indicator** in the apps: it rises when an app opens and slides away when you
@@ -386,14 +502,79 @@ The player applies the command once and renames the file to `<name>.done`.
 - **Radio.** Internet radio stations from the community Radio Browser directory, a built-in
   list of European public radio (RNE, Radio France, ARD, RAI, BBC and more, HLS streams
   included), station lists you add yourself and your own stations; see [docs/RADIO.md](docs/RADIO.md).
-- **Headphones.** Battery and noise control for AirPods, Galaxy Buds, Nothing, Sony,
-  Soundcore and Fast Pair headphones, with an iOS-style battery card when they connect.
+- **Headphones** (Settings › Headphones, under Bluetooth; since 1.2). Battery and noise
+  control for AirPods, Galaxy Buds, Nothing, Sony, Bose, Soundcore and Fast Pair headphones,
+  with an iOS-style battery card when they connect. The row in Settings shows the connected
+  headphones' name and the page has their battery, noise control, EQ and the rest of their
+  options. Soundcore covers 38 models (case battery and EQ presets where the model reports
+  them). The connected headphones' battery shows in the status bar, and the Batteries widget
+  draws the R3 II and your headphones' own model. Their noise control is also in the Control
+  Center's Bluetooth module, and the list no longer says "Connect headphones" while some are
+  connected.
 - **App Store.** Install `.hpk` apps from online repositories (this project's by default,
-  others can be added) or from the SD card. Apps can be installed on the card or on the
-  player, backed up and uninstalled. The apps included with ByOS (Gutenberg, Vinyl,
-  Headphones, Hello) appear there too, so you can uninstall and reinstall them.
+  others can be added) or from the SD card. Every install asks whether it goes on the card or
+  on the player, showing the free space of each, and warns before leaving less than the
+  recommended minimum free (6 MB on the player, where HiBy keeps its library, playlists and
+  settings). Apps can be moved, backed up and uninstalled. The apps included with ByOS (Gutenberg, Vinyl,
+  Headphones, Hello) appear there too, so you can uninstall and reinstall them. Since 1.2 the
+  store also shows **UPDATE** on the included apps when ByOS has a new version, and a
+  **ByOS x.y.z** row that opens Software Update.
 - **13 languages:** English, Spanish, French, German, Italian, Polish, Russian, Ukrainian,
   Japanese, Korean, Thai, and Simplified and Traditional Chinese.
+
+### The ByOS app (Windows and Android)
+
+The app for the computer and the phone installs ByOS and manages the HiBy. Both are simply
+called **ByOS** now: **ByOS for Windows 0.10.0** (`ByOS.exe`, one program that carries its
+own Node.js, Java and adb) and **ByOS for Android 1.3.0** (`hibyos-install-1.3.0.apk`, which
+installs over ByOS Install 1.2.0 and the 1.3.0 beta). Both carry ByOS 1.2.4 and update
+themselves from this project's releases (signed and checked):
+
+- **Library**: what is on the HiBy — music, podcasts, audiobooks, e-books and videos.
+- **Playlists**: the HiBy's lists, mixes made from your library and listening history, and
+  Spotify playlist import. Each song gets a match % against your files (90 % or more is
+  added, 60–89 % is suggested), and what is missing (or present) can be exported as `.m3u8`
+  or `.csv`.
+- **Organize**: artist names written differently grouped with a similarity % (choose the
+  name to show and the spellings to show under it); albums without a cover looked up on
+  iTunes, MusicBrainz and the Cover Art Archive; songs without lyrics looked up on LRCLIB
+  (synced lyrics first). You tick what to use.
+- **Send to HiBy**: copies the chosen `cover.jpg` and `.lrc` files next to the songs, keeps a
+  copy of the HiBy's library database on the computer and regenerates it with the new names,
+  covers and lyrics, then puts it on the HiBy (it is used after the next restart). Songs and
+  their files are never changed; lyrics already next to a song are kept.
+- **Backups**: list, make, save and restore the HiBy's ByOS backups, to any folder (including
+  Google Drive).
+- **Remembered HiBy**: stays selected when it is unplugged and is found again by cable or
+  Wi-Fi, also at a new address.
+- **Your player**: found from the firmware file, over the cable or over Wi-Fi, or chosen by
+  you (HiBy R1: coming soon). A clean install names the exact official firmware it starts
+  from (R3 II 2025: v1.3 of 2 March 2026) and says why any other file is refused.
+- **ByOS kernel** (experimental, **not recommended**): off unless you turn it on and accept its
+  warning; included with the ByOS 1.2.4 files. Tested only in an emulator: on the R3 II there
+  is no button combination to recover the player today ([docs/PATCHER.md](docs/PATCHER.md)).
+- **About**: **Beta Versions** (off in a stable version) brings the next betas of the app and
+  of the ByOS files; **All Versions** lists every published app version, older ones included,
+  to install on the computer or to download and save on the phone (Android needs the app
+  uninstalled first to install an older one). **ByOS versions** (under Check for a newer ByOS)
+  lists every published ByOS version, betas with the switch on, to download and use for
+  building or reinstalling; the version shipped with the app goes back to the built-in files.
+
+<p align="center">
+  <img src="docs/media/apps/byos/01_windows_organize.png" width="270" alt="ByOS for Windows: Organize Library, missing lyrics">
+  <img src="docs/media/apps/byos/04_windows_backup.png" width="270" alt="ByOS for Windows: Backups">
+  <img src="docs/media/apps/byos/03_windows_updates.png" width="270" alt="ByOS for Windows: Beta Versions and All Versions">
+</p>
+<p align="center">
+  <img src="docs/media/apps/byos/05_android_library.png" width="170" alt="ByOS for Android: Library">
+  <img src="docs/media/apps/byos/06_android_playlists.png" width="170" alt="ByOS for Android: Mixes">
+  <img src="docs/media/apps/byos/07_android_organize.png" width="170" alt="ByOS for Android: Organize">
+  <img src="docs/media/apps/byos/08_android_about.png" width="170" alt="ByOS for Android: All Versions">
+</p>
+
+The Windows pictures are the app in its demo mode (example library); the Android ones are
+rendered from the app's screens on a PC. More on [ByOS for Windows](desktop/README.md) and
+[ByOS for Android](android/hibyos-install/README.md).
 
 ### Hidden firmware features, unlocked (low risk)
 
@@ -402,9 +583,10 @@ The player applies the command once and renames the file to `<name>.done`.
 | **8 DAC digital filters** | The ES9219 driver forced every filter except one to "fast". ByOS patches the kernel module so all 8 shapes work: fast and slow, linear and minimum phase, apodizing, hybrid, brickwall. Choose one in Settings › Audio & system or from the Control Center |
 | Car mode | Plays when USB power appears and turns off when it goes. Now visible in HiBy's System settings |
 | Standby, double-tap to wake, no charging in DAC mode | Present in the firmware but hidden; now visible in System settings |
-| EU volume warning | Can be turned off, with a hearing-safety confirmation. It removes the prompt only and adds no power |
+| EU volume warning | Can be turned off, with a hearing-safety confirmation. It removes the prompt only and adds no power. Since 1.2.1 ByOS also keeps it off after each start (the player turned it back on and it blocked the wheel); ByOS's own volume limit replaces it |
 | Library and cover cache on the SD card | Faster with big libraries and less wear on the internal memory |
 | USB only, no charging | The device runs from USB without charging the battery, for long sessions plugged in |
+| Charge limit (new in 1.1) | Settings › Battery & Power: stop charging at 80, 85 or 90 % and resume 5 points below, to spare the battery when the player lives on the charger |
 | Power modes | **Low power**: 30 fps animations and brightness capped at 40 %. **Normal** and **Performance**: animations at the panel's full rate |
 | Real-time audio | The player's audio thread runs with real-time priority, so the interface never interrupts playback |
 
@@ -422,6 +604,10 @@ Raising the clock brings a high risk of instability for no visible gain. See
 - **Safe mode** after three failed starts, and **command files** on the SD card for
   recovery.
 - Screen updates are synchronised with the panel scan, so there is no tearing.
+- **Startup touches.** Touches made while ByOS starts no longer open the multitasking view and
+  stall the start (tested with 40 swipes during a restart: the early ones are discarded).
+- **PEQ presets in a settings bundle** (backups, settings sent by the app) were refused;
+  fixed in 1.2.
 - A faster `wpa_cli` replaces the stock one, which the player runs every 3 s.
 - Memory tuning, and the player and its theme are served from fast storage.
 - **Resource manager.** The sound always comes first: the player has the highest memory
@@ -482,10 +668,36 @@ Raising the clock brings a high risk of instability for no visible gain. See
   <img src="docs/media/apps/settings/12_home_screen.png" width="160" alt="Home Screen">
   <img src="docs/media/apps/system/10_app_menu.png" width="160" alt="App menu: open, edit, uninstall">
 </p>
+<p align="center">
+  <img src="docs/media/apps/system/12_control_center_wide.png" width="160" alt="Wide player in the Control Center">
+  <img src="docs/media/apps/system/13_home_icons.png" width="160" alt="Home screen with the new apps (DAC, Podcasts)">
+  <img src="docs/media/apps/music/18_lyrics_search.png" width="160" alt="Choosing lyrics">
+  <img src="docs/media/apps/music/19_lyrics_preview.png" width="160" alt="Synced lyrics and timing">
+  <img src="docs/media/apps/settings/23_lastfm.png" width="160" alt="Scrobbling to Last.fm">
+</p>
+<p align="center">
+  <img src="docs/media/apps/settings/19_peq.png" width="160" alt="Parametric EQ with an AutoEq profile">
+  <img src="docs/media/apps/settings/20_autoeq.png" width="160" alt="AutoEq search">
+  <img src="docs/media/apps/settings/21_equalizer.png" width="160" alt="Equalizer">
+  <img src="docs/media/apps/settings/22_mseb.png" width="160" alt="MSEB">
+  <img src="docs/media/apps/dac/01_playing.png" width="160" alt="DAC app: tubes, sample rate and VU meters">
+</p>
+<p align="center">
+  <img src="docs/media/apps/podcasts/01_discover_catalog.png" width="160" alt="Podcasts: the built-in catalogue">
+  <img src="docs/media/apps/podcasts/02_show.png" width="160" alt="A podcast show">
+  <img src="docs/media/apps/podcasts/03_streaming.png" width="160" alt="An episode playing while it streams">
+  <img src="docs/media/apps/podcasts/04_sources.png" width="160" alt="Podcast sources: RSS, OPML and directories">
+  <img src="docs/media/apps/settings/24_backup.png" width="160" alt="Back up">
+</p>
+<p align="center">
+  <img src="docs/media/apps/headphones/08_airpods_noise_control.png" width="160" alt="Headphones: battery and noise control (PC render)">
+</p>
 
 These screenshots were taken in English on a real HiBy R3 II (2025) running ByOS, with
-the player's own music library. Network names and addresses are blurred. More screenshots
-on each [app's page](apps/README.md).
+the player's own music library. Network names and addresses are blurred. The renders (the
+podcast catalogue and sources, the Back up page, the Headphones page with simulated
+headphones, and the ByOS app pictures in the section above) come from the same drawing code
+run on a PC, with example data. More screenshots on each [app's page](apps/README.md).
 
 ## Installing apps
 
@@ -627,13 +839,47 @@ stock interface and plays the audio. Around it:
 | [research_overclock_power.md](docs/research_overclock_power.md) | Clocks, overclock, power saving, charging |
 | [research_60fps.md](docs/research_60fps.md) | Panel refresh rate, tearing, 60 fps |
 | [research_display_ownership.md](docs/research_display_ownership.md) | Why the UI flickered; the compositor that owns the panel |
+| [research_custom_os_perf.md](docs/research_custom_os_perf.md) | REA/Ghidra decompile of v1.3: performance levers for a clean-room custom OS |
+| [research_custom_kernel.md](docs/research_custom_kernel.md) | Own kernel feasibility: Letux 7.4 support, zram/swap, CPU frequency, unlocks, UI reuse |
+| [research_vm_fidelity.md](docs/research_vm_fidelity.md) | Making the app harness closer to the real DAC/SoC; bootloader/recovery/kernel simulation |
+| [research_bootloader.md](docs/research_bootloader.md) | Bootloader (`mtd0`) inventory and roadmap: slots, OTA flag, verification |
 | [research_playback.md](docs/research_playback.md) | Controlling the stock player |
 | [research_play_list.md](docs/research_play_list.md) | Starting playlists inside the stock player |
-| [research_youtube_music.md](docs/research_youtube_music.md) | YouTube Music on the device |
+| [research_youtube_music.md](docs/research_youtube_music.md) | A client for YouTube Music on the device (research) |
+| [YT_MUSIC.md](docs/YT_MUSIC.md) | Online Music app: direct on-device mode, optional relay, API, tests |
 | [research_mpd_player.md](docs/research_mpd_player.md) | Replacing the player (MPD): not recommended |
 | [research_apps_vm.md](docs/research_apps_vm.md) | Test VM, browser, Telegram |
 | [LYRICS_AND_COVERS.md](docs/LYRICS_AND_COVERS.md) | Lyrics and cover-art search |
 | [APP_FORMAT.md](docs/APP_FORMAT.md) | The `.hpk` app format and SDK |
+| [research_settings_api.md](docs/research_settings_api.md) | The settings API, and the EQ / MSEB / PEQ calls of HiBy's own editors |
+| [research_sonix_gap.md](docs/research_sonix_gap.md) | Every Sonix feature compared with ByOS: have, missing, not possible on top of HiBy's player |
+| [research_spotify_client.md](docs/research_spotify_client.md) | Spotify Connect on the HiBy (Wavify): measurements and plan |
+| [SCROBBLING.md](docs/SCROBBLING.md), [PODCASTS.md](docs/PODCASTS.md), [DAC_APP.md](docs/DAC_APP.md) | Scrobbling, Podcasts and the DAC app |
+| [PORTING.md](docs/PORTING.md) | Porting ByOS to other players |
+
+## Porting ByOS to other players
+
+ByOS runs on one player today, but most of it is plain C over HiBy's Linux firmware, and other
+HiBy players with the same software family are natural candidates. **[docs/PORTING.md](docs/PORTING.md)**
+is the full guide, for a person or for a team of AI agents:
+
+- **Is your player a candidate?** HiBy's Linux firmware with `hiby_player`, `.upt` updates
+  from the SD card, a shell (ADB), and ideally a 320×480 screen and 8 MB or more free with the
+  player running.
+- **What is generic and what is tied to the R3 II**, layer by layer: the shell and apps are
+  generic C laid out for 320×480; the display compositor, the settings calls and the pixel
+  signatures of stock screens are tied to this player's binary, theme and panel.
+- **The order of work**, each phase with a check you can show before the next: read-only
+  inventory and a proven recovery path, a pass-through shim, owning the panel without
+  flicker, the shell, settings and sound, then everything else.
+- **How to do it with AI agents**: one person owns the device and does all flashing, agents
+  use ADB only on the serial number they are given, every firmware fact goes into a research
+  document with its proof, simulation first and the device last, one branch per area. A
+  starting prompt is included.
+
+Rule zero: never write to the bootloader, the recovery or anything the official SD updater
+cannot restore, and prove that you can go back to the official firmware **before** anything
+else.
 
 ## Known issues
 
@@ -647,6 +893,12 @@ This is a work in progress, tested on one player. What is known not to work well
   of showing "Bluetooth isn't responding", but turning it off and on can still help.
 - The search looks for classic Bluetooth devices only (headphones in pairing mode), to keep
   the flood of nearby Bluetooth LE beacons from overloading BlueZ.
+- **Volume wheel with Bluetooth headphones:** the 1.2.1 fix was checked on the device with a
+  computer acting as Bluetooth headphones and with the warning forced on, not yet with every
+  pair of headphones. If the wheel still does nothing, the ByOS log (`hibymod/logs/`) says
+  what the player was doing: please attach it to an issue.
+- The noise-control card in the Control Center was checked with simulated AirPods and Bose
+  headphones; the mode names come from each brand's own apps.
 
 **Memory and smoothness**
 - The player has 57 MB of RAM, no swap, and HiBy's own player uses about 12 MB of it. Inside
@@ -657,12 +909,34 @@ This is a work in progress, tested on one player. What is known not to work well
   album grid in Music (while covers load) and Books runs at about 25-30 fps instead of 44.
 
 **Apps and screens**
-- **Tidal, Qobuz** and a few of HiBy's own pages (the USB connection screen, some system
-  dialogs) keep the stock look apart from the status bar and the ByOS gestures; typing in
-  Qobuz uses HiBy's keyboard.
+- **Tidal and Qobuz** keep HiBy's look (typing in them uses the ByOS keyboard), and so do
+  HiBy's USB connection screen and the "loading" and "delete song/folder" dialogs. Tidal and
+  Qobuz plays cannot be scrobbled: ByOS does not see what they play.
+- **New in 1.1, tested in simulation and still being checked on the device:** the dialog sheets, the sound editors'
+  writes to the player, the DAC app's meters (they need the computer's audio to go through the
+  path ByOS watches), Podcasts playing while downloading, and the charge limit. Each can be
+  turned off or falls back to HiBy's own screen; their documents list how to check them.
+- **USB cable and the SD card:** in HiBy's storage mode the player lends the card to the computer,
+  so while HiBy's USB screen is up the apps that use the card (Podcasts, Music, backups, installs
+  from the card) can't see it. Leave that screen with the back arrow. Install ByOS with the cable
+  unplugged.
+- **Podcasts while an episode streams:** the mini-player shows the file's code name instead of
+  the episode title.
+- **Last.fm** needs your own free API key for now (the sign-in page walks you through it).
+- **Sound features that need our own audio engine** (crossfeed, soundfield, mono, NOS/DRE,
+  USB audio out) are not possible while ByOS runs on top of HiBy's player
+  ([research_sonix_gap.md](docs/research_sonix_gap.md)).
+- **Spotify sign-in on Android:** Spotify may answer `redirect_uri: Not matching
+  configuration` if the `byos-companion://spotify-callback` Redirect URI is not saved in the
+  user's own Spotify developer app (the one whose Client ID is pasted). Check it in the
+  dashboard; if the custom scheme cannot be saved there, this needs a change in the app.
 - **The browser app** is not available yet: it needs more memory than the player leaves free,
   and stays blocked until it passes the off-device tests.
-- **YouTube Music is not included.** The research is in `docs/`.
+- **Online Music** is not part of the firmware: install it from the App Store. Once installed,
+  its **YouTube** tab works directly on the device without a relay, PC or account. The
+  optional **Relay** tab uses the **hibytube** relay (`relay/ytmusic/`) on the
+  local network (LAN only; never expose it to the Internet). See
+  [docs/YT_MUSIC.md](docs/YT_MUSIC.md).
 
 **System**
 - After a **factory reset**, HiBy's light theme and colour tint come back until the next
@@ -720,3 +994,20 @@ official HiBy firmware is not part of it and is never redistributed.
   **[Cover Art Archive](https://coverartarchive.org)** for lyrics and covers.
 - **[Zig](https://ziglang.org)**, whose `zig cc` made cross-compiling for this MIPS device
   painless.
+- **[AutoEq](https://github.com/jaakkopasanen/AutoEq)** by Jaakko Pasanen and the
+  measurement community, for the headphone profiles the parametric EQ downloads (MIT).
+- **[OpenSCQ30](https://github.com/Oppzippy/OpenSCQ30)** by Oppzippy, whose documented
+  Soundcore protocol facts (models, packet layouts, presets) made 38 Soundcore models possible.
+  ByOS reimplements them; no code was copied (OpenSCQ30 is GPL-3.0).
+- **[bosectl](https://github.com/aaronsb/bosectl)** (MIT) and **[based-connect](https://github.com/Denton-L/based-connect)**, whose
+  notes on Bose's protocol (product ids, packet layouts) made the QuietComfort support possible; facts
+  only, no code was copied.
+- **[librespot](https://github.com/librespot-org/librespot)** (MIT), the open Spotify Connect
+  library behind the Wavify prototype.
+- **[Last.fm](https://www.last.fm/api)**, **[ListenBrainz](https://listenbrainz.org)**,
+  **[fyyd](https://fyyd.de)** and **[gpodder.net](https://gpodder.net)** for their open APIs.
+- **[Sonix](https://sonix-os.dev)** ([sonix-player](https://github.com/Tartarus6/sonix-player)),
+  the replacement firmware for the HiBy R3 Pro II and R1 by Tartarus6, Jepl4r and contributors.
+  Its feature list inspired a good part of ByOS 1.1: Last.fm and ListenBrainz scrobbling,
+  podcasts, AutoEq search, the charge limit, play history and Most played. ByOS takes ideas
+  only, not code (Sonix is GPL-3.0); thank you for showing what these players can do.

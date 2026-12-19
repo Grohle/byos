@@ -208,8 +208,7 @@ static int hk_session(void)
             continue;
         }
         /* arriba: la pantalla de HiBy (campos, Cancelar, Entrar, el ojo) */
-        fwd(&p); while (cur_down && read_pkt(&p, 5000)) fwd(&p);
-        player_poke();
+        fwd(&p); while (cur_down && read_pkt(&p, 5000)) fwd(&p);   /* reenviado: ya cuenta como actividad */
     }
     for (int i = 0; i < 500 && hk_busy; i++) msleep(10);         /* que termine de escribir */
     kb_end();

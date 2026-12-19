@@ -8,7 +8,7 @@
     <string name="sync_home_footer">Pour un baladeur qui fonctionne déjà sous ByOS, en Wi-Fi. Les étapes ci-dessus ne servent qu\'à la première installation.</string>
 
     <string name="sync_unavailable_title">Pas dans cette version de l\'app</string>
-    <string name="sync_unavailable_text">Cette version de ByOS Install ne sait pas encore parler à ByOS Sync. Cherchez une version plus récente de l\'app.</string>
+    <string name="sync_unavailable_text">Cette version de ByOS ne sait pas encore parler à ByOS Sync. Cherchez une version plus récente de l\'app.</string>
 
     <string name="sync_player_h">Sur le baladeur</string>
     <string name="sync_p1">Connectez-le au même réseau Wi-Fi que ce téléphone.</string>

@@ -9,6 +9,8 @@ class IndexTrack(
     val genre: String, val year: Int, val track: Int, val disc: Int, val durationMs: Long, val size: Long,
     val mtime: Long, val ctime: Long, val sampleRate: Int, val bits: Int, val kbps: Int, val lossless: Boolean,
     val hasArt: Boolean, val book: Boolean,
+    /** The player's database names a lyrics file (`lrc_path`) for this track (snapshots only). */
+    val lyrics: Boolean = false,
 ) {
     val format: String get() = path.substringAfterLast('.', "").uppercase()
     /** The name the library groups by: the album artist, else the artist. */
@@ -96,7 +98,7 @@ class LibraryIndex(
             linkedMapOf("id" to t.id, "path" to t.path, "title" to t.title, "artist" to t.artist, "albumArtist" to t.albumArtist,
                 "album" to t.album, "genre" to t.genre, "year" to t.year, "track" to t.track, "disc" to t.disc,
                 "duration" to t.durationMs, "format" to t.format, "sr" to t.sampleRate, "bits" to t.bits, "kbps" to t.kbps,
-                "lossless" to t.lossless, "size" to t.size, "mtime" to t.mtime, "ctime" to t.ctime, "art" to t.hasArt, "book" to t.book)
+                "lossless" to t.lossless, "size" to t.size, "mtime" to t.mtime, "ctime" to t.ctime, "art" to t.hasArt, "book" to t.book, "lrc" to t.lyrics)
         },
         "albums" to albums.map { a ->
             linkedMapOf("title" to a.title, "artist" to a.artist, "year" to a.year, "genre" to a.genre, "tracks" to a.tracks, "art" to a.art)
@@ -160,7 +162,7 @@ class LibraryIndex(
                 val media = def("MEDIA_TABLE") ?: throw LibraryException("the snapshot has no MEDIA_TABLE")
                 fun col(n: String) = media.col(n)
                 val c = listOf("id", "path", "name", "album", "artist", "genre", "year", "dis_id", "ck_id", "has_child_file", "size",
-                    "sample_rate", "bit_rate", "bit", "format", "quality", "album_pic_path", "ctime", "mtime", "album_artist", "begin_time", "end_time")
+                    "sample_rate", "bit_rate", "bit", "format", "quality", "album_pic_path", "ctime", "mtime", "album_artist", "begin_time", "end_time", "lrc_path")
                     .associateWith { col(it) }
                 fun v(row: SqlRow, n: String): Any? = c[n]!!.let { if (it < 0) null else row.values.getOrNull(it) }
                 val bookPaths = def("BOOK_TABLE")?.let { d -> r.table("BOOK_TABLE").mapNotNull { row -> d.col("path").takeIf { it >= 0 }?.let { cardPath(clean(row.values.getOrNull(it))) } } } ?: emptyList()
@@ -186,7 +188,7 @@ class LibraryIndex(
                         clean(v(row, "album_artist")), clean(v(row, "album")).let { if (it == "Unknown") "" else it },
                         clean(v(row, "genre")).let { if (it == "Unknown") "" else it }, int(v(row, "year")), int(v(row, "ck_id")),
                         int(v(row, "dis_id")), dur, long(v(row, "size")), long(v(row, "mtime")), long(v(row, "ctime")), sr, bits, kbps,
-                        !lossy, art, book)
+                        !lossy, art, book, clean(v(row, "lrc_path")).isNotEmpty())
                 }
                 val playlists = def("M3U_TABLE")?.let { d ->
                     val pc = d.col("path"); val nc = d.col("name")

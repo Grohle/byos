@@ -157,14 +157,29 @@ In the tables, "Result" lists the keys of the final `result` line, besides `ok`.
 ### devices
 
 ```
-byos-cli devices [--wait MS] [--usb-only | --wifi-only]
+byos-cli devices [--wait MS] [--usb-only | --wifi-only] [--no-start]
 ```
 
 Lists HiBy players reachable now: ADB devices (`adb devices -l`; each one is probed with HELLO
 through a forward) and Wi-Fi devices (UDP PROBE broadcast on every IPv4 interface, collecting
-ANNOUNCEs for `--wait` ms, default 1500). Paired devices from `devices.json` that did not
-answer are listed with `"reachable": false`. Prints one `device` line per device, with
-`reachable`, `paired` and `pairing_open`.
+ANNOUNCEs for `--wait` ms, default 1500). Prints one `device` line per HiBy, with `reachable`,
+`paired` and `pairing_open`. Each HiBy is listed once, by its device id.
+
+The remembered (paired) HiBy, the app's "ByOS link":
+
+- **USB, ByOS Sync not running**: its id comes from `hibysync id` over adb, so it is listed by
+  its id with `"state": "sync_not_running"` and `"reachable": true` (before, it had no id and
+  showed up next to the paired record as a second, unusable entry). When this computer
+  remembers it, ByOS Sync is started over adb (as `--start` does) and the line has the full
+  facts and `"started": true`; `--no-start` leaves it stopped.
+- **Wi-Fi, not announced** (broadcasts dropped, or a firewall that drops the UDP answers): a
+  short HELLO to its last address checks that the same HiBy is still there (`"reachable": true`).
+  Otherwise it is listed with `"reachable": false`, its `address` and `last_seen`.
+
+Connecting to a remembered HiBy over Wi-Fi (`--device wifi:ID`) that answers neither the probe
+nor at its last address (the router gave it a new address) searches the neighbouring addresses
+(the /24 of the last address and of this computer's networks) for its id with a TCP HELLO
+sweep; `devices.json` then keeps the new address.
 
 Result: `count`.
 
@@ -374,7 +389,7 @@ was checked), `firmware_path`, and `build`: `null`, or the finished build in `DI
 ### bundle-update
 
 ```
-byos-cli bundle-update [--check]
+byos-cli bundle-update [--check] [--betas] [--list] [--pick VERSION]
 ```
 
 Asks the project's releases for newer ByOS files (the signed index named in the built-in
@@ -382,7 +397,18 @@ bundle, checked with the release keys of the built-in bundle, never with keys fr
 and, without `--check`, downloads them (`progress op "download"`) to `cache/bundle/updated.zip`.
 This is the Android app's "Check for updates" of the ByOS files.
 
-Result: `current`, `latest`, `available` (bool), `updated` (bool), `size`.
+- `--betas`: include beta ByOS releases (`vX.Y.Z-beta`, `vX.Y.Z-beta.N`, marked pre-release)
+  in the check and in the list. Without it only stable releases count.
+- `--list`: list every published ByOS release that carries `hibyos-install-bundle.json` (newest
+  first, filtered by `--betas`) without downloading: result `current`, `betas`, and `versions`
+  (`version`, `beta`, `published`, `active`, `included`).
+- `--pick VERSION`: make exactly that published ByOS version the one to build with (beta, older
+  or newer; the version shipped with the app goes back to the built-in files). Its release tag
+  is located in GitHub's release list, its signed index is checked for that tag, and the bundle
+  is downloaded and verified to `cache/bundle/updated.zip`; `cache/bundle/selected.txt` keeps the
+  chosen version in use even when it is older than the built-in one. Result adds `picked: true`.
+
+Result: `current`, `latest`, `available` (bool), `updated` (bool), `size`, `beta` (bool).
 
 ### firmware-fetch
 
@@ -437,7 +463,32 @@ makes are removed, and never the official firmware. The patch takes a few second
 Wrong firmware: `error verify`. No firmware yet: `error usage`.
 
 Result: `out`, `upt`, `size`, `md5`, `sha256`, `hibyos_version`, `build_id`, `files` (files
-in the ByOS folder), `sd_size`, `cached`.
+in the ByOS folder), `sd_size`, `cached`, `kernel` (`stock` or `byos`).
+
+### Players and the optional ByOS kernel
+
+- `build-info` also gives `model` (the player these ByOS files build for), `models` (every
+  player of `tools/models.json`: `id`, `name`, `supported`, `buildable`, `stock` with the exact
+  official firmware's `label`, `version`, `file`, `size`, `md5`, `sha256`, `page`, or null for a
+  player coming soon, `recovery`, `identify`) and `kernel` (the ByOS kernel these files carry:
+  `version`, `size`, `sha256`, `source`; null when they carry none).
+- `firmware-fetch --model ID` and `build --model ID`: the player the user named. A player
+  coming soon is `error verify` with `reason: "model_not_supported"`; another player than the
+  one these files build for, `reason: "wrong_model"`; an unknown id, `error usage`
+  `reason: "unknown_model"`.
+- A refused `firmware-fetch --from` file says what it is: `reason` is one of `not_firmware`,
+  `damaged`, `unknown_model`, `wrong_model`, `model_not_supported`, `byos_build`,
+  `wrong_version`, `modified`, with `file_model`, `file_version` and `expected` (the label).
+- `build --kernel byos --accept-kernel-risk [--kernel-image XIMAGE]`: the experimental,
+  not recommended ByOS kernel (docs/PATCHER.md). Without `--accept-kernel-risk`: `error usage`
+  `reason: "kernel_not_accepted"`; bundle without a kernel: `reason: "no_kernel"`. A build with
+  the ByOS kernel has its own `build.stamp` (it is never reused for a build without it, nor the
+  other way round).
+- `model-detect [--device usb:SERIAL]`: which player is on the cable, from its own files read
+  over adb (`/usr/share/web/hostname`, `/usr/resource/hostname`, the `device` of
+  `/usr/resource/config.json`). Result: `model` (null when the files disagree or cannot be
+  read: then `ask: true`), `conflict`, `supported`, `firmware_version`, `byos`, `byos_kernel`,
+  `signals`. It never guesses.
 
 ### build-clean
 
@@ -926,6 +977,93 @@ paused/paused_usb_storage/interrupted, `done`, `resumable`) and, when the HiBy i
 `sync-unlock` removes `lock.json` when it is this computer's or stale; another client's fresh
 lock needs `--force` (otherwise error `locked`). Result: `held`, `unlocked`, `ours`, `stale`,
 `locked_by`.
+
+### Companion
+
+Settings backup and restore, audio content, the Spotify playlist import and the mixes: the
+commands, the bundle format, the HiBy's Companion inbox (`ByOS/Companion/inbox`, answered by the
+shell after the user confirms on the HiBy) and Spotify's current limits are in
+[COMPANION_SYNC.md](COMPANION_SYNC.md) (sections 1, 2, 4 and 5).
+
+- `settings-restore`, `audio-send`, `autoeq-get --send` and `spotify-send-token` wait up to
+  `--wait-max` (default 120 s) for the HiBy's answer. Result: `state` is `applied`, `partial`,
+  `declined` or `pending` (still in the inbox: the HiBy asks when it is back on Home).
+- `spotify-login` prints `open_url {"url"}` for the app to open in the browser and waits for
+  the loopback redirect.
+- `spotify-match` prints one `entry` per track, in Spotify's order: `status`, `pct`, `path`,
+  `remembered`, and `candidates` with their own `pct`.
+
+### Backups
+
+The HiBy's ByOS backups (`ByOS/backup/*.tar`): the format and the inbox requests are in
+[COMPANION_SYNC.md](COMPANION_SYNC.md) section 5b.
+
+```
+byos-cli backup-list
+byos-cli backup-create [--pull] [--out DIR] [--overwrite] [--wait-max MS]
+byos-cli backup-pull NAME [--out DIR|FILE] [--overwrite]
+byos-cli backup-show FILE
+byos-cli backup-push FILE [--restore] [--no-wait] [--wait-max MS]
+byos-cli backup-restore NAME [--no-wait] [--wait-max MS]
+byos-cli backup-delete NAME
+```
+
+- `backup-list` prints one `backup` event per file (newest first): `name`, `size`, `origin`
+  (`user`, `automatic`, `before_restore`), `stamp`, and from its first KB `created`, `version`,
+  `secrets`, `valid`.
+- `backup-pull`, `backup-show` and `backup-push` check the whole file (manifest, sizes, CRC-32,
+  allowed names) and print `created`, `version`, `secrets`, `files`, `bytes` and `contents`
+  (files per kind: `home`, `sound`, `filters`, `music_sources`, `radio`, `podcasts`, `store`,
+  `headphones`, `history`, `wallpaper`, `accounts`, `apps`). A damaged file is `invalid` and is
+  never sent.
+- `backup-push` keeps a backup name; another file name gets one from the backup's own date.
+- `backup-restore` and `backup-push --restore` wait for the HiBy's answer like
+  `settings-restore` (`applied`, `partial`, `declined`, `pending`).
+
+### Library, organize and send
+
+The ByOS app's Library, Organize and Send to HiBy pages (`OrganizeCommands.kt`). Audio files
+are never changed.
+
+```
+byos-cli media-ls
+byos-cli org-scan [--device-id ID] [--index FILE] [--threshold 70..100]
+byos-cli org-fetch --kind covers|lyrics [--items FILE] [--max N] [--device-id ID]
+byos-cli org-apply --plan FILE [--no-rebuild] [--device-id ID]
+```
+
+- `media-ls` (device): what the card holds besides the music library. Podcasts:
+  `Podcasts/<show>/<yyyy-mm-dd> <title>.<ext>` per show, plus the shows of
+  `Podcasts/ByOS Podcasts.opml` (subscribed, maybe nothing downloaded). Audiobooks: a folder of
+  audio files or one `.m4b` under `Audiobooks`, `Audiolibros`, `Livres audio`, `Hörbücher`,
+  `Audiolibri` or `Books`. Ebooks: EPUB, TXT, PDF, MOBI, AZW3, FB2, CBZ under `Books`, `Ebooks`,
+  `Libros` or `Livres` ("Author - Title" names are split). Videos under `Video`, `Videos`,
+  `Vídeos`, `Movies`. Writes `cache/content/<device>/content.json`. Result: `file`, `podcasts`,
+  `episodes`, `audiobooks`, `ebooks`, `videos`.
+- `org-scan` (no device with `--device-id`; no network): from the library index of `lib-index`
+  (`cache/library/<device>/index.json`, now with `lrc` per track): artist names that are one
+  artist spelled differently (`core/meta/ArtistNames.kt`: case, accents, punctuation, "The",
+  "&/and", "feat." and spelling mistakes by the matcher's similarity; each variant with `pct`,
+  `reason` and `suggested`), albums (folders) without any cover and songs without lyrics.
+  Writes `cache/organize/<device>/scan.json`. Error `usage` with `hint: "lib-index"` when the
+  index is missing.
+- `org-fetch` (network, no device): looks the items up (`core/meta/MetaLookup.kt`; iTunes Search
+  then MusicBrainz + Cover Art Archive for covers, one MusicBrainz request per second; LRCLIB
+  `get` then `search` for lyrics, synced first) into `cache/organize/<device>/found/`. Only the
+  artist, album, title and length are sent, with the User-Agent `ByOS/1.2`. One `entry` per item
+  (`key`, `status` found/not_found, `source`, `synced`, `preview`). `--items` is a JSON array of
+  item keys (default: all, at most 500).
+- `org-apply` (device): the plan is `{"aliases": {variant: name}, "covers": [keys], "lyrics":
+  [keys], "rebuild": true}`. Puts `cover.jpg` (or `.png`) in each chosen album folder when there
+  is none and `<song>.lrc` next to each chosen song, keeps the renames in
+  `cache/organize/<device>/aliases.json` (they apply to every later regeneration), then: a fresh
+  DB_SNAPSHOT kept as `cache/organize/<device>/backup/usrlocal_media-<time>.db` (the last 5),
+  the database regenerated from it by `LibraryRefresh` (ids, dates, history, favourites,
+  playlists and queue untouched; MEDIA_TABLE text, the artist and album-artist catalogues and
+  COUNT_TABLE rebuilt), PUT in NS_DB and DB_STAGE with the snapshot's revision (`E_DB_STALE` if
+  the HiBy changed its library meanwhile, for example while scanning). The app's index is
+  updated at once. Result: `covers_put`, `lyrics_put`, `aliases`, `failures`, `staged`,
+  `backup`, `refresh`, `restart_needed` (the HiBy uses the new library after a restart).
 
 ## 6. Examples
 

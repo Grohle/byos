@@ -42,7 +42,13 @@ A rootfs script that knows how to delegate checks `/usr/data/hibymod/sys/<name>`
    `HIBYOS_NO_OVERRIDE` is not set;
 2. fewer than 2 failed boots in a row (`/data/.hibymod_bootfail`, counted by the rootfs
    `hiby_player.sh` *before* anything else). A bad override costs at most one failed boot,
-   then the built-in script is used; 3 failed boots still give the existing safe mode;
+   then the built-in script is used; 3 failed boots still give the existing safe mode.
+   Since 1.2.6 a start stops counting as soon as ByOS is really up (the shell runs with the
+   display library, the player has drawn, and the ByOS launcher was shown or 20 s passed;
+   `src/health.inc.c`), restarts ByOS asks for never count, and a player that still crashes in
+   its first 120 s counts again (`src/hibyguard.c`). All of it is in the payload: no firmware
+   change. The firmware's own rules stay (player alive after 120 s → 0; clean power-off,
+   `S95hibymod stop` → 0);
 3. its sha256 equals the line for it in `sys/MANIFEST.sha256`. Both files come from the same
    payload, whose tar is verified (signature + sha256) before installing, and are written with
    the installer's copy-to-`.new`-then-rename. A half-written, damaged or mismatched pair
@@ -270,6 +276,26 @@ Each release:
    gh release create vX.Y.Z out\release\vX.Y.Z\hibyos-payload-X.Y.Z.tar out\release\vX.Y.Z\hibyos-update.json --repo Grohle/hibyos --title "ByOS X.Y.Z" --notes-file out\release\vX.Y.Z\notes.md --latest
    ```
    Also attach the usual `ByOS/` SD folder zip for fresh installs if you wish.
+
+### Channels: stable and beta
+
+Settings › General › Software Update has a **Beta Updates** switch (`beta 0|1` in
+`/usr/data/hibymod/ota.conf`). Without that line the player follows the channel its payload was
+built for: `make_payload.py --channel beta` writes `shell/channel` = `beta`.
+
+- **Stable** reads `releases/latest/download/hibyos-update.json` (the release marked *latest*).
+- **Beta** reads `releases/download/ota-beta/hibyos-update.json`: a fixed pre-release named
+  `ota-beta` whose only asset is a copy of the newest signed `hibyos-update.json`, beta **or**
+  stable. Each beta release (pre-release, `--latest=false`) and each stable release replaces it:
+  ```
+  gh release upload ota-beta out\release\vX.Y.Z\hibyos-update.json --clobber --repo Grohle/hibyos
+  ```
+  The JSON's URLs point at the real release's assets, so nothing else is copied there.
+
+The apps included with ByOS (Headphones, Podcasts, DAC, Free Music, Books) are part of the
+shell, so they are updated with ByOS: the App Store shows **UPDATE** on them and a **ByOS X.Y.Z**
+row in its Updates list when this page has an update, and that button opens this page. The store
+checks quietly when it is opened if the last check is more than 6 hours old (Wi-Fi and SD only).
 
 To pull a broken release: publish a fixed higher version (devices never downgrade on their own),
 or mark an older release as latest only if users should be offered *Install Anyway*.

@@ -40,7 +40,7 @@ quoted. Unknown keys are ignored (forward compatibility).
 |-----|------|-------|
 | `id` | yes | reverse-DNS style identifier, `[a-z0-9._-]`, starts with a letter or digit, max. 48, no `..`. E.g.: `org.hibymod.hola` |
 | `version` | yes | semver `MAJOR.MINOR.PATCH[-pre][+build]` |
-| `min_hibymod` | yes | minimum shell semver (if it is higher than the device's: `err.newer`) |
+| `min_hibymod` | yes | minimum shell semver (if it is higher than the device's: `err.newer`). The shell's contract version is `HPK_HIBYMOD_VERSION` in `src/hpk.inc.c`: `0.1.0` is the first one, `0.2.0` added `provides` |
 | `name` | yes | name in Spanish (it is the fallback for the other languages); also `name.es` |
 | `name.en`, `name.fr` | rec. | name in English and French (max. 47 bytes) |
 | `description`, `.en`, `.fr` | rec. | short description (max. 159 bytes) |
@@ -51,6 +51,7 @@ quoted. Unknown keys are ignored (forward compatibility).
 | `ram_kb` | rec. | estimate of the memory (KB) the app uses |
 | `refresh` | no | `full`: while the app is open the panel does not drop to the idle refresh rate (30 Hz after 1.5 s without touch). For a browser, video or animations without touching the screen |
 | `back` | no | `app`: a swipe in from the left or right edge is passed to the app (for apps with their own pages). Without it, the system back gesture closes the app, like back at the root of the built-in apps |
+| `provides` | no | the package is the **service behind a built-in interface** of the shell instead of an app with its own screen: a name of `[a-z0-9_-]`, max. 23. Needs `min_hibymod=0.2.0` or higher. See §7 |
 | `category`, `author`, `homepage` | no | informational |
 
 Example (`apps/hola/manifest.ini`; the Spanish `name`/`description` values are the real file
@@ -209,7 +210,90 @@ Complete example: `apps/hola/` (dithered gradient, greeting in an upscaled 8x16 
 that follows the finger with a spring and fade-out). It is built and packaged with
 `~/hiby/tools/zbuild_app.sh hola` → `out/apps/hola.hpk`.
 
-## 7. PC tools
+## 7. Service providers (`provides`)
+
+Some interfaces of the shell are generic: the screens are in the firmware, but the service they
+talk to is not. A package with `provides=<service>` in its manifest brings that service. It is
+installed, listed, moved to the SD card, updated and uninstalled like any other package, and it
+appears on the home screen with **its own name and icon**; the difference is what happens when
+it is opened: the shell does not run `exec` as an app with a screen (§6 does not apply), it
+opens its built-in interface and uses `exec` as a **backend program**, one short process per
+request.
+
+Rules:
+
+- `provides` is one name of `[a-z0-9_-]`, 1 to 23 characters. Anything else is `err.manifest`.
+- The package must declare `min_hibymod=0.2.0` or higher (`tools/hpk.py` refuses to build it
+  otherwise). A shell older than 0.2.0 does not know the key and would launch the backend as
+  if it were an app, so the version gate is what keeps it out: those shells answer
+  `err.newer` ("Requires a newer version…") and install nothing.
+- A service name this shell does not know is not an error: the package installs, and opening
+  it runs `exec` as a normal app. For that reason, and because the store may run it, **`exec`
+  run without arguments must print one line and exit 0**; it must never wait for input.
+- Every other rule of the format applies (static hard-float MIPS32r2 ELF, tar rules, icon).
+- With no provider installed the shell shows nothing for that interface: no icon on the home
+  screen, no entry in Settings.
+
+### `provides=onlinemusic`
+
+The interface is Online Music (`src/ytmusic*.inc.c`; `docs/YT_MUSIC.md`): home shelves, search,
+album / artist / playlist pages and a play queue that feeds the stock player. The backend is
+called with `HIBYNET_TIMEOUT` (seconds), `HIBYNET_UA` and `HIBYNET_CA` (path of the shell's CA
+bundle, `/usr/data/hibymod/shell/cacert.pem`) in the environment, and one of:
+
+```
+<exec> home LANG OUT
+<exec> search songs|albums|artists|playlists LANG QUERY OUT
+<exec> album|playlist|artist LANG ID OUT
+<exec> play LANG ID OUT [TITLE ARTIST ALBUM]
+```
+
+- `LANG` is the interface language (the 13 codes of `HM_LANG`), `ID` matches
+  `[A-Za-z0-9_-]{1,64}`, `QUERY` is the text typed by the user (UTF-8).
+- The first three write a **TSV page** to `OUT` (UTF-8, LF, one record per line): item lines
+  `kind<TAB>id<TAB>title<TAB>subtitle<TAB>duration_s<TAB>thumb_url<TAB>extra` with `kind` =
+  `song`, `album`, `artist` or `playlist`; `#S<TAB>title` starts a home shelf;
+  `#T<TAB>kind<TAB>id<TAB>title<TAB>subtitle<TAB>extra<TAB>thumb` is the header of a detail
+  page; `#err<TAB>code` reports an error inside the page. It is the same page format as the
+  optional relay's (`relay/ytmusic/README.md`, "HTTP API").
+- `play` writes an audio file the stock player can open (ADTS AAC with ID3 tags in the
+  package of this repository) to `OUT`, using `OUT.*.part` for work in progress and printing
+  `progress GOT TOTAL` lines (bytes) on stderr. The shell passes a path on the SD card.
+- Exit code: `0` done, `1` not found or no playable audio, `2` network, `3` usage, `4`
+  input/output. On any error nothing may be left at `OUT`. The shell shows its own localized
+  message for each case; it never shows the backend's stderr.
+- The process may be killed at any moment (the user left the page, the memory guard): it must
+  not need a clean exit.
+
+**Texts of the service.** The shell's string tables contain the interface only. What names or
+describes the service comes from the package, in an optional `service.ini` at its root
+(UTF-8, max. 96 KB, one line per value, max. 4000 bytes each):
+
+```ini
+[en]
+source=...     # label of the tab that uses the backend
+help=...       # paragraph at the end of the app's settings
+notice=...     # legal notice under it
+relay=...      # card of the relay tab while no relay address is set
+[es]
+source=...
+```
+
+One section per language code. A key missing in the current language is taken from `[en]`,
+then from the first section that has it. A key missing everywhere leaves the interface's own
+generic text (`source`: the package name; `relay`: "Set up the relay in Settings") or nothing
+(`help`, `notice`).
+
+**Data.** The interface keeps its per-provider state in the standard places: settings in
+`appdata/<id>/config`, answers in transit in `appdata/<id>/tmp/`, and the audio and cover
+cache on the SD card in `SD/ByOS/cache/<id>/` (`audio/`, `thumbs/`, `big/`). Uninstalling
+stops the play queue and keeps the data, like any app; "Uninstall and delete data" also
+removes `appdata/<id>` and, if the card is in, `SD/ByOS/cache/<id>`.
+
+The package of this repository is `apps/ytmusic/` (`org.byos.onlinemusic.yt`), built with
+`bash tools/wsl/zbuild_omusic_yt.sh`.
+
+## 8. PC tools
 
 ```sh
 python tools/hpk.py build apps/miapp/staging -o miapp.hpk   # validates and packages
@@ -225,9 +309,10 @@ by itself: when `tools/notices.py` has an entry `hpk:<id>`, it adds `licenses/` 
 changed, and the build stops if a listed file is missing). For any other app, put your own
 `licenses/` folder in the staging folder; it is packaged as it is.
 
-Installer tests in WSL (temporary root, malicious packages included):
-`~/hiby/tools/hpk_test.sh` (generates the packages with `tests/mkpkgs.py` and runs
-`tests/hpk_test.c` with AddressSanitizer).
+Installer tests in WSL (temporary root, malicious packages included): `bash tests/hpk_test.sh`
+(generates the packages with `tests/mkpkgs.py` and runs `tests/hpk_test.c` with
+AddressSanitizer; it also builds the test against the installer of a 0.1.0 shell to check that
+it refuses service providers, and rebuilds the older packages with today's `tools/hpk.py`).
 
 ---
 
@@ -235,7 +320,8 @@ Installer tests in WSL (temporary root, malicious packages included):
 
 A `.hpk` is an **uncompressed POSIX ustar** archive with `manifest.ini` (UTF-8 `key=value`: `id`,
 `version`, `min_hibymod`, `name[.en|.fr]`, `description[.en|.fr]`, `exec`, `arch=mipsel-hf`,
-`input=touch|keys|both`, `stop_player=0|1`, `ram_kb`, optional `category/author/homepage`),
+`input=touch|keys|both`, `stop_player=0|1`, `ram_kb`, optional `category/author/homepage`, and
+`provides=<service>` for a package that is the backend of a built-in interface, §7),
 `icon.png` (full-bleed opaque square, 128x128 recommended; the installer applies the rounded
 mask, gloss and border and writes `icon_48/56/64.ov`) and the app files. Only regular files and
 directories with relative paths are accepted; the executable must be a static hard-float MIPS32r2
@@ -250,7 +336,8 @@ buffer before panning, and must exit within 1 s of `SIGTERM`. Use `src/sdk/hm_ap
 Un `.hpk` est une archive **tar POSIX ustar non compressée** contenant `manifest.ini` (UTF-8
 `clé=valeur` : `id`, `version`, `min_hibymod`, `name[.en|.fr]`, `description[.en|.fr]`, `exec`,
 `arch=mipsel-hf`, `input=touch|keys|both`, `stop_player=0|1`, `ram_kb`, et en option
-`category/author/homepage`), `icon.png` (carré opaque plein cadre, 128x128 conseillé ; l'installeur
+`category/author/homepage` et `provides=<service>` pour un paquet qui fournit le service d'une
+interface intégrée, §7), `icon.png` (carré opaque plein cadre, 128x128 conseillé ; l'installeur
 applique le masque arrondi, le reflet et la bordure et produit `icon_48/56/64.ov`) et les fichiers
 de l'app. Seuls les fichiers ordinaires et les dossiers à chemin relatif sont acceptés ;
 l'exécutable doit être un ELF MIPS32r2 LE statique en virgule flottante matérielle. L'installation

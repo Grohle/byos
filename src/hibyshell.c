@@ -42,6 +42,33 @@
 
 #define W HM_W
 #define H HM_H
+/* Layouts drawn for the 480-row screen of the R3 II on a taller one (HiBy R1: 533 logical rows):
+ * YB(y) keeps y's distance to the bottom edge (home-swipe zone, home bar, tab bars, mini players,
+ * controls), YM(y) moves it by half the extra rows (a block centred on the screen). At H = 480
+ * both are y. HP_PH: height of the 96-wide previews of the screen (144 at 480 rows). */
+#define YB(y) ((y) + (H - 480))
+#define YM(y) ((y) + (H - 480) / 2)
+#define HP_PH (144 * H / 480)
+/* blurs on 8x8 blocks (Control Centre, widget glass): H / 8 block rows, and the bilinear pass reads
+ * up to block ((2H - 1) * 16 - 128) >> 8 plus one (60 and 61 at 480 rows; 66 and 68 at 533, where a
+ * table of 61 was read past its end: the band of garbage under the R1 Control Centre) */
+#define CB_N (H / 8)
+#define CB_ROWS ((((2 * H - 1) * 16 - 128) >> 8) + 2)
+#define STR_(x) #x
+#define XSTR(x) STR_(x)
+/* Touch: the shell works in its own (logical) pixels. HiBy R1 (-DHM_MODEL_R1): the CST816S reports
+ * panel pixels (480x800) and the shell's screen is 320x533: TS_IN to the shell, TS_OUT back for
+ * the events the shell makes up for the player. R3 II: the touch is the screen, both are no-ops. */
+#ifdef HM_MODEL_R1
+#include "hm_scale.h"
+#define TS_NAME "hyn_ts"
+#define TS_IN(v) ((v) * 2 / 3)
+#define TS_OUT(v) (((v) * 3 + 1) / 2)
+#else
+#define TS_NAME "goodix-ts"
+#define TS_IN(v) (v)
+#define TS_OUT(v) (v)
+#endif
 #define ASSETS "/usr/data/hibymod/shell"
 #ifndef HIBYOS_VERSION
 #define HIBYOS_VERSION "0.1.0"       /* version del shell (Ajustes > Informacion si falta "hibymod status"); -DHIBYOS_VERSION=... */
@@ -68,8 +95,19 @@ static uint16_t *fb;                 /* los dos bufers de pantalla */
 static int fifo = -1, sock = -1, ts = -1, keys = -1;
 static pthread_mutex_t sock_mu = PTHREAD_MUTEX_INITIALIZER;
 
-static void cmd(char c) { if (write(fifo, &c, 1) != 1) lg("fifo: %s", strerror(errno)); }
+static int hd_held;                  /* dlgpop.inc.c: the library froze the panel for a HiBy dialog */
+static void cmd(char c)
+{
+    if (c == 'C' || c == 'R' || c == 'H') hd_held = 0;   /* the shell decides the panel again */
+    if (write(fifo, &c, 1) != 1) lg("fifo: %s", strerror(errno));
+}
+#ifdef HM_MODEL_R1
+/* R1: the panel is 480x800, not the shell's size: what is on screen is the shell's own image while
+ * it holds the panel, else HiBy's last frame (both at the shell's size) */
+static uint16_t *visible(void) { return st->capture ? fr0_shm : fr1; }
+#else
 static uint16_t *visible(void) { return fb + (size_t)st->yoffset * W; }
+#endif
 /* Rows [y0,y1) of HiBy's last frame (fr1) into the same rows of d, never half written: the library
  * writes frames[1] between odd/even fr1_seq (hm_shared.h). Copying the volume strip or the status
  * bar while it wrote left a torn strip on screen for a frame (fbrec 11-12). An older library keeps
@@ -95,13 +133,22 @@ static size_t fb_len;                /* smem_len: 2 bufers de fabrica, 3 o mas c
 static uint16_t *fb_shown(void)
 {
     struct fb_var_screeninfo v;
-    if (fb_fd < 0 || ioctl(fb_fd, FBIOGET_VSCREENINFO, &v) || ((size_t)v.yoffset + H) * W * 2 > fb_len) return fb;
-    return fb + (size_t)v.yoffset * W;
+    if (fb_fd < 0 || ioctl(fb_fd, FBIOGET_VSCREENINFO, &v) || ((size_t)v.yoffset + HM_PH) * HM_PW * 2 > fb_len) return fb;
+    return fb + (size_t)v.yoffset * HM_PW;
 }
+/* the panel page on screen <-> an image of the shell's size (R3 II: a copy) */
+#ifdef HM_MODEL_R1
+#define fb_put(img) hm_up_frame((unsigned char *)fb_shown(), HM_PW * 2, (img))
+#define fb_get(img) hm_down_frame((img), (const unsigned char *)fb_shown(), HM_PW * 2)
+#else
+#define fb_put(img) memcpy(fb_shown(), (img), HM_FRAME_BYTES)
+#define fb_get(img) memcpy((img), fb_shown(), HM_FRAME_BYTES)
+#endif
 
 static int dirty_y0, dirty_y1;
 static void lib_popup_force(void);   /* libpop.inc.c */
-static int vl_in_effect(void); static void vl_key_up(void), vl_tick(void), vl_init(void);   /* vollimit.inc.c */
+static int vl_in_effect(void); static void vl_key_event(int code), vl_tick(void), vl_init(void), vl_service(void);   /* vollimit.inc.c */
+static void vl_wheel_key(int up), vl_wheel_tick(void);   /* vollimit.inc.c: la rueda no cambio el volumen */
 static int sp_on;                  /* aviso del sistema en pantalla (syspop.inc.c) */   /* presentacion parcial: solo estas filas cambiaron */
 static void present(void);
 static void syspop_tick(void);
@@ -111,8 +158,9 @@ static void syspop_after_present(void);
 /* pildora de volumen (mas abajo): se mueve desde read_pkt y se pinta encima en present() */
 static int hud_active, hud_in;
 /* inside Tidal or Qobuz (HiBy's own apps), from the ByOS icon until the home screen: ByOS keeps
- * out of them for now (owner 13-11: "leave them as the originals"): HiBy's keyboard, every touch
- * straight to the app (only the bottom-edge home swipe stays, to leave), no home bar drawn over */
+ * out of them for now (owner 13-11: "leave them as the originals"): every touch straight to the
+ * app (only the bottom-edge home swipe stays, to leave), no home bar drawn over. The keyboard is
+ * still ByOS's (owner 15-12): the theme makes HiBy's T9 invisible, so it is the only one there is */
 static int stream_orig;
 static void hud_after_present(void);
 static int syspop_owns_frame(void), hud_owns_frame(void);   /* present(): el aviso o la pildora componen el fotograma entero */
@@ -166,11 +214,13 @@ static void perf_frame(double t_in, double t_out, int rows)
 static int hb_apps, hb_block; static double hb_k, hb_lt, hb_after;
 static void homebar_layer(uint16_t *shm_dst, const uint16_t *src, int *dy0, int *dy1);
 static int homebar_moving(void);
+static void buds_sb_draw(uint16_t *bar);   /* buds.inc.c: headphone battery in the bar */
 static void statusbar_tint(uint16_t *d)
 {
     int dark = 0;
     for (int y = 2; y < 30; y += 3) for (int x = 1; x < W; x += 5) { uint16_t q = d[y * W + x]; if ((q >> 11) < 2 && ((q >> 5) & 63) < 4 && (q & 31) < 2) dark++; }
     if (dark < 10 * 64 * 80 / 100) return;                      /* no es la barra negra del reproductor */
+    buds_sb_draw(d);                                            /* bateria de los auriculares (hueco del codec) */
     const uint16_t *ref = d + 31 * W;
     int lum = 0; for (int x = 0; x < W; x += 8) { uint16_t q = ref[x]; lum += (q >> 11) * 2 + ((q >> 5) & 63) + (q & 31) * 2 / 2; }
     lum /= W / 8;                                               /* ~0..157 */
@@ -196,7 +246,7 @@ static void statusbar_tint(uint16_t *d)
 static void present(void)
 {
     if (present_direct) {
-        memcpy(fb_shown(), fr0, HM_FRAME_BYTES);
+        fb_put(fr0);
         dirty_y0 = dirty_y1 = 0; st->shell_beat++;
         msleep(12);                                  /* ritmo de unos 60 Hz */
         return;
@@ -233,6 +283,7 @@ static void present(void)
 }
 
 /* ------------------------------------------------------------------ entrada al reproductor */
+static double hiby_touch_ms;   /* ultimo toque (reenviado o sintetico) que se mando a HiBy */
 static void inj(const struct input_event *e, int n)
 {
     pthread_mutex_lock(&sock_mu);
@@ -245,23 +296,50 @@ static int mkev(struct input_event *e, int type, int code, int value)
 }
 /* Toques que ByOS se queda (inicio, gestos, apps propias) no llegan al reproductor, y su
  * bloqueo automatico los contaba como inactividad: apagaba la pantalla a los 30 s aunque se
- * estuviera usando. Un SYN_REPORT suelto (sin datos de toque, no es un toque) le cuenta como
- * actividad; como mucho uno cada 2 s. */
+ * estuviera usando. Como mucho un aviso cada 2 s.
+ * 18-12: el SYN_REPORT suelto de antes no llegaba nunca: el nucleo (4.4 input.c, input_handle_event)
+ * descarta un SYN_REPORT sin eventos delante, asi que el reproductor no leia nada (medido en la VM:
+ * 0 eventos en su "goodix-ts" virtual y pantalla apagada a los 30 s tocando). Ahora va un ABS_X que
+ * cambia (0/1) + SYN_REPORT: la tactil real no tiene ABS_X (solo ABS_MT_*; la libreria lo declara en
+ * el uinput porque copia los ejes), asi que no es un toque ni mueve nada, pero llega y el bloqueo
+ * automatico lo cuenta (VM: apagado 32 s despues del aviso, no 30 s despues del ultimo toque real).
+ * 18-12 (2): pero un ABS_X es un dato de posicion: cerca de un toque que ByOS manda a HiBy (Cancelar
+ * de un dialogo de HiBy desde la hoja de ByOS) HiBy dejaba de aceptar ese toque (VM: 0 de 5). Un
+ * EV_MSC/MSC_TIMESTAMP sin posicion llega pero el bloqueo automatico no lo cuenta (VM: apagado a los
+ * 14 s tocando), asi que sigue siendo ABS_X, lejos de esos toques: nunca en los 2 s siguientes a un
+ * toque mandado a HiBy (ese ya cuenta como actividad) y, por poke_service, 1,5 s despues del
+ * levantar y solo si entretanto no se ha mandado nada a HiBy. */
 static void player_poke(void)
 {
-    static double last; double t = now_ms();
-    if (t - last < 2000) return;
+    static double last; static int v; double t = now_ms();
+    if (t - last < 2000 || t - hiby_touch_ms < 2000) return;
     last = t;
-    struct input_event e; mkev(&e, EV_SYN, SYN_REPORT, 0); inj(&e, 1);
+    /* v10: the library can call the player's own activity function ('A', hibymod_disp.c al_kick):
+     * no input event at all. It says so in st->caps (an older library leaves it 0). */
+    if (st && (st->caps & HM_CAP_ACTIVITY)) { cmd('A'); return; }
+#ifdef HM_MODEL_R1
+    /* R1 without it (another player build): no fallback. Its Auto-Lock counts no input event that
+     * leaves touches alone (VM: ABS_MISC, ABS_MT_PRESSURE, a lone SYN_MT_REPORT, EV_MSC/
+     * MSC_TIMESTAMP) and ABS_X would make the clone a single-touch screen */
+    (void)v;
+#else
+    struct input_event e[2]; mkev(&e[0], EV_ABS, ABS_X, v ^= 1); mkev(&e[1], EV_SYN, SYN_REPORT, 0); inj(e, 2);
+#endif
 }
 static void inj_contact(int x, int y, int down)
 {
+    hiby_touch_ms = now_ms();
+#ifdef HM_MODEL_R1
+    struct input_event e[10]; int n = 0;
+    n += mkev(&e[n], EV_ABS, ABS_MT_PRESSURE, 64);     /* hyn_ts reports a pressure with every point */
+#else
     struct input_event e[9]; int n = 0;
+#endif
     if (down) n += mkev(&e[n], EV_KEY, BTN_TOUCH, 1);
     n += mkev(&e[n], EV_ABS, ABS_MT_TOUCH_MAJOR, 22);
     n += mkev(&e[n], EV_ABS, ABS_MT_WIDTH_MAJOR, 22);
-    n += mkev(&e[n], EV_ABS, ABS_MT_POSITION_X, x);
-    n += mkev(&e[n], EV_ABS, ABS_MT_POSITION_Y, y);
+    n += mkev(&e[n], EV_ABS, ABS_MT_POSITION_X, TS_OUT(x));
+    n += mkev(&e[n], EV_ABS, ABS_MT_POSITION_Y, TS_OUT(y));
     n += mkev(&e[n], EV_ABS, ABS_MT_TRACKING_ID, 0);
     n += mkev(&e[n], EV_SYN, SYN_MT_REPORT, 0);
     n += mkev(&e[n], EV_SYN, SYN_REPORT, 0);
@@ -269,6 +347,7 @@ static void inj_contact(int x, int y, int down)
 }
 static void inj_up(void)
 {
+    hiby_touch_ms = now_ms();
     struct input_event e[3]; int n = 0;
     n += mkev(&e[n], EV_KEY, BTN_TOUCH, 0);
     n += mkev(&e[n], EV_SYN, SYN_MT_REPORT, 0);
@@ -305,6 +384,7 @@ static inline uint16_t rgb(int r, int g, int b) { return (uint16_t)((r >> 3) << 
 
 /* firma de la pantalla de inicio (puntos x y r g b tolerancia) */
 static int home_sig[8][6], home_sig_n;
+static int sig_discarded;            /* load_home_sig dropped a black signature (see is_home) */
 static void load_home_sig(void)
 {
     /* firma del espejo cargado por HiBy en este arranque (ver mirror_sig_write) */
@@ -319,12 +399,33 @@ static void load_home_sig(void)
     }
     FILE *f = fopen(ASSETS "/mirror.sig", "r");
     if (f) { if (!fgets(line, sizeof line, f)) { fclose(f); f = 0; } }
+    int mirror = f != 0;
     if (!f) f = fopen(ASSETS "/home.sig", "r");
     if (!f) return;
     while (home_sig_n < 8 && fscanf(f, "%d %d %d %d %d %d", &home_sig[home_sig_n][0], &home_sig[home_sig_n][1],
                &home_sig[home_sig_n][2], &home_sig[home_sig_n][3], &home_sig[home_sig_n][4], &home_sig[home_sig_n][5]) == 6)
         home_sig_n++;
     fclose(f);
+    /* Hasta 232b213 la firma del espejo se tomaba de una imagen ya soltada (paginas a cero): queda
+     * guardada con todos los puntos en negro, sobrevive a la actualizacion (es estado del usuario)
+     * y ByOS ya no reconoce el inicio de HiBy (VM, actualizacion desde 1.2.3). Una firma asi no
+     * vale: se borra y se usa la de serie; la buena se vuelve a tomar en este arranque. */
+    if (mirror && home_sig_n) {
+        int dark = 1;
+        for (int i = 0; i < home_sig_n; i++) if (home_sig[i][2] || home_sig[i][3] || home_sig[i][4]) dark = 0;
+        if (dark) {
+            lg("firma del inicio en negro (de una version anterior): se descarta");
+            unlink(ASSETS "/mirror.sig");
+            sig_discarded = 1;
+            home_sig_n = 0;
+            if ((f = fopen(ASSETS "/home.sig", "r"))) {
+                while (home_sig_n < 8 && fscanf(f, "%d %d %d %d %d %d", &home_sig[home_sig_n][0], &home_sig[home_sig_n][1],
+                           &home_sig[home_sig_n][2], &home_sig[home_sig_n][3], &home_sig[home_sig_n][4], &home_sig[home_sig_n][5]) == 6)
+                    home_sig_n++;
+                fclose(f);
+            }
+        }
+    }
 }
 /* is_home sin los puntos de la firma que caen en filas < ymin (la franja de volumen de HiBy) */
 static int is_home_below(const uint16_t *img, int ymin)
@@ -339,14 +440,41 @@ static int is_home_below(const uint16_t *img, int ymin)
     }
     return n >= 3;
 }
+static int sig_match(const uint16_t *img, int pts[][6], int n)
+{
+    if (!n) return 0;
+    for (int i = 0; i < n; i++) {
+        uint16_t p = img[pts[i][1] * W + pts[i][0]];
+        int r = (p >> 11) * 255 / 31, g = ((p >> 5) & 63) * 255 / 63, b = (p & 31) * 255 / 31, t = pts[i][5];
+        if (abs(r - pts[i][2]) > t || abs(g - pts[i][3]) > t || abs(b - pts[i][4]) > t) return 0;
+    }
+    return 1;
+}
+/* After a black signature was discarded (load_home_sig) the shell samples a new one during this
+ * start (mirror.next.sig, normally used from the next start on). On a real R3 II updated from
+ * 1.2.3 that meant one start with HiBy's home not recognised (no ByOS launcher) although the new
+ * sample matched the screen exactly. So, only in that case, the new sample is adopted as soon as
+ * it exists AND matches what is on screen (sig_discarded is set by load_home_sig). */
 static int is_home(const uint16_t *img)
 {
-    if (!home_sig_n) return 0;
-    for (int i = 0; i < home_sig_n; i++) {
-        uint16_t p = img[home_sig[i][1] * W + home_sig[i][0]];
-        int r = (p >> 11) * 255 / 31, g = ((p >> 5) & 63) * 255 / 63, b = (p & 31) * 255 / 31, t = home_sig[i][5];
-        if (abs(r - home_sig[i][2]) > t || abs(g - home_sig[i][3]) > t || abs(b - home_sig[i][4]) > t) return 0;
+    if (sig_match(img, home_sig, home_sig_n)) return 1;
+    if (!sig_discarded) return 0;
+    static int cand[8][6], cand_n; static double cand_t;
+    double t = now_ms();
+    if (!cand_n && t - cand_t > 2000) {
+        cand_t = t;
+        FILE *f = fopen(ASSETS "/mirror.next.sig", "r");
+        char line[80];
+        if (f && fgets(line, sizeof line, f))
+            while (cand_n < 8 && fscanf(f, "%d %d %d %d %d %d", &cand[cand_n][0], &cand[cand_n][1], &cand[cand_n][2],
+                       &cand[cand_n][3], &cand[cand_n][4], &cand[cand_n][5]) == 6) cand_n++;
+        if (f) fclose(f);
+        if (cand_n < 3) cand_n = 0;
     }
+    if (!cand_n || !sig_match(img, cand, cand_n)) return 0;
+    memcpy(home_sig, cand, sizeof cand); home_sig_n = cand_n; sig_discarded = 0;
+    rename(ASSETS "/mirror.next.sig", ASSETS "/mirror.sig");
+    lg("firma del inicio tomada en este arranque (%d puntos): coincide con la pantalla", cand_n);
     return 1;
 }
 /* la barra de estado siempre tiene el icono de bateria arriba a la derecha */
@@ -481,10 +609,11 @@ static void player_from_edge(int dir, int start);
 static void open_cc(void);
 static int launcher_resume(void);
 static int open_app_nav(void);
+static void mem_trim(const char *why);   /* gestor de memoria (mas abajo); cierre de Now Playing */
 
-#define CHEV_Y_PLANE 468
-#define CHEV_Y 468
-#define BAR_Y 469
+#define CHEV_Y_PLANE YB(468)
+#define CHEV_Y YB(468)
+#define BAR_Y YB(469)
 /* 1 mientras la barra de inicio tenga que moverse (entrar o salir) */
 static int homebar_moving(void)
 {
@@ -661,6 +790,21 @@ static int nav_wait(int ms)
 /* ------------------------------------------------------------------ tactil real */
 struct pkt { struct input_event ev[24]; int n; int x, y, down; };
 static int cur_x, cur_y, cur_down;
+/* Aviso de actividad diferido (player_poke): read_pkt lo apunta al levantar el dedo y se manda
+ * 1,5 s despues, sin dedo, solo con ByOS delante y si entretanto no se paso ningun toque a HiBy. Mandarlo en el momento (30746ca) lo metia
+ * ANTES de que quien llama reenviara ese mismo levantar a una pagina de HiBy: desde que el aviso
+ * es un ABS_X de verdad (753eee5), HiBy veia un fotograma de mas dentro de cada toque y no
+ * aceptaba los toques (asistente de idioma, Tidal, Inalambrico; VM 18-12). Los toques que se
+ * reenvian a HiBy ya cuentan como actividad por si mismos. */
+static double poke_at;
+static void poke_service(void)
+{
+    if (!poke_at || cur_down || now_ms() - poke_at < 1500) return;
+    int sent_to_hiby = hiby_touch_ms >= poke_at;  /* ByOS paso un toque a HiBy tras este levantar */
+    poke_at = 0;
+    if (sent_to_hiby) return;
+    if (st && st->capture && !st->held) player_poke();
+}
 static unsigned touch_drops;          /* veces que el nucleo descarto eventos (SYN_DROPPED) */
 /* tras SYN_DROPPED: el estado real de la tactil (dedo y posicion) leido del nucleo */
 static void touch_resync(void)
@@ -669,8 +813,8 @@ static void touch_resync(void)
     if (ioctl(ts, EVIOCGKEY(sizeof keys), keys) >= 0)
         cur_down = (keys[BTN_TOUCH / (8 * sizeof(long))] >> (BTN_TOUCH % (8 * sizeof(long)))) & 1;
     struct input_absinfo ai;
-    if (!ioctl(ts, EVIOCGABS(ABS_MT_POSITION_X), &ai)) cur_x = ai.value;
-    if (!ioctl(ts, EVIOCGABS(ABS_MT_POSITION_Y), &ai)) cur_y = ai.value;
+    if (!ioctl(ts, EVIOCGABS(ABS_MT_POSITION_X), &ai)) cur_x = TS_IN(ai.value);
+    if (!ioctl(ts, EVIOCGABS(ABS_MT_POSITION_Y), &ai)) cur_y = TS_IN(ai.value);
 }
 /* Gesto de inicio sintetico: el Centro de control, abierto dentro de una app de ByOS, pide abrir
  * otra (USB, Archivos, Ajustes...). Solo hay una app a la vez: la de ahora se cierra con su
@@ -682,14 +826,14 @@ static int fake_pkt(struct pkt *p)
 {
     /* 16 puntos con aceleracion suave (476 -> 160 en ~250 ms): con 9 puntos en ~100 ms la tarjeta
      * de cierre salia de golpe 100 px arriba en el primer fotograma (revisor, 12-11) */
-    static const int ys[] = { 476, 474, 470, 463, 453, 440, 424, 405, 383, 358, 330, 299, 266, 232, 197, 160 };
+    static const int ys[] = { YB(476), YB(474), YB(470), YB(463), YB(453), YB(440), YB(424), YB(405), YB(383), YB(358), YB(330), YB(299), YB(266), YB(232), YB(197), YB(160) };
     enum { NFK = (int)(sizeof ys / sizeof ys[0]) };
     int n = 0, k = fk_step++;
     if (k < NFK) {
         cur_down = 1; cur_x = 160; cur_y = ys[k];
         if (k == 0) n += mkev(&p->ev[n], EV_KEY, BTN_TOUCH, 1);
-        n += mkev(&p->ev[n], EV_ABS, ABS_MT_POSITION_X, cur_x);
-        n += mkev(&p->ev[n], EV_ABS, ABS_MT_POSITION_Y, cur_y);
+        n += mkev(&p->ev[n], EV_ABS, ABS_MT_POSITION_X, TS_OUT(cur_x));
+        n += mkev(&p->ev[n], EV_ABS, ABS_MT_POSITION_Y, TS_OUT(cur_y));
         n += mkev(&p->ev[n], EV_SYN, SYN_MT_REPORT, 0);
         n += mkev(&p->ev[n], EV_SYN, SYN_REPORT, 0);
         msleep(16);
@@ -707,11 +851,16 @@ static int read_pkt(struct pkt *p, int timeout_ms)
 {
     p->n = 0;
     if (fake_home_req) return fake_pkt(p);
+#ifdef HM_MODEL_R1
+    int pos = 0;                          /* hyn_ts: a position arrived in this packet */
+#endif
     for (;;) {
         struct pollfd pf = { ts, POLLIN, 0 };
         int left = p->n ? 50 : timeout_ms, r;
         do {   /* en tramos cortos para mantener el latido (y mover los avisos del sistema) */
             int lim = sp_on || hud_active || homebar_moving() ? 16 : 250, slice = left > lim ? lim : left;
+            if (poke_at && slice > 50) slice = 50;    /* el aviso diferido sale a tiempo */
+            poke_service();
             st->shell_beat++;
             struct pollfd pk[2] = { { ts, POLLIN, 0 }, { keys, POLLIN, 0 } };
             r = poll(pk, keys >= 0 ? 2 : 1, slice);
@@ -725,7 +874,7 @@ static int read_pkt(struct pkt *p, int timeout_ms)
             left -= slice;
             if (r == 0 && timeout_ms > 0 && hud_active && !hud_in) hud_step();
             else if (r == 0 && timeout_ms != 0 && homebar_moving()) present_rows(BAR_Y - 2, H);   /* la barra de inicio sube/baja aunque la app este quieta */
-            if (r == 0 && timeout_ms > 0) { syspop_tick(); sync_tick(); }
+            if (r == 0 && timeout_ms > 0) { syspop_tick(); sync_tick(); vl_wheel_tick(); vl_service(); }
         } while (r == 0 && left > 0);
         if (r <= 0) return 0;
         struct input_event e;
@@ -742,8 +891,8 @@ static int read_pkt(struct pkt *p, int timeout_ms)
             if (cur_down) {
                 n += mkev(&p->ev[n], EV_ABS, ABS_MT_TOUCH_MAJOR, 22);
                 n += mkev(&p->ev[n], EV_ABS, ABS_MT_WIDTH_MAJOR, 22);
-                n += mkev(&p->ev[n], EV_ABS, ABS_MT_POSITION_X, cur_x);
-                n += mkev(&p->ev[n], EV_ABS, ABS_MT_POSITION_Y, cur_y);
+                n += mkev(&p->ev[n], EV_ABS, ABS_MT_POSITION_X, TS_OUT(cur_x));
+                n += mkev(&p->ev[n], EV_ABS, ABS_MT_POSITION_Y, TS_OUT(cur_y));
                 n += mkev(&p->ev[n], EV_ABS, ABS_MT_TRACKING_ID, 0);
             }
             n += mkev(&p->ev[n], EV_SYN, SYN_MT_REPORT, 0);
@@ -753,17 +902,31 @@ static int read_pkt(struct pkt *p, int timeout_ms)
         }
         if (p->n < 24) p->ev[p->n++] = e;
         if (p->n == 1) lcd_boost();                /* refresco completo antes del primer fotograma */
+#ifdef HM_MODEL_R1
+        if (e.type == EV_ABS && (e.code == ABS_MT_POSITION_X || e.code == ABS_MT_POSITION_Y)) pos = 1;
+#endif
         if (e.type == EV_KEY && e.code == BTN_TOUCH) { cur_down = e.value; last_touch_ms = now_ms(); }
-        else if (e.type == EV_ABS && e.code == ABS_MT_POSITION_X) cur_x = e.value;
-        else if (e.type == EV_ABS && e.code == ABS_MT_POSITION_Y) cur_y = e.value;
+        else if (e.type == EV_ABS && e.code == ABS_MT_POSITION_X) cur_x = TS_IN(e.value);
+        else if (e.type == EV_ABS && e.code == ABS_MT_POSITION_Y) cur_y = TS_IN(e.value);
         else if (e.type == EV_SYN && e.code == SYN_REPORT) {
+#ifdef HM_MODEL_R1
+            /* hyn_ts sends the press alone (BTN_TOUCH 1 + SYN_REPORT) and its first point ~10 ms
+             * later: one packet with both, else the press would start at the previous touch's place */
+            if (cur_down && !pos && p->n < 24) continue;
+#endif
             p->x = cur_x; p->y = cur_y; p->down = cur_down;
             if (sp_on && syspop_touch(p)) { p->n = 0; return 0; }      /* el toque era del aviso */
+            /* Las apps propias y las hojas leen el tactil con sus propios bucles y nunca pasan
+             * por el bucle principal, donde estaba el unico aviso de actividad: dentro de
+             * Podcasts, Musica, Ajustes... el bloqueo automatico del reproductor apagaba la
+             * pantalla a los 30 s aunque se estuviera tocando. Se apunta aqui, al levantar el
+             * dedo, y poke_service() lo manda despues (nunca dentro de un toque reenviado). */
+            if (!p->down && !poke_at) poke_at = now_ms();   /* el primero de una rafaga: tocando seguido tambien sale */
             return 1;
         }
     }
 }
-static void fwd(const struct pkt *p) { inj(p->ev, p->n); }
+static void fwd(const struct pkt *p) { if (p->n) hiby_touch_ms = now_ms(); inj(p->ev, p->n); }
 /* Bufers de trabajo de pantalla completa (300 KB) que antes se reservaban al primer uso y no se
  * soltaban nunca: con el uso iban sumando varios MB de RAM en un aparato de 57 MB. Ahora se
  * registran y se sueltan todos en reposo (bucle principal, sin gesto ni app en curso); musl los
@@ -771,8 +934,17 @@ static void fwd(const struct pkt *p) { inj(p->ev, p->n); }
 /* devuelve al sistema las paginas enteras de [p, p+n): vuelven a cero al tocarlas */
 static void drop_pages(void *p, size_t n)
 {
-    uintptr_t a = ((uintptr_t)p + 4095) & ~(uintptr_t)4095, e = ((uintptr_t)p + n) & ~(uintptr_t)4095;
-    if (e > a) madvise((void *)a, e - a, MADV_DONTNEED);
+    static uintptr_t pg;
+    if (!pg) { long v = sysconf(_SC_PAGESIZE); pg = v > 0 ? (uintptr_t)v : 4096; }
+    uintptr_t a = ((uintptr_t)p + pg - 1) & ~(pg - 1), e = ((uintptr_t)p + n) & ~(pg - 1);
+    if (e <= a) return;
+    /* El kernel 4.4 de este aparato no trae madvise (devuelve ENOSYS): MADV_DONTNEED no
+     * devolvia nada y los lienzos grandes se quedaban residentes tras su primer uso.
+     * Un mapeo anonimo nuevo con MAP_FIXED sobre las paginas interiores hace lo mismo que
+     * DONTNEED (las devuelve al sistema y vuelven a cero al tocarlas); los bordes parciales
+     * se dejan intactos porque pueden compartir pagina con otros simbolos. */
+    void *r = mmap((void *)a, e - a, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    if (r == MAP_FAILED) return;
 }
 static void **lazy_slot[32]; static int lazy_n;
 static void *lazy_alloc(void **slot, size_t n, int zero)
@@ -950,7 +1122,8 @@ static void sheet_close(int interactive, int home)
         if (t >= 1) break;
     }
     nav_wait(3000);
-    if (!launcher_resume()) cmd('R');
+    if (launcher_resume()) { if (!sp_on && !hud_active) mem_trim("inicio"); }   /* de vuelta al inicio: lienzos al sistema ya */
+    else cmd('R');
 }
 
 /* ------------------------------------------------------------------ estado de la musica */
@@ -1329,8 +1502,10 @@ static int hiby_modal;                      /* un dialogo de HiBy en pantalla: t
 static void hud_key(int code)
 {
     double t = now_ms(); vol_key_t = t;
-    if (code == KEY_RIGHT) vl_key_up();            /* limite de volumen: la tarjeta al pasar de 50 */
-    if (sp_on) { lcd_boost(); return; }           /* un aviso del sistema en pantalla: sin pildora encima */
+    if (sp_on) { lcd_boost(); return; }           /* su ventana es modal: la rueda no la atraviesa */
+    vl_service();                                 /* desarma el aviso oculto de HiBy si aun lo estaba */
+    vl_key_event(code);                           /* limite de volumen: ventana propia al pasar de 50 */
+    if (!hiby_modal) vl_wheel_key(code == KEY_RIGHT);   /* por si el reproductor no la aplica */
     if (hiby_modal) { lcd_boost(); lg("volumen: tecla %d (dialogo de HiBy en pantalla)", code); return; }
     /* indicador de HiBy: en sus pantallas lo dibuja el reproductor; nada que hacer aqui */
     if (!vol_ui && !st->capture) { lcd_boost(); lg("volumen: tecla %d (indicador de HiBy)", code); return; }
@@ -1430,6 +1605,9 @@ static int app_back_gesture(int sx, int sy);
 /* ByOS Sync (sync.inc.c): option saved in launcher.conf, row of the Settings root */
 static int sync_wifi_on;
 static void nav_sync(void);
+/* 1.2.4: pause the stock UI's unused pollers while ByOS is in front (experimental, Settings >
+ * Developer, saved as "park" in launcher.conf; the shim does the work, see hm_shared.h v9) */
+static int park_on;
 static const char *v_sync_root(void);
 #include "i18n.inc.c"
 #include "text.inc.c"
@@ -1442,6 +1620,8 @@ static const char *v_sync_root(void);
 #include "tageditor.inc.c"
 #include "nowplaying.inc.c"
 #include "playctl.inc.c"
+#include "history.inc.c"               /* sonix gap (15-12): historial y Mas escuchadas (lo anota el hilo de nowplay) */
+#include "scrobble_core.inc.c"          /* scrobbling (15-12): Last.fm y ListenBrainz (cola, reglas, red) */
 #include "nowplay.inc.c"
 #include "files.inc.c"
 #include "gestures.inc.c"
@@ -1465,13 +1645,21 @@ static void mem_trim(const char *why);
 #include "freemusic.inc.c"
 #include "radio.inc.c"                 /* app Radio (emisoras por internet; ayudante hibynet radio) */
 #include "buds.inc.c"                  /* app Auriculares (headphones; daemon hibybudsd) */
+#include "autoeq.inc.c"                /* sonix gap (15-12): PEQ > Buscar en AutoEq (perfil por modelo de auriculares) */
+#include "dacamp.inc.c"                /* dac app (15-12): el modo DAC USB como un ampli de valvulas */
+#include "podcast.inc.c"               /* Podcasts (15-12): directorio, suscripciones, descargas, escucha */
+#include "ytmusic.inc.c"               /* Música online: interfaz sin servicio; lo pone un paquete con provides=onlinemusic (docs/YT_MUSIC.md) */
 #include "ccbt.inc.c"                  /* modulo de Bluetooth del centro de control */
 #include "ccair.inc.c"                 /* modo avion y control de ruido del centro de control */
 #include "libpop.inc.c"                /* aviso "Actualizando la biblioteca" (lo presenta syspop) */
 #include "vollimit.inc.c"              /* limite de volumen seguro de la UE y su aviso */
 #include "pwrpop.inc.c"                /* el boton de encendido mantenido: ventana "Apagando" */
+#include "dlgpop.inc.c"                /* HiBy's dialogs as ByOS sheets (presented by syspop) */
 #include "syspop.inc.c"                /* avisos del sistema sobre cualquier pantalla */
 #include "sync.inc.c"                  /* ByOS Sync: demonio hibysync, pagina de Ajustes y avisos de emparejamiento */
+#include "cfgsync.inc.c"               /* Companion inbox: settings, audio content and the Spotify hand-off from the apps (docs/COMPANION_SYNC.md) */
+#include "backup.inc.c"                /* Ajustes > General > Copia de seguridad: ByOS backups on the card (backup_core.inc.c) */
+#include "health.inc.c"                /* a good start (safe-mode counter) and HiBy's settings kept safe (user.ini) */
 
 /* ------------------------------------------------------------------ volumen de la barra */
 /* Lee la cifra del volumen de la barra de estado del reproductor (fondo negro): cada
@@ -1626,7 +1814,7 @@ static int open_touch(void)
         if (f < 0) continue;
         ioctl(f, EVIOCGNAME(sizeof name), name);
         struct input_id id; ioctl(f, EVIOCGID, &id);
-        if (!strcmp(name, "goodix-ts") && id.bustype != BUS_VIRTUAL) return f;
+        if (!strcmp(name, TS_NAME) && id.bustype != BUS_VIRTUAL) return f;
         close(f);
     }
     return -1;
@@ -1749,8 +1937,17 @@ static void wifi_tcpack_off(void)
 static void sys_restart(void)
 {
     sync();
-    int f = open("/dev/watchdog", O_WRONLY);
-    if (f < 0) { lg("reinicio: sin watchdog (%s), se usa reboot", strerror(errno)); if (system("reboot")) {} return; }
+    int f = open("/dev/watchdog", O_WRONLY), e = errno;
+    if (f < 0 && e == EBUSY) {
+        /* /dev/watchdog admits one opener and hibyguard holds it (armed at boot): "reboot" here
+         * would power the player off. Ask the guard, which restarts through its own descriptor
+         * (hibyguard.c REBOOT_REQ, checked every second; "requested" restarts never count as
+         * watchdog restarts). */
+        int r = open("/tmp/hibymod/guard_reboot", O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+        if (r >= 0) { close(r); lg("reinicio: watchdog en uso por hibyguard, reinicio pedido al guardian"); return; }
+    }
+    health_uncount("shell");                 /* a restart asked for: not a failed start (health.inc.c) */
+    if (f < 0) { lg("reinicio: sin watchdog (%s), se usa reboot", strerror(e)); if (system("reboot")) {} return; }
     if (write(f, "1", 1) != 1) lg("reinicio: watchdog sin escritura");
     lg("reinicio: watchdog armado (~30 s)");
     /* no se cierra f */
@@ -1773,25 +1970,56 @@ static void first_setup_tick(void)
  * Vigilante silencioso (cada 10 s en reposo, ~1 ms): reparte prioridades para que, si falta
  * memoria o CPU, ceda siempre lo prescindible y nunca el sonido.
  *   - memoria (oom_score_adj; el nucleo mata primero al de valor mas alto):
- *       reproductor -900 (el audio, siempre reservado) > shell -800 > lo esencial del sistema
- *       (adbd, Wi-Fi, sys_server, dbus, Bluetooth) -500 > apps de la tienda 0 >
- *       ayudantes de ByOS (caratulas, red, etiquetas, mezclas) 600: los primeros en ceder.
+ *       reproductor sonando -1000/-900 (el audio, siempre reservado) > shell -800 >
+ *       lo esencial del sistema (adbd, Wi-Fi, sys_server, dbus, Bluetooth) -500 >
+ *       apps de la tienda 0 > ayudantes de ByOS (caratulas, red, etiquetas, mezclas) 600:
+ *       los primeros en ceder.
+ *       17-12 (presupuesto dinamico): el reproductor PARADO baja a -500 (hibyguard lo aplica;
+ *       aqui solo como reserva si el guardia no corre). No es memoria apartada: su RSS es
+ *       sobre todo codigo/librerias mapeadas que el nucleo puede reutilizar; asi la RAM de un
+ *       reproductor en pausa queda disponible para la app en primer plano y, si el sistema se
+ *       queda sin memoria de verdad, el OOM se lo lleva antes que al shell o a esa app (con el
+ *       aparato sin memoria de verdad algo tiene que morir; el reproductor parado es la
+ *       eleccion menos visible). Sonando vuelve a -1000 en <10 s (protege el camino de audio).
  *   - CPU: los ayudantes van con nice 10 como minimo (el reproductor ya tiene su hilo de audio
  *     en tiempo real; ver hibymod_disp.c).
  * Solo escribe cuando el valor no es ya el que toca. */
 struct guard_rule { const char *comm; int oom, nice; };
 static const struct guard_rule guard_rules[] = {
-    { "system_main_thr", -900, -99 }, { "hiby_player", -900, -99 }, { "hibyshell", -800, -99 },
+    { "system_main_thr", -900, -99 }, { "hiby_player", -900, -99 },   /* sonando; parado lo baja hibyguard (-500) */
+    { "hibyshell", -800, -99 },
     { "adbd", -500, -99 }, { "wpa_supplicant", -500, -99 }, { "sys_server", -500, -99 },
     { "dbus-daemon", -500, -99 }, { "bluetoothd", -400, -99 }, { "bluealsa", -400, -99 },
     { "hibybudsd", -200, -99 },
     { "hibywall", 600, 10 }, { "hibynet", 600, 10 }, { "hibytag", 600, 10 }, { "hibymix", 600, 10 },
     { "hibysync", 600, 19 },          /* ByOS Sync: only its nice; it owns its oom_score_adj (-700 with a session, 600 idle) */
 };
-static int guard_write(const char *path, int v)
+/* hibyguard es el dueno del oom_score_adj del reproductor (sonando/parado); si el usuario lo
+ * desactiva (guard_off) o el guardia murio, la reserva la pone el shell con el mismo criterio */
+static int guard_running(void)
+{
+    DIR *d = opendir("/proc"); struct dirent *e; int on = 0;
+    while (d && (e = readdir(d))) {
+        if (e->d_name[0] < '1' || e->d_name[0] > '9') continue;
+        char pth[64], c[32] = ""; snprintf(pth, sizeof pth, "/proc/%s/comm", e->d_name);
+        int f = open(pth, O_RDONLY | O_CLOEXEC); if (f < 0) continue;
+        ssize_t n = read(f, c, sizeof c - 1); close(f); if (n <= 0) continue;
+        c[n] = 0; if (c[n - 1] == '\n') c[n - 1] = 0;
+        if (!strcmp(c, "hibyguard")) { on = 1; break; }
+    }
+    if (d) closedir(d);
+    return on;
+}
+/* sonando = el PCM esta abierto y se le escribio hace menos de 2 s (hm_shared.h; igual que
+ * hibyguard, que lee el mismo estado compartido) */
+static int player_oom_adj(void)
+{
+    return (st && st->pcm_open && now_ms() - (double)st->pcm_last_ms < 2000) ? -900 : -500;
+}
+static int guard_write(const char *path, int v, int force)
 {
     char cur[16] = ""; int f = open(path, O_RDONLY | O_CLOEXEC);
-    if (f >= 0) { ssize_t n = read(f, cur, sizeof cur - 1); close(f); if (n > 0) { cur[n] = 0; int c = atoi(cur); if (c == v || (v < 0 && c < v)) return 0; } }   /* mas protegido ya (hibyguard: reproductor -1000, adbd -800): no se le quita; antes se peleaban cada 10 s */
+    if (f >= 0) { ssize_t n = read(f, cur, sizeof cur - 1); close(f); if (n > 0) { cur[n] = 0; int c = atoi(cur); if (c == v || (v < 0 && c < v && !force)) return 0; } }   /* mas protegido ya (hibyguard: reproductor -1000, adbd -800): no se le quita, salvo que sea nuestra baja planificada */
     f = open(path, O_WRONLY | O_CLOEXEC); if (f < 0) return -1;
     char b[16]; int n = snprintf(b, sizeof b, "%d", v), ok = write(f, b, n) == n; close(f);
     return ok ? 1 : -1;
@@ -1803,19 +2031,102 @@ static void memmap_dump(void)
     if (access("/tmp/hibymod/memmap", F_OK)) return;
     unlink("/tmp/hibymod/memmap");
     FILE *m = fopen("/proc/self/maps", "r"); if (!m) return;
-    char l[256]; unsigned long a0 = 0, a1 = 0; int next = 0;
+    char l[256]; unsigned long a0 = 0, a1 = 0, prev = 0; int found = 0;
     while (fgets(l, sizeof l, m)) {
         unsigned long x, y; char perm[8]; if (sscanf(l, "%lx-%lx %7s", &x, &y, perm) != 3) continue;
-        if (next && perm[1] == 'w' && !strchr(l, '/')) { a0 = x; a1 = y; break; }
-        next = strstr(l, "hibyshell") && perm[1] == 'w';
+        if (!found) {
+            if (strstr(l, "hibyshell") && perm[1] == 'w') { prev = y; continue; }  /* segmento de datos */
+            if (prev && x == prev && perm[1] == 'w' && !strchr(l, '/')) { a0 = x; a1 = prev = y; found = 1; }
+        } else if (x == prev && perm[1] == 'w' && !strchr(l, '/')) { a1 = prev = y; }   /* trozos tras drop_pages */
+        else break;
     }
     fclose(m);
     if (!a0) return;
-    size_t n = (a1 - a0) / 4096; unsigned char *v = malloc(n); if (!v) return;
-    if (mincore((void *)a0, a1 - a0, v)) { free(v); return; }
-    FILE *o = fopen("/tmp/hibymod/memmap.txt", "w");
-    if (o) { fprintf(o, "bss %lx %lx\n", a0, a1); for (size_t i = 0; i < n; i += 4) { int k = 0; for (int j = 0; j < 4 && i + j < n; j++) k += v[i + j] & 1; if (k) fprintf(o, "%lx %d\n", a0 + i * 4096, k * 4); } fclose(o); }
+    FILE *o = fopen("/tmp/hibymod/memmap.txt", "w"); if (!o) return;
+    size_t n = (a1 - a0) / 4096; unsigned char *v = malloc(n); if (!v) { fclose(o); return; }
+    if (mincore((void *)a0, a1 - a0, v)) { free(v); fclose(o); return; }
+    fprintf(o, "bss %lx %lx\n", a0, a1);
+    for (size_t i = 0; i < n; i += 4) { int k = 0; for (int j = 0; j < 4 && i + j < n; j++) k += v[i + j] & 1; if (k) fprintf(o, "%lx %d\n", a0 + i * 4096, k * 4); }
     free(v);
+    /* todas las asignaciones anonimas escribibles (monticulo musl, pilas de hilos, lienzos
+     * malloc): KB mapeados y residentes segun mincore */
+    m = fopen("/proc/self/maps", "r");
+    while (m && fgets(l, sizeof l, m)) {
+        unsigned long x, y; char perm[8]; if (sscanf(l, "%lx-%lx %7s", &x, &y, perm) != 3) continue;
+        if (perm[0] != 'r' || perm[1] != 'w' || strchr(l, '/')) continue;
+        size_t np = (y - x) / 4096; if (!np || np > 16384) continue;
+        unsigned char *vv = malloc(np); if (!vv) continue;
+        if (!mincore((void *)x, y - x, vv)) {
+            int res = 0; for (size_t k = 0; k < np; k++) res += vv[k] & 1;
+            if (res) fprintf(o, "map %lx %lx %d %d\n", x, y, (int)(np * 4), res * 4);
+        }
+        free(vv);
+    }
+    if (m) fclose(m);
+    fclose(o);
+}
+/* ------------------------------------------------------------------ servicios bajo demanda
+ * El reproductor arranca/para shairport (AirPlay) y dmrd (DLNA) con los mensajes ui_post que la
+ * libreria manda al cambiar el ajuste (docs/research_settings_api.md). Pero pueden quedar
+ * residentes de una sesion anterior (arranque con el ajuste ya apagado, cambio con el
+ * reproductor ocupado...): ~0,5 + ~0,9 MB de RAM sin trabajo. Aqui se recogen: si el ajuste esta
+ * apagado (confirmado por el reproductor o por user.ini), el demonio fuera, igual que haria
+ * HiBy ("killall dmrd"). Solo en esa direccion: si estan encendidos no se tocan. */
+static int proc_kill_name(const char *comm)
+{
+    int killed = 0;
+    DIR *d = opendir("/proc"); struct dirent *e;
+    while (d && (e = readdir(d))) {
+        if (e->d_name[0] < '1' || e->d_name[0] > '9') continue;
+        char pth[64], c[32] = ""; snprintf(pth, sizeof pth, "/proc/%s/comm", e->d_name);
+        int f = open(pth, O_RDONLY | O_CLOEXEC); if (f < 0) continue;
+        ssize_t n = read(f, c, sizeof c - 1); close(f); if (n <= 0) continue;
+        c[n] = 0; if (c[n - 1] == '\n') c[n - 1] = 0;
+        if (!strcmp(c, comm) && kill(atoi(e->d_name), SIGTERM) == 0) killed++;
+    }
+    if (d) closedir(d);
+    return killed;
+}
+static void svc_demand_tick(void)
+{
+    static double next; double t = now_ms();
+    static int ap_off, dl_off;                      /* vueltas seguidas con el ajuste apagado */
+    if (t < next) return;
+    next = t + 20000;
+    if (!ps_thr) ps_start();                        /* hilo de ajustes (256 KB), para poder leer */
+    if (!ps_ok[PS_AIRPLAY] || !ps_ok[PS_DLNA]) ps_load_ini();   /* user.ini: valores guardados */
+    /* dos vueltas seguidas apagado (40 s): descarta lecturas de user.ini a medias y deja tiempo
+     * a que el propio reproductor haya parado el demonio tras el ui_post */
+    ap_off = (ps_ok[PS_AIRPLAY] && !ps_v[PS_AIRPLAY] && !ps_queued(PS_AIRPLAY)) ? ap_off + 1 : 0;
+    dl_off = (ps_ok[PS_DLNA] && !ps_v[PS_DLNA] && !ps_queued(PS_DLNA)) ? dl_off + 1 : 0;
+    if (ap_off >= 2 && proc_kill_name("shairport"))
+        lg("streaming: AirPlay apagado -> shairport fuera (~0,5 MB)");
+    if (dl_off >= 2 && proc_kill_name("dmrd"))
+        lg("streaming: DLNA apagado -> dmrd fuera (~0,9 MB)");
+}
+/* 1.2.4 (hm_shared.h v9): keep the parking lease while the shell owns the screen and the
+ * option is on; called from the idle loop, so a busy, stuck or dead shell lets it run out and the
+ * shim resumes the threads by itself. 0 = stop now (FUTEX_WAKE: the shim notices at once). */
+static void park_lease(int on)
+{
+    if (!st || !st->park_ver) return;
+    uint32_t v = on ? (np_ms() + 6000) | 1 : 0;
+    if (!on && !st->park_lease_ms) return;
+    st->park_lease_ms = v;
+    syscall(SYS_futex, &st->park_lease_ms, 1 /* FUTEX_WAKE */, 1, 0, 0, 0);
+}
+static void park_tick(void)
+{
+    static double next; double t = now_ms();
+    if (t < next) return;
+    next = t + 2000;
+    park_lease(park_on && st && st->capture && !st->held);
+    static uint32_t xr;                           /* audio underruns counted by the shim */
+    static uint32_t xt;
+    if (st && (st->pcm_xruns != xr || st->pcm_xruns_tc != xt)) {
+        lg("audio: %u cortes (underrun) a mitad de pista, %u al empezar pista o saltar", st->pcm_xruns, st->pcm_xruns_tc);
+        xr = st->pcm_xruns; xt = st->pcm_xruns_tc;
+    }
 }
 static void guard_tick(void)
 {
@@ -1826,6 +2137,7 @@ static void guard_tick(void)
     lib_auto_tick();                              /* biblioteca tras descargas (sysset.inc.c) */
     vl_tick();                                    /* limite de volumen (vollimit.inc.c) */
     cache_to_sd();                                /* la SD pudo montarse (o volver del PC) */
+    svc_demand_tick();                            /* shairport/dmrd fuera si su ajuste esta apagado */
     DIR *d = opendir("/proc"); if (!d) return;
     struct dirent *e; int changed = 0;
     while ((e = readdir(d))) {
@@ -1839,13 +2151,23 @@ static void guard_tick(void)
             if (strcmp(comm, guard_rules[i].comm)) continue;
             snprintf(p, sizeof p, "/proc/%s/oom_score_adj", e->d_name);
             /* lo que esta sonando hereda la reserva: con la radio en marcha su ayudante de red
-             * queda justo detras del reproductor (y sin nice), no entre lo prescindible */
-            int radio = (!strcmp(comm, "hibynet") && ra_active()) || (fg_helper_pid && atoi(e->d_name) == (int)fg_helper_pid);
+             * queda justo detras del reproductor (y sin nice), no entre lo prescindible. Los
+             * ayudantes de Podcasts en primer plano (feed, busqueda, descarga o reproduccion en
+             * curso) tienen la misma reserva: matarlos a medias cortaba la descarga y dejaba
+             * "no se pudo bajar" justo en los podcasts buscados, que aun no estan en cache. */
+            int radio = ((!strcmp(comm, "hibynet") && (ra_active() || pd_net_foreground() || ym_net_foreground())) || (fg_helper_pid && atoi(e->d_name) == (int)fg_helper_pid));
             /* hibysync sets its own value (one owner): before, this rule wrote 600 over the 0
              * the daemon left after a transfer with the phone still connected, and hibyguard
              * then cut it */
             int own = !strcmp(comm, "hibysync");
-            if (!own && guard_write(p, radio ? -700 : guard_rules[i].oom) > 0) changed++;
+            int player = !strcmp(comm, "system_main_thr") || !strcmp(comm, "hiby_player");
+            if (player) {
+                /* hibyguard lo aplica (sonando -1000, parado -500, cada 10 s); sin guardia, el
+                 * shell pone el suyo (y si queda una reserva vieja, la reajusta) */
+                if (!guard_running()) { own = 0; radio = 0; }
+                else own = 1;
+            }
+            if (!own && guard_write(p, player ? player_oom_adj() : radio ? -700 : guard_rules[i].oom, player) > 0) changed++;
             if (radio) break;
             if (guard_rules[i].nice > -99) {
                 int pid = atoi(e->d_name);
@@ -1866,8 +2188,18 @@ static void guard_tick(void)
  * etiquetas, mezclas y red, salvo el de la radio si esta sonando) y vacia las caches del nucleo.
  * El reproductor, el shell y lo esencial del sistema no se tocan (y tienen la reserva del gestor
  * de recursos). Los lienzos del shell los devuelve mem_guard en reposo (no desde aqui: una app
- * podria estar usandolos). */
+ * podria estar usandolos).
+ *
+ * Con histesis (17-12): el aparato vive a veces en ~4,3-4,5 MB libres y antes el aviso
+ * "memoria CRITICA" (y drop_caches=2) se repetia cada ~5 s sin liberar nada (20+ veces seguidas
+ * en Vinyl/Ajustes). Ahora: 1) hibysync ya no es victima (sync.inc.c); 2) si no hay victimas y la
+ * ultima accion no libero nada util, no se repite hasta que la memoria empeore de verdad o pasen
+ * 5 min; 3) el aviso de "aguantando" sale como mucho una vez por minuto. */
 #define MEM_CRIT_KB 4500
+#define MEMW_WORSE_KB 256        /* la memoria cae tanto desde la ultima accion: actuar otra vez */
+#define MEMW_MINFREED 256        /* KB que cuenta como "liberar algo" */
+#define MEMW_RECHECK_MS 300000   /* sin mejoras: reintentar cada 5 min */
+#define MEMW_HOLD_LOG_MS 600000  /* maximo un aviso de "aguantando" cada 10 min */
 static int memw_kills;
 static int oom_adj_pid(int pid)            /* oom_score_adj de otro proceso (0 si no se lee) */
 {
@@ -1876,14 +2208,28 @@ static int oom_adj_pid(int pid)            /* oom_score_adj de otro proceso (0 s
     ssize_t n = read(f, b, sizeof b - 1); close(f); if (n <= 0) return 0; b[n] = 0;
     return atoi(b);
 }
+/* victima del vigilante critico: 1 si el comm es de un ayudante cortable ahora mismo */
+static int memw_victim(const char *comm, int pid)
+{
+    return !strcmp(comm, "hibywall") || !strcmp(comm, "hibymix")
+        || (!strcmp(comm, "hibytag") && oom_adj_pid(pid) > -500)   /* -700: base de datos en curso */
+        /* hibynet con reserva (-700): radio/podcast/ayudante en primer plano; el resto, cortable */
+        || (!strcmp(comm, "hibynet") && !ra_active() && !pd_net_foreground() && !ym_net_foreground()
+            && !(fg_helper_pid && pid == (int)fg_helper_pid) && oom_adj_pid(pid) > -500);
+}
 static void *mem_watch(void *arg)
 {
     (void)arg; thread_nice(-5);
+    double last_act = 0, said_t = 0;
+    int last_freed = 0, min_kb = 1 << 30;
     for (;;) {
         sleep(2);
         int kb = mem_avail_kb();
-        if (kb < 0 || kb >= MEM_CRIT_KB) continue;
-        int killed = 0;
+        if (kb < 0) continue;
+        if (kb >= MEM_CRIT_KB) { min_kb = 1 << 30; continue; }   /* fuera de criticidad */
+        if (kb < min_kb) min_kb = kb;
+        /* cuantas victimas hay ahora mismo (contar no cuesta; matarlas solo si toca actuar) */
+        int victims = 0;
         DIR *d = opendir("/proc"); struct dirent *e;
         while (d && (e = readdir(d))) {
             if (e->d_name[0] < '1' || e->d_name[0] > '9') continue;
@@ -1891,18 +2237,37 @@ static void *mem_watch(void *arg)
             int f = open(pth, O_RDONLY | O_CLOEXEC); if (f < 0) continue;
             ssize_t n = read(f, comm, sizeof comm - 1); close(f); if (n <= 0) continue;
             comm[n] = 0; if (comm[n - 1] == '\n') comm[n - 1] = 0;
-            int victim = !strcmp(comm, "hibywall") || !strcmp(comm, "hibymix")
-                      || (!strcmp(comm, "hibytag") && oom_adj_pid(atoi(e->d_name)) > -500)   /* -700: base de datos en curso */
-                      || (!strcmp(comm, "hibynet") && !ra_active());
-            if (victim && kill(atoi(e->d_name), SIGKILL) == 0) killed++;
+            if (memw_victim(comm, atoi(e->d_name))) victims++;
+        }
+        if (d) closedir(d);
+        double t = now_ms();
+        if (!victims && last_act && t - last_act < MEMW_RECHECK_MS
+            && (last_freed < MEMW_MINFREED || kb > min_kb - MEMW_WORSE_KB)) {
+            if (t - said_t > MEMW_HOLD_LOG_MS) {
+                lg("memoria baja: %d KB libres (nada util que cortar; el ultimo intento libero %d KB)", kb, last_freed);
+                said_t = t;
+            }
+            continue;
+        }
+        int killed = 0;
+        d = opendir("/proc");
+        while (d && (e = readdir(d))) {
+            if (e->d_name[0] < '1' || e->d_name[0] > '9') continue;
+            char pth[64], comm[32] = ""; snprintf(pth, sizeof pth, "/proc/%s/comm", e->d_name);
+            int f = open(pth, O_RDONLY | O_CLOEXEC); if (f < 0) continue;
+            ssize_t n = read(f, comm, sizeof comm - 1); close(f); if (n <= 0) continue;
+            comm[n] = 0; if (comm[n - 1] == '\n') comm[n - 1] = 0;
+            if (memw_victim(comm, atoi(e->d_name)) && kill(atoi(e->d_name), SIGKILL) == 0) killed++;
         }
         if (d) closedir(d);
         /* "2": solo objetos del nucleo (dentries, inodos). Nunca "1": la cache de paginas es el
          * CODIGO de todos los procesos; vaciarla obliga a releerlo de la flash y agrava el atasco */
         { int f = open("/proc/sys/vm/drop_caches", O_WRONLY | O_CLOEXEC); if (f >= 0) { if (write(f, "2", 1) != 1) {} close(f); } }
-        killed += sync_crit_kill();                     /* ByOS Sync, salvo si transfiere o instala */
+        int after = mem_avail_kb();
+        last_freed = after - kb; if (last_freed < 0) last_freed = 0;
+        last_act = t; min_kb = kb;
         memw_kills += killed;
-        lg("memoria CRITICA: %d KB libres -> %d ayudantes cortados, caches vaciadas (ahora %d KB)", kb, killed, mem_avail_kb());
+        lg("memoria CRITICA: %d KB libres -> %d ayudantes cortados, caches vaciadas (ahora %d KB)", kb, killed, after);
         sleep(3);                                         /* dar tiempo a que se note */
     }
     return 0;
@@ -1911,8 +2276,11 @@ static void *mem_watch(void *arg)
 /* ------------------------------------------------------------------ guardian de memoria
  * Cada 5 s en reposo se mira MemAvailable; por debajo de MEM_LOW_KB se devuelven al sistema las
  * paginas de los lienzos de trabajo y de las caches con bandera (se rehacen al usarlas): el shell
- * vuelve a su tamano de recien arrancado en vez de crecer hasta ahogar al aparato. */
-#define MEM_LOW_KB 7000
+ * vuelve a su tamano de recien arrancado en vez de crecer hasta ahogar al aparato.
+ * MEM_LOW_KB 8500 (antes 7000): con el reproductor a 12-13,5 MB el reposo real del aparato son
+ * 4,3-6,2 MB libres, asi que antes casi nunca se llegaba a recortar salvo ya ahogado. ByOS Sync
+ * ya no se para aqui (sync.inc.c): 168 KB no justifican cortar la sincronizacion. */
+#define MEM_LOW_KB 8500
 static void shell_trim_extra(void);            /* lienzos de los modulos (al final del fichero) */
 static int mem_avail_kb(void)
 {
@@ -1922,19 +2290,39 @@ static int mem_avail_kb(void)
 }
 static void mem_trim(const char *why)
 {
+    static double last_log;
     int kb = mem_avail_kb();
     lazy_release();
     have_cache_plane = 0; drop_pages(img_cache_plane, sizeof img_cache_plane);
     have_under = 0; drop_pages(img_under, sizeof img_under); drop_pages(img_sheet, sizeof img_sheet);
+    /* img_app/img_base: solo son lienzos de apertura/guardado; en edicion img_app guarda el
+     * fondo y no se sueltan hasta salir de ella. */
+    if (!V.edit && V.drag_app < 0) { drop_pages(img_app, sizeof img_app); drop_pages(img_base, sizeof img_base); }
     shell_trim_extra();
     memg_trims++; memg_last_t = now_ms(); memg_last_before = kb; memg_last_after = mem_avail_kb();
-    lg("memoria (%s): %d KB libres -> lienzos y caches devueltos (ahora %d KB)", why, kb, memg_last_after);
+    /* se cuenta siempre (pagina Memoria), pero si no solto nada no hace falta escribirlo en el
+     * log cada 20 s: como mucho un "sin cambios" cada 5 min */
+    if (memg_last_after - kb >= 128 || now_ms() - last_log > 300000) {
+        lg("memoria (%s): %d KB libres -> lienzos y caches devueltos (ahora %d KB)", why, kb, memg_last_after);
+        last_log = now_ms();
+    }
 }
 /* Rejuvenecer: el shell crece con el uso (paginas de lienzos, monticulo fragmentado) y no hay
- * swap; recien arrancado ocupa ~4,5 MB. En reposo en el inicio, si ocupa mas de REJUV_RSS_KB y
- * la memoria escasea (o hibyguard lo pide), se reemplaza a si mismo con exec (mismo proceso): la
- * libreria mantiene la ultima imagen mientras vuelve (~1 s) y nada mas cambia. */
+ * swap; recien arrancado ocupa ~4,5 MB. En reposo en el inicio, si ocupa mas de REJUV_RSS_KB (o
+ * hibyguard lo pide), se reemplaza a si mismo con exec (mismo proceso): la libreria mantiene la
+ * ultima imagen mientras vuelve (~1 s) y nada mas cambia.
+ * 17-12: REJUV_RSS_KB 6500 -> 5600 y fuera el freno "y ademas hay menos de 6500 KB libres": con
+ * el shell hinchado a 6-7,4 MB casi nunca se cumplia (el propio shell era quien se comia la
+ * memoria) y el inicio seguia pesado. Ahora al volver al inicio con el shell hinchado se
+ * rejuvenece siempre que no haya app/edicion/dialogo, con un enfriamiento de 90 s entre
+ * rejuvenecimientos para no convertirlo en un exec continuo.
+ * 17-12 (tarde): el recrecimiento era que madvise() no existe en este kernel 4.4 (ENOSYS), asi
+ * que drop_pages() no devolvia nada; ya se devuelven los lienzos/caches de verdad (drop_pages
+ * con MAP_FIXED). Tras recorrer todas las apps el shell queda en ~5,2-5,3 MB; se restaura 6500
+ * para no rejuvenecer por caches legitimos (tarjeta de multitarea, glifos), y quedan la peticion
+ * de hibyguard y el umbral para una fuga real. */
 #define REJUV_RSS_KB 6500
+#define REJUV_COOLDOWN_MS 90000
 static double shell_t0;
 static int self_rss_kb(void)
 {
@@ -1943,17 +2331,26 @@ static int self_rss_kb(void)
     long sz = 0, res = 0; if (sscanf(b, "%ld %ld", &sz, &res) != 2) return -1;
     return (int)(res * (sysconf(_SC_PAGESIZE) / 1024));
 }
+/* enfriamiento: hora del ultimo rejuvenecimiento (la primera cifra de la ultima linea del registro) */
+static int rejuv_cool(double t)
+{
+    char l[64] = ""; double last = 0;
+    FILE *f = fopen("/tmp/hibymod/rejuv_count", "r"); if (!f) return 1;
+    while (fgets(l, sizeof l, f)) {}
+    fclose(f);
+    return !(sscanf(l, "%lf", &last) == 1 && t - last < REJUV_COOLDOWN_MS);
+}
 static void maybe_rejuvenate(int avail_kb)
 {
     double t = now_ms();
-    if (t - shell_t0 < 120000 || !launcher_on || V.edit || V.drag_app >= 0 || hud_active || cur_down) return;
+    if (t - shell_t0 < 120000 || !launcher_on || V.edit || V.drag_app >= 0 || hud_active || cur_down || sp_on) return;
     /* ByOS Sync pairing, installing, or a RESCAN/UPDATE request read but not handled yet (its
      * alert waits for the screen): later. A transfer goes on: sync_handover. */
     if (SY.sas_sid || SY.pair_ui || SY.up_phase != UP_NONE || SY.rescan_req || SY.up_req) return;
     int req = !access("/tmp/hibymod/rejuv_req", F_OK);
     int rss = self_rss_kb();
     if (rss < 0 || (rss < REJUV_RSS_KB && !req)) return;
-    if (!req && avail_kb >= 6500) return;
+    if (!req && !rejuv_cool(t)) return;
     unlink("/tmp/hibymod/rejuv_req");
     lg("rejuvenecer: shell %d KB, %d KB libres%s -> exec", rss, avail_kb, req ? " (pedido por hibyguard)" : "");
     sync_handover();                              /* hibysync keeps running: the new shell takes it over */
@@ -1974,7 +2371,6 @@ static void mem_guard(void)
     if (kb < 0 || kb >= MEM_LOW_KB || t - last_trim < 20000) return;
     last_trim = t;
     mem_trim("auto");
-    sync_lowmem();                                /* ByOS Sync: an idle USB-only daemon only (sync.inc.c) */
 }
 
 /* Antes el aviso de volumen alto parpadeaba sin parar y OK no respondia: en el inicio de ByOS el
@@ -1986,6 +2382,7 @@ static int hiby_modal_tick(void)
 {
     const uint16_t *v = st->capture ? fr1 : visible();
     if (!hiby_modal) {
+        if (hd_busy()) return 0;                      /* one ByOS draws itself (dlgpop.inc.c) */
         if (!is_hiby_modal(v)) return 0;
         hiby_modal = 1; hiby_modal_clear = 0;
         hud_active = 0; hud_cap = 0;
@@ -2008,28 +2405,122 @@ static int hiby_modal_tick(void)
  * mode with the cable in, after the Windows app sent a new ByOS): the boot script only installs
  * from the card at boot, so it waited forever. When the card comes back, install it now (the
  * installer exits at once when the card's ByOS/payload is not newer) and restart. */
+/* heal_tries: repairs from the card's installer (self-repair below and verify), at most 2 per player */
+static int heal_tries_take(void)
+{
+    int tries = 0;
+    FILE *f = fopen("/usr/data/hibymod/heal_tries", "r");
+    if (f) { if (fscanf(f, "%d", &tries) != 1) tries = 0; fclose(f); }
+    if (tries >= 2) return 0;
+    if ((f = fopen("/usr/data/hibymod/heal_tries", "w"))) { fprintf(f, "%d\n", tries + 1); fclose(f); }
+    return 1;
+}
+/* the card's installer (its newer revision, HIBYOS_SELF=sys: no hand-over to another copy) */
+static pid_t card_installer(const char *mode)
+{
+    pid_t p = 0;
+    char *argv[] = { "/bin/sh", FS_SD "/ByOS/payload/sys/hibyos_install.sh", (char *)mode, 0 };
+    char *envp[] = { "HIBYOS_SELF=sys", "PATH=/usr/bin:/bin:/usr/sbin:/sbin", 0 };
+    if (posix_spawn(&p, argv[0], 0, 0, argv, envp)) p = 0;
+    return p;
+}
 static void sd_return_tick(void)
 {
-    static double next; static int prev = -1; static pid_t child;
+    enum { CK_LATE, CK_REPAIR, CK_VERIFY };
+    static double next; static int prev = -1, seen, kind; static pid_t child;
+    static char vver[32];
     double t = now_ms(); if (t < next) return; next = t + 2000;
     if (child > 0) {
         int stt; pid_t r = waitpid(child, &stt, WNOHANG);
         if (r == 0) return;
         child = 0;
-        if (r > 0 && WIFEXITED(stt) && WEXITSTATUS(stt) == 0) {
-            lg("sd: ByOS installed from the card after USB storage; restarting");
+        int rc = r > 0 && WIFEXITED(stt) ? WEXITSTATUS(stt) : -1;
+        if (kind == CK_VERIFY) {
+            if (rc == 0) {
+                FILE *f = fopen("/usr/data/hibymod/verified", "w");
+                if (f) { fprintf(f, "%s\n", vver); fclose(f); }
+                lg("sd: ByOS %s checked against the card: every installed file is right", vver);
+            } else if (rc == 1 && heal_tries_take() && (child = card_installer("install")) > 0) {
+                kind = CK_REPAIR;
+                lg("sd: ByOS %s does not match the card (install.log names the files); reinstalling it from the card once", vver);
+            } else if (rc == 1) {
+                lg("sd: ByOS %s does not match the card, but the repair limit is reached (Settings: reinstall from the card)", vver);
+            } else lg("sd: could not check ByOS %s against the card now (verify exit %d); at the next start", vver, rc);
+            return;
+        }
+        if (rc == 0) {
+            lg(kind == CK_REPAIR ? "sd: ByOS reinstalled from the card; restarting"
+                                 : "sd: ByOS installed from the card after USB storage; restarting");
             ota_st.restart = OTA_RS_REBOOT;
             progress_card(tr("Reiniciando para actualizar…"), 0, 1);
             act_ota_restart();
-        } else lg("sd: card back, nothing newer to install");
+        } else lg(kind == CK_REPAIR ? "sd: the reinstall from the card failed (see install.log)" : "sd: card back, nothing newer to install");
         return;
     }
     int m = sd_mounted();
-    if (prev == 0 && m == 1 && !access("/usr/bin/hibyos_install.sh", X_OK) && access("/data/.hibymod_noinstall", F_OK)) {
+    /* Self-repair of an update from the card that two installers broke (shells before 1.2.4 also
+     * ran "late" at the first mount: VM 18-12). It leaves install_failed = "<version>\nrev <n>"
+     * and the rootfs installer of the same revision never retries it, while this new shell is
+     * already in place. If the card still holds that version and its installer is a newer
+     * revision (it has the install lock), run that one once. At most twice per player. */
+    if (m == 1 && !child) {
+        static int heal_done;
+        if (!heal_done) {
+            heal_done = 1;
+            char fv[32] = "", fr[32] = "", sv[32] = "", sl[96] = "";
+            int frev = -1, srev = -1, tries = 0;
+            FILE *f = fopen("/usr/data/hibymod/install_failed", "r");
+            if (f) { if (fgets(fv, sizeof fv, f) && fgets(fr, sizeof fr, f)) sscanf(fr, "rev %d", &frev); fclose(f); }
+            f = fopen(FS_SD "/ByOS/payload/VERSION", "r");
+            if (f) { if (!fgets(sv, sizeof sv, f)) sv[0] = 0; fclose(f); }
+            int has_verify = 0;
+            f = fopen(FS_SD "/ByOS/payload/sys/hibyos_install.sh", "r");
+            if (f) {
+                while (fgets(sl, sizeof sl, f)) {
+                    if (srev < 0) sscanf(sl, "# HIBYOS_SYS_REV=%d", &srev);
+                    if (!strncmp(sl, "  verify)", 9)) has_verify = 1;
+                }
+                fclose(f);
+            }
+            f = fopen("/usr/data/hibymod/heal_tries", "r");
+            if (f) { if (fscanf(f, "%d", &tries) != 1) tries = 0; fclose(f); }
+            fv[strcspn(fv, "\r\n")] = 0; sv[strcspn(sv, "\r\n")] = 0;
+            if (fv[0] && !strcmp(fv, sv) && frev >= 0 && srev > frev && tries < 2 && heal_tries_take()) {
+                if ((child = card_installer("install")) > 0) {
+                    kind = CK_REPAIR;
+                    lg("sd: ByOS %s did not finish installing (installer rev %d); retrying once with the card's rev %d", fv, frev, srev);
+                }
+                return;
+            }
+            /* The update finished, but before rev 4 two installers could run at once and leave a
+             * wrong file that no later check notices (VM 18-12: 1.2.3 -> 1.2.4 from the card put the
+             * About layout in the status bar's topbar.view; the status bar vanished and ByOS never
+             * recognised HiBy's home again). Once per version, on the first start that has the same
+             * version on the card: the card's installer compares every installed file with the
+             * payload; if one differs it reinstalls (same limit as above) and the shell restarts. */
+            char iv[32] = "", done[32] = "";
+            if ((f = fopen("/usr/data/hibymod/payload_version", "r"))) { if (!fgets(iv, sizeof iv, f)) iv[0] = 0; fclose(f); }
+            if ((f = fopen("/usr/data/hibymod/verified", "r"))) { if (!fgets(done, sizeof done, f)) done[0] = 0; fclose(f); }
+            iv[strcspn(iv, "\r\n")] = 0; done[strcspn(done, "\r\n")] = 0;
+            if (iv[0] && !strcmp(iv, sv) && strcmp(done, iv) && has_verify) {
+                snprintf(vver, sizeof vver, "%s", iv);
+                if ((child = card_installer("verify")) > 0) {
+                    kind = CK_VERIFY;
+                    lg("sd: first start of ByOS %s: checking every installed file against the card", iv);
+                }
+                return;
+            }
+        }
+    }
+    /* only a card that comes BACK (it was mounted earlier in this run, e.g. lent to the PC as USB
+     * storage): its first mount after start-up is S95hibymod's job, and running "late" then too
+     * made two installers fail each other (VM 18-12, update from the card) */
+    if (seen && prev == 0 && m == 1 && !access("/usr/bin/hibyos_install.sh", X_OK) && access("/data/.hibymod_noinstall", F_OK)) {
         char *argv[] = { "/usr/bin/hibyos_install.sh", "late", 0 };
         if (posix_spawn(&child, argv[0], 0, 0, argv, environ)) child = 0;
-        else lg("sd: card back, checking for a ByOS update on it");
+        else { kind = CK_LATE; lg("sd: card back, checking for a ByOS update on it"); }
     }
+    if (m == 1) seen = 1;
     prev = m;
 }
 int main(int argc, char **argv)
@@ -2111,7 +2602,9 @@ int main(int argc, char **argv)
     if (access(LCONF, F_OK)) lconf_save();
     if (access(MIRROR_PNG, F_OK)) mirror_dirty = 1;
     pw_load();
+    npx_tick_hook = podcast_bg_tick;
     npx_start();
+    scr_start();                     /* scrobbling: hilo de envio (no hace nada sin cuenta) */
     audio_boot();
     buds_preload();                  /* auriculares: hilo + demonio hibybudsd (avisos, widget, app) */
     load_wall();
@@ -2128,6 +2621,16 @@ int main(int argc, char **argv)
         st->home_sub_on = 1;
     }
     lg("hibyshell activo (firma inicio %d puntos, fuente %s, launcher %s)", home_sig_n, font_ok ? "ok" : "NO", launcher_enabled ? "si" : "no");
+    health_start();                             /* good start + HiBy's settings (health.inc.c) */
+    hd_poll();                                  /* the dialogs ByOS draws itself, for the library (dlg_watch) */
+    {   /* toques hechos durante el arranque (animacion, carga de iconos y fondo): fuera. Llegaban de
+         * golpe al primer bucle y abrian la multitarea antes de que el inicio estuviera listo; el
+         * arranque se quedaba un rato pillado. Si el dedo sigue puesto, se espera a que se suelte */
+        struct pkt bp; int nd = 0; double tb = now_ms();
+        while (read_pkt(&bp, 0)) nd++;
+        while (cur_down && now_ms() - tb < 8000) { if (read_pkt(&bp, 200)) nd++; else if (cur_down) touch_resync(); }
+        if (nd) lg("arranque: %d paquetes tactiles del arranque descartados", nd);
+    }
 
     double next_poll = 0, home_t = 1;
     uint32_t home_hits_seen = st->home_hits;
@@ -2143,6 +2646,7 @@ int main(int argc, char **argv)
         /* teclas de volumen (rueda) sin capturarlas: el reproductor sigue cambiando el volumen */
         st->shell_beat++;
         if (perf_on && pf.n && t - pf.last_end > 300) perf_flush();
+        vl_wheel_tick();
         pw_tick();
         sd_return_tick();
         struct pollfd pf[2] = { { ts, POLLIN, 0 }, { keys, POLLIN, 0 } };
@@ -2158,7 +2662,7 @@ int main(int argc, char **argv)
              * de inicio, ni gestos de borde; cada toque va entero al reproductor */
             if (pr > 0 && (pf[0].revents & POLLIN)) {
                 struct pkt mp;
-                if (read_pkt(&mp, 300)) { fwd(&mp); while (cur_down && read_pkt(&mp, 5000)) fwd(&mp); player_poke(); }
+                if (read_pkt(&mp, 300)) { fwd(&mp); while (cur_down && read_pkt(&mp, 5000)) fwd(&mp); }
             }
             continue;
         }
@@ -2177,7 +2681,7 @@ int main(int argc, char **argv)
                 /* su dialogo de volumen tapa la firma; al aparecer y desaparecer (fundido) no es ni
                  * inicio ni dialogo: salir ahi mostraba un fotograma del inicio de HiBy (barra negra) */
                 int vol_band = now_ms() - vol_key_t < 2500 && is_home_below(fr1, VS_Y + VS_H);
-                if (!is_home(fr1) && !vs_visible() && !vol_band && !st->lib_scan) { lg("el reproductor cambio de pantalla"); launcher_leave(); }
+                if (!is_home(fr1) && !vs_visible() && !vol_band && !st->lib_scan && !hd_busy()) { lg("el reproductor cambio de pantalla"); launcher_leave(); }
                 else launcher_statusbar();
             } else if (now_ms() < toast_until + 40 || V.edit) launcher_present();   /* aviso o temblor */
             else if (widgets_on && (wg_fresh || npx_changed || now_ms() - WD.t > 10000 || (int)(time(0) / 60) != wg_cache_min)) launcher_present();
@@ -2195,7 +2699,7 @@ int main(int argc, char **argv)
                 home_t = 0;
                 const uint16_t *vv = visible();
                 if (is_home(vv)) { launcher_enter(); last_cap = st->cap_frames; }
-                else if (is_hiby_kb(vv) && !stream_orig) { hk_session(); home_frames = st->frames; last_cap = st->cap_frames; }   /* Qobuz, Tidal, contrasenas */
+                else if (is_hiby_kb(vv)) { hk_session(); home_frames = st->frames; last_cap = st->cap_frames; }   /* Qobuz, Tidal, contrasenas: the ByOS theme hides HiBy's T9 (e68fded), so ours must come up in Tidal/Qobuz too (without it the keyboard area stayed empty) */
                 else if (stream_launched && is_stream_page(vv)) {
                     /* volviendo de Tidal/Qobuz: saltar la pagina intermedia hasta el inicio */
                     stream_launched = 0;
@@ -2217,10 +2721,10 @@ int main(int argc, char **argv)
             if (k == 1) cc_open_app(pend_id); else cc_open_settings(pend_start);
             continue;
         }
-        if (pr <= 0 || !(pf[0].revents & POLLIN)) { if (!cur_down) { if (!hud_active) lazy_release(); if (!hud_active) { mem_guard(); wifi_tcpack_off(); first_setup_tick(); guard_tick(); sync_tick(); } } continue; }
+        poke_service();
+        if (pr <= 0 || !(pf[0].revents & POLLIN)) { if (!cur_down) { if (!hud_active) lazy_release(); if (!hud_active) { mem_guard(); wifi_tcpack_off(); first_setup_tick(); guard_tick(); park_tick(); vl_service(); sync_tick(); podcast_bg_tick(); cfg_tick(); bak_tick(); } } continue; }
         struct pkt p;
         if (!read_pkt(&p, 300)) continue;
-        player_poke();
         if (launcher_on && p.down && p.n) { launcher_touch(&p); last_cap = st->cap_frames; continue; }
         if (!p.down || p.n == 0) { fwd(&p); continue; }
         /* inicio de un toque */

@@ -90,8 +90,9 @@ static const char *wgt(const char *s)
 struct wg_bt { char name[40]; int pct; };
 /* headphones of the Headphones app (buds.inc.c, daemon hibybudsd): battery items. hp = L / R / case
  * of the first device (medium and large widgets), hps = one merged item per device (small widget) */
-struct wg_hp { int pct, chg, fam, part; };
+struct wg_hp { int pct, chg, fam, part; char name[32]; };
 static int buds_wg_items(int *pct, int *chg, int *fam, int *part, int max, int split);
+static int buds_wg_items_n(int *pct, int *chg, int *fam, int *part, char (*name)[32], int max, int split);
 static void buds_glyph(uint16_t *d, float cx, float cy, float s, int family, int part, int clip0, int clip1);
 #define WG_NREC 6                            /* Recien anadido: albumes */
 #define WG_RCS 80                            /* lado de sus caratulas en memoria */
@@ -106,14 +107,14 @@ static volatile int wg_busy, wg_fresh;     /* hilo de datos en marcha / datos nu
 static int wg_cache_ok;
 static volatile int wg_loaded;              /* el hilo ya publico datos al menos una vez */
 /* reproduccion: copia propia (con caratula) y estado "optimista" tras pulsar play/pausa */
-static struct np_info wg_ni; static uint16_t wg_cov[128 * 128]; static int wg_cok, wg_np_force, wg_tint = -1; static double wg_np_until;
+static struct np_info wg_ni; static uint16_t wg_cov[NP_COVER * NP_COVER]; static int wg_cok, wg_np_force, wg_tint = -1; static double wg_np_until;
 static volatile int wg_np_drawn;            /* clave del progreso con la que se dibujo (ver wg_prog_key) */
-/* lo pedido hasta que el estado real coincida (max 8 s): el real tarda (ver nowplaying.inc.c) */
+/* lo pedido hasta que el estado real coincida (max 9 s): el real tarda (ver nowplaying.inc.c) */
 static int wg_playing(void)
 {
     if (!wg_np_until) return wg_ni.playing;
     double t = now_ms();
-    if (t >= wg_np_until || (wg_ni.playing == wg_np_force && t - (wg_np_until - 8000) > 300)) { wg_np_until = 0; return wg_ni.playing; }
+    if (t >= wg_np_until || (wg_ni.playing == wg_np_force && t - (wg_np_until - 9000) > 300)) { wg_np_until = 0; return wg_ni.playing; }
     return wg_np_force;
 }
 /* clave del progreso que se ve: segundos si hay un Reproduciendo grande (muestra los tiempos), si
@@ -130,7 +131,7 @@ static int wg_prog_key(int pos, int dur)
 static int wg_cover_tint(const uint16_t *c)
 {
     int r = 0, g = 0, b = 0, n = 0;
-    for (int y = 4; y < 128; y += 8) for (int x = 4; x < 128; x += 8) { uint16_t q = c[y * 128 + x]; r += (q >> 11) * 255 / 31; g += ((q >> 5) & 63) * 255 / 63; b += (q & 31) * 255 / 31; n++; }
+    for (int y = 4; y < NP_COVER; y += 8) for (int x = 4; x < NP_COVER; x += 8) { uint16_t q = c[y * NP_COVER + x]; r += (q >> 11) * 255 / 31; g += ((q >> 5) & 63) * 255 / 63; b += (q & 31) * 255 / 31; n++; }
     r /= n; g /= n; b /= n;
     int l = (77 * r + 151 * g + 28 * b) >> 8;
     r = l + (r - l) * 3 / 2; g = l + (g - l) * 3 / 2; b = l + (b - l) * 3 / 2;
@@ -356,11 +357,11 @@ static void wg_snap(void)
     if (wg_ni.track_id != tid || wg_cok != cok || wg_tint == -1) wg_tint = wg_cok ? wg_cover_tint(wg_cov) : -2;
     wg_np_drawn = wg_prog_key(wg_ni.position_ms, wg_ni.duration_ms);
     {   /* headphones: copied from the Headphones app's snapshot (no I/O; it changes wg_fresh) */
-        int p[3], c[3], f[3], k[3];
-        WDs.nhp = buds_wg_items(p, c, f, k, 3, 1);
-        for (int i = 0; i < WDs.nhp; i++) { WDs.hp[i].pct = p[i]; WDs.hp[i].chg = c[i]; WDs.hp[i].fam = f[i]; WDs.hp[i].part = k[i]; }
-        WDs.nhps = buds_wg_items(p, c, f, k, 1, 0);
-        for (int i = 0; i < WDs.nhps; i++) { WDs.hps[i].pct = p[i]; WDs.hps[i].chg = c[i]; WDs.hps[i].fam = f[i]; WDs.hps[i].part = k[i]; }
+        int p[3], c[3], f[3], k[3]; char nm[3][32];
+        WDs.nhp = buds_wg_items_n(p, c, f, k, nm, 3, 1);
+        for (int i = 0; i < WDs.nhp; i++) { WDs.hp[i].pct = p[i]; WDs.hp[i].chg = c[i]; WDs.hp[i].fam = f[i]; WDs.hp[i].part = k[i]; memcpy(WDs.hp[i].name, nm[i], 32); }
+        WDs.nhps = buds_wg_items_n(p, c, f, k, nm, 1, 0);
+        for (int i = 0; i < WDs.nhps; i++) { WDs.hps[i].pct = p[i]; WDs.hps[i].chg = c[i]; WDs.hps[i].fam = f[i]; WDs.hps[i].part = k[i]; memcpy(WDs.hps[i].name, nm[i], 32); }
     }
     wls_week(WDs.lis_day);
 }
@@ -448,18 +449,21 @@ static const uint8_t *wg_shadow_get(int s)
     return wg_shadow[s];
 }
 /* fondo desenfocado 40x60 (bloques de 8x8) del fondo actual */
-static uint8_t wg_bl[61][41][3]; static int wg_bl_gen = -1;
+static uint8_t wg_bl[CB_ROWS][41][3]; static int wg_bl_gen = -1;
 static void wg_blur_build(void)
 {
-    for (int by = 0; by < 60; by++) for (int bx = 0; bx < 40; bx++) {
+    for (int by = 0; by < CB_N; by++) for (int bx = 0; bx < 40; bx++) {
         int r = 0, g = 0, b = 0;
         for (int y = 0; y < 8; y += 2) for (int x = 0; x < 8; x += 2) { uint16_t q = wall[(by * 8 + y) * W + bx * 8 + x]; r += q >> 11; g += (q >> 5) & 63; b += q & 31; }
         r = r * 255 / 496; g = g * 255 / 1008; b = b * 255 / 496;
         int l = (77 * r + 151 * g + 28 * b) >> 8;          /* 25 % desaturado */
         wg_bl[by][bx][0] = (uint8_t)((r * 192 + l * 64) >> 8); wg_bl[by][bx][1] = (uint8_t)((g * 192 + l * 64) >> 8); wg_bl[by][bx][2] = (uint8_t)((b * 192 + l * 64) >> 8);
     }
-    for (int by = 0; by < 60; by++) memcpy(wg_bl[by][40], wg_bl[by][39], 3);
-    memcpy(wg_bl[60], wg_bl[59], sizeof wg_bl[0]);
+    for (int by = 0; by < CB_N; by++) memcpy(wg_bl[by][40], wg_bl[by][39], 3);
+    memcpy(wg_bl[CB_N], wg_bl[CB_N - 1], sizeof wg_bl[0]);
+#if HM_H != 480
+    for (int by = CB_N + 1; by < CB_ROWS; by++) memcpy(wg_bl[by], wg_bl[CB_N - 1], sizeof wg_bl[0]);
+#endif
     wg_bl_gen = wall_gen;
 }
 /* cristal: fondo desenfocado de esa zona de la pantalla, oscurecido (el texto blanco se lee
@@ -608,17 +612,46 @@ static void wg_cover_blit(uint16_t *d, const uint16_t *src, int ss, int x, int y
     }
 }
 
+/* bits worth showing: none for lossy formats (MP3, AAC, Ogg, Opus...: the player reports its
+ * 32-bit decoder output, not a property of the file, measured on the device 15-12), and none
+ * for M4A above 24 bit (AAC; ALAC is 16/24) */
+static int wg_bits_shown(const char *path, int bits)
+{
+    const char *e = strrchr(path, '.'); if (!e || bits <= 0) return 0;
+    static const char *const lossy[] = { "mp3", "aac", "ogg", "oga", "opus", "wma", "mpc", "mp2", 0 };
+    for (int i = 0; lossy[i]; i++) if (!strcasecmp(e + 1, lossy[i])) return 0;
+    if ((!strcasecmp(e + 1, "m4a") || !strcasecmp(e + 1, "mp4")) && bits > 24) return 0;
+    return bits;
+}
 /* ---- glifos (todos vectoriales, mismo trazo) ---- */
 static void wg_bolt(uint16_t *d, float x, float y, float h, uint16_t col)
 {
     static const float b[] = { .62f, 0, .06f, .58f, .44f, .58f, .34f, 1, .94f, .40f, .56f, .40f, .70f, 0 };
     wg_poly(d, x, y, h, b, 7, col);
 }
+/* the HiBy R3 II from the front: a 61 x 87 mm slab, the 3.2" screen almost edge to edge (a
+ * slightly deeper chin), and on its right edge the volume knob up top and the three buttons
+ * (previous, play/pause, next) under it. s = height of the body; centred on the body (the
+ * knob sticks out to the right by its own width). */
 static void wg_glyph_player(uint16_t *d, float cx, float cy, float s, uint16_t col)
 {
-    fill_rrect(d, (int)(cx - s * .3f), (int)(cy - s * .46f), (int)(s * .6f), (int)(s * .92f), s * .13f, col, 255);
-    fill_rrect(d, (int)(cx - s * .2f), (int)(cy - s * .36f), (int)(s * .4f), (int)(s * .26f), 1.5f, rgb(28, 28, 32), 255);
-    fill_circle(d, cx, cy + s * .2f, s * .15f, rgb(28, 28, 32), 255);
+    float h = s, w = h * .70f, x0 = cx - w / 2, y0 = cy - h / 2, r = w * .17f;
+    uint16_t scr = rgb(26, 26, 30);
+    /* knob and buttons first, the body over their inner half */
+    float kw = w * .12f + .6f, kh = h * .22f;
+    fill_rrect(d, (int)lroundf(x0 + w - kw * .5f), (int)lroundf(y0 + h * .12f), (int)lroundf(kw * 1.6f), (int)lroundf(kh), kw * .8f, col, 255);   /* the knob */
+    for (int i = 0; i < 3; i++)                                                                                                             /* the buttons */
+        fill_rrect(d, (int)lroundf(x0 + w - kw * .5f), (int)lroundf(y0 + h * (.45f + i * .1f)), (int)lroundf(kw * .95f), (int)lroundf(h * .065f + .4f), kw * .3f, col, 255);
+    fill_rrect(d, (int)lroundf(x0), (int)lroundf(y0), (int)lroundf(w), (int)lroundf(h), r, col, 255);
+    float b = w * .085f + .4f;
+    fill_rrect(d, (int)lroundf(x0 + b), (int)lroundf(y0 + b), (int)lroundf(w - 2 * b), (int)lroundf(h - 2 * b - h * .06f), r * .55f, scr, 255);
+    /* what the screen shows: a cover and the progress line, in the card's white (faint) */
+    float sw = w - 2 * b, sx = x0 + b, sy = y0 + b;
+    if (s >= 22) {
+        float cv = sw * .6f;
+        fill_rrect(d, (int)lroundf(sx + (sw - cv) / 2), (int)lroundf(sy + sw * .2f), (int)lroundf(cv), (int)lroundf(cv), cv * .14f, col, 90);
+        fill_rrect(d, (int)lroundf(sx + sw * .2f), (int)lroundf(sy + sw * .2f + cv + sw * .18f), (int)lroundf(sw * .6f), (int)lroundf(sw * .07f + .5f), 1, col, 90);
+    }
 }
 static void wg_glyph_phones(uint16_t *d, float cx, float cy, float s, uint16_t col)
 {
@@ -957,7 +990,7 @@ static void wg_art_ph(uint16_t *d, int x, int y, int s, float r)
 }
 static void wg_np_art(uint16_t *d, int x, int y, int s, float r)
 {
-    if (wg_ni.source && wg_cok) wg_cover_blit(d, wg_cov, 128, x, y, s, r); else wg_art_ph(d, x, y, s, r);
+    if (wg_ni.source && wg_cok) wg_cover_blit(d, wg_cov, NP_COVER, x, y, s, r); else wg_art_ph(d, x, y, s, r);
 }
 static void wg_mix_tile(uint16_t *d, int x, int y, int s, float r, int k)
 {
@@ -1018,59 +1051,79 @@ static void wg_render(int type, int sz, uint16_t *d, int w, int h)
     wg_nbcur = 0;
     switch (type) {
     case WG_BATT: {
-        struct wbi { int pct, kind, chg, fam, part; const char *name; } dv[5]; int nd = 0;    /* kind 0 HiBy, 1 BlueZ, 2 app Auriculares */
-        dv[nd++] = (struct wbi){ D->batt, 0, D->charging, 0, 0, "HiBy R3 II" };
+        /* items: the HiBy, then the headphones the Headphones app talks to (L / R / case in the
+         * medium and large sizes, one merged ring in the small one) or, if it knows none, the
+         * Bluetooth devices BlueZ says are connected (generic glyph, BlueZ's name) */
+        struct wbi { int pct, kind, chg, fam, part; const char *name, *dev; } dv[5]; int nd = 0;    /* kind 0 HiBy, 1 BlueZ, 2 app Auriculares */
+        dv[nd++] = (struct wbi){ D->batt, 0, D->charging, 0, 0, "HiBy R3 II", 0 };
         const struct wg_hp *hp = sz ? D->hp : D->hps; int nh = sz ? D->nhp : D->nhps;
         if (nh) for (int i = 0; i < nh && nd < (sz ? 4 : 2); i++)
-            dv[nd++] = (struct wbi){ hp[i].pct, 2, hp[i].chg, hp[i].fam, hp[i].part, tr(hp[i].part == 1 ? "Izquierdo" : hp[i].part == 2 ? "Derecho" : hp[i].part == 3 ? "Estuche" : "Auriculares") };
-        else for (int i = 0; i < D->nbt && nd < 4; i++) dv[nd++] = (struct wbi){ D->bt[i].pct, 1, 0, 0, 0, D->bt[i].name };
+            dv[nd++] = (struct wbi){ hp[i].pct, 2, hp[i].chg, hp[i].fam, hp[i].part,
+                                     hp[i].part == 4 ? (hp[i].name[0] ? hp[i].name : tr("Auriculares")) : tr(hp[i].part == 1 ? "Izquierdo" : hp[i].part == 2 ? "Derecho" : "Estuche"), hp[i].name };
+        else for (int i = 0; i < D->nbt && nd < (sz ? 4 : 2); i++) dv[nd++] = (struct wbi){ D->bt[i].pct, 1, 0, 0, 0, D->bt[i].name, 0 };
         /* anillo de iOS: pista tenue, avance de color (verde / rojo <= 20 % / amarillo en ahorro),
          * el glifo del aparato dentro y, cargando, una insignia con el rayo encima del anillo.
-         * Sin dato de bateria (aparato que no lo informa): solo la pista y el glifo, atenuado. */
+         * Sin dato de bateria (aparato que no lo informa): solo la pista y el glifo, atenuado.
+         * Todo se centra en el centro exacto de la tarjeta (137 px: 68,5), sin truncar a pixel. */
         #define WG_ITEM(e, cx, cy, r, th) do { uint16_t col_ = wg_batt_col((e)->pct, (e)->chg, !(e)->kind); \
             if ((e)->pct >= 0) wg_ring(d, cx, cy, r, th, (e)->pct / 100.f, col_); else wg_arc(d, cx, cy, r, th, 0, 0, C_TRACK, 60); \
             uint16_t gc_ = (e)->pct >= 0 ? 0xFFFF : rgb(150, 150, 158); \
-            if ((e)->kind == 2) buds_glyph(d, cx, (cy) - (r) * .04f, ((r) - (th)) / 34.f, (e)->fam, (e)->part, wg_cy0, wg_cy1); \
-            else if ((e)->kind) wg_glyph_phones(d, cx, cy, (r) * .78f, gc_); else wg_glyph_player(d, cx, cy, (r) * .8f, 0xFFFF); \
+            if ((e)->kind == 2) buds_glyph(d, cx, cy, ((r) - (th)) / 34.f, (e)->fam, (e)->part, wg_cy0, wg_cy1); \
+            else if ((e)->kind) wg_glyph_phones(d, cx, cy, (r) * .78f, gc_); else wg_glyph_player(d, (cx) - ((r) - (th)) * .03f, cy, ((r) - (th)) * 1.18f, 0xFFFF); \
             if ((e)->chg) { float br_ = (th) * .9f + 3; fill_circle(d, cx, (cy) - (r), br_, rgb(28, 28, 30), 255); \
                 wg_bolt(d, (cx) - br_ * .42f, (cy) - (r) - br_ * .62f, br_ * 1.25f, C_GREEN); } } while (0)
+        const float mx = w / 2.f;
         if (sz == 0 && nd == 1) {
-            WG_ITEM(&dv[0], w / 2.f, 58, 40, 9);
-            wg_pct(d, w / 2.f, 124, dv[0].pct, dv[0].chg, 20, 0xFFFF);
+            WG_ITEM(&dv[0], mx, 58, 40, 9);
+            wg_pct(d, mx, 124, dv[0].pct, dv[0].chg, 20, 0xFFFF);
         } else if (sz == 0 && nd == 2) {
-            for (int i = 0; i < 2; i++) { float cx = i ? w * .73f : w * .27f; WG_ITEM(&dv[i], cx, 54, 25, 7); wg_pct(d, cx, 113, dv[i].pct, dv[i].chg, 15, 0xFFFF); }
+            for (int i = 0; i < 2; i++) { float cx = mx + (i ? 1 : -1) * w * .23f; WG_ITEM(&dv[i], cx, 54, 25, 7); wg_pct(d, cx, 113, dv[i].pct, dv[i].chg, 15, 0xFFFF); }
         } else if (sz == 0) {
             for (int i = 0; i < 4; i++) {
-                float cx = (i & 1) ? w * .73f : w * .27f, cy = (i & 2) ? 99 : 38;
+                float cx = mx + ((i & 1) ? 1 : -1) * w * .23f, cy = (i & 2) ? 99 : 38;
                 if (i >= nd) { wg_arc(d, cx, cy, 22, 6, 0, 0, C_TRACK, 40); continue; }
                 WG_ITEM(&dv[i], cx, cy, 22, 6);
             }
+        } else if (sz == 1 && nd == 1) {
+            /* solo el HiBy: anillo y, a su lado, nombre, porcentaje y estado; el grupo centrado */
+            const char *stt = D->charging ? tr("Cargando") : D->usb ? tr("Conectado por USB") : tr("Con batería");
+            char pc[12]; if (dv[0].pct >= 0) snprintf(pc, sizeof pc, "%d %%", dv[0].pct); else snprintf(pc, sizeof pc, "—");
+            int tw = wg_tw(dv[0].name, 17, W_SEMI), t2 = wg_tw(pc, 30, W_SEMI), t3 = wg_tw(stt, 13, W_REG);
+            if (t2 > tw) tw = t2; if (t3 > tw) tw = t3; if (tw > cw - 116) tw = cw - 116;
+            float r = 44, gx = mx - (2 * r + 18 + tw) / 2.f, cx = gx + r; int tx = (int)lroundf(gx + 2 * r + 18), cy = h / 2;
+            WG_ITEM(&dv[0], cx, (float)cy, r, 10);
+            wtx(d, tx, cy - 17, dv[0].name, 17, 0xFFFF, tw, W_SEMI, WA_L);
+            wg_text(d, tx, cy + 15, pc, 30, 0xFFFF, 0, W_SEMI);
+            wlb(d, tx, cy + 35, stt, 13, C_SEC, tw, W_REG, WA_L);
         } else if (sz == 1) {
-            for (int i = 0; i < 4; i++) {
-                float sw = cw / 4.f, cx = p + sw * i + sw / 2, cy = 54;
-                if (i >= nd) { wg_arc(d, cx, cy, 26, 7, 0, 0, C_TRACK, 40); continue; }
-                WG_ITEM(&dv[i], cx, cy, 26, 7);
+            /* 2..4 aparatos repartidos a partes iguales en todo el ancho: con menos de 4 no quedan
+             * anillos vacios a la derecha (el grupo descentrado) */
+            for (int i = 0; i < nd; i++) {
+                float sw = cw / (float)(nd < 3 ? 3 : nd), cx = mx + (i - (nd - 1) / 2.f) * sw;
+                WG_ITEM(&dv[i], cx, 54, 26, 7);
                 wg_pct(d, cx, 116, dv[i].pct, dv[i].chg, 15, 0xFFFF);
             }
         } else if (nd == 1) {
-            WG_ITEM(&dv[0], w / 2.f, 118, 76, 15);
-            wg_pct(d, w / 2.f, 236, dv[0].pct, dv[0].chg, 30, 0xFFFF);
+            WG_ITEM(&dv[0], mx, 118, 76, 15);
+            wg_pct(d, mx, 236, dv[0].pct, dv[0].chg, 30, 0xFFFF);
             const char *stt = D->charging ? tr("Cargando") : D->usb ? tr("Conectado por USB") : tr("Con batería");
             wlb(d, p, 262, stt, 14, C_SEC, cw, W_REG, WA_C);
-        } else {   /* filas: anillo con el glifo, nombre, estado y porcentaje */
-            int rh = (h - 2 * p) / 4;
+        } else {   /* filas: anillo con el glifo, nombre, estado (o el de los auriculares) y porcentaje */
+            int rh = (h - 2 * p) / 4, oy = (4 - nd) * rh / 2;      /* menos de 4: el bloque centrado en alto */
             for (int i = 0; i < nd; i++) {
-                int cy = p + i * rh + rh / 2, tx = p + 62;
+                int cy = p + oy + i * rh + rh / 2, tx = p + 62;
                 WG_ITEM(&dv[i], p + 26.f, (float)cy, 24, 6);
                 const char *sub = dv[i].chg ? tr("Cargando") : (!dv[i].kind && D->usb) ? tr("Conectado por USB") : "";
+                int subraw = 0;
+                if (!sub[0] && dv[i].kind == 2 && dv[i].part != 4 && dv[i].dev && dv[i].dev[0]) { sub = dv[i].dev; subraw = 1; }
                 char pc[12]; if (dv[i].pct >= 0) snprintf(pc, sizeof pc, "%d %%", dv[i].pct); else snprintf(pc, sizeof pc, "—");
                 int pw = wg_tw(pc, 22, W_SEMI);
                 wg_text(d, w - p - pw, cy + 8, pc, 22, 0xFFFF, 0, W_SEMI);
                 int nw = w - p - pw - 10 - tx;
-                if (dv[i].kind == 1) wtx(d, tx, sub[0] ? cy - 1 : cy + 6, dv[i].name, 16, 0xFFFF, nw, W_SEMI, WA_L);
+                if (dv[i].kind == 1 || (dv[i].kind == 2 && dv[i].part == 4)) wtx(d, tx, sub[0] ? cy - 1 : cy + 6, dv[i].name, 16, 0xFFFF, nw, W_SEMI, WA_L);
                 else wlb(d, tx, sub[0] ? cy - 1 : cy + 6, dv[i].name, 16, 0xFFFF, nw, W_SEMI, WA_L);
-                if (sub[0]) wlb(d, tx, cy + 16, sub, 12, C_SEC, nw, W_REG, WA_L);
-                if (i < nd - 1) for (int x = tx; x < w - p; x++) wg_px(d, x, p + (i + 1) * rh, 0xFFFF, 34);
+                if (sub[0]) { if (subraw) wtx(d, tx, cy + 16, sub, 12, C_SEC, nw, W_REG, WA_L); else wlb(d, tx, cy + 16, sub, 12, C_SEC, nw, W_REG, WA_L); }
+                if (i < nd - 1) for (int x = tx; x < w - p; x++) wg_px(d, x, p + oy + (i + 1) * rh, 0xFFFF, 34);
             }
         }
         #undef WG_ITEM
@@ -1145,7 +1198,7 @@ static void wg_render(int type, int sz, uint16_t *d, int w, int h)
                 if (e && strlen(e) < 8) for (const char *q = e + 1; *q && k < 10; q++) fm[k++] = (char)toupper((unsigned char)*q);
                 fm[k] = 0; b[0] = 0;
                 if (fm[0]) snprintf(b, sizeof b, "%s", fm);
-                if (wg_ni.bits > 0) snprintf(b + strlen(b), sizeof b - strlen(b), "%s%d bit", b[0] ? " · " : "", wg_ni.bits);
+                { int bits = wg_bits_shown(wg_ni.path, wg_ni.bits); if (bits > 0) snprintf(b + strlen(b), sizeof b - strlen(b), "%s%d bit", b[0] ? " · " : "", bits); }
                 if (wg_ni.rate > 0) { if (wg_ni.rate % 1000) snprintf(b + strlen(b), sizeof b - strlen(b), "%s%.1f kHz", b[0] ? " · " : "", wg_ni.rate / 1000.0); else snprintf(b + strlen(b), sizeof b - strlen(b), "%s%d kHz", b[0] ? " · " : "", wg_ni.rate / 1000); }
                 if (b[0]) wtx(d, p, 268, b, 12, C_SEC, cw, W_MED, WA_C);
             }
@@ -1325,8 +1378,8 @@ static uint32_t wg_sig(int type, int sz, int sx, int sy)
     HM(type); HM(sz); HM(sx); HM(sy); HM(ui_lang); HM(wall_gen);
     switch (type) {
     case WG_BATT: HM(D->batt); HM(D->charging); HM(D->usb); HM(D->nbt); HM(pw_mode); for (int i = 0; i < D->nbt; i++) { HM(D->bt[i].pct); h = wg_hs(h, D->bt[i].name); }
-        HM(D->nhp); HM(D->nhps); for (int i = 0; i < D->nhp; i++) { HM(D->hp[i].pct); HM(D->hp[i].chg); HM(D->hp[i].fam); HM(D->hp[i].part); }
-        for (int i = 0; i < D->nhps; i++) { HM(D->hps[i].pct); HM(D->hps[i].chg); HM(D->hps[i].fam); } break;
+        HM(D->nhp); HM(D->nhps); for (int i = 0; i < D->nhp; i++) { HM(D->hp[i].pct); HM(D->hp[i].chg); HM(D->hp[i].fam); HM(D->hp[i].part); h = wg_hs(h, D->hp[i].name); }
+        for (int i = 0; i < D->nhps; i++) { HM(D->hps[i].pct); HM(D->hps[i].chg); HM(D->hps[i].fam); h = wg_hs(h, D->hps[i].name); } break;
     case WG_NOW: HM(wg_ni.source); HM(wg_ni.track_id); HM(wg_playing()); HM(wg_cok); HM(wg_tint); HM(wg_prog_px(sz)); h = wg_hs(h, wg_ni.title); h = wg_hs(h, wg_ni.artist);
         if (sz == 2) { h = wg_hs(h, wg_ni.album); HM(wg_ni.rate); HM(wg_ni.bits); HM(wg_ni.duration_ms / 1000); } break;
     case WG_DATE: { time_t now = time(0); struct tm tm; localtime_r(&now, &tm); HM(tm.tm_yday); HM(tm.tm_year); break; }
@@ -1393,7 +1446,7 @@ static uint16_t *wg_wblur;                         /* fondo desenfocado y oscure
 static uint16_t wg_wblur_of;                       /* firma del fondo del que salio */
 static const uint16_t *wg_wall_blur(void)
 {
-    uint16_t sig = (uint16_t)(wall[40 * W + 7] ^ wall[200 * W + 160] ^ wall[460 * W + 300] ^ wall[300 * W + 31]);
+    uint16_t sig = (uint16_t)(wall[40 * W + 7] ^ wall[200 * W + 160] ^ wall[YB(460) * W + 300] ^ wall[300 * W + 31]);
     if (wg_wblur && wg_wblur_of == sig) return wg_wblur;
     /* se conserva mientras se use la pagina de widgets (como lienzo "en reposo" se soltaba a cada
      * momento y se recalculaba, 22-35 ms: tirones); wg_wall_blur_release() lo suelta al salir */
@@ -1656,7 +1709,7 @@ static void wg_edit(int press, int embedded)
                 gdx = sx - wg_it[drag].ax; gdy = sy - (topc + wg_it[drag].ay);
             }
             if (down && tst == 1 && (abs(fx - sx) > 8 || abs(fy - sy) > 8)) {
-                if (sy >= 452 && sy - fy > 6) { exiting = 1; exit_t = t; }   /* gesto de inicio: salir */
+                if (sy >= YB(452) && sy - fy > 6) { exiting = 1; exit_t = t; }   /* gesto de inicio: salir */
                 else if (target >= 0 && t - dn_t >= 350) {     /* arrastrar el widget */
                     drag = target; slot = target; tst = 2;
                     gdx = sx - wg_it[drag].ax; gdy = sy - (topc + wg_it[drag].ay);
@@ -2050,7 +2103,7 @@ static void widgets_touch(struct pkt *p)
     int type = wg_it[k].type; const struct wspr *sp = &wg_spr[type][wg_it[k].size];
     if (btn >= 0 && btn < sp->nb) {          /* boton del widget (Reproduciendo) */
         int act = sp->b[btn].k;
-        if (act == 1) { wg_np_force = !wg_playing(); wg_np_until = now_ms() + 8000; }
+        if (act == 1) { wg_np_force = !wg_playing(); wg_np_until = now_ms() + 9000; }
         pthread_t th; if (!pthread_create(&th, 0, wg_pc_th, (void *)(long)act)) pthread_detach(th);
         wg_fresh = 1; launcher_present(); return;
     }

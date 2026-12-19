@@ -27,30 +27,30 @@
 
 #define NU_HM (H - MU_MINI_H)           /* borde superior del mini reproductor */
 #define NU_S MU_BS                      /* caratula grande (232, la de la pagina del album) */
-#define NU_AY 50                        /* y de la caratula grande */
+#define NU_AY YM(50)                        /* y de la caratula grande */
 #define NU_PAUSE 0.80f                  /* escala de la caratula en pausa */
 #define NU_SP 22                        /* margen de la sombra */
 #define NU_SHD 8                        /* desplazamiento de la sombra hacia abajo */
-#define NU_TY 324                       /* linea base del titulo */
-#define NU_RY 346                       /* linea base del artista */
-#define NU_BY 366                       /* barra de progreso */
-#define NU_TMY 386                      /* tiempos */
-#define NU_CY 422                       /* controles */
+#define NU_TY YB(324)                       /* linea base del titulo */
+#define NU_RY YB(346)                       /* linea base del artista */
+#define NU_BY YB(366)                       /* barra de progreso */
+#define NU_TMY YB(386)                      /* tiempos */
+#define NU_CY YB(422)                       /* controles */
 #define NU_LBX 52                       /* boton de la letra (abajo a la izquierda) */
-#define NU_LBY 466
+#define NU_LBY YB(466)
 #define NU_SA 52                        /* caratula pequena (modo letra) */
 #define NU_SAX 20
 #define NU_SAY 46
 /* franjas que se repintan por separado (no se solapan) */
 #define NU_AB0 30
-#define NU_AB1 304                      /* caratula grande y su sombra (el titulo empieza en ~309) */
+#define NU_AB1 YM(304)                      /* caratula grande y su sombra (el titulo empieza en ~309) */
 #define NU_SB1 108                      /* caratula pequena (modo letra) */
 #define NU_LY0 108
-#define NU_LY1 354                      /* letra */
-#define NU_PB0 354
-#define NU_PB1 392                      /* progreso y tiempos */
-#define NU_CB0 392
-#define NU_CB1 451                      /* controles (con el circulo de pulsacion) */
+#define NU_LY1 YB(354)                      /* letra */
+#define NU_PB0 YB(354)
+#define NU_PB1 YB(392)                      /* progreso y tiempos */
+#define NU_CB0 YB(392)
+#define NU_CB1 YB(451)                      /* controles (con el circulo de pulsacion) */
 #define NU_SM (NU_S + 2 * NU_SP)
 
 
@@ -58,7 +58,7 @@ struct nu_line { int t, off, y, h; };
 static struct {
     uint16_t *bg, *page, *art; uint8_t *shm;
     int art_src;                          /* 0 hueco, 1 de 128 ampliada, 2 la nitida de 232 */
-    struct np_info ni; uint16_t cov[128 * 128]; int cov_ok; uint32_t cov_sum;
+    struct np_info ni; uint16_t cov[NP_COVER * NP_COVER]; int cov_ok; uint32_t cov_sum;
     int trk, alb;                         /* en la biblioteca (-1 si no esta) */
     uint16_t avg, c_sub, c_trk, c_fill;   /* colores sacados del fondo */
     int playing, hold; double hold_t;     /* estado optimista tras tocar reproducir/pausa */
@@ -194,11 +194,13 @@ static void nu_make_bg(void)
     for (int gy = 0; gy < 8; gy++) for (int gx = 0; gx < 6; gx++) {
         float r = 58, gg = 58, b = 64;
         if (nu.cov_ok) {
-            unsigned ar = 0, ag = 0, ab = 0;
-            for (int y = gy * 16; y < gy * 16 + 16; y += 2) for (int x = 16 + gx * 16; x < 32 + gx * 16; x += 2) {
-                uint16_t p = nu.cov[y * 128 + x]; ar += p >> 11; ag += (p >> 5) & 63; ab += p & 31;
+            unsigned ar = 0, ag = 0, ab = 0, cnt = 0;
+            int st = NP_COVER / 8, x0 = gx * st, y0 = gy * st;
+            for (int y = y0; y < y0 + st; y += 2) for (int x = x0; x < x0 + st; x += 2) {
+                uint16_t p = nu.cov[y * NP_COVER + x]; ar += p >> 11; ag += (p >> 5) & 63; ab += p & 31; cnt++;
             }
-            r = ar * 255.f / (64 * 31); gg = ag * 255.f / (64 * 63); b = ab * 255.f / (64 * 31);
+            if (!cnt) cnt = 1;
+            r = ar * 255.f / (cnt * 31); gg = ag * 255.f / (cnt * 63); b = ab * 255.f / (cnt * 31);
         }
         float l = .299f * r + .587f * gg + .114f * b;
         r = l + (r - l) * 1.3f; gg = l + (gg - l) * 1.3f; b = l + (b - l) * 1.3f;   /* mas color (iOS) */
@@ -286,23 +288,21 @@ static void nu_make_art(void)
         if (nu_bc_take()) { nu.art_src = 2; return; }
         nu_bc_request(nu.ni.path, nu.ni.track_id);
     }
-    if (nu.cov_ok && !lib_none) {                     /* la de HiBy (128) de la misma imagen tampoco */
+    if (nu.cov_ok && !lib_none) {                     /* la de HiBy (NP_COVER) de la misma imagen tampoco */
         for (int y = 0; y < NU_S; y++) {
-            float sy = (y + .5f) * 128 / NU_S - .5f; if (sy < 0) sy = 0;
-            int y0 = (int)sy, y1 = y0 + 1 < 128 ? y0 + 1 : y0; unsigned fy = (unsigned)((sy - y0) * 255);
+            float sy = (y + .5f) * NP_COVER / NU_S - .5f; if (sy < 0) sy = 0;
+            int y0 = (int)sy, y1 = y0 + 1 < NP_COVER ? y0 + 1 : y0; unsigned fy = (unsigned)((sy - y0) * 255);
             for (int x = 0; x < NU_S; x++) {
-                float sx = (x + .5f) * 128 / NU_S - .5f; if (sx < 0) sx = 0;
-                int xa = (int)sx, xb = xa + 1 < 128 ? xa + 1 : xa; unsigned fx = (unsigned)((sx - xa) * 255);
-                uint16_t a = mix565(nu.cov[y0 * 128 + xb], nu.cov[y0 * 128 + xa], fx), b = mix565(nu.cov[y1 * 128 + xb], nu.cov[y1 * 128 + xa], fx);
+                float sx = (x + .5f) * NP_COVER / NU_S - .5f; if (sx < 0) sx = 0;
+                int xa = (int)sx, xb = xa + 1 < NP_COVER ? xa + 1 : xa; unsigned fx = (unsigned)((sx - xa) * 255);
+                uint16_t a = mix565(nu.cov[y0 * NP_COVER + xb], nu.cov[y0 * NP_COVER + xa], fx), b = mix565(nu.cov[y1 * NP_COVER + xb], nu.cov[y1 * NP_COVER + xa], fx);
                 nu.art[y * NU_S + x] = mix565(b, a, fy);
             }
         }
         nu.art_src = 1; return;
     }
     /* sin caratula: el hueco gris con la nota (se dibuja en una pantalla de trabajo) */
-    for (int y = 0; y < NU_S; y++) for (int x = 0; x < NU_S; x++) img_app[y * W + x] = rgb(58, 58, 62);
-    mu_note(img_app, NU_S / 2 + NU_S / 14, NU_S / 2, NU_S * 2 / 5, rgb(104, 104, 108));
-    for (int y = 0; y < NU_S; y++) memcpy(nu.art + y * NU_S, img_app + y * W, NU_S * 2);
+    art_placeholder(nu.art, NU_S, NU_S);                        /* text.inc.c: the same picture everywhere */
     nu.art_src = 0;
 }
 /* sombra: distancia al rectangulo redondeado de la caratula con caida cubica (una vez) */
@@ -341,7 +341,15 @@ static void nu_lyr_btn(uint16_t *d)
 static void nu_page_status(void)
 {
     mu_statusbar(nu.page);
-    for (int i = 0; i < 30 * W; i++) { uint16_t q = nu.page[i]; int a = (q >> 5) & 63; nu.page[i] = a ? mix565(0xFFFF, nu.bg[i], a * 255 / 63) : nu.bg[i]; }
+    /* mu_statusbar deja icono * cobertura sobre negro: la cobertura es el canal mas alto y el color
+     * del icono es el pixel escalado a pleno (blanco para los iconos blancos, verde la bateria
+     * cargando) */
+    for (int i = 0; i < 30 * W; i++) {
+        uint16_t q = nu.page[i];
+        int r = (q >> 11) * 255 / 31, g = ((q >> 5) & 63) * 255 / 63, b = (q & 31) * 255 / 31;
+        int a = r > g ? r : g; if (b > a) a = b;
+        nu.page[i] = a ? mix565(rgb(r * 255 / a, g * 255 / a, b * 255 / a), nu.bg[i], a) : nu.bg[i];
+    }
 }
 /* pagina fija: fondo, barra de estado, asa, textos y botones que no cambian solos */
 static void nu_make_page(void)
@@ -671,7 +679,7 @@ static void nu_sheet_frame(int top, float m)
 }
 
 /* ------------------------------------------------------------------ datos */
-static uint32_t nu_sum(const uint16_t *c) { uint32_t h = 2166136261u; for (int i = 0; i < 128 * 128; i += 7) h = (h ^ c[i]) * 16777619u; return h; }
+static uint32_t nu_sum(const uint16_t *c) { uint32_t h = 2166136261u; for (int i = 0; i < NP_COVER * NP_COVER; i += 7) h = (h ^ c[i]) * 16777619u; return h; }
 static void nu_lookup(void)
 {
     nu.trk = nu.ni.path[0] && ML ? mu_find_sys(ML, nu.ni.path) : -1;
@@ -712,6 +720,11 @@ static void nu_free(void)
 {
     free(nu.bg); free(nu.page); free(nu.art); free(nu.shm); nu_lyrics_free();
     memset(&nu, 0, sizeof nu); nu.trk = nu.alb = -1;
+    drop_pages(&nu, sizeof nu);                /* la pagina de Reproduciendo vacia: fuera */
+    pthread_mutex_lock(&nu_bc_mu);
+    nu_bc_ready = 0; nu_bc_want++; nu_bc_path[0] = 0;   /* cancela una caratula en curso */
+    drop_pages(nu_bc_px, sizeof nu_bc_px);
+    pthread_mutex_unlock(&nu_bc_mu);
 }
 
 /* ------------------------------------------------------------------ animaciones de la hoja */
@@ -841,8 +854,8 @@ static int nu_poll(void)
     }
     /* reproducir/pausa (respetando lo que se acaba de tocar) */
     int held = nu.hold;                   /* reproducir/pausa tocado aqui: ya se anclo al tocar */
-    /* hasta que el estado real coincida (o 8 s si la orden fallo): con 2,5 s volvia al real atrasado */
-    if (nu.hold && ((n.playing == nu.playing && now - nu.hold_t > 300) || now - nu.hold_t > 8000)) nu.hold = 0;
+    /* hasta que el estado real coincida (o 9 s si la orden fallo): con 2,5 s volvia al real atrasado */
+    if (nu.hold && ((n.playing == nu.playing && now - nu.hold_t > 300) || now - nu.hold_t > 9000)) nu.hold = 0;
     if (!nu.hold && n.playing != nu.playing) { nu.playing = n.playing; r |= NB_CTL; }
     /* posicion: se ancla cuando el hilo publica un valor nuevo y se extrapola mientras suena */
     if (!nu.ni.playing && n.playing && !held) { nu.anc = nu_pos(); nu.anc_t = now; }   /* vuelve a sonar: extrapolar desde ahora */
@@ -864,7 +877,7 @@ static int nu_poll(void)
     if (now - last_full > 1000) {
         last_full = now;
         if (cf) {
-            static uint16_t c2[128 * 128]; int ok; struct np_info n2; nu_snap(&n2, c2, &ok, &cf);
+            static uint16_t c2[NP_COVER * NP_COVER]; int ok; struct np_info n2; nu_snap(&n2, c2, &ok, &cf);
             if (cf && n2.track_id == nu.ni.track_id && (ok != nu.cov_ok || (ok && nu_sum(c2) != nu.cov_sum))) {
                 memcpy(nu.cov, c2, sizeof c2); nu.cov_ok = ok;
                 if (nu.alb >= 0) mu_cover_forget(nu.alb);
@@ -941,7 +954,7 @@ static void nu_lx_render(int mode, int top, float sc, int ci, int press, int loa
             int ly = top + NLX_HDR;
             if (lc_rc == -1) lx_spinner_msg(fr0, ly + 96, tr("Buscando letras"));
             else if (!nlc) {
-                const char *m = lc_rc == 2 ? tr("No se pudo conectar. Comprueba la Wi-Fi.") : lc_rc == 99 ? tr("Falta el componente de red (hibynet)") : tr("No se encontraron letras. Prueba a cambiar la búsqueda.");
+                const char *m = lc_rc == 2 ? tr("No se pudo conectar. Comprueba la Wi-Fi.") : lc_rc == 99 ? tr("Falta el componente de red (hibynet)") : lc_rc == 98 ? tr("No hay memoria suficiente") : tr("No se encontraron letras. Prueba a cambiar la búsqueda.");
                 lx_empty(fr0, ly + 50, m, lc_rc == 2 ? tr("Reintentar") : tr("Editar búsqueda"), nlx.sub, nlx.btn);
             } else {
                 int y = ly - (int)sc;
@@ -1228,7 +1241,7 @@ static int nu_loop(int *arg)
         mu_last_input = now_ms();
         int sx = p.x, sy = p.y, hit = nu_hit(sx, sy), moved = 0, lp = 0; double tdown = now_ms();
         /* abajo del todo: subir = al inicio */
-        if (sy >= 456) {
+        if (sy >= YB(456)) {
             /* en cuanto sube (sin esperar a soltar: antes la respuesta llegaba ~190 ms tarde) */
             while (cur_down && read_pkt(&p, 1000)) if (sy - cur_y > 20) { moved = 1; break; }
             if (moved || sy - cur_y > 20) return NU_HOME;

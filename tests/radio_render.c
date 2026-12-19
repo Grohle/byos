@@ -18,6 +18,9 @@
 #include <unistd.h>
 #define W 320
 #define H 480
+/* layouts that follow the screen height (hibyshell.c, since the R1 port); at H = 480 both are y */
+#define YB(y) ((y) + (H - 480))
+#define YM(y) ((y) + (H - 480) / 2)
 struct sprite { int w, h; uint16_t *rgb; uint8_t *a; };
 static double fake_ms = 1000;                          /* frozen clock: spinners and bars in a fixed phase */
 static double now_ms(void) { return fake_ms; }
@@ -30,6 +33,7 @@ static inline uint16_t mix565(uint16_t c, uint16_t d, unsigned a)
 }
 static double ease_out(double t) { return 1 - (1 - t) * (1 - t) * (1 - t); }
 static uint16_t fb0[W * H], fb1[W * H], *fr0 = fb0, *fr1 = fb1;
+static void fr1_copy(uint16_t *d, int y0, int y1) { memcpy(d + (size_t)y0 * W, fr1 + (size_t)y0 * W, (size_t)(y1 - y0) * W * 2); }
 static void draw_toast(uint16_t *d) { (void)d; }
 static void kb_draw(uint16_t *d, int pressed) { (void)d; (void)pressed; }
 #include "i18n.inc.c"

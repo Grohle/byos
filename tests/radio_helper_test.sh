@@ -43,6 +43,8 @@ ok() { echo "  ok: $1"; }
 bad() { echo "FAIL: $1"; fails=$((fails + 1)); }
 st() { grep "^$2=" $1/state 2>/dev/null | head -1 | cut -d= -f2-; }
 waitst() { for i in $(seq 1 $(($3 * 10))); do [ "$(st $1 st)" = "$2" ] && return 0; sleep 0.1; done; return 1; }
+# tamano virtual anunciado al reproductor: >= 512 MiB, redondeado a MiB
+vsize_ok() { local v; v=$(st "$1" vsize); [ -n "$v" ] && [ "$v" -ge 536870912 ] && [ $((v % 1048576)) -eq 0 ]; }
 noaudio() { ! ls "$1" 2>/dev/null | grep -qE '\.(mp3|aac)$'; }
 # helper: radio URL NAME DIR [LEAD_S] [CAP_MB]; the state goes to DIR/st
 radio() { local u=$1 n=$2 d=$3; mkdir -p $d; $B/hibynet radio "$u" $d "$n" ${4:-15} ${5:-128} $d/st; }
@@ -52,6 +54,7 @@ HIBYRADIO_PLAYER=rt_player HIBYRADIO_HIGH_S=30 HIBYNET_VERBOSE=1 radio $U/redir 
 $B/rt_player $D/a/st/state 16000 14 6 > $B/p.log & RP=$!; PIDS="$PIDS $RP"
 if waitst $D/a/st ready 15; then ok "ready"; else bad "never ready (st=$(st $D/a/st st) err=$(st $D/a/st err))"; fi
 [ "$(st $D/a/st codec)" = MP3 ] && [ "$(st $D/a/st br)" = 128 ] && ok "MP3 128k" || bad "codec/br $(st $D/a/st codec) $(st $D/a/st br)"
+vsize_ok $D/a/st && ok "vsize announced >= 512 MiB ($(st $D/a/st vsize))" || bad "vsize '$(st $D/a/st vsize)'"
 F="$(st $D/a/st file)"
 [ "$F" = "$D/a/Test FM.mp3" ] && ok "audio in DIR, state in STATEDIR" || bad "file $F"
 for i in $(seq 1 30); do grep -q "^opened" $B/p.log && break; sleep 0.1; done

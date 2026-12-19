@@ -504,5 +504,19 @@ static const struct trp TR_PL[] = {
     { "SYNC_PEERS_HELP", "Telefony, które mogą łączyć się przez Wi-Fi. Stuknij jeden, aby go zapomnieć." },
     { "SYNC_USB_HELP", "Podłącz HiBy do komputera kablem USB i otwórz aplikację ByOS na komputer: połączy się sama, gdy ta strona jest otwarta (i przez 10 minut po jej opuszczeniu). Przez USB parowanie nie jest potrzebne." },
     { "SYNC_PAIR_HELP", "Na telefonie (ta sama sieć Wi-Fi) otwórz aplikację ByOS i wybierz ten HiBy. Na obu ekranach pojawi się 6-cyfrowy kod: jeśli się zgadzają, stuknij Zezwól. Pozostaw tę stronę otwartą; jest gotowa przez 5 minut." },
+    /* dialogs (15-12) */
+    { "Apagado por inactividad", "Automatyczne wyłączanie" },
+    { "El HiBy lleva un rato sin usarse y se apagará para ahorrar batería.", "HiBy nie był używany od jakiegoś czasu i wyłączy się, aby oszczędzać baterię." },
+    { "Apagar", "Wyłącz" },
+    { "No apagar", "Nie wyłączaj" },
+    { "¿Usar la salida de línea?", "Użyć wyjścia liniowego?" },
+    { "La salida de línea da el volumen al máximo. Quita los auriculares y conecta un amplificador antes de seguir.", "Wyjście liniowe gra z pełną głośnością. Przed kontynuacją odłącz słuchawki i podłącz wzmacniacz." },
+    { "Continuar", "Kontynuuj" },
+    { "No se puede reproducir", "Nie można odtworzyć" },
+    { "El formato no es compatible o el archivo está dañado.", "Format nie jest obsługiwany lub plik jest uszkodzony." },
+    { "Batería baja", "Niski poziom baterii" },
+    { "Queda un %d %% de batería. Conecta el cargador.", "Pozostało %d %% baterii. Podłącz ładowarkę." },
+    { "Batería agotada", "Bateria rozładowana" },
+    { "El HiBy se va a apagar. Conéctalo para cargarlo.", "HiBy się wyłącza. Podłącz go, aby naładować." },
     { 0, 0 }
 };

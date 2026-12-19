@@ -3,17 +3,17 @@
      Translated in values-es and values-fr (TranslationsTest checks that every text is there). -->
 <resources>
     <!-- the app's own updates (About, and the notice on the home screen) -->
-    <string name="appupd_h">ByOS Install app</string>
+    <string name="appupd_h">ByOS app</string>
     <string name="appupd_check">Check for App Updates</string>
     <string name="appupd_checking">Checking for app updates</string>
-    <string name="appupd_uptodate">ByOS Install %1$s is the latest version.</string>
-    <string name="appupd_available">ByOS Install %1$s is available</string>
+    <string name="appupd_uptodate">ByOS %1$s is the latest version.</string>
+    <string name="appupd_available">ByOS %1$s is available</string>
     <string name="appupd_available_sub">You have %1$s. Tap to see what is new.</string>
     <string name="appupd_download">Download and Install · %1$s</string>
-    <string name="appupd_downloading">Downloading ByOS Install %1$s</string>
-    <string name="appupd_install">Install ByOS Install %1$s</string>
+    <string name="appupd_downloading">Downloading ByOS %1$s</string>
+    <string name="appupd_install">Install ByOS %1$s</string>
     <string name="appupd_ready_sub">Downloaded and checked. Android asks you to confirm the update.</string>
-    <string name="appupd_permission">Allow ByOS Install to Install Updates</string>
+    <string name="appupd_permission">Allow ByOS to Install Updates</string>
     <string name="appupd_permission_sub">Android asks for this once: turn on “Allow from this source”, then come back to this screen.</string>
     <string name="appupd_auto">Check once a day</string>
     <string name="appupd_footer">App updates come from the project\'s releases on GitHub. One is installed only if its description is signed with the project\'s release key and the file matches its size and SHA-256. Android then checks that it comes from the same developer.</string>
@@ -25,9 +25,31 @@
     <string name="err_appupd_limit">GitHub asks to wait before the next check</string>
     <string name="hint_appupd_limit">Try again later.</string>
     <string name="err_appupd_os">This update needs a newer version of Android</string>
-    <string name="hint_appupd_os">ByOS Install keeps working with the version you have.</string>
+    <string name="hint_appupd_os">ByOS keeps working with the version you have.</string>
     <string name="err_appupd_open">The installer could not be opened</string>
     <string name="hint_appupd_open">Try again. If it keeps failing, download the app from the project page.</string>
+    <!-- Beta Versions and All Versions (About) -->
+    <string name="appupd_betas">Beta Versions</string>
+    <string name="appupd_betas_sub">Betas are test versions of the app and of the ByOS files. Turn this off to stay on stable versions; the next stable version reaches you as usual.</string>
+    <string name="appupd_versions">All Versions</string>
+    <string name="appupd_versions_loading">Loading the versions</string>
+    <string name="appupd_versions_failed">The list of versions could not be loaded.</string>
+    <string name="appupd_versions_none">No versions are published yet.</string>
+    <string name="appupd_badge_beta">Beta</string>
+    <string name="appupd_badge_installed">Installed</string>
+    <string name="appupd_pick_reading">Checking ByOS %1$s</string>
+    <string name="appupd_pick_installed">This is the version you have.</string>
+    <string name="appupd_pick_install">Download and Install %1$s</string>
+    <string name="appupd_pick_download">Download %1$s</string>
+    <string name="appupd_pick_older">%1$s is older than the version you have, and Android does not install an older version over a newer one. To use it, save it, uninstall ByOS, then open the saved file. Uninstalling erases what the app keeps on this phone (pairings, settings, downloads). Your HiBy keeps its music, settings and backups: they are on the player and need no backup.</string>
+    <string name="appupd_pick_checked">Downloaded and checked.</string>
+    <string name="appupd_pick_save">Save to Downloads</string>
+    <string name="appupd_pick_save_as">Save the File</string>
+    <string name="appupd_pick_saving">Saving</string>
+    <string name="appupd_pick_saved">Saved to Downloads as %1$s. Uninstall ByOS, then open the file in Files to install it.</string>
+    <string name="appupd_pick_saved_any">Saved. Uninstall ByOS, then open the file in Files to install it.</string>
+    <string name="err_appupd_save">The file could not be saved</string>
+    <string name="hint_appupd_save">Check the free space on the phone and try again.</string>
 
     <!-- the ByOS version check on the home and build screens -->
     <string name="bcheck_h">ByOS version</string>
@@ -47,4 +69,21 @@
     <string name="startover_sub">Removes this build and anything left from an earlier one. The official firmware v%1$s stays, so it is not downloaded again.</string>
     <string name="startover_done">The build was removed. The official firmware is kept.</string>
     <string name="build_discarded">An earlier build was made from other ByOS files, by another version of the app, or stopped half way. It was removed; build again.</string>
+    <!-- ByOS files betas and versions -->
+    <string name="byos_betas">Beta ByOS versions</string>
+    <string name="byos_betas_sub">Betas are test versions of the ByOS files this app builds. Turn this off to stay on stable versions; the next stable version reaches you as usual.</string>
+    <string name="byos_versions">ByOS versions</string>
+    <string name="byos_versions_loading">Loading the ByOS versions</string>
+    <string name="byos_versions_failed">The list of ByOS versions could not be loaded.</string>
+    <string name="byos_versions_none">No ByOS versions are published yet.</string>
+    <string name="byos_badge_active">In use</string>
+    <string name="byos_pick_reading">Checking ByOS %1$s</string>
+    <string name="byos_pick_active">This is the ByOS version in use.</string>
+    <string name="byos_pick_use">Download and Use ByOS %1$s</string>
+    <string name="byos_pick_use_app">Use ByOS %1$s included with the app</string>
+    <string name="byos_pick_downloading">Downloading ByOS %1$s</string>
+    <string name="appupd_banner">A new version of the app is available: ByOS %1$s</string>
+    <string name="appupd_banner_ready">App update ready: ByOS %1$s</string>
+    <string name="appupd_banner_downloading">Downloading the app update ByOS %1$s</string>
+    <string name="appupd_banner_sub">Tap to open About and update.</string>
 </resources>

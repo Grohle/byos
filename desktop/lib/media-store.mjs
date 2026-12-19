@@ -7,6 +7,7 @@ import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'no
 import os from 'node:os';
 import path from 'node:path';
 import { checkPath } from './btp-path.mjs';
+import { UsageError } from './cli.mjs';
 
 export const DEVICE_ID = /^[0-9a-f]{16}$/;
 export const ART_KEY = /^[0-9a-f]{40}-(256|500)$/;
@@ -110,4 +111,39 @@ export function imageType(buf) {
   if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
   if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8) return 'image/jpeg';
   return null;
+}
+
+// The ByOS app's Library and Organize files that byos-cli writes per HiBy (media-ls, org-scan,
+// org-fetch): GET /api/content/<device> and /api/organize/<device>/<what>[/<key>].
+export function organizeFile(cache, area, device, what, key) {
+  if (!DEVICE_ID.test(device ?? '')) return null;
+  if (area === 'content') return what === undefined ? path.join(cache, 'content', device, 'content.json') : null;
+  switch (what) {
+    case 'scan': return path.join(cache, 'organize', device, 'scan.json');
+    case 'found-covers': return path.join(cache, 'organize', device, 'found-covers.json');
+    case 'found-lyrics': return path.join(cache, 'organize', device, 'found-lyrics.json');
+    case 'cover': return /^[0-9a-f]{16}$/.test(key ?? '') ? path.join(cache, 'organize', device, 'found', 'covers', `${key}.jpg`) : null;
+    case 'lyrics': return /^[0-9a-f]{16}$/.test(key ?? '') ? path.join(cache, 'organize', device, 'found', 'lyrics', `${key}.lrc`) : null;
+    default: return null;
+  }
+}
+
+// The changes "Send to HiBy" applies (org-apply --plan): artist renames, and the keys of the
+// covers and lyrics found by org-fetch. Checked here: the page never names a file.
+export function checkChanges(c) {
+  if (c === null || typeof c !== 'object' || Array.isArray(c)) throw new UsageError('changes: an object');
+  const bad = (m) => new UsageError(m);
+  const aliases = {};
+  const a = c.aliases ?? {};
+  if (typeof a !== 'object' || Array.isArray(a) || Object.keys(a).length > 2000) throw bad('aliases: up to 2000 renames');
+  for (const [k, v] of Object.entries(a)) {
+    if (typeof v !== 'string' || !k.trim() || !v.trim() || k.length > 300 || v.length > 300 || /[\u0000-\u001f]/.test(k + v)) throw bad('aliases: names of 1 to 300 characters');
+    if (k !== v) aliases[k] = v;
+  }
+  const keys = (list, what) => {
+    if (list === undefined) return [];
+    if (!Array.isArray(list) || list.length > 5000 || list.some((x) => typeof x !== 'string' || !/^[0-9a-f]{16}$/.test(x))) throw bad(`${what}: up to 5000 item keys`);
+    return [...new Set(list)];
+  };
+  return { aliases, covers: keys(c.covers, 'covers'), lyrics: keys(c.lyrics, 'lyrics'), rebuild: c.rebuild !== false };
 }

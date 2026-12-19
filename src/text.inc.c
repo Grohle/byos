@@ -249,3 +249,35 @@ static int text_sprite(struct sprite *sp, const char *t, float px, uint16_t col,
     free(m);
     return 1;
 }
+
+/* "No artwork" picture (Music, Now Playing, Control Center): like Apple Music's, a soft diagonal
+ * grey gradient with the font's beamed notes (U+266B) centred by their real box. Owner 15-12: the
+ * hand-drawn note looked crude and sat off centre, and Control Center showed an app icon instead.
+ * Paints s x s pixels at d (row stride `stride`); the caller rounds the corners. */
+static void art_placeholder(uint16_t *d, int stride, int s)
+{
+    if (s <= 0) return;
+    for (int y = 0; y < s; y++) for (int x = 0; x < s; x++) {
+        int t = (x + y) * 255 / (2 * s);                           /* lighter top-left */
+        int r = 74 - t * 26 / 255, g = 74 - t * 26 / 255, b = 80 - t * 26 / 255;
+        d[y * stride + x] = (uint16_t)((r >> 3) << 11 | (g >> 2) << 5 | (b >> 3));
+    }
+    int tgt = s * 40 / 100, size = s / 2 > 6 ? s / 2 : 6;
+    struct glyph *gl = 0;
+    for (int k = 0; k < 5; k++) {                                   /* the size whose glyph is ~40 % of the tile */
+        gl = glyph_get(0x266B, size);
+        if (!gl || gl->h <= 0) break;
+        if (abs(gl->h - tgt) <= 1) break;
+        int ns = size * tgt / gl->h; if (ns < 6) ns = 6; if (ns == size) break; size = ns;
+    }
+    if (!gl || !gl->bmp || gl->w > s || gl->h > s) return;
+    int x0 = (s - gl->w) / 2, y0 = (s - gl->h) / 2;
+    const int cr = 158, cg = 158, cb = 166;                         /* the notes */
+    for (int yy = 0; yy < gl->h; yy++) for (int xx = 0; xx < gl->w; xx++) {
+        unsigned a = gl->bmp[yy * gl->w + xx]; if (!a) continue;
+        uint16_t *p = &d[(y0 + yy) * stride + x0 + xx];
+        int br = (*p >> 11) * 255 / 31, bg = ((*p >> 5) & 63) * 255 / 63, bb = (*p & 31) * 255 / 31;
+        int r = (cr * (int)a + br * (255 - (int)a)) / 255, g = (cg * (int)a + bg * (255 - (int)a)) / 255, b = (cb * (int)a + bb * (255 - (int)a)) / 255;
+        *p = (uint16_t)((r >> 3) << 11 | (g >> 2) << 5 | (b >> 3));
+    }
+}

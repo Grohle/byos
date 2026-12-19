@@ -1,0 +1,5 @@
+{"status":1,"msg":"ok","meta":{"paging":{"count":3,"page":0},"API_INFO":{"API_VERSION":"0.2"}},
+ "data":[{"title":"Ciencia en Pocas Palabras","id":11,"xmlURL":"https:\/\/feeds.example.org\/cpp.xml","htmlURL":"https:\/\/example.org","imgURL":"https:\/\/img.example.org\/big.jpg","smallImageURL":"https:\/\/img.example.org\/small\/11.png","author":"Ejemplo FM","language":"es","episode_count":214,"description":"Divulgación &amp; más"},
+         {"title":"No feed","id":12,"xmlURL":"","author":"x"},
+         {"title":"Duplicate","id":13,"xmlURL":"https:\/\/feeds.example.org\/cpp.xml","author":"y"},
+         {"title":"Tech &amp; Code","id":14,"xmlURL":"http:\/\/tech.example.com\/feed.xml","imgURL":"https:\/\/img.example.org\/14.jpg","author":"","language":"en","episode_count":12}]}

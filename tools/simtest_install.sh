@@ -21,8 +21,8 @@ SRC_SD=${SRC_SD:-$R/out/sd/ByOS}
 STOCKRES=${STOCKRES:-$HOME/hiby/rootfs/usr/resource}
 STOCKROOT=$(cd "$STOCKRES/../.." && pwd)
 EXPECT=${EXPECT:-$R/out/sd_expect}
-T=/tmp/hisim
-VEND=/tmp/hisim_vendor
+T=${HISIM_T:-/tmp/hisim}    # HISIM_T: another folder, so that two runs at once never share one
+VEND=${T}_vendor
 SH=dash
 [ -z "$SIM_BB" ] || SH="$SIM_BB sh"
 fails=0
@@ -129,6 +129,9 @@ chk "9 fondos en /Pictures de la SD" "[ \$(ls $T/sd/Pictures | wc -l) = 9 ]"
 chk "install.log en la SD" "grep -q 'instalado' $T/sd/ByOS/install.log"
 chk "nada de estado de usuario creado (launcher.conf)" "[ ! -f $H/shell/launcher.conf ]"
 grep instalado $T/sd/ByOS/install.log | tail -1 | sed 's/^/       /'
+touch $T/stamp; sleep 1
+run verify; rc=$?
+chk "verify on the clean install: 0, and it writes nothing in /usr/data" "[ $rc = 0 ] && [ -z \"\$(snap)\" ] && grep -q 'verify: .*coinciden con la SD' $T/sd/ByOS/install.log"
 
 echo; echo "=== 2. misma version: no hace nada"
 touch $T/stamp; sleep 1
@@ -151,6 +154,47 @@ chk "mirror_on y vista espejo" "[ -f $H/mirror_on ] && same mirror/layout/theme3
 chk "iconos transparentes en el tema" "cmp -s $PL/mirror/litegui/theme3/launcher/music.png $H/theme/litegui/theme3/launcher/music.png"
 touch $T/stamp; sleep 1; run boot
 chk "siguiente arranque: sin escrituras" "[ -z \"\$(snap)\" ]"
+sd_in   # (out since case 3)
+run verify; chk "verify with the mirror home active: 0" "[ \$? = 0 ]"
+
+echo; echo "=== 4b. verify finds a wrong installed file; install puts it right"
+cp $H/shell/home_btn.ov $T/keep.ov; printf 'x' >> $H/shell/home_btn.ov
+run verify; rc=$?
+chk "a changed payload file: verify 1 and names it" "[ $rc = 1 ] && tail -n 1 $T/sd/ByOS/install.log | grep -q 'shell/home_btn.ov'"
+cp $T/keep.ov $H/shell/home_btn.ov
+# the shell edits volume.dlg on purpose (Settings > Sound > Volume Indicator: "visible":"hide" lines)
+VD=$H/theme/layout/theme3/dialog/volume.dlg; cp $VD $T/keep.dlg
+sed -i 's/^\([[:space:]]*\)"imageview":true/\1"visible":"hide",\n\1"imageview":true/; s/^\([[:space:]]*\)"progress_bar":true/\1"visible":"hide",\n\1"progress_bar":true/' $VD
+run verify; rc=$?
+chk "volume.dlg with the shell's hide lines (ByOS indicator): verify 0" "[ $rc = 0 ] && ! cmp -s $T/keep.dlg $VD"
+sed -i '/"visible":"hide",/d' $VD
+run verify; chk "volume.dlg without any hide line (HiBy indicator): verify 0" "[ \$? = 0 ]"
+printf '\n{"broken":1}\n' >> $VD
+run verify; rc=$?
+chk "volume.dlg really changed: verify 1 and names it" "[ $rc = 1 ] && tail -n 1 $T/sd/ByOS/install.log | grep -q 'dialog/volume.dlg'"
+cp $T/keep.dlg $VD
+# what two installers racing left on the player (VM 18-12): the About layout as the status bar
+cp $H/theme/layout/theme3/topbar/topbar.view $T/keep.view
+cp $H/theme/layout/theme3/hiby_about_dev.view $H/theme/layout/theme3/topbar/topbar.view
+touch $T/stamp; sleep 1
+run verify; rc=$?
+chk "a derived file replaced by another layout (topbar.view <- About): verify 1 and names it" "[ $rc = 1 ] && tail -n 1 $T/sd/ByOS/install.log | grep -q 'theme/layout/theme3/topbar/topbar.view'"
+chk "verify changed nothing" "[ -z \"\$(snap)\" ] && cmp -s $H/theme/layout/theme3/hiby_about_dev.view $H/theme/layout/theme3/topbar/topbar.view"
+tail -n 1 $T/sd/ByOS/install.log | sed 's/^/       /'
+run install >/dev/null; rc=$?
+chk "install repairs it: right topbar.view, verify 0" "[ $rc = 0 ] && same theme/layout/theme3/topbar/topbar.view $H/theme/layout/theme3/topbar/topbar.view && run verify"
+sd_out; run verify; chk "verify without the card: 2" "[ \$? = 2 ]"
+
+echo; echo "=== 4c. two installers started in the same moment: one installs, the other leaves"
+sd_in; n0=$(wc -l < $T/sd/ByOS/install.log)
+run install >/dev/null 2>&1 & p1=$!
+run install >/dev/null 2>&1 & p2=$!
+wait $p1; wait $p2
+tail -n +$((n0 + 1)) $T/sd/ByOS/install.log > $T/race.log
+chk "exactly one 'instalando' and one 'otra instalacion en curso'" "[ \$(grep -c instalando $T/race.log) = 1 ] && [ \$(grep -c 'otra instalacion en curso' $T/race.log) = 1 ]"
+chk "and the result verifies" "run verify"
+grep -E 'instalando|otra instalacion' $T/race.log | sed 's/^/       /'
+sd_out
 
 echo; echo "=== 5. actualizacion (S95 'late', tema montado) conservando el estado del usuario"
 # estado del usuario
@@ -249,6 +293,7 @@ chk "topbar.view: the firmware's own file stays" "cmp -s $T/proot$T/res/layout/t
 chk "it is logged and not listed as ours" "grep -q 'derive: theme/layout/theme3/topbar/topbar.view skipped' $T/sd/ByOS/install.log && ! grep -qx theme/layout/theme3/topbar/topbar.view $H/payload_files"
 chk "the other derived files are right" "same theme/layout/theme3/launcher/hiby_launcher_apps.view $H/theme/layout/theme3/launcher/hiby_launcher_apps.view && same theme/layout/theme3/dialog/volume.dlg $H/theme/layout/theme3/dialog/volume.dlg && same theme/layout/theme3/hiby_about_dev.view $H/theme/layout/theme3/hiby_about_dev.view"
 grep 'derive:' $T/sd/ByOS/install.log | tail -1 | sed 's/^/       /'
+run verify; chk "verify: 0 (the skipped optional layout is the firmware's own, not checked)" "[ \$? = 0 ]"
 
 echo; echo "=== 12. the home screen layout of the firmware is not a known version: refused, nothing changed"
 reset_dev; alter layout/theme3/launcher/hiby_launcher_apps.view; sd_in; put_payload
@@ -284,12 +329,12 @@ for p in $(derived); do
     mkdir -p $(dirname $P5/payload/$p); cp $H/$(echo $p | sed 's#^mirror/#payload_mirror/#') $P5/payload/$p
 done
 rm -rf $P5/payload/derive; remanifest $P5/payload
-cp -a $P5 $T/../hisim_p5; reset_dev; mv $T/../hisim_p5 $P5; sd_in; put_payload $P5; run boot
+cp -a $P5 ${T}_p5; reset_dev; mv ${T}_p5 $P5; sd_in; put_payload $P5; run boot
 chk "installed" "[ \"\$(cat $H/payload_version 2>/dev/null)\" = 9.9.12 ]"
 chk "same files as with derive/" "all_derived_ok"
 
 # the installer of the firmware builds made before derive/ existed (revision 1)
-OLDINST=$T/../hisim_old_install.sh
+OLDINST=${T}_old_install.sh
 if git -c safe.directory='*' -C $R show a7b945c:overlay/usr/bin/hibyos_install.sh > $OLDINST 2>/dev/null && grep -q '^# HIBYOS_SYS_REV=1$' $OLDINST; then
     echo; echo "=== 16. firmware with the revision 1 installer + this payload: installs on the second start"
     reset_dev "" $OLDINST; sd_in; put_payload
@@ -304,6 +349,81 @@ fi
 rm -f $OLDINST
 
 fi
+
+# ---------------------------------------------------------------- HiBy's settings (user.ini)
+# a user.ini of hiby_player v1.3: 0xad0 bytes, header 0xff, version 0x0134fe6e, theme at 0x1c,
+# region at 0x814 ("" = defaults: the first-run wizard not done)
+mkini() # FILE THEME REGION [VERSION_HEX_LE]
+{
+    python3 - "$@" <<'PY'
+import sys, struct
+f, th, reg = sys.argv[1], int(sys.argv[2]), sys.argv[3].encode()
+ver = bytes.fromhex(sys.argv[4]) if len(sys.argv) > 4 else bytes.fromhex("6efe3401")
+b = bytearray(0xad0); b[0:4] = struct.pack("<I", 0xff); b[4:8] = ver
+b[0x1c:0x20] = struct.pack("<I", th); b[0x814:0x814 + len(reg)] = reg; b[0x100:0x108] = b"USERDATA"
+open(f, "wb").write(bytes(b))
+PY
+}
+echo; echo "=== 17. user.ini: the last-known-good copy is put back before the player starts"
+reset_dev; sd_in; put_payload; run boot
+U=$T/data/user.ini; G=$H/state/user.ini.good; mkdir -p $H/state
+mkini $G 2 US; cp $G $T/good.ini
+: > $U; run boot
+chk "emptied by a power cut: restored" "cmp -s $T/good.ini $U && [ -f $T/tmp/userini_checked ] && grep -q 'user.ini short -> copia buena restaurada' $T/sd/ByOS/install.log"
+head -c 1000 $T/good.ini > $U; run boot
+chk "truncated (1000 bytes): restored" "cmp -s $T/good.ini $U"
+head -c 2768 /dev/zero > $U; run boot
+chk "right size but no header (zeros): restored" "cmp -s $T/good.ini $U"
+rm -f $U; run boot
+chk "missing: restored" "cmp -s $T/good.ini $U"
+mkini $U 1 "" 00000000; run boot
+chk "the player's own defaults (version 0): restored" "cmp -s $T/good.ini $U"
+mkini $U 1 ""; run boot
+chk "defaults saved again (region empty, wizard pending): restored" "cmp -s $T/good.ini $U"
+mkini $U 2 ES; cp $U $T/other.ini; touch $T/stamp; sleep 1; run boot
+chk "a valid configured file is never touched (and nothing is written)" "cmp -s $T/other.ini $U && [ -z \"\$(snap)\" ]"
+mkini $U 2 ES 01020304; cp $U $T/other.ini; run boot
+chk "another firmware's format: left alone" "cmp -s $T/other.ini $U"
+mkini $G 2 ""; : > $U; run boot
+chk "a copy that is not configured is never used" "[ ! -s $U ]"
+mkini $G 2 US 01020304; : > $U; run boot
+chk "a copy of another format is never used" "[ ! -s $U ]"
+rm -rf $H/state; rm -f $U; touch $T/stamp; sleep 1; run boot
+chk "factory reset (state/ deleted with /data/*, no user.ini): nothing done" "[ ! -f $U ] && [ -z \"\$(snap)\" ]"
+mkdir -p $H/state; mkini $G 2 US; mkini $U 2 US; printf 'lang=en' > $H/state/region.good
+printf '%s' $T/zone > $H/state/localtime.good; : > $T/zone; rm -f $T/data/region $T/data/localtime
+run boot
+chk "region and time zone put back when missing" "[ \"\$(cat $T/data/region)\" = lang=en ] && [ \"\$(readlink $T/data/localtime)\" = $T/zone ]"
+printf 'lang=es' > $T/data/region; run boot
+chk "an existing region is never touched" "[ \"\$(cat $T/data/region)\" = lang=es ]"
+
+echo; echo "=== 18. the theme: dark at every start unless the user picked the light one in HiBy"
+mkini $U 1 US; run boot
+chk "light theme, no choice recorded: dark (2)" "[ \"\$(od -An -tu1 -j 28 -N 1 $U | tr -d ' ')\" = 2 ]"
+mkini $U 1 US; touch $H/state/theme_light; run boot
+chk "light theme picked by the user (state/theme_light): kept (1)" "[ \"\$(od -An -tu1 -j 28 -N 1 $U | tr -d ' ')\" = 1 ] && [ -f $H/state/theme_light ]"
+mkini $U 2 US; run boot
+chk "back to dark in HiBy: the choice is forgotten" "[ ! -f $H/state/theme_light ]"
+
+echo; echo "=== 19. HiBy's light theme ('stock mode'): bind mounts before the player"
+TV=$T/res/layout/theme2/topbar/topbar.view
+reset_dev; sd_in; : > $T/mount.log; put_payload; run boot
+chk "installing start (ByOS not installed before): no bind mount of theme2" "! grep -q 'theme2' $T/mount.log"
+: > $T/mount.log; run boot
+chk "status bar of theme2 rebuilt with a black background and mounted" "grep -q 'tmp/stock/topbar2.view $TV' $T/mount.log && grep -q '\"color\":\"0x000000\"' $T/tmp/stock/topbar2.view && ! grep -q '0xe4f5fe' $T/tmp/stock/topbar2.view"
+chk "the rest of the status bar layout unchanged" "[ \$(diff $T/proot$TV $T/tmp/stock/topbar2.view | grep -c '^[<>]') = 2 ]"
+chk "no mirror yet: home and dialogs of theme2 left alone" "! grep -q 'theme2/launcher\|theme2/dialog' $T/mount.log"
+printf 'PNG' > $H/theme/litegui/theme3/launcher/mirror.png; : > $T/mount.log; run boot
+chk "mirror home on: theme2 home and dialogs = ByOS's theme3 ones" "grep -q '$H/theme/layout/theme3/launcher $T/res/layout/theme2/launcher' $T/mount.log && grep -q '$H/theme/litegui/theme3/launcher $T/res/litegui/theme2/launcher' $T/mount.log && grep -q '$H/theme/layout/theme3/dialog $T/res/layout/theme2/dialog' $T/mount.log"
+reset_dev; sd_in; put_payload; run boot; printf 'PNG' > $H/theme/litegui/theme3/launcher/mirror.png
+touch $H/no_shell; : > $T/mount.log; run boot
+chk "launcher off (no_shell): theme2 home stays HiBy's (the mirror would be empty)" "[ -f $H/mirror_on ] && ! grep -q 'theme2/launcher' $T/mount.log && grep -q 'topbar2.view' $T/mount.log"
+
+echo; echo "=== 20. a restart the installer asks for does not count as a failed start"
+echo 2 > $T/data/.hibymod_bootfail; rm -f $T/tmp/boot_ok
+{ echo "TMPD=$T/tmp; FLAGS=$T/data; log() { :; }"; sed -n '/^boot_uncount()/,/^}/p' $INST; echo "boot_uncount; boot_uncount"; } > $T/bu.sh
+PATH=$T/bin:$PCPATH $SH $T/bu.sh
+chk "counter 2 -> 1, once (boot_ok keeps 2)" "[ \"\$(cat $T/data/.hibymod_bootfail)\" = 1 ] && [ \"\$(cat $T/tmp/boot_ok)\" = 2 ]"
 
 echo
 [ $fails = 0 ] && echo "TODO OK" || echo "$fails FALLOS"

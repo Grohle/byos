@@ -242,6 +242,8 @@ class ConnectedModel(private val env: SyncEnv) : SyncActions {
 
     override fun findDevices() {
         val c = connector ?: return
+        // the user looks for players: the app stops looking for the remembered one by itself
+        if ((state.link as? Link.Connecting)?.quiet == true) autoCancel = true
         if (!begin()) return
         state = state.copy(link = Link.Searching, error = null, found = emptyList())
         env.execute {
@@ -272,36 +274,65 @@ class ConnectedModel(private val env: SyncEnv) : SyncActions {
         connectTo(known ?: SyncDevice(host, port, "", host, pairingOpen = false, sdMounted = true, paired = false))
     }
 
-    override fun connectTo(device: SyncDevice) {
+    override fun connectTo(device: SyncDevice) = connectDevice(device, quiet = false)
+
+    /**
+     * Opens a session with [device]. [quiet]: the app does it by itself for the remembered player
+     * (start, back to the front, another Wi-Fi). The screens stay usable meanwhile, a player that
+     * is not around is only noted ([SyncState.autoMiss]), and pairing is never started by itself.
+     */
+    private fun connectDevice(device: SyncDevice, quiet: Boolean) {
         val c = connector ?: return
-        if (!begin()) return
+        val l = state.link
+        if (!quiet && l is Link.Connecting && l.quiet) {
+            if (l.device.deviceId == device.deviceId && device.deviceId.isNotEmpty()) {
+                // the user taps the player the app is already looking for: show it as their own connection
+                state = state.copy(link = l.copy(quiet = false), autoMiss = null)
+                quietToLoud = true
+                return
+            }
+            autoCancel = true
+        }
+        if (quiet) {
+            if (state.busy || state.link !is Link.Idle) return
+            stop = false
+            autoCancel = false
+        } else if (!begin()) return
+        if (!quiet) userLeft = false
         dropSession()
         lastDevice = device
-        state = state.copy(link = Link.Connecting(device), error = null)
+        state = state.copy(link = Link.Connecting(device, quiet), error = if (quiet) state.error else null, autoMiss = null)
         env.execute {
+            if (!quiet) autoCancel = false
+            val stopIt = if (quiet) ({ stop || autoCancel || userLeft }) else cancelled
+            fun loud() = !quiet || quietToLoud
             try {
                 // the device the user chose: another one answering at that address is refused. A
                 // paired player is waited for and looked for by its id (it may have restarted its
                 // sync service or moved to another address), so this can take a few seconds
                 val s = try {
-                    c.connect(device.host, device.port, device.deviceId.ifEmpty { null }, cancelled)
+                    c.connect(device.host, device.port, device.deviceId.ifEmpty { null }, stopIt)
                 } catch (e: SyncException) {
                     when (e.code) {
                         SyncException.E_CANCELLED -> {
-                            ui { it.copy(link = Link.Idle) }
+                            ui { if ((it.link as? Link.Connecting)?.device == device) it.copy(link = Link.Idle) else it }
                             return@execute
                         }
                         // still paired: say that the player was not found, not that it must be paired again
                         SyncException.UNREACHABLE, SyncException.CONNECTION_LOST, SyncException.E_TIMEOUT ->
                             if (device.paired && device.deviceId.isNotEmpty()) {
-                                ui { it.copy(link = Link.Idle, error = ErrorInfo(R.string.sync_err_paired_gone, device.name,
+                                if (loud()) ui { it.copy(link = Link.Idle, error = ErrorInfo(R.string.sync_err_paired_gone, device.name,
                                     R.string.sync_hint_paired_gone)) }
+                                else ui { it.copy(link = Link.Idle, autoMiss = device.name) }
                                 return@execute
                             } else throw e
-                        SyncException.NOT_PAIRED -> null
+                        SyncException.NOT_PAIRED -> if (loud()) null else {
+                            ui { it.copy(link = Link.Idle) }
+                            return@execute
+                        }
                         // the player refused this phone's keys: pairing again is offered; the keys stay
                         // until a new pairing succeeds (the refusal is not authenticated)
-                        SyncException.FORGOTTEN -> try {
+                        SyncException.FORGOTTEN -> if (!loud()) throw e else try {
                             beginPairing(c, device, false)
                             return@execute
                         } catch (e2: SyncException) {
@@ -310,9 +341,86 @@ class ConnectedModel(private val env: SyncEnv) : SyncActions {
                         else -> throw e
                     }
                 }
-                if (s != null) opened(device, s) else beginPairing(c, device, false)
+                if (s != null) {
+                    if (quiet && (userLeft || autoCancel)) {
+                        // the user disconnected or chose another player meanwhile
+                        try { s.close() } catch (e: Exception) {}
+                        ui { if ((it.link as? Link.Connecting)?.device == device) it.copy(link = Link.Idle) else it }
+                        return@execute
+                    }
+                    opened(device, s)
+                } else beginPairing(c, device, false)
             } catch (e: Exception) {
                 ui { it.copy(link = Link.Idle, error = errorOf(e)) }
+            } finally {
+                if (quiet) quietToLoud = false
+            }
+        }
+    }
+
+    /** Disconnect was tapped: the app does not connect by itself again until the user connects. */
+    @Volatile
+    private var userLeft = false
+
+    /** The quiet connection must stop (the user chose another player). */
+    @Volatile
+    private var autoCancel = false
+
+    /** The user tapped the player the quiet connection was looking for: its outcome is shown as theirs. */
+    @Volatile
+    private var quietToLoud = false
+    private var lastAuto = Long.MIN_VALUE / 2
+
+    /**
+     * Connects to the remembered player (the one used last) without being asked: when the app
+     * starts, comes back to the front or the phone joins another network ([force]: at once,
+     * otherwise at most every [AUTO_GAP_MS]). Nothing happens while a session is open, work runs,
+     * after Disconnect, or when no player was ever paired.
+     */
+    fun autoConnect(force: Boolean = false) {
+        if (connector == null || userLeft || session != null || state.busy || state.link !is Link.Idle) return
+        val now = env.now()
+        if (!force && now - lastAuto < AUTO_GAP_MS) return
+        val paired = safePaired()
+        if (paired != state.paired) state = state.copy(paired = paired)
+        val p = paired.lastOrNull() ?: return
+        lastAuto = now
+        connectDevice(SyncDevice(p.lastHost ?: "", BTP_PORT, p.deviceId, p.name, pairingOpen = false, sdMounted = true, paired = true), quiet = true)
+    }
+
+    /** The phone joined a network (or another one): the remembered player is looked for again. */
+    fun networkChanged() = autoConnect(force = true)
+
+    /** The player of the open session (null: none). */
+    val device: SyncDevice? get() = if (session != null) current else null
+
+    /** The library read from the connected player, when it was read. */
+    fun library(): Library? = (state.library as? LibraryPhase.Ready)?.library
+
+    /**
+     * Runs [f] on the worker with the open session (the companion features: media lists,
+     * Organize, mixes, Spotify playlists, sound). A lost connection ends the session as for any
+     * other request; [failed] is told the error either way. [cancelled] is the companion's own.
+     */
+    fun withSession(failed: (Throwable) -> Unit, f: (SyncSession) -> Unit) {
+        val s = session
+        if (s == null) {
+            failed(SyncException(SyncException.CONNECTION_LOST, "not connected"))
+            return
+        }
+        env.execute {
+            if (session !== s) {
+                env.post { failed(SyncException(SyncException.CONNECTION_LOST, "not connected")) }
+                return@execute
+            }
+            try {
+                f(s)
+            } catch (e: Exception) {
+                if (!abandoned(s, e) && lost(e) && session === s) {
+                    dropSession()
+                    ui { it.copy(link = Link.Idle, error = errorOf(e)) }
+                }
+                env.post { failed(e) }
             }
         }
     }
@@ -380,7 +488,7 @@ class ConnectedModel(private val env: SyncEnv) : SyncActions {
         lastDevice = d
         coverAsked.clear()
         ui {
-            val base = it.copy(link = Link.Connected(d, s.info, space), paired = paired, error = null, browser = Browser())
+            val base = it.copy(link = Link.Connected(d, s.info, space), paired = paired, error = null, browser = Browser(), autoMiss = null)
             // what was read from another player (its library, playlists, artwork) must never act on this one's card
             if (samePlayer) base else base.copy(library = LibraryPhase.Idle, libraryNav = LibraryNav(), playlists = Playlists(), covers = emptyMap(),
                 rescan = Rescan.Idle, libDelete = null, libError = null, libraryChanged = false, libraryQuery = "")
@@ -459,6 +567,8 @@ class ConnectedModel(private val env: SyncEnv) : SyncActions {
 
     override fun disconnect() {
         if (state.busy) return
+        userLeft = true
+        autoCancel = true
         val s = session
         session = null
         state = state.copy(link = Link.Idle, browser = Browser(), library = LibraryPhase.Idle, libraryNav = LibraryNav(), playlists = Playlists(),
@@ -1934,6 +2044,12 @@ class ConnectedModel(private val env: SyncEnv) : SyncActions {
     companion object {
         /** Section 17: clients PING every 30 s while idle (the device drops a session quiet for 120 s). */
         const val PING_MS = 30_000L
+
+        /** The least time between two automatic connections to the remembered player. */
+        const val AUTO_GAP_MS = 15_000L
+
+        /** BTP/1's TCP port (section 16). */
+        const val BTP_PORT = 7340
 
         /** Waits before each new connection when a transfer lost its own (about a minute in all). */
         val RECONNECT_DELAYS = longArrayOf(2_000, 4_000, 8_000, 15_000, 30_000)

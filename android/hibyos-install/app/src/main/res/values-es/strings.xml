@@ -1,0 +1,277 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Los textos entre ** y ** se muestran en negrita (menús del reproductor, nombres de archivo).
+     Los menús del firmware oficial de HiBy se dejan en inglés, como los muestra el reproductor. -->
+<resources>
+    <string name="app_name">ByOS</string>
+    <string name="back">Atrás</string>
+    <string name="cancel">Cancelar</string>
+    <string name="go_on">Continuar</string>
+    <string name="try_again">Reintentar</string>
+    <string name="percent" formatted="false">%d %%</string>
+    <string name="menu_names_note">Los nombres de los menús son los del firmware oficial en inglés.</string>
+
+    <!-- Home -->
+    <string name="home_subtitle">Crea ByOS %1$s a partir del firmware oficial de tu HiBy R3 II (2025) y lo pasa al reproductor.</string>
+    <string name="home_loading">Preparando…</string>
+    <string name="home_before">Antes de empezar</string>
+    <string name="home_req_player">HiBy R3 II (2025)</string>
+    <string name="home_req_player_sub">Ya con el firmware oficial v%1$s</string>
+    <string name="home_req_card">Tarjeta micro SD en el reproductor</string>
+    <string name="home_req_card_sub">Con al menos 100 MB libres</string>
+    <string name="home_req_battery" formatted="false">Batería por encima del 50 %</string>
+    <string name="home_req_battery_sub">El reproductor debe seguir encendido durante la actualización</string>
+    <string name="home_check">Cómo ver la versión del firmware</string>
+    <string name="home_before_footer">Tu HiBy R3 II (2025) ya debe tener el firmware oficial v%1$s. Si tiene otra versión, actualízalo primero a la v%1$s oficial.</string>
+    <string name="home_steps">Cuatro pasos</string>
+    <string name="step1_title">Firmware</string>
+    <string name="step1_sub">Consigue el firmware oficial v%1$s de HiBy</string>
+    <string name="step2_title">Parchear</string>
+    <string name="step2_sub">Añádele ByOS, en este teléfono</string>
+    <string name="step3_title">Enviar</string>
+    <string name="step3_sub">Por Wi-Fi, o a mano con la tarjeta SD</string>
+    <string name="step4_title">Instalar</string>
+    <string name="step4_sub">Inicia la actualización en el reproductor</string>
+    <string name="home_footer">Esta app no contiene ningún firmware de HiBy. Partes de tu propia copia del firmware oficial: la app la descarga de HiBy, o eliges tú el archivo.</string>
+    <string name="home_start">Empezar</string>
+    <string name="home_start_error">La app no ha podido iniciarse</string>
+    <string name="status_ready">Listo</string>
+    <string name="status_done">Hecho</string>
+    <string name="about_open">Acerca de</string>
+
+    <!-- Before you start -->
+    <string name="check_title">Antes de empezar</string>
+    <string name="check_need_h">El punto de partida</string>
+    <string name="check_need">ByOS se instala sobre el firmware oficial v%1$s de HiBy. Usa esta app solo con un HiBy R3 II (2025) que ya tenga esa versión.</string>
+    <string name="check_how_h">Mira la versión en el reproductor</string>
+    <string name="check_how_1">En la pantalla de inicio del reproductor, abre **System**.</string>
+    <string name="check_how_2">Baja por la lista y abre **About**.</string>
+    <string name="check_how_3">Lee la versión del firmware. Debe ser **%1$s**.</string>
+    <string name="check_how_3_build">Lee la línea que empieza por **BuildTime**. La v%1$s oficial muestra **%2$s**.</string>
+    <string name="check_other_h">Si muestra otra versión</string>
+    <string name="check_other_1">Pon una tarjeta micro SD en el reproductor y conéctalo a la Wi-Fi.</string>
+    <string name="check_other_2">En la pantalla de inicio, abre **System › Firmware update** y elige **Via OTA**. Instala la v%1$s oficial.</string>
+    <string name="check_other_3">O descarga el archivo de la v%1$s oficial desde la página de HiBy, copia **%2$s** a la raíz de la tarjeta SD y elige **Via SD-card** en el mismo menú.</string>
+    <string name="check_other_footer">Si el reproductor tiene, u ofrece, una versión posterior a la v%1$s, esta versión de la app no la admite: busca un ByOS más reciente.</string>
+    <string name="check_page">Abrir la página de firmware de HiBy</string>
+    <string name="check_card_h">La tarjeta SD</string>
+    <string name="check_card">ByOS guarda sus apps y archivos en una carpeta **ByOS** de la tarjeta. Usa una tarjeta que el reproductor ya lea, con al menos 100 MB libres, y déjala en el reproductor.</string>
+
+    <!-- Step 1 -->
+    <string name="fw_title">Firmware</string>
+    <string name="fw_h">Firmware oficial</string>
+    <string name="fw_file">Archivo</string>
+    <string name="fw_version">Versión</string>
+    <string name="fw_size">Tamaño</string>
+    <string name="fw_footer">El firmware oficial no viene en esta app. Sale del enlace de descarga de HiBy, o de una copia que ya tengas.</string>
+    <string name="fw_download">Descargar de HiBy</string>
+    <string name="fw_pick">Elegir un archivo de este teléfono</string>
+    <string name="fw_pick_sub">Si ya has descargado %1$s</string>
+    <string name="fw_page">Abrir la página de descargas de HiBy</string>
+    <string name="fw_page_sub">Descárgalo en el navegador y elígelo aquí</string>
+    <string name="fw_other_h">Otras formas</string>
+    <string name="fw_get_footer">El archivo se comprueba (SHA-256) antes de usarlo. Solo se acepta la v%1$s oficial exacta.</string>
+    <string name="fw_downloading">Descargando de HiBy</string>
+    <string name="fw_progress">%1$s de %2$s</string>
+    <string name="fw_checking">Comprobando el archivo</string>
+    <string name="fw_ready_title">Firmware oficial v%1$s</string>
+    <string name="fw_ready_sub">Comprobado: es el archivo exacto que publica HiBy.</string>
+    <string name="fw_sha">SHA-256</string>
+    <string name="fw_replace">Usar otro archivo</string>
+    <string name="fw_wrong_title">No es el firmware oficial v%1$s</string>
+    <string name="fw_wrong_text">La app solo acepta **%1$s** tal como lo publica HiBy para el R3 II (2025). El archivo que has elegido es de otra versión, de otro modelo o se ha modificado.</string>
+    <string name="fw_wrong_h">El archivo que has elegido</string>
+    <string name="fw_wrong_md5">MD5</string>
+    <string name="fw_wrong_name">Nombre</string>
+
+    <!-- Step 2 -->
+    <string name="patch_title">Parchear</string>
+    <string name="patch_h">Qué se hace</string>
+    <string name="patch_intro">La app abre tu archivo de firmware, añade los archivos y ajustes de ByOS, lo vuelve a montar y comprueba cada archivo del resultado. Todo se hace en este teléfono y tarda más o menos un minuto.</string>
+    <string name="patch_row_version">Versión de ByOS</string>
+    <string name="patch_row_files">Archivos añadidos o sustituidos</string>
+    <string name="patch_row_base">Basado en</string>
+    <string name="patch_row_base_value">v%1$s oficial</string>
+    <string name="patch_need_fw">Primero consigue el firmware (paso 1).</string>
+    <string name="patch_start">Crear ByOS %1$s</string>
+    <string name="patch_running">Creando ByOS %1$s</string>
+    <string name="stage_check">Comprobando el firmware</string>
+    <string name="stage_read">Desempaquetándolo</string>
+    <string name="stage_apply">Añadiendo ByOS</string>
+    <string name="stage_build">Creando el nuevo sistema</string>
+    <string name="stage_verify_rootfs">Comprobando cada archivo</string>
+    <string name="stage_write">Escribiendo el archivo de actualización</string>
+    <string name="stage_verify_upt">Comprobación final</string>
+    <string name="keep_open">Deja la app abierta hasta que termine.</string>
+    <string name="patch_done_title">ByOS %1$s está listo</string>
+    <string name="patch_done_sub">%1$d archivos comprobados uno a uno.</string>
+    <string name="patch_out_h">Archivo de actualización</string>
+    <string name="patch_row_build">Compilación</string>
+    <string name="patch_again">Crear de nuevo</string>
+
+    <!-- Step 3 -->
+    <string name="send_title">Enviar</string>
+    <string name="send_what_h">Qué va a la tarjeta SD</string>
+    <string name="send_item_fw_sub">El firmware ByOS que acabas de crear · %1$s</string>
+    <string name="send_item_folder">ByOS</string>
+    <string name="send_item_folder_sub">Una carpeta con %1$d archivos · %2$s</string>
+    <string name="send_what_footer">Los dos van a la raíz de la tarjeta SD del reproductor.</string>
+    <string name="send_how_h">¿Cómo quieres enviarlos?</string>
+    <string name="send_wifi">Por Wi-Fi</string>
+    <string name="send_wifi_sub">Con “Import Music via Wi-Fi” del propio reproductor. Sin cables ni lector de tarjetas.</string>
+    <string name="send_manual">A mano</string>
+    <string name="send_manual_sub">Guarda los archivos y cópialos a la tarjeta con un lector de tarjetas o un ordenador.</string>
+    <string name="send_how_footer">Las dos formas dan el mismo resultado. Si la Wi-Fi da problemas, a mano siempre funciona.</string>
+    <string name="send_need_patch">Primero crea ByOS (paso 2).</string>
+
+    <string name="wifi_title">Por Wi-Fi</string>
+    <string name="wifi_player_h">En el reproductor</string>
+    <string name="wifi_p1">En la pantalla de inicio del reproductor, abre **Wireless › Wi-Fi**, activa la Wi-Fi y conéctate a la misma red que este teléfono.</string>
+    <string name="wifi_p2">Vuelve a **Wireless** y abre **Import Music via Wi-Fi**.</string>
+    <string name="wifi_p3">El reproductor muestra **Receive songs via Wi-Fi** y una dirección como **http://192.168.1.20:%1$d**. Deja esa pantalla abierta hasta que la app termine.</string>
+    <string name="wifi_player_footer">Los nombres de los menús son los del firmware oficial en inglés. La música se para mientras esa pantalla está abierta.</string>
+    <string name="wifi_phone_h">En este teléfono</string>
+    <string name="wifi_address_hint">Dirección que muestra el reproductor</string>
+    <string name="wifi_find">Buscar mi reproductor</string>
+    <string name="wifi_phone_footer">Escribe la dirección o deja que la app busque el reproductor: “Buscar mi reproductor” pregunta a los dispositivos de tu propia red Wi-Fi, solo en el puerto %1$d, cuál es el reproductor.</string>
+    <string name="wifi_connect">Conectar</string>
+    <string name="wifi_searching">Buscando el reproductor</string>
+    <string name="wifi_found_h">Reproductores encontrados</string>
+    <string name="wifi_card_ok">Tarjeta SD lista</string>
+    <string name="wifi_card_none">Sin tarjeta SD</string>
+    <string name="wifi_connecting">Conectando con el reproductor</string>
+    <string name="wifi_connected_title">Conectado a %1$s</string>
+    <string name="wifi_player_default">el reproductor</string>
+    <string name="wifi_send">Enviar al reproductor · %1$s</string>
+    <string name="wifi_change">Usar otra dirección</string>
+    <string name="wifi_sending">Enviando al reproductor</string>
+    <string name="phase_prepare">Mirando la tarjeta</string>
+    <string name="phase_send">Enviando</string>
+    <string name="phase_check">Comprobando</string>
+    <string name="wifi_sending_note">Deja el reproductor en su pantalla de Wi-Fi y esta app abierta. El firmware va el último, así que una transferencia cortada nunca deja media actualización en la tarjeta.</string>
+    <string name="wifi_done_title">Todo está en la tarjeta SD</string>
+    <string name="wifi_done_verified">%1$d archivos en la tarjeta; %2$d releídos y comparados.</string>
+    <string name="wifi_done_sizes">Hay %1$d archivos en la tarjeta. Se han comprobado sus tamaños; el reproductor no ha dejado volver a leerlos.</string>
+    <string name="wifi_done_skipped">%1$d de ellos ya estaban.</string>
+    <string name="wifi_use_manual">Hacerlo a mano</string>
+
+    <string name="manual_title">A mano</string>
+    <string name="manual_save_h">Saca los archivos de la app</string>
+    <string name="manual_save">Guardar en una carpeta</string>
+    <string name="manual_save_sub">La tarjeta SD en un lector conectado a este teléfono, o cualquier carpeta</string>
+    <string name="manual_share">Compartir</string>
+    <string name="manual_share_sub">Envía %1$s y ByOS.zip a un ordenador o a otra app</string>
+    <string name="manual_save_footer">Si eliges la raíz de la tarjeta SD del reproductor, todo queda en su sitio de una vez.</string>
+    <string name="manual_saving">Guardando los archivos</string>
+    <string name="manual_preparing">Preparando los archivos</string>
+    <string name="manual_saved_title">Guardado en “%1$s”</string>
+    <string name="manual_saved_sub">%1$s y la carpeta ByOS (%2$d archivos), cada uno comprobado después de escribirlo.</string>
+    <string name="manual_card_h">En la tarjeta SD</string>
+    <string name="manual_c1">La tarjeta necesita **%1$s** y la carpeta **ByOS** en la raíz, no dentro de otra carpeta.</string>
+    <string name="manual_c2">Si has compartido **ByOS.zip**, descomprímelo: la tarjeta necesita la carpeta, no el zip.</string>
+    <string name="manual_c3">Si la tarjeta ya tiene un archivo llamado **%1$s**, sustitúyelo.</string>
+    <string name="manual_c4">Expulsa la tarjeta de forma segura y vuelve a ponerla en el reproductor.</string>
+    <string name="manual_next">Los archivos están en la tarjeta</string>
+
+    <!-- Step 4 -->
+    <string name="install_title">Instalar</string>
+    <string name="install_check_h">Comprueba antes</string>
+    <string name="install_k1">La tarjeta SD está en el reproductor, con **%1$s** y la carpeta **ByOS** en la raíz.</string>
+    <string name="install_k2" formatted="false">La batería está por encima del 50 %.</string>
+    <string name="install_k3">El reproductor tiene el firmware oficial v%1$s.</string>
+    <string name="install_h">En el reproductor</string>
+    <string name="install_1">Si la pantalla **Receive songs via Wi-Fi** sigue abierta, sal de ella.</string>
+    <string name="install_2">Ve a la pantalla de inicio y abre **System › Firmware update**.</string>
+    <string name="install_3">Elige **Via SD-card** y confirma **Update system firmware?**</string>
+    <string name="install_4">Espera. El reproductor instala la actualización y se reinicia solo. No lo apagues.</string>
+    <string name="install_5">ByOS arranca y termina de configurarse desde la tarjeta. A partir de ahora, deja la carpeta **ByOS** en la tarjeta.</string>
+    <string name="install_footer">Si el reproductor dice “No firmware update file found!”, es que no ve %1$s en la raíz de la tarjeta.</string>
+    <string name="install_back_h">Volver al firmware oficial</string>
+    <string name="install_back">Para volver al firmware oficial cuando quieras, pon el **%1$s** original de HiBy en la tarjeta e instálalo de la misma forma.</string>
+    <string name="install_done">Hecho</string>
+    <string name="install_cleanup">Liberar %1$s en este teléfono</string>
+    <string name="install_cleanup_sub">Borra de la app el firmware descargado y el archivo creado</string>
+
+    <!-- About -->
+    <string name="about_title">Acerca de</string>
+    <string name="about_app_version">Versión de la app</string>
+    <string name="about_hibyos_version">Archivos de ByOS</string>
+    <string name="about_source">Origen</string>
+    <string name="about_builtin">incluidos en la app</string>
+    <string name="about_updated">actualización descargada</string>
+    <string name="about_update">Buscar archivos de ByOS más recientes</string>
+    <string name="update_checking">Comprobando</string>
+    <string name="update_uptodate">Tienes los archivos de ByOS más recientes (%1$s).</string>
+    <string name="update_available">ByOS %1$s está disponible</string>
+    <string name="update_download">Descargar ByOS %1$s · %2$s</string>
+    <string name="update_downloading">Descargando ByOS %1$s</string>
+    <string name="update_installed">ByOS %1$s ya está en la app. Créalo en el paso 2.</string>
+    <string name="about_update_footer">Los archivos de ByOS más recientes vienen de las versiones publicadas del proyecto en GitHub. Solo se aceptan si están firmados con la clave de publicación del proyecto y coinciden con su SHA-256.</string>
+    <string name="about_net_h">Qué envía la app por la red</string>
+    <string name="about_net_1">**El enlace de descarga de HiBy** (Google Drive): solo cuando tocas “Descargar de HiBy”.</string>
+    <string name="about_net_2">**GitHub**: cuando buscas un ByOS o una versión de la app más recientes, y una vez al día para las actualizaciones de la app, salvo que lo desactives.</string>
+    <string name="about_net_3">**Tu reproductor**, en tu propia red Wi-Fi: solo cuando envías por Wi-Fi.</string>
+    <string name="about_net_footer">Sin cuentas, sin anuncios, sin estadísticas. La app no envía a nadie nada sobre ti ni sobre tus dispositivos.</string>
+    <string name="about_licenses">Licencias de código abierto</string>
+    <string name="about_project">Página del proyecto</string>
+    <string name="about_project_value">github.com/Grohle/hibyos</string>
+    <string name="about_storage">Liberar espacio en este teléfono</string>
+    <string name="about_storage_sub">Borra los archivos creados y las descargas sin terminar (%1$s). El firmware oficial comprobado se conserva.</string>
+    <string name="about_legal">ByOS es un proyecto independiente de la comunidad, sin relación con HiBy. Esta app no contiene ningún firmware de HiBy. Instalar software no oficial en tu reproductor es bajo tu propia responsabilidad.</string>
+
+    <string name="licenses_title">Licencias</string>
+    <string name="licenses_hibyos_h">ByOS</string>
+    <string name="licenses_hibyos_footer">Licencias de ByOS y del software de código abierto que ByOS pone en el reproductor.</string>
+    <string name="licenses_app_h">Esta app</string>
+    <string name="licenses_android">Bibliotecas de Android</string>
+    <string name="licenses_android_sub">AndroidX, Jetpack Compose, Kotlin · Apache License 2.0</string>
+    <string name="licenses_android_intro">Esta app está hecha con las bibliotecas AndroidX (Activity, Core, Lifecycle, DocumentFile, SavedState y otras) y Jetpack Compose, Copyright The Android Open Source Project, y con la biblioteca estándar de Kotlin y kotlinx.coroutines, Copyright JetBrains s.r.o. and Kotlin Programming Language contributors. Se usan bajo la Apache License, Version 2.0:</string>
+    <string name="licenses_none">Aquí aparecerán los textos de las licencias.</string>
+
+    <!-- Errors -->
+    <string name="err_generic">Algo ha fallado</string>
+    <string name="err_offline">La descarga se ha detenido</string>
+    <string name="hint_offline">Comprueba la conexión a internet y vuelve a intentarlo: la descarga sigue donde se quedó.</string>
+    <string name="err_http">El enlace de HiBy no ha enviado el archivo</string>
+    <string name="hint_http">Vuelve a intentarlo más tarde. O abre la página de descargas de HiBy, descarga el archivo con el navegador y elígelo aquí.</string>
+    <string name="err_dl_mismatch">El archivo descargado no es el firmware oficial</string>
+    <string name="err_storage">No se ha podido escribir el archivo</string>
+    <string name="hint_storage">Comprueba el espacio libre de este teléfono y vuelve a intentarlo.</string>
+    <string name="err_space">No hay espacio libre suficiente en este teléfono</string>
+    <string name="hint_space">Hacen falta unos %1$s.</string>
+    <string name="err_read">No se ha podido leer el archivo</string>
+    <string name="err_patch_damaged">El archivo de firmware está dañado</string>
+    <string name="hint_patch_damaged">Vuelve a conseguir el firmware en el paso 1.</string>
+    <string name="err_patch_bundle">Los archivos de ByOS no se pueden usar</string>
+    <string name="hint_patch_bundle">Actualiza ByOS a su última versión.</string>
+    <string name="err_patch_toobig">ByOS no cabe en el reproductor</string>
+    <string name="err_patch_verify">El resultado no ha pasado la comprobación</string>
+    <string name="hint_patch_verify">No se ha generado nada. Vuelve a intentarlo; si vuelve a pasar, avísanos en la página del proyecto.</string>
+    <string name="err_unreachable">El reproductor no responde</string>
+    <string name="hint_unreachable">Comprueba que el reproductor sigue mostrando “Receive songs via Wi-Fi”, que los dos dispositivos están en la misma red Wi-Fi y que la dirección es la de su pantalla.</string>
+    <string name="err_not_player">Esa dirección no es la del reproductor</string>
+    <string name="hint_not_player">Escribe la dirección que aparece en la pantalla “Receive songs via Wi-Fi” del reproductor.</string>
+    <string name="err_no_sd">El reproductor no tiene una tarjeta SD que pueda usar</string>
+    <string name="hint_no_sd">Pon una tarjeta micro SD en el reproductor, sal de “Import Music via Wi-Fi” y vuelve a abrirlo.</string>
+    <string name="err_refused">El reproductor ha rechazado un archivo</string>
+    <string name="hint_refused">Puede que la tarjeta esté llena o protegida contra escritura. Libera algo de espacio (100 MB) y vuelve a intentarlo, o hazlo a mano.</string>
+    <string name="err_interrupted">Se ha cortado la conexión con el reproductor</string>
+    <string name="hint_interrupted">Deja el reproductor en su pantalla de Wi-Fi y cerca del router, y vuelve a intentarlo: los archivos que ya llegaron no se envían dos veces.</string>
+    <string name="err_mismatch">Un archivo no ha llegado intacto</string>
+    <string name="hint_mismatch">Vuelve a intentarlo. Si sigue pasando, hazlo a mano.</string>
+    <string name="err_local">No se ha podido leer un archivo de este teléfono</string>
+    <string name="hint_local">Vuelve a crear ByOS en el paso 2.</string>
+    <string name="err_bad_address">Eso no parece una dirección</string>
+    <string name="hint_bad_address">Escribe los números que muestra el reproductor, por ejemplo 192.168.1.20</string>
+    <string name="err_none_found">No hay ningún reproductor en esta red Wi-Fi</string>
+    <string name="hint_none_found">Asegúrate de que el reproductor muestra “Receive songs via Wi-Fi” y está en la misma Wi-Fi que este teléfono. Las redes de invitados suelen aislar los dispositivos: en ese caso escribe la dirección a mano, o envía los archivos a mano.</string>
+    <string name="err_no_wifi">Este teléfono no está en una red Wi-Fi</string>
+    <string name="hint_no_wifi">Conecta este teléfono a la misma red Wi-Fi que el reproductor.</string>
+    <string name="err_untrusted">No se han aceptado los archivos de ByOS más recientes</string>
+    <string name="hint_untrusted">La app sigue usando los archivos que tiene.</string>
+    <string name="err_update_offline">No se ha podido comprobar</string>
+    <string name="hint_update_offline">Comprueba la conexión a internet y vuelve a intentarlo.</string>
+    <string name="err_save">No se han podido guardar los archivos ahí</string>
+    <string name="hint_save">Elige otra carpeta, o comprueba que la tarjeta no está llena ni protegida contra escritura.</string>
+    <string name="err_share">No se han podido preparar los archivos</string>
+    <string name="err_no_app">Ninguna app de este teléfono puede abrir eso</string>
+</resources>

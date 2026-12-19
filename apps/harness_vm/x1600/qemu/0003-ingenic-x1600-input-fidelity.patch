@@ -1,0 +1,1162 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ByOS harness <byos@localhost>
+Date: Fri, 18 Dec 2026 12:00:00 +0000
+Subject: [PATCH 3/3] ingenic: x1600 input fidelity (touch reports, keys, wheel,
+ ADC ladder, screen-off panel) and a minimal Bluetooth HCI on UART0
+
+Applies on top of 0001 + 0002.
+
+- hiby-touch: GT9xx and CST816S report every 10 ms while a finger is down,
+  like the real controllers.  The stock gt9xx driver drops the first report
+  after boot/resume and any report within 2 jiffies of the previous one, so
+  a single report per press lost the first tap.  The GT9xx follows the
+  0x814E buffer-status handshake (a new frame only after the host cleared
+  bit 7, an unread frame re-signalled each scan), so the release cannot be
+  overwritten by the host's clear or lost while the IRQ is disabled.
+- ingenic-gpio: an unmasked pin with INT=0 latches only its own edges;
+  level-latching such pins (they are device functions, e.g. PB0/PB1) on any
+  other pin change of the port left FLG bits no handler owns and hung the
+  guest in the GPIO IRQ (seen when PB21, the wheel, moved).
+- ingenic (x1600): physical controls as the stock module parameters wire
+  them: key-power (PC31, active low), key-prev (R3 II) / key-next (R1)
+  (PC28, active high, idles low), adc-ch0-mv (SADC ch0 key ladder, idles at
+  3300 mV: at 0 mV the stock driver held PLAYPAUSE from boot; 3300 mV still
+  boots the primary kernel), wheel-steps (R3 II quadrature ring on PC25 /
+  PB21, + = KEY_LEFT 105, - = KEY_RIGHT 106), and an atomic touch "X,Y,D".
+- ingenic-dpu: "blank-when-stopped" (set on x1600) shows a dark panel when
+  the driver stops the DPU (the stock screen-off, which also suspends the
+  touch driver), and read-only "panel-on".
+- hiby-bthci: an internal chardev on UART0 (ttyS0, the BCM4343A1 HCI UART)
+  that answers the stock brcm_patchram_plus handshake (Broadcom vendor
+  commands) and the kernel's hci_uart/H4 BR/EDR init, so hci0 comes up and
+  the stock bluez-tools stop aborting in a loop on the serial console.  No
+  radio: inquiries complete empty, no connections, no LE.
+---
+ hw/char/hiby-bthci.c         | 364 ++++++++++++++++++++
+ hw/char/meson.build                |   1 +
+ hw/display/ingenic-dpu.c           |  63 ++++
+ hw/gpio/ingenic-gpio.c             |  17 +-
+ hw/i2c/hiby-touch.c                |  89 ++++-
+ hw/mips/ingenic.c                  | 265 +++++++++++++-
+ include/hw/char/hiby-bthci.h |  11 +
+ 7 files changed, 800 insertions(+), 10 deletions(-)
+
+diff --git a/hw/char/hiby-bthci.c b/hw/char/hiby-bthci.c
+new file mode 100644
+index 0000000..7dbc7c8
+--- /dev/null
++++ b/hw/char/hiby-bthci.c
+@@ -0,0 +1,364 @@
++/*
++ * HiBy X1600: a minimal Bluetooth HCI controller on UART0 (BCM4343A1 role).
++ *
++ * The stock rootfs brings Bluetooth up with
++ *   brcm_patchram_plus --enable_hci ... --patchram BCM4343A1_*.hcd /dev/ttyS0
++ * then the kernel's hci_uart (H4) owns ttyS0 and bluetoothd / bluez-tools
++ * talk to hci0.  Without a controller brcm_patchram_plus waits forever for
++ * the reply to HCI_Reset, no hci0 appears, and the bluez-tools the player
++ * runs abort in a loop ("adapter_get_properties: assertion failed").
++ *
++ * This is an internal chardev wired to UART0's RX/TX.  It speaks H4 and
++ * answers what the stock bring-up and the kernel's HCI init ask for:
++ *   - Broadcom vendor commands (0xFC..: download minidriver, write RAM,
++ *     launch RAM, update baud rate, write BD_ADDR, sleep mode) -> success;
++ *   - HCI_Reset and the BR/EDR init/read commands with plausible return
++ *     parameters (Broadcom manufacturer id, HCI 4.1, the BD_ADDR given by
++ *     brcm_patchram_plus), the write/set commands with success;
++ *   - Inquiry -> Command Status, then Inquiry Complete (no devices found).
++ * Anything else gets Command Complete "Unknown HCI Command" (0x01), which
++ * the kernel and bluetoothd handle.  There is no radio: no connections, no
++ * LE (the LMP features say BR/EDR only), no audio.
++ *
++ * Copyright (c) 2026 ByOS harness.
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#include "qemu/osdep.h"
++#include "qemu/log.h"
++#include "qemu/timer.h"
++#include "qemu/module.h"
++#include "chardev/char.h"
++#include "hw/char/hiby-bthci.h"
++
++OBJECT_DECLARE_SIMPLE_TYPE(HibyBtHciChardev, HIBY_BTHCI_CHARDEV)
++
++#define H4_CMD          0x01
++#define H4_ACL          0x02
++#define H4_SCO          0x03
++#define H4_EVT          0x04
++
++#define EVT_INQUIRY_COMPLETE    0x01
++#define EVT_CMD_COMPLETE        0x0E
++#define EVT_CMD_STATUS          0x0F
++
++#define ST_OK                   0x00
++#define ST_UNKNOWN_CMD          0x01
++
++#define OUTQ                    4096
++
++struct HibyBtHciChardev {
++    Chardev parent;
++
++    uint8_t in[4 + 65536];          /* one H4 packet being received */
++    uint32_t in_len;
++    uint8_t out[OUTQ];              /* events waiting for UART RX room */
++    uint32_t out_len;
++    QEMUTimer *timer;               /* drains out[], inquiry completion */
++    int64_t inquiry_done_ns;        /* 0 = no inquiry running */
++    uint8_t bdaddr[6];              /* little endian, as HCI carries it */
++    uint8_t name[248];
++    uint8_t cod[3];
++    uint8_t scan;
++};
++
++static void bthci_kick(HibyBtHciChardev *s, int64_t delay_ns)
++{
++    timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + delay_ns);
++}
++
++static void bthci_flush(HibyBtHciChardev *s)
++{
++    Chardev *chr = CHARDEV(s);
++    int room;
++
++    while (s->out_len) {
++        room = qemu_chr_be_can_write(chr);
++        if (room <= 0) {
++            bthci_kick(s, SCALE_MS);
++            return;
++        }
++        room = MIN((uint32_t)room, s->out_len);
++        qemu_chr_be_write(chr, s->out, room);
++        memmove(s->out, s->out + room, s->out_len - room);
++        s->out_len -= room;
++    }
++}
++
++static void bthci_event(HibyBtHciChardev *s, uint8_t code, const uint8_t *p,
++                        uint8_t plen)
++{
++    if (s->out_len + 3 + plen > OUTQ) {
++        return;                         /* host not reading: drop */
++    }
++    s->out[s->out_len++] = H4_EVT;
++    s->out[s->out_len++] = code;
++    s->out[s->out_len++] = plen;
++    memcpy(s->out + s->out_len, p, plen);
++    s->out_len += plen;
++    bthci_kick(s, 50 * SCALE_US);       /* a reply takes the chip a moment */
++}
++
++static void bthci_complete(HibyBtHciChardev *s, uint16_t opcode,
++                           uint8_t status, const uint8_t *ret, uint8_t rlen)
++{
++    uint8_t p[255];
++
++    p[0] = 1;                           /* Num_HCI_Command_Packets */
++    p[1] = opcode & 0xff;
++    p[2] = opcode >> 8;
++    p[3] = status;
++    if (rlen) {
++        memcpy(p + 4, ret, rlen);
++    }
++    bthci_event(s, EVT_CMD_COMPLETE, p, 4 + rlen);
++}
++
++static void bthci_status(HibyBtHciChardev *s, uint16_t opcode, uint8_t status)
++{
++    uint8_t p[4] = { status, 1, opcode & 0xff, opcode >> 8 };
++
++    bthci_event(s, EVT_CMD_STATUS, p, 4);
++}
++
++static void bthci_command(HibyBtHciChardev *s, uint16_t op, const uint8_t *a,
++                          uint8_t alen)
++{
++    uint8_t r[252];
++
++    memset(r, 0, sizeof(r));
++    if ((op >> 10) == 0x3f) {
++        /* Broadcom vendor commands of brcm_patchram_plus: all succeed */
++        if (op == 0xfc01 && alen >= 6) {        /* Write BD_ADDR */
++            memcpy(s->bdaddr, a, 6);
++        }
++        bthci_complete(s, op, ST_OK, NULL, 0);
++        return;
++    }
++    switch (op) {
++    case 0x0c03:                        /* Reset */
++        s->inquiry_done_ns = 0;
++        s->scan = 0;
++        bthci_complete(s, op, ST_OK, NULL, 0);
++        break;
++    case 0x1001:                        /* Read Local Version Information */
++        r[0] = 0x07;                    /* HCI 4.1 */
++        r[1] = 0x00; r[2] = 0x01;       /* HCI revision */
++        r[3] = 0x07;                    /* LMP 4.1 */
++        r[4] = 0x0f; r[5] = 0x00;       /* Broadcom Corporation */
++        r[6] = 0x0e; r[7] = 0x41;       /* LMP subversion */
++        bthci_complete(s, op, ST_OK, r, 8);
++        break;
++    case 0x1002:                        /* Read Local Supported Commands */
++        bthci_complete(s, op, ST_OK, r, 64);    /* none of the optional */
++        break;
++    case 0x1003:                        /* Read Local Supported Features */
++        /*
++         * BR/EDR only: slots, encryption, role switch, sniff, SCO, EDR,
++         * RSSI inquiry results (byte 3 bit 6), AFH; byte 4 bit 5 (no
++         * BR/EDR) and bit 6 (LE) clear; SSP (byte 6 bit 3); no extended
++         * features page (byte 7 bit 7), so the kernel's init sticks to
++         * the commands answered here.
++         */
++        r[0] = 0xbf; r[1] = 0xfe; r[2] = 0x0f;
++        r[3] = 0xfe; r[4] = 0x08;
++        r[5] = 0x18; r[6] = 0x08;
++        r[7] = 0x00;
++        bthci_complete(s, op, ST_OK, r, 8);
++        break;
++    case 0x1005:                        /* Read Buffer Size */
++        r[0] = 0xfd; r[1] = 0x03;       /* ACL 1021 */
++        r[2] = 64;                      /* SCO 64 */
++        r[3] = 8; r[4] = 0;             /* 8 ACL packets */
++        r[5] = 1; r[6] = 0;             /* 1 SCO packet */
++        bthci_complete(s, op, ST_OK, r, 7);
++        break;
++    case 0x1009:                        /* Read BD_ADDR */
++        bthci_complete(s, op, ST_OK, s->bdaddr, 6);
++        break;
++    case 0x0c14:                        /* Read Local Name */
++        bthci_complete(s, op, ST_OK, s->name, 248);
++        break;
++    case 0x0c13:                        /* Write Local Name */
++        memset(s->name, 0, sizeof(s->name));
++        memcpy(s->name, a, MIN(alen, 248));
++        bthci_complete(s, op, ST_OK, NULL, 0);
++        break;
++    case 0x0c23:                        /* Read Class of Device */
++        bthci_complete(s, op, ST_OK, s->cod, 3);
++        break;
++    case 0x0c24:                        /* Write Class of Device */
++        if (alen >= 3) {
++            memcpy(s->cod, a, 3);
++        }
++        bthci_complete(s, op, ST_OK, NULL, 0);
++        break;
++    case 0x0c19:                        /* Read Scan Enable */
++        r[0] = s->scan;
++        bthci_complete(s, op, ST_OK, r, 1);
++        break;
++    case 0x0c1a:                        /* Write Scan Enable */
++        s->scan = alen ? a[0] : 0;
++        bthci_complete(s, op, ST_OK, NULL, 0);
++        break;
++    case 0x0c25:                        /* Read Voice Setting */
++        r[0] = 0x60;
++        bthci_complete(s, op, ST_OK, r, 2);
++        break;
++    case 0x0c38:                        /* Read Number Of Supported IAC */
++        r[0] = 1;
++        bthci_complete(s, op, ST_OK, r, 1);
++        break;
++    case 0x0c39:                        /* Read Current IAC LAP */
++        r[0] = 1; r[1] = 0x33; r[2] = 0x8b; r[3] = 0x9e;    /* GIAC */
++        bthci_complete(s, op, ST_OK, r, 4);
++        break;
++    case 0x0c1b:                        /* Read Page Scan Activity */
++        r[0] = 0x00; r[1] = 0x08; r[2] = 0x12; r[3] = 0x00;
++        bthci_complete(s, op, ST_OK, r, 4);
++        break;
++    case 0x0c46:                        /* Read Page Scan Type */
++        bthci_complete(s, op, ST_OK, r, 1);
++        break;
++    case 0x0c58:                        /* Read Inquiry Response TX Power */
++        r[0] = 4;
++        bthci_complete(s, op, ST_OK, r, 1);
++        break;
++    case 0x0c12:                        /* Delete Stored Link Key */
++        bthci_complete(s, op, ST_OK, r, 2);
++        break;
++    case 0x0c01:                        /* Set Event Mask */
++    case 0x0c05:                        /* Set Event Filter */
++    case 0x0c16:                        /* Write Connection Accept Timeout */
++    case 0x0c18:                        /* Write Page Timeout */
++    case 0x0c1c:                        /* Write Page Scan Activity */
++    case 0x0c1e:                        /* Write Inquiry Scan Activity */
++    case 0x0c20:                        /* Write Authentication Enable */
++    case 0x0c33:                        /* Host Buffer Size */
++    case 0x0c43:                        /* Write Inquiry Scan Type */
++    case 0x0c45:                        /* Write Inquiry Mode */
++    case 0x0c47:                        /* Write Page Scan Type */
++    case 0x0c52:                        /* Write Extended Inquiry Response */
++    case 0x0c56:                        /* Write Simple Pairing Mode */
++    case 0x0c6d:                        /* Write LE Host Supported */
++    case 0x080f:                        /* Write Default Link Policy */
++    case 0x0402:                        /* Inquiry Cancel */
++        if (op == 0x0402) {
++            s->inquiry_done_ns = 0;
++        }
++        bthci_complete(s, op, ST_OK, NULL, 0);
++        break;
++    case 0x0401:                        /* Inquiry: nothing out there */
++        bthci_status(s, op, ST_OK);
++        s->inquiry_done_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
++                             (int64_t)(alen >= 4 ? MAX(a[3], 1) : 8) *
++                             1280 * SCALE_MS;
++        bthci_kick(s, 50 * SCALE_US);
++        break;
++    default:
++        qemu_log_mask(LOG_UNIMP, "hiby-bthci: HCI command 0x%04x (%u bytes) "
++                      "not modelled\n", op, alen);
++        bthci_complete(s, op, ST_UNKNOWN_CMD, NULL, 0);
++        break;
++    }
++}
++
++static void bthci_timer(void *opaque)
++{
++    HibyBtHciChardev *s = opaque;
++    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++
++    if (s->inquiry_done_ns && now >= s->inquiry_done_ns) {
++        uint8_t st = ST_OK;
++
++        s->inquiry_done_ns = 0;
++        bthci_event(s, EVT_INQUIRY_COMPLETE, &st, 1);
++    }
++    bthci_flush(s);
++    if (!s->out_len && s->inquiry_done_ns) {
++        timer_mod(s->timer, s->inquiry_done_ns);
++    }
++}
++
++/* Bytes the guest sent on UART0's TX: H4 packets */
++static int bthci_write(Chardev *chr, const uint8_t *buf, int len)
++{
++    HibyBtHciChardev *s = HIBY_BTHCI_CHARDEV(chr);
++    int i;
++
++    for (i = 0; i < len; i++) {
++        uint32_t need;
++
++        if (!s->in_len && buf[i] != H4_CMD && buf[i] != H4_ACL &&
++            buf[i] != H4_SCO) {
++            continue;                   /* noise / break: resync */
++        }
++        s->in[s->in_len++] = buf[i];
++        switch (s->in[0]) {
++        case H4_CMD:                    /* 01 op op plen */
++            need = s->in_len >= 4 ? 4 + s->in[3] : 4;
++            break;
++        case H4_SCO:                    /* 03 hh hh len */
++            need = s->in_len >= 4 ? 4 + s->in[3] : 4;
++            break;
++        default:                        /* 02 hh hh len len */
++            need = s->in_len >= 5 ? 5 + (s->in[3] | (s->in[4] << 8)) : 5;
++            break;
++        }
++        if (s->in_len < need) {
++            continue;
++        }
++        if (s->in[0] == H4_CMD) {
++            bthci_command(s, s->in[1] | (s->in[2] << 8), s->in + 4, s->in[3]);
++        }
++        s->in_len = 0;                  /* ACL/SCO: no links, dropped */
++    }
++    return len;
++}
++
++static void bthci_open(Chardev *chr, ChardevBackend *backend, bool *be_opened,
++                       Error **errp)
++{
++    HibyBtHciChardev *s = HIBY_BTHCI_CHARDEV(chr);
++    static const uint8_t addr[6] = { 0x01, 0x00, 0x00, 0x98, 0xbc, 0x4c };
++
++    s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, bthci_timer, s);
++    memcpy(s->bdaddr, addr, 6);
++    memset(s->name, 0, sizeof(s->name));
++    memcpy(s->name, "BCM43430A1", 10);
++    *be_opened = true;
++}
++
++static void bthci_finalize(Object *obj)
++{
++    HibyBtHciChardev *s = HIBY_BTHCI_CHARDEV(obj);
++
++    if (s->timer) {
++        timer_free(s->timer);
++    }
++}
++
++static void bthci_class_init(ObjectClass *oc, const void *data)
++{
++    ChardevClass *cc = CHARDEV_CLASS(oc);
++
++    cc->internal = true;
++    cc->open = bthci_open;
++    cc->chr_write = bthci_write;
++}
++
++static const TypeInfo bthci_type_info = {
++    .name = TYPE_HIBY_BTHCI_CHARDEV,
++    .parent = TYPE_CHARDEV,
++    .instance_size = sizeof(HibyBtHciChardev),
++    .instance_finalize = bthci_finalize,
++    .class_init = bthci_class_init,
++};
++
++static void bthci_register_types(void)
++{
++    type_register_static(&bthci_type_info);
++}
++
++type_init(bthci_register_types);
+diff --git a/hw/char/meson.build b/hw/char/meson.build
+index a9e1dc2..0f493f9 100644
+--- a/hw/char/meson.build
++++ b/hw/char/meson.build
+@@ -41,3 +41,4 @@ system_ss.add(when: 'CONFIG_GOLDFISH_TTY', if_true: files('goldfish_tty.c'))
+ specific_ss.add(when: 'CONFIG_TERMINAL3270', if_true: files('terminal3270.c'))
+ specific_ss.add(when: 'CONFIG_VIRTIO', if_true: files('virtio-serial-bus.c'))
+ specific_ss.add(when: 'CONFIG_PSERIES', if_true: files('spapr_vty.c'))
++system_ss.add(when: 'CONFIG_INGENIC', if_true: files('hiby-bthci.c'))
+diff --git a/hw/display/ingenic-dpu.c b/hw/display/ingenic-dpu.c
+index 0b1e23c..75c372b 100644
+--- a/hw/display/ingenic-dpu.c
++++ b/hw/display/ingenic-dpu.c
+@@ -66,6 +66,14 @@
+  * through JZFB_USE_TLB, walked as the VPU's (bits 31:22, then 21:12,
+  * bit 0 valid); an unmapped page reads as zero, logged.
+  *
++ * "blank-when-stopped" (X1600/HiBy): a stop the driver asks for through
++ * CTRL (quick stop, or a general stop acknowledged after the frame) turns
++ * the panel dark BLANK_NS later unless the DPU was started again -- the
++ * stock HiBy screen-off path stops the DPU together with the backlight, and
++ * a display that kept the last frame looked awake while touch was already
++ * suspended.  "panel-on" (read only) reports it.  A descriptor chain that
++ * merely ends is not a screen-off and keeps its last frame.
++ *
+  * Neither SDK kernel here builds the driver (both carry only the device
+  * tree node), so the model follows fb_v12's contract and is checked by
+  * qtest.
+@@ -156,8 +164,13 @@ struct IngenicDpuState {
+     bool rdma;                      /* the simple-read channel is showing */
+     bool rstopping;
+     uint32_t width, height;         /* panel size (RDMA default / console) */
++    bool blank_stopped;             /* dark panel after a driver stop */
++    bool panel_on;                  /* the panel shows frames */
++    QEMUTimer *blank_timer;
+ };
+ 
++#define BLANK_NS        (200 * SCALE_MS)
++
+ #define DREG(s, off)    ((s)->regs[(off) >> 2])
+ 
+ static void dpu_update(IngenicDpuState *s)
+@@ -166,6 +179,38 @@ static void dpu_update(IngenicDpuState *s)
+     qemu_set_irq(s->irq, DREG(s, R_INT_FLAG) != 0);
+ }
+ 
++/* The driver stopped the DPU: go dark unless it starts again soon */
++static void dpu_stopped(IngenicDpuState *s)
++{
++    if (s->blank_stopped) {
++        timer_mod(s->blank_timer,
++                  qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + BLANK_NS);
++    }
++}
++
++static void dpu_started(IngenicDpuState *s)
++{
++    timer_del(s->blank_timer);
++    s->panel_on = true;
++}
++
++static void dpu_blank(void *opaque)
++{
++    IngenicDpuState *s = opaque;
++    DisplaySurface *surf = qemu_console_surface(s->con);
++    int n;
++
++    if (s->rdma || (DREG(s, R_ST) & (ST_WORKING | ST_SRD_WORKING)) || !surf) {
++        return;
++    }
++    for (n = 0; n < surface_height(surf); n++) {
++        memset(surface_data(surf) + n * surface_stride(surf), 0,
++               surface_stride(surf));
++    }
++    dpy_gfx_update_full(s->con);
++    s->panel_on = false;
++}
++
+ static uint8_t clamp8(int v)
+ {
+     return v < 0 ? 0 : v > 255 ? 255 : v;
+@@ -552,6 +597,7 @@ static void dpu_rdma_frame(IngenicDpuState *s)
+         DREG(s, R_ST) &= ~ST_SRD_WORKING;
+         if (s->rstopping) {
+             DREG(s, R_ST) |= ST_STOP_ACK;
++            dpu_stopped(s);
+         }
+         s->rstopping = false;
+         s->rdma = false;
+@@ -626,6 +672,7 @@ static void dpu_frame(void *opaque)
+         DREG(s, R_ST) &= ~ST_WORKING;
+         if (s->stopping) {
+             DREG(s, R_ST) |= ST_STOP_ACK;
++            dpu_stopped(s);
+         }
+         s->stopping = false;
+     } else if (f[2] & FC_TO_RDMA) {
+@@ -662,6 +709,7 @@ static void ingenic_dpu_write(void *opaque, hwaddr off, uint64_t val,
+             s->cur = DREG(s, R_FRM_CFG_ADDR);
+             s->stopping = false;
+             DREG(s, R_ST) |= ST_WORKING;
++            dpu_started(s);
+             timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                       NANOSECONDS_PER_SECOND / MAX(s->fps, 1));
+         }
+@@ -673,6 +721,7 @@ static void ingenic_dpu_write(void *opaque, hwaddr off, uint64_t val,
+             s->rstopping = false;
+             s->rdma = true;
+             DREG(s, R_ST) |= ST_SRD_WORKING;
++            dpu_started(s);
+             dpu_next(s);
+         }
+         break;
+@@ -684,12 +733,14 @@ static void ingenic_dpu_write(void *opaque, hwaddr off, uint64_t val,
+                 timer_del(s->timer);
+                 s->rdma = false;
+             }
++            dpu_stopped(s);
+         } else if ((val & CTRL_GEN_STP_RD) && s->rdma) {
+             s->rstopping = true;
+         }
+         if (val & CTRL_QCK_STP) {
+             timer_del(s->timer);
+             DREG(s, R_ST) &= ~ST_WORKING;
++            dpu_stopped(s);
+         } else if ((val & CTRL_GEN_STP) && (DREG(s, R_ST) & ST_WORKING)) {
+             s->stopping = true;
+         }
+@@ -729,6 +780,8 @@ static void ingenic_dpu_reset(DeviceState *dev)
+     s->frames = 0;
+     s->rcur = 0;
+     s->rdma = s->rstopping = false;
++    timer_del(s->blank_timer);
++    s->panel_on = true;
+     dpu_update(s);
+ }
+ 
+@@ -741,6 +794,11 @@ static void ingenic_dpu_realize(DeviceState *dev, Error **errp)
+                         s->height ? s->height : 480);
+ }
+ 
++static bool dpu_get_panel_on(Object *obj, Error **errp)
++{
++    return INGENIC_DPU(obj)->panel_on;
++}
++
+ static void ingenic_dpu_init(Object *obj)
+ {
+     IngenicDpuState *s = INGENIC_DPU(obj);
+@@ -750,14 +808,19 @@ static void ingenic_dpu_init(Object *obj)
+     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->iomem);
+     sysbus_init_irq(SYS_BUS_DEVICE(obj), &s->irq);
+     s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, dpu_frame, s);
++    s->blank_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, dpu_blank, s);
++    s->panel_on = true;
+     object_property_add_uint32_ptr(obj, "frames", &s->frames,
+                                    OBJ_PROP_FLAG_READ);
++    object_property_add_bool(obj, "panel-on", dpu_get_panel_on, NULL);
+ }
+ 
+ static const Property ingenic_dpu_props[] = {
+     DEFINE_PROP_UINT32("fps", IngenicDpuState, fps, 60),
+     DEFINE_PROP_UINT32("width", IngenicDpuState, width, 640),
+     DEFINE_PROP_UINT32("height", IngenicDpuState, height, 480),
++    DEFINE_PROP_BOOL("blank-when-stopped", IngenicDpuState, blank_stopped,
++                     false),
+ };
+ 
+ static const VMStateDescription vmstate_ingenic_dpu = {
+diff --git a/hw/gpio/ingenic-gpio.c b/hw/gpio/ingenic-gpio.c
+index f28cab1..a94ecac 100644
+--- a/hw/gpio/ingenic-gpio.c
++++ b/hw/gpio/ingenic-gpio.c
+@@ -108,16 +108,25 @@ static void gpio_update(IngenicGpioState *s, int p)
+ /* Latch interrupt-pin events for a port whose input levels went old -> new */
+ static void gpio_events(IngenicGpioState *s, int p, uint32_t old, uint32_t new)
+ {
+-    /* The vendor 4.4 GPIO irqchip unmasks a pin (MSK=0) without setting
+-     * INT, so an unmasked pin must latch its edge too (X1600/R1). */
+-    uint32_t irqpin = *gp_reg(s, p, R_INT) | ~*gp_reg(s, p, R_MSK);
++    /*
++     * The vendor 4.4 GPIO irqchip may unmask a pin (MSK=0) without INT set,
++     * so an unmasked pin latches too -- but only an edge of its own (a pin
++     * that changed).  A level match on such a pin must not latch: INT=0,
++     * MSK=0 is also a device function (I2C, MSC, UART...), whose PAT bits
++     * select the function, and latching those whenever any other pin of the
++     * port changed left FLG bits no irq handler owns (an endless GPIO
++     * interrupt, e.g. PB0/PB1 when the wheel line PB21 moved).
++     */
++    uint32_t intpin = *gp_reg(s, p, R_INT);
++    uint32_t unmasked = ~intpin & ~*gp_reg(s, p, R_MSK) & (old ^ new);
+     uint32_t pat1 = *gp_reg(s, p, R_PAT1), pat0 = *gp_reg(s, p, R_PAT0);
+     uint32_t edg = *gp_reg(s, p, R_EDG);
+     uint32_t level = ~pat1 & ((pat0 & new) | (~pat0 & ~new));
+     uint32_t edge = pat1 & ((pat0 & ~old & new) | (~pat0 & old & ~new));
+     edge |= edg & (old ^ new);
+ 
+-    *gp_reg(s, p, R_FLG) |= irqpin & (level | edge);
++    *gp_reg(s, p, R_FLG) |= (intpin & (level | edge)) |
++                            (unmasked & edge);
+     gpio_update(s, p);
+ }
+ 
+diff --git a/hw/i2c/hiby-touch.c b/hw/i2c/hiby-touch.c
+index d94ec4f..c0452e6 100644
+--- a/hw/i2c/hiby-touch.c
++++ b/hw/i2c/hiby-touch.c
+@@ -8,6 +8,17 @@
+  * The qom properties "touch-x", "touch-y" and "touch-down" let the harness
+  * inject touches from the monitor; the INT pin (active low) is wired to
+  * PA16 and the I2C data is served to the stock cst8xx_touch driver.
++ *
++ * Like the real controllers, both models report continuously while a
++ * finger is down (one INT pulse + coordinate frame every REPORT_NS), not
++ * once per change: the stock gt9xx driver drops a report that comes within
++ * 2 jiffies of the previous one and always drops the very first report
++ * after boot/resume, so a single report per press was lost and the tap
++ * never reached the UI.  The GT9xx also follows the chip's buffer-status
++ * handshake: a new frame is published at 0x814E only after the host has
++ * cleared bit 7 of the previous one, and an unconsumed frame is re-signalled
++ * on the next scan, so a release can neither be overwritten by the host's
++ * clear nor lost while the driver has its IRQ disabled.
+  */
+ #include "qemu/osdep.h"
+ #include "qapi/error.h"
+@@ -19,6 +30,7 @@
+ #include "migration/vmstate.h"
+ #include "qemu/log.h"
+ #include "qemu/module.h"
++#include "qemu/timer.h"
+ #include "qom/object.h"
+ 
+ #define TYPE_HIBY_TOUCH "hiby-touch"
+@@ -26,6 +38,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(HibyTouchState, HIBY_TOUCH)
+ #define TYPE_HIBY_GT9XX "hiby-gt9xx"
+ OBJECT_DECLARE_SIMPLE_TYPE(HibyGt9xxState, HIBY_GT9XX)
+ 
++#define REPORT_NS           (10 * SCALE_MS)  /* scan/report period, ~100 Hz */
++#define GT_UNCONSUMED_MAX   50              /* re-signal a frame for 0.5 s */
++
+ struct HibyTouchState {
+     I2CSlave parent_obj;
+ 
+@@ -34,6 +49,7 @@ struct HibyTouchState {
+     bool first;
+     bool reading;
+     uint32_t x, y, down;
++    QEMUTimer *timer;
+     qemu_irq irq_out;
+ };
+ 
+@@ -45,6 +61,9 @@ struct HibyGt9xxState {
+     uint8_t addr_hi, addr_n;
+     bool first;
+     uint32_t x, y, down;
++    bool dirty;                 /* state not yet published at 0x814E */
++    uint32_t unconsumed;        /* scans the current frame went unread */
++    QEMUTimer *timer;
+     qemu_irq irq_out;
+ };
+ 
+@@ -77,6 +96,22 @@ static void touch_irq_pulse(HibyTouchState *s)
+     }
+ }
+ 
++static void touch_tick(void *opaque)
++{
++    HibyTouchState *s = opaque;
++
++    /*
++     * While touched only: a repeated "no finger" frame after the release is
++     * not what the chip does, and the stock cst8xx driver turns it into a
++     * phantom contact without BTN_TOUCH that wedged the next tap.
++     */
++    if (s->down) {
++        touch_sync(s);
++        touch_irq_pulse(s);
++        timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + REPORT_NS);
++    }
++}
++
+ static void touch_get_x(Object *obj, Visitor *v, const char *name,
+                         void *opaque, Error **errp)
+ {
+@@ -130,8 +165,7 @@ static void touch_set_down(Object *obj, Visitor *v, const char *name,
+     if (!visit_type_uint32(v, name, &val, errp)) {
+         return;
+     }
+-    s->down = val ? 1 : 0;
+-    touch_sync(s);
++    hiby_touch_set_state(I2C_SLAVE(s), s->x, s->y, val != 0);
+ }
+ 
+ static int hiby_touch_event(I2CSlave *i2c, enum i2c_event event)
+@@ -204,18 +238,53 @@ static void gt9xx_irq_pulse(HibyGt9xxState *s)
+     }
+ }
+ 
++/*
++ * One GT9xx scan: publish a new frame if the host consumed the last one
++ * (0x814E bit 7 clear), else re-signal the pending frame.  Keeps scanning
++ * while a finger is down or a frame/state is still to be delivered.
++ */
++static void gt9xx_service(HibyGt9xxState *s)
++{
++    uint8_t *st = &s->regs[0x814E - 0x8000];
++
++    if (!(*st & 0x80)) {
++        if (s->down || s->dirty) {
++            gt9xx_sync(s);
++            s->dirty = false;
++            s->unconsumed = 0;
++            gt9xx_irq_pulse(s);
++        }
++    } else if (s->unconsumed < GT_UNCONSUMED_MAX) {
++        s->unconsumed++;
++        gt9xx_irq_pulse(s);
++    } else {
++        /* nobody reads (driver suspended): stop until the next change */
++        return;
++    }
++    if (s->down || s->dirty || (*st & 0x80)) {
++        timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + REPORT_NS);
++    }
++}
++
++static void gt9xx_tick(void *opaque)
++{
++    gt9xx_service(opaque);
++}
++
+ void hiby_touch_set_state(I2CSlave *i2c, uint32_t x, uint32_t y, bool down)
+ {
+     if (object_dynamic_cast(OBJECT(i2c), TYPE_HIBY_GT9XX)) {
+         HibyGt9xxState *g = HIBY_GT9XX(i2c);
+         bool down_changed = (g->down != (down ? 1u : 0u));
+         bool moved = (g->x != x || g->y != y);
++
+         g->x = x;
+         g->y = y;
+         g->down = down ? 1 : 0;
+-        gt9xx_sync(g);
+         if (down_changed || (moved && g->down)) {
+-            gt9xx_irq_pulse(g);
++            g->dirty = true;
++            g->unconsumed = 0;
++            gt9xx_service(g);
+         }
+         return;
+     }
+@@ -229,6 +298,12 @@ void hiby_touch_set_state(I2CSlave *i2c, uint32_t x, uint32_t y, bool down)
+     touch_sync(s);
+     if (down_changed || (moved && s->down)) {
+         touch_irq_pulse(s);
++        if (s->down) {
++            timer_mod(s->timer,
++                      qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + REPORT_NS);
++        } else {
++            timer_del(s->timer);
++        }
+     }
+ }
+ 
+@@ -241,6 +316,7 @@ static void hiby_touch_reset(DeviceState *dev)
+     s->down = 0;
+     s->ptr = 0;
+     s->first = false;
++    timer_del(s->timer);
+     touch_sync(s);
+ }
+ 
+@@ -249,6 +325,7 @@ static void hiby_touch_instance_init(Object *obj)
+     HibyTouchState *s = HIBY_TOUCH(obj);
+ 
+     qdev_init_gpio_out(DEVICE(obj), &s->irq_out, 1);
++    s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, touch_tick, s);
+     object_property_add(obj, "touch-x", "uint32", touch_get_x, touch_set_x,
+                         NULL, NULL);
+     object_property_add(obj, "touch-y", "uint32", touch_get_y, touch_set_y,
+@@ -352,6 +429,9 @@ static void gt9xx_reset(DeviceState *dev)
+ {
+     HibyGt9xxState *s = HIBY_GT9XX(dev);
+     s->x = s->y = s->down = 0;
++    s->dirty = false;
++    s->unconsumed = 0;
++    timer_del(s->timer);
+     s->ptr = 0;
+     s->addr_n = 0;
+     s->first = false;
+@@ -362,6 +442,7 @@ static void gt9xx_instance_init(Object *obj)
+ {
+     HibyGt9xxState *s = HIBY_GT9XX(obj);
+     qdev_init_gpio_out(DEVICE(obj), &s->irq_out, 1);
++    s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, gt9xx_tick, s);
+     gt9xx_seed(s);
+ }
+ 
+diff --git a/hw/mips/ingenic.c b/hw/mips/ingenic.c
+index 13d90f0..728b9c6 100644
+--- a/hw/mips/ingenic.c
++++ b/hw/mips/ingenic.c
+@@ -92,6 +92,8 @@
+ #include "hw/i2c/image-sensor.h"
+ #include "hw/i2c/bitbang_i2c.h"
+ #include "hw/i2c/hiby-i2c.h"
++#include "hw/char/hiby-bthci.h"
++#include "chardev/char.h"
+ #include "hw/clock.h"
+ #include "hw/qdev-clock.h"
+ #include "hw/irq.h"
+@@ -379,6 +381,13 @@ struct IngenicMachineState {
+     uint32_t touch_x, touch_y, touch_down;
+     DeviceState *axp_dev, *cw_dev;  /* AXP2101 + CW2015 on I2C0 (X1600) */
+     uint32_t battery_percent, battery_charging;
++    /* HiBy X1600 physical controls (see ingenic_hiby_inputs()) */
++    bool hiby_inputs, hiby_is_r1;
++    DeviceState *gpio_dev, *sadc_dev;
++    uint32_t key_power, key_pc28, adc_ch0_mv;
++    int32_t wheel_pending;          /* detents still to turn: + cw, - ccw */
++    uint32_t wheel_phase;           /* 0..3 within the current detent */
++    QEMUTimer *wheel_timer;
+     uint32_t uart_ext[6][8];        /* each UART's registers past the 16550 */
+ };
+ 
+@@ -1080,6 +1089,7 @@ static void ingenic_wifi_card(IngenicMachineState *ims, DeviceState *host)
+ }
+ 
+ static void ingenic_battery_update(IngenicMachineState *ims);
++static void ingenic_hiby_inputs(IngenicMachineState *ims);
+ 
+ static void ingenic_init(MachineState *ms)
+ {
+@@ -1345,7 +1355,19 @@ static void ingenic_init(MachineState *ms)
+         qdev_prop_set_uint8(dev, "regshift", 2);
+         /* EXTAL / 16: the divisor the drivers program is for 24 MHz */
+         qdev_prop_set_uint32(dev, "baudbase", 24000000 / 16);
+-        qdev_prop_set_chr(dev, "chardev", serial_hd(hd));
++        if (info->soc == INGENIC_X1600 && i == 0 && !serial_hd(hd)) {
++            /*
++             * HiBy: UART0 (ttyS0) is the BCM4343A1 Bluetooth HCI UART;
++             * without a -serial for it, a minimal HCI controller answers
++             * the stock brcm_patchram_plus + hci_uart bring-up.
++             */
++            qdev_prop_set_chr(dev, "chardev",
++                              qemu_chardev_new("hiby-bt-hci",
++                                               TYPE_HIBY_BTHCI_CHARDEV,
++                                               NULL, NULL, &error_fatal));
++        } else {
++            qdev_prop_set_chr(dev, "chardev", serial_hd(hd));
++        }
+         qdev_prop_set_bit(dev, "paced", true);
+         qdev_prop_set_uint32(dev, "tx-fifo", 64);   /* ingenic_uart.c's */
+         /*
+@@ -1765,7 +1787,9 @@ static void ingenic_init(MachineState *ms)
+     dev = qdev_new("ingenic-sadc");
+     if (info->soc == INGENIC_X1600) {
+         /* No key pressed on the HiBy boot ADC: mid-scale default would be
+-         * read as the forced-recovery key combo and select kernel2. */
++         * read as the forced-recovery key combo and select kernel2.  Ch0
++         * (the key ladder) is then set to its 3300 mV idle level by
++         * ingenic_hiby_inputs(). */
+         int n;
+         for (n = 0; n < 8; n++) {
+             g_autofree char *pname = g_strdup_printf("aux%d", n);
+@@ -1781,6 +1805,12 @@ static void ingenic_init(MachineState *ms)
+                        ingenic_irq(ims, info->soc == INGENIC_X1600 ? 11 : IRQ_SADC));
+     qdev_connect_gpio_out_named(dev, "drq", 0,
+                                 qdev_get_gpio_in_named(pdma, "drq", 9));
++    if (info->soc == INGENIC_X1600) {
++        ims->gpio_dev = gpio;
++        ims->sadc_dev = dev;
++        ims->hiby_is_r1 = hiby_r1;
++        ingenic_hiby_inputs(ims);
++    }
+ 
+     /* T41's PWM controller: /machine/pwm */
+     if (info->soc == INGENIC_T41) {
+@@ -1819,6 +1849,8 @@ static void ingenic_init(MachineState *ms)
+             /* HiBy R3 II (2025): 320x480; HiBy R1: 480x800 RGB565 panel */
+             qdev_prop_set_uint32(dev, "width", hiby_r1 ? 480 : 320);
+             qdev_prop_set_uint32(dev, "height", hiby_r1 ? 800 : 480);
++            /* screen off (soc_fb stops the DPU with the backlight): dark */
++            qdev_prop_set_bit(dev, "blank-when-stopped", true);
+         }
+         object_property_add_child(OBJECT(ims), "dpu", OBJECT(dev));
+         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+@@ -2311,6 +2343,224 @@ static void ingenic_set_touch_down(Object *obj, Visitor *v, const char *name,
+     ingenic_touch_update(ims);
+ }
+ 
++/*
++ * HiBy X1600 physical controls, as the stock module parameters wire them
++ * (the module_driver scripts of both stock rootfs):
++ *
++ *   POWER   PC31, active low (keyboard_gpio_add, KEY_POWER 116), both models
++ *   PC28    active high: R3 II KEY_PREVIOUSSONG 165, R1 KEY_NEXTSONG 163
++ *   ADC ch0 keyboard_adc (R3 II) / keyboard_adc_multifunc (R1), vref 3300 mV,
++ *           adc_init_value=3300 (no key), deviation 100 mV:
++ *             R3 II 0 mV PLAYPAUSE 164, 2150 mV NEXTSONG 163
++ *             R1    0 mV PLAYPAUSE 164, 1000 mV VOLUMEDOWN 114,
++ *                   1650 mV VOLUMEUP 115
++ *   wheel   R3 II keyboard_ring: ring1 PC25, ring2 PB21 (both edges), a
++ *           quadrature detent; cw = KEY_LEFT 105, ccw = KEY_RIGHT 106
++ *
++ * /machine properties: key-power, key-prev (R3 II) / key-next (R1) = 1
++ * pressed, 0 released; adc-ch0-mv (0..3300, 3300 = no key); wheel-steps
++ * (write +n / -n to turn n detents cw / ccw, read = detents still queued).
++ *
++ * Idle levels matter: PC28 idles low (it is active high), and ADC ch0
++ * idles at 3300 mV -- at 0 mV the stock driver holds PLAYPAUSE down from
++ * boot.  3300 mV is not the SPL's recovery combination (R1 Volume Up,
++ * 1650 mV, selects kernel2), so the primary kernel still boots.
++ */
++#define HIBY_PC(n)          (2 * 32 + (n))
++#define HIBY_PB(n)          (1 * 32 + (n))
++#define HIBY_ADC_VREF_MV    3300
++#define HIBY_WHEEL_STEP_NS  (8 * SCALE_MS)    /* between edges of a detent */
++#define HIBY_WHEEL_GAP_NS   (100 * SCALE_MS)  /* rest between detents */
++
++static void ingenic_hiby_set_pin(IngenicMachineState *ims, int pin, int level)
++{
++    qemu_set_irq(qdev_get_gpio_in(ims->gpio_dev, pin), level);
++}
++
++static void ingenic_hiby_set_adc(IngenicMachineState *ims)
++{
++    uint32_t raw = (uint32_t)((uint64_t)ims->adc_ch0_mv * 4095 /
++                              HIBY_ADC_VREF_MV);
++
++    object_property_set_uint(OBJECT(ims->sadc_dev), "aux0", raw, &error_abort);
++}
++
++/*
++ * The ring driver (sa_keypad_ring) samples both lines on each edge as
++ * (ring1 << 1 | ring2) and reports a direction on a 3-state pattern:
++ * 01,11,10 or 10,00,01 one way, 01,00,10 or 10,11,01 the other.  A detent
++ * from rest 11 is 10,00,01,11 (cw) or 01,00,10,11 (ccw).
++ */
++static const uint8_t hiby_wheel_cw[4] = { 2, 0, 1, 3 };
++static const uint8_t hiby_wheel_ccw[4] = { 1, 0, 2, 3 };
++
++static void ingenic_hiby_wheel_tick(void *opaque)
++{
++    IngenicMachineState *ims = opaque;
++    uint8_t st;
++
++    if (!ims->wheel_pending) {
++        return;
++    }
++    st = ims->wheel_pending > 0 ? hiby_wheel_cw[ims->wheel_phase]
++                                : hiby_wheel_ccw[ims->wheel_phase];
++    ingenic_hiby_set_pin(ims, HIBY_PC(25), (st >> 1) & 1);
++    ingenic_hiby_set_pin(ims, HIBY_PB(21), st & 1);
++    if (++ims->wheel_phase == 4) {
++        /* a detent done; the stock UI drops detents that come too fast */
++        ims->wheel_phase = 0;
++        ims->wheel_pending += ims->wheel_pending > 0 ? -1 : 1;
++        if (ims->wheel_pending) {
++            timer_mod(ims->wheel_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
++                      HIBY_WHEEL_GAP_NS);
++        }
++        return;
++    }
++    timer_mod(ims->wheel_timer,
++              qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + HIBY_WHEEL_STEP_NS);
++}
++
++static void ingenic_hiby_inputs(IngenicMachineState *ims)
++{
++    ims->hiby_inputs = true;
++    ims->key_power = ims->key_pc28 = 0;
++    ims->adc_ch0_mv = HIBY_ADC_VREF_MV;
++    ims->wheel_pending = 0;
++    ims->wheel_phase = 0;
++    ims->wheel_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
++                                    ingenic_hiby_wheel_tick, ims);
++    ingenic_hiby_set_pin(ims, HIBY_PC(31), 1);      /* POWER released */
++    ingenic_hiby_set_pin(ims, HIBY_PC(28), 0);      /* PREV/NEXT released */
++    ingenic_hiby_set_pin(ims, HIBY_PC(25), 1);      /* wheel at rest: 11 */
++    ingenic_hiby_set_pin(ims, HIBY_PB(21), 1);
++    ingenic_hiby_set_adc(ims);
++}
++
++static bool ingenic_hiby_check(IngenicMachineState *ims, Error **errp)
++{
++    if (!ims->hiby_inputs) {
++        error_setg(errp, "only the x1600 HiBy machine has these controls");
++        return false;
++    }
++    return true;
++}
++
++static void ingenic_get_hiby_u32(Object *obj, Visitor *v, const char *name,
++                                 void *opaque, Error **errp)
++{
++    IngenicMachineState *ims = INGENIC_MACHINE(obj);
++    uint32_t val = 0;
++
++    if (!strcmp(name, "key-power")) {
++        val = ims->key_power;
++    } else if (!strcmp(name, "key-prev") || !strcmp(name, "key-next")) {
++        val = ims->key_pc28;
++    } else if (!strcmp(name, "adc-ch0-mv")) {
++        val = ims->adc_ch0_mv;
++    }
++    visit_type_uint32(v, name, &val, errp);
++}
++
++static void ingenic_set_hiby_u32(Object *obj, Visitor *v, const char *name,
++                                 void *opaque, Error **errp)
++{
++    IngenicMachineState *ims = INGENIC_MACHINE(obj);
++    uint32_t val;
++
++    if (!visit_type_uint32(v, name, &val, errp) ||
++        !ingenic_hiby_check(ims, errp)) {
++        return;
++    }
++    if (!strcmp(name, "key-power")) {
++        ims->key_power = !!val;
++        ingenic_hiby_set_pin(ims, HIBY_PC(31), !ims->key_power);
++    } else if (!strcmp(name, "key-prev") || !strcmp(name, "key-next")) {
++        bool want_r1 = !strcmp(name, "key-next");
++
++        if (want_r1 != ims->hiby_is_r1) {
++            error_setg(errp, "%s: the %s has no such key (PC28 is %s)", name,
++                       ims->hiby_is_r1 ? "R1" : "R3 II",
++                       ims->hiby_is_r1 ? "key-next" : "key-prev");
++            return;
++        }
++        ims->key_pc28 = !!val;
++        ingenic_hiby_set_pin(ims, HIBY_PC(28), ims->key_pc28);
++    } else if (!strcmp(name, "adc-ch0-mv")) {
++        if (val > HIBY_ADC_VREF_MV) {
++            error_setg(errp, "adc-ch0-mv: 0..%d", HIBY_ADC_VREF_MV);
++            return;
++        }
++        ims->adc_ch0_mv = val;
++        ingenic_hiby_set_adc(ims);
++    }
++}
++
++static void ingenic_get_wheel(Object *obj, Visitor *v, const char *name,
++                              void *opaque, Error **errp)
++{
++    int32_t val = INGENIC_MACHINE(obj)->wheel_pending;
++
++    visit_type_int32(v, name, &val, errp);
++}
++
++static void ingenic_set_wheel(Object *obj, Visitor *v, const char *name,
++                              void *opaque, Error **errp)
++{
++    IngenicMachineState *ims = INGENIC_MACHINE(obj);
++    int32_t val;
++
++    if (!visit_type_int32(v, name, &val, errp) ||
++        !ingenic_hiby_check(ims, errp)) {
++        return;
++    }
++    if (ims->hiby_is_r1) {
++        error_setg(errp, "wheel-steps: the R1 has no volume wheel");
++        return;
++    }
++    if (val > 64 || val < -64) {
++        error_setg(errp, "wheel-steps: -64..64 detents at a time");
++        return;
++    }
++    if (!val) {
++        return;
++    }
++    if (ims->wheel_pending && (ims->wheel_pending > 0) != (val > 0)) {
++        /* reversing: finish the detent in progress first */
++        ims->wheel_pending = ims->wheel_pending > 0 ? 1 : -1;
++    }
++    if (!ims->wheel_pending) {
++        ims->wheel_phase = 0;
++        timer_mod(ims->wheel_timer,
++                  qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + HIBY_WHEEL_STEP_NS);
++    }
++    ims->wheel_pending += val;
++}
++
++/* "touch": "X Y DOWN" in one step, so a move never reports a half update */
++static char *ingenic_get_touch(Object *obj, Error **errp)
++{
++    IngenicMachineState *ims = INGENIC_MACHINE(obj);
++
++    return g_strdup_printf("%u %u %u", ims->touch_x, ims->touch_y,
++                           ims->touch_down);
++}
++
++static void ingenic_set_touch(Object *obj, const char *value, Error **errp)
++{
++    IngenicMachineState *ims = INGENIC_MACHINE(obj);
++    unsigned x, y, d;
++
++    if (sscanf(value, "%u %u %u", &x, &y, &d) != 3 &&
++        sscanf(value, "%u,%u,%u", &x, &y, &d) != 3) {
++        error_setg(errp, "touch: \"X Y DOWN\"");
++        return;
++    }
++    ims->touch_x = x;
++    ims->touch_y = y;
++    ims->touch_down = d ? 1 : 0;
++    ingenic_touch_update(ims);
++}
++
+ static void ingenic_machine_instance_init(Object *obj)
+ {
+     IngenicMachineState *ims = INGENIC_MACHINE(obj);
+@@ -2332,6 +2582,17 @@ static void ingenic_machine_instance_init(Object *obj)
+                         ingenic_get_touch_y, ingenic_set_touch_y, NULL, NULL);
+     object_property_add(obj, "touch-down", "uint32",
+                         ingenic_get_touch_down, ingenic_set_touch_down, NULL, NULL);
++    object_property_add_str(obj, "touch", ingenic_get_touch, ingenic_set_touch);
++    object_property_add(obj, "key-power", "uint32", ingenic_get_hiby_u32,
++                        ingenic_set_hiby_u32, NULL, NULL);
++    object_property_add(obj, "key-prev", "uint32", ingenic_get_hiby_u32,
++                        ingenic_set_hiby_u32, NULL, NULL);
++    object_property_add(obj, "key-next", "uint32", ingenic_get_hiby_u32,
++                        ingenic_set_hiby_u32, NULL, NULL);
++    object_property_add(obj, "adc-ch0-mv", "uint32", ingenic_get_hiby_u32,
++                        ingenic_set_hiby_u32, NULL, NULL);
++    object_property_add(obj, "wheel-steps", "int32", ingenic_get_wheel,
++                        ingenic_set_wheel, NULL, NULL);
+ }
+ 
+ static char *ingenic_get_msc0_cd(Object *obj, Error **errp)
+diff --git a/include/hw/char/hiby-bthci.h b/include/hw/char/hiby-bthci.h
+new file mode 100644
+index 0000000..5f045b7
+--- /dev/null
++++ b/include/hw/char/hiby-bthci.h
+@@ -0,0 +1,11 @@
++/*
++ * HiBy X1600: minimal Bluetooth HCI controller chardev for UART0.
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#ifndef HW_CHAR_HIBY_BTHCI_H
++#define HW_CHAR_HIBY_BTHCI_H
++
++#define TYPE_HIBY_BTHCI_CHARDEV "chardev-hiby-bthci"
++
++#endif
+-- 
+2.43.0
+
