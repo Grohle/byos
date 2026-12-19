@@ -12,7 +12,8 @@ mkdir -p proc sys dev tmp run root mnt/share etc/ssl/certs hiby/bin var/tmp
 # busybox applets
 QU=$VM/qemu/usr/bin/qemu-mipsel-static
 for a in $($QU -L $R $R/bin/busybox --list); do
-  [ -e bin/$a ] || [ -e usr/bin/$a ] || [ -e sbin/$a ] || [ -e usr/sbin/$a ] || ln -s /bin/busybox bin/$a
+  [ -e bin/$a ] || [ -L bin/$a ] || [ -e usr/bin/$a ] || [ -L usr/bin/$a ] || \
+  [ -e sbin/$a ] || [ -L sbin/$a ] || [ -e usr/sbin/$a ] || [ -L usr/sbin/$a ] || ln -s /bin/busybox bin/$a
 done
 cp /etc/ssl/certs/ca-certificates.crt etc/ssl/certs/ca-certificates.crt
 echo "nameserver 10.0.2.3" > etc/resolv.conf

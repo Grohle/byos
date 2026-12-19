@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ByOS Bench · HiBy R3 II (2025)</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo" aria-hidden="true">
+          <svg viewBox="0 0 32 32"><rect width="32" height="32" rx="9" fill="#0A84FF"/><path d="M10 8h7.2c3.4 0 5.4 1.6 5.4 4.2 0 1.6-.9 2.8-2.4 3.4 1.9.5 3 1.9 3 3.9 0 3-2.1 4.5-5.8 4.5H10V8zm3.4 6.7h3.2c1.5 0 2.3-.7 2.3-1.9s-.8-1.8-2.3-1.8h-3.2v3.7zm0 7h3.5c1.7 0 2.5-.7 2.5-2s-.8-2-2.5-2h-3.5v4z" fill="#fff"/></svg>
+        </div>
+        <div>
+          <h1>ByOS <span>Bench</span></h1>
+          <p id="brand-sub">HiBy R3 II (2025) · banco de pruebas</p>
+        </div>
+      </div>
+      <div class="top-pills">
+        <span class="pill safe" title="QEMU y archivos locales: nunca se escribe en el reproductor físico">
+          <span class="dot"></span> Dispositivo físico intacto
+        </span>
+        <span class="pill vm off" id="vm-pill"><span class="dot"></span><span id="vm-pill-text">Apagado</span></span>
+      </div>
+    </header>
+
+    <main class="grid">
+      <!-- left: load and launch -->
+      <aside class="panel left">
+        <section class="group">
+          <div class="group-head">
+            <h2>Firmware</h2>
+            <span class="tag">.upt</span>
+          </div>
+          <label class="drop" id="fw-drop">
+            <input type="file" id="fw-input" accept=".upt" hidden>
+            <span class="drop-icon">
+              <svg viewBox="0 0 24 24"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 15v3.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </span>
+            <span class="drop-title" id="fw-title">Arrastra r3ii_2025.upt o pulsa aquí</span>
+            <span class="drop-sub" id="fw-sub">Se queda en tu equipo. No se flashea nada.</span>
+          </label>
+        </section>
+
+        <section class="group malta-only">
+          <div class="group-head">
+            <h2>Kernel</h2>
+            <span class="tag">MIPS</span>
+          </div>
+          <select id="kernel-select" class="control" aria-label="Kernel"></select>
+          <label class="btn subtle full" for="kernel-input">
+            <svg viewBox="0 0 24 24"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 15v3.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            Cargar otro kernel…
+          </label>
+          <input type="file" id="kernel-input" hidden>
+        </section>
+
+        <section class="group x1600-only" hidden>
+          <div class="group-head">
+            <h2>U-Boot SPL (mtd0)</h2>
+            <span class="tag">.bin</span>
+          </div>
+          <select id="uboot-select" class="control" aria-label="Volcado U-Boot mtd0"></select>
+          <label class="btn subtle full" for="uboot-input">
+            <svg viewBox="0 0 24 24"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 15v3.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span id="uboot-label">Cargar mtd0_uboot.bin…</span>
+          </label>
+          <input type="file" id="uboot-input" hidden>
+        </section>
+
+        <section class="group">
+          <div class="group-head">
+            <h2>Arranque</h2>
+            <span class="tag" id="machine-tag">QEMU malta</span>
+          </div>
+          <div class="field">
+            <label for="model-select">Modelo</label>
+            <select id="model-select" class="control"></select>
+          </div>
+          <div id="malta-options" class="malta-only stack">
+            <div class="field">
+              <label for="profile-select">Perfil de memoria</label>
+              <select id="profile-select" class="control"></select>
+            </div>
+            <div class="inline-row">
+              <label class="switch-row">
+                <input type="checkbox" id="zram-toggle">
+                <span class="switch"></span>
+                <span>ZRAM (swap comprimido)</span>
+              </label>
+              <div class="num-input">
+                <input type="number" id="zram-size" min="4" max="256" step="4" value="32" aria-label="Tamaño zram en MB">
+                <span>MB</span>
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="cpu-select">CPU</label>
+                <select id="cpu-select" class="control"></select>
+              </div>
+              <div class="field">
+                <label>Puerto</label>
+                <div class="readonly" id="port-label">5555</div>
+              </div>
+            </div>
+          </div>
+          <div class="x1600-only note" id="x1600-note" hidden>
+            Arranca el firmware real: U-Boot SPL + kernel 4.4 + rootfs squashfs desde la NAND emulada.
+          </div>
+          <div class="battery-panel x1600-only" id="battery-panel" hidden>
+            <div class="group-head">
+              <h2>Batería simulada</h2>
+              <span class="tag">AXP2101 + CW2015</span>
+            </div>
+            <div class="field">
+              <label for="battery-range">Carga · <b id="battery-value">76%</b></label>
+              <input type="range" id="battery-range" min="0" max="100" step="1" value="76">
+            </div>
+            <label class="switch-row">
+              <input type="checkbox" id="battery-charging">
+              <span class="switch"></span>
+              <span id="battery-charging-label">Descargando</span>
+            </label>
+          </div>
+        </section>
+
+        <div class="actions">
+          <button class="btn primary" id="btn-boot">
+            <svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5-11-6.5z" fill="currentColor"/></svg>
+            <span>Arrancar</span>
+          </button>
+          <button class="btn danger" id="btn-stop" disabled>
+            <svg viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor"/></svg>
+            <span>Detener</span>
+          </button>
+        </div>
+
+        <section class="stats-card">
+          <div class="stat">
+            <span class="stat-label">Kernel en marcha</span>
+            <b id="st-kernel">—</b>
+          </div>
+          <div class="stat">
+            <span class="stat-label">Memoria disponible</span>
+            <b id="st-mem">—</b>
+            <div class="bar"><i id="bar-mem"></i></div>
+          </div>
+          <div class="stat">
+            <span class="stat-label">Swap / ZRAM</span>
+            <b id="st-swap">—</b>
+          </div>
+        </section>
+      </aside>
+
+      <!-- center: the device -->
+      <section class="stage">
+        <div class="stage-glow"></div>
+        <div class="device" id="device" aria-label="HiBy R3 II (2025) virtual">
+          <!-- left side: volume up/down -->
+          <div class="side left">
+            <button class="side-btn vol" data-key="VOLUMEUP" data-label="Vol +" title="Volumen +" aria-label="Volumen arriba">
+              <span class="side-mark">+</span>
+            </button>
+            <button class="side-btn vol" data-key="VOLUMEDOWN" data-label="Vol −" title="Volumen −" aria-label="Volumen abajo">
+              <span class="side-mark">−</span>
+            </button>
+            <span class="sd-slot" title="MicroSD"></span>
+          </div>
+
+          <div class="chassis">
+            <div class="glass">
+              <div class="screen-wrap" id="screen-wrap" title="Toca o arrastra la pantalla">
+                <img id="screen-img" alt="Pantalla del HiBy R3 II" draggable="false">
+                <div class="screen-off" id="screen-off">
+                  <div class="off-logo">ByOS</div>
+                  <span id="off-text">Arranca la VM para ver la pantalla</span>
+                </div>
+                <div class="screen-flash" id="screen-flash"></div>
+              </div>
+            </div>
+            <div class="chin">
+              <span class="hi-mark">HiBy</span>
+              <span class="model-mark" id="model-mark">R3 II · 2025</span>
+            </div>
+          </div>
+
+          <!-- right side: power/LED, prev, play/pause, next -->
+          <div class="side right">
+            <span class="led" id="led" title="LED de estado"></span>
+            <button class="side-btn power" data-key="POWER" data-label="Power" title="Power: pulsar o mantener" aria-label="Power">
+              <span class="side-mark"></span>
+            </button>
+            <button class="side-btn" data-key="PREVIOUSSONG" data-label="Anterior" title="Canción anterior" aria-label="Anterior">
+              <span class="side-mark prev">◀◀</span>
+            </button>
+            <button class="side-btn" data-key="PLAYPAUSE" data-label="Play" title="Reproducir / pausa" aria-label="Play pausa">
+              <span class="side-mark play">▶❚❚</span>
+            </button>
+            <button class="side-btn" data-key="NEXTSONG" data-label="Siguiente" title="Canción siguiente" aria-label="Siguiente">
+              <span class="side-mark next">▶▶</span>
+            </button>
+          </div>
+
+          <div class="ports">
+            <span>BAL</span>
+            <span class="usbc" title="USB-C"></span>
+            <span>PO</span>
+          </div>
+        </div>
+
+        <div class="stage-foot">
+          <button class="btn ghost" id="btn-snap">
+            <svg viewBox="0 0 24 24"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.7l1.1-1.7h5.4L15.8 6h1.7A2.5 2.5 0 0 1 20 8.5v8A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5v-8zm8 1.8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+            Capturar pantalla
+          </button>
+          <span class="hint" id="hint">Toca o arrastra sobre la pantalla · mantén POWER para pulsación larga</span>
+        </div>
+      </section>
+
+      <!-- right: logs -->
+      <aside class="panel right">
+        <div class="tabs" role="tablist">
+          <button class="tab active" id="tab-serial" data-tab="serial" role="tab">Serie</button>
+          <button class="tab" id="tab-events" data-tab="events" role="tab">Actividad</button>
+          <span class="tab-spacer"></span>
+          <span class="ready-dot" id="ready-dot" title="Invitado listo"></span>
+        </div>
+        <pre class="log" id="serial-log">— Sin conexión —</pre>
+        <div class="activity" id="activity-list" hidden></div>
+        <form class="guest-form" id="guest-form">
+          <span class="prompt">#</span>
+          <input id="guest-input" type="text" autocomplete="off" spellcheck="false"
+                 placeholder="Comando en el invitado…" title="Ejemplos: uname -a, free, ps, cat /proc/swaps" aria-label="Comando en el invitado">
+          <button type="submit" class="btn tiny">↵</button>
+        </form>
+        <pre class="guest-out" id="guest-out" hidden></pre>
+      </aside>
+    </main>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <div class="drop-overlay" id="drop-overlay">
+    <div class="drop-card">
+      <div class="drop-icon big">
+        <svg viewBox="0 0 24 24"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 15v3.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </div>
+      <h3>Arrastra un firmware (.upt), kernel o mtd0_uboot.bin</h3>
+      <p>Se guarda en la carpeta de subidas del banco de pruebas. Nada sale de este equipo.</p>
+    </div>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>
