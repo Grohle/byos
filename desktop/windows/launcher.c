@@ -624,8 +624,19 @@ static HANDLE open_window(const char *url, const wchar_t *prof, DWORD *pid)
     if (GetEnvironmentVariableW(L"BYOS_TEST_EDGE_EXE", relay, MAX_PATH)) wcscpy(edge, relay);
 #endif
     MultiByteToWideChar(CP_UTF8, 0, url, -1, wurl, 600);
+    /* The window's profile stays private (checked on Edge 159 with a network log, 19-12):
+         --disable-sync                       no sync service at all: nothing of this profile (history,
+                                              the 127.0.0.1 addresses, settings) goes to Microsoft's
+                                              sync servers, even when the profile has an account
+                                              that had sync on (0.10.0's window signed in and synced)
+         --disable-features=msImplicitSignin  a new profile is not signed in with the Windows
+                                              account; an existing account is left as it is
+                           AutofillServerCommunication   the page's form signatures are not
+                                              sent to Edge's autofill service
+       Only flags of this Edge process: the user's own Edge profiles are not touched. */
     swprintf(ecmd, 5 * MAX_PATH,
-             L"\"%ls\" --app=%ls --user-data-dir=\"%ls\" --window-size=1180,760 --no-first-run --no-default-browser-check %ls",
+             L"\"%ls\" --app=%ls --user-data-dir=\"%ls\" --window-size=1180,760 --no-first-run --no-default-browser-check"
+             L" --disable-sync --disable-features=msImplicitSignin,AutofillServerCommunication %ls",
              edge, wurl, prof, extra);
     STARTUPINFOW es = { sizeof es }; PROCESS_INFORMATION ep;
     if (!CreateProcessW(0, ecmd, 0, 0, FALSE, 0, 0, 0, &es, &ep)) return 0;

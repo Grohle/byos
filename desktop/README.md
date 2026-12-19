@@ -60,6 +60,13 @@ A runner that stops while the window is open is started again on the same addres
 (at most 5 times in 2 minutes); the page shows **Reconnecting to ByOS…** and carries on. A second
 start of ByOS brings the open window to the front.
 
+The window's Edge profile (`%LOCALAPPDATA%\ByOS Desktop\window`) is private: Edge runs it with
+`--disable-sync` (no sync service, so nothing of it goes to Microsoft's sync servers, even for a
+profile that 0.10.0 had signed in with sync on) and `--disable-features=msImplicitSignin,
+AutofillServerCommunication` (a new profile is not signed in with the Windows account, and the
+page's form signatures are not sent to Edge's autofill service). An account already in the profile
+is left as it is. Only that Edge process gets these flags.
+
 ### Permissions (About ByOS › Permissions)
 
 - **Wi-Fi**: byos-cli finds HiBy players with a UDP broadcast and reads their UDP answers. Windows

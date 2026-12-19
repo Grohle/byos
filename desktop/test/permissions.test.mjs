@@ -153,3 +153,9 @@ test('the reconnecting and Permissions texts exist in English, French and Spanis
     for (const k of keys) assert.equal(ph(STRINGS[l][k]), ph(STRINGS.en[k]), `${l}.${k}`);
   }
 });
+
+test('the app window\'s Edge profile stays private: no sync, no sign-in with the Windows account', () => {
+  const c = readFileSync(path.join(DESKTOP, 'windows', 'launcher.c'), 'utf8');
+  const cmd = /--no-default-browser-check"\s*L" --disable-sync --disable-features=msImplicitSignin,AutofillServerCommunication %ls"/;
+  assert.match(c, cmd);
+});
