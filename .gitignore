@@ -1,6 +1,7 @@
 # Compilados (se publican como adjuntos del release)
 /out/
 /bin/
+/bin_r1/
 *.o
 __pycache__/
 *.pyc

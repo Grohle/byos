@@ -782,6 +782,8 @@ bash tools/wsl/zbuild_shell.sh       # bin/hibyshell (the interface)
 bash tools/wsl/zbuild_boot.sh        # bin/hibyboot (boot animation)
 bash tools/wsl/zbuild_so.sh src/hibymod_disp.c bin/hibymod_disp.so
 bash tools/wsl/zbuild_mix.sh; bash tools/wsl/zbuild_tag.sh; bash tools/wsl/zbuild_wall.sh; bash tools/wsl/zbuild_net.sh
+bash tools/wsl/zbuild_all.sh         # every binary of the SD payload at once (bin/, out/agent_buds/)
+bash tools/wsl/zbuild_all.sh --model r1   # the HiBy R1 build (-DHM_MODEL_R1) into bin_r1/
 
 python3 tools/bootanim.py theme/bootanim/source.mp4 theme/bootanim   # animation (HBA1)
 python3 theme/topbar.py; python3 theme/hibyos_brand.py; python3 tools/shell_assets.py
