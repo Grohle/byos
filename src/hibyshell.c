@@ -384,6 +384,7 @@ static inline uint16_t rgb(int r, int g, int b) { return (uint16_t)((r >> 3) << 
 
 /* firma de la pantalla de inicio (puntos x y r g b tolerancia) */
 static int home_sig[8][6], home_sig_n;
+static int sig_discarded;            /* load_home_sig dropped a black signature (see is_home) */
 static void load_home_sig(void)
 {
     /* firma del espejo cargado por HiBy en este arranque (ver mirror_sig_write) */
@@ -415,6 +416,7 @@ static void load_home_sig(void)
         if (dark) {
             lg("firma del inicio en negro (de una version anterior): se descarta");
             unlink(ASSETS "/mirror.sig");
+            sig_discarded = 1;
             home_sig_n = 0;
             if ((f = fopen(ASSETS "/home.sig", "r"))) {
                 while (home_sig_n < 8 && fscanf(f, "%d %d %d %d %d %d", &home_sig[home_sig_n][0], &home_sig[home_sig_n][1],
@@ -438,14 +440,41 @@ static int is_home_below(const uint16_t *img, int ymin)
     }
     return n >= 3;
 }
+static int sig_match(const uint16_t *img, int pts[][6], int n)
+{
+    if (!n) return 0;
+    for (int i = 0; i < n; i++) {
+        uint16_t p = img[pts[i][1] * W + pts[i][0]];
+        int r = (p >> 11) * 255 / 31, g = ((p >> 5) & 63) * 255 / 63, b = (p & 31) * 255 / 31, t = pts[i][5];
+        if (abs(r - pts[i][2]) > t || abs(g - pts[i][3]) > t || abs(b - pts[i][4]) > t) return 0;
+    }
+    return 1;
+}
+/* After a black signature was discarded (load_home_sig) the shell samples a new one during this
+ * start (mirror.next.sig, normally used from the next start on). On a real R3 II updated from
+ * 1.2.3 that meant one start with HiBy's home not recognised (no ByOS launcher) although the new
+ * sample matched the screen exactly. So, only in that case, the new sample is adopted as soon as
+ * it exists AND matches what is on screen (sig_discarded is set by load_home_sig). */
 static int is_home(const uint16_t *img)
 {
-    if (!home_sig_n) return 0;
-    for (int i = 0; i < home_sig_n; i++) {
-        uint16_t p = img[home_sig[i][1] * W + home_sig[i][0]];
-        int r = (p >> 11) * 255 / 31, g = ((p >> 5) & 63) * 255 / 63, b = (p & 31) * 255 / 31, t = home_sig[i][5];
-        if (abs(r - home_sig[i][2]) > t || abs(g - home_sig[i][3]) > t || abs(b - home_sig[i][4]) > t) return 0;
+    if (sig_match(img, home_sig, home_sig_n)) return 1;
+    if (!sig_discarded) return 0;
+    static int cand[8][6], cand_n; static double cand_t;
+    double t = now_ms();
+    if (!cand_n && t - cand_t > 2000) {
+        cand_t = t;
+        FILE *f = fopen(ASSETS "/mirror.next.sig", "r");
+        char line[80];
+        if (f && fgets(line, sizeof line, f))
+            while (cand_n < 8 && fscanf(f, "%d %d %d %d %d %d", &cand[cand_n][0], &cand[cand_n][1], &cand[cand_n][2],
+                       &cand[cand_n][3], &cand[cand_n][4], &cand[cand_n][5]) == 6) cand_n++;
+        if (f) fclose(f);
+        if (cand_n < 3) cand_n = 0;
     }
+    if (!cand_n || !sig_match(img, cand, cand_n)) return 0;
+    memcpy(home_sig, cand, sizeof cand); home_sig_n = cand_n; sig_discarded = 0;
+    rename(ASSETS "/mirror.next.sig", ASSETS "/mirror.sig");
+    lg("firma del inicio tomada en este arranque (%d puntos): coincide con la pantalla", cand_n);
     return 1;
 }
 /* la barra de estado siempre tiene el icono de bateria arriba a la derecha */
