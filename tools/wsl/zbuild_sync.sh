@@ -8,13 +8,15 @@
 set -e
 . "$(dirname "$0")/fetch.sh"
 zig_check   # pinned compiler: ziglang 0.17.1, see tools/wsl/fetch.sh
-R=/mnt/c/Users/alber/Downloads/Hiby/hibymod
+model_setup   # MODEL=r1: -DHM_MODEL_R1, output in bin_r1/ (tools/wsl/fetch.sh)
+R=${R:-/mnt/c/Users/alber/Downloads/Hiby/hibymod}
+mkdir -p $R/$HM_BIN
 S=$R/src
 ZIG="$HOME/hiby/venv/bin/python -m ziglang"
-CF="-Os -ffunction-sections -fdata-sections -Wall -Wextra -Wno-unused-function -Wno-format-truncation -I$S"
-$ZIG cc -target mipsel-linux-musleabihf -mcpu=mips32r2 $CF -static -s -Wl,--gc-sections -o $R/bin/hibysync $S/hibysync.c
-ls -la $R/bin/hibysync
-file $R/bin/hibysync
+CF="-Os $HM_DEF -ffunction-sections -fdata-sections -Wall -Wextra -Wno-unused-function -Wno-format-truncation -I$S"
+$ZIG cc -target mipsel-linux-musleabihf -mcpu=mips32r2 $CF -static -s -Wl,--gc-sections -o $R/$HM_BIN/hibysync $S/hibysync.c
+ls -la $R/$HM_BIN/hibysync
+file $R/$HM_BIN/hibysync
 if [ "$1" = "x86" ]; then
   mkdir -p $HOME/hiby/sync
   gcc $CF -s -Wl,--gc-sections -o $HOME/hiby/sync/hibysync-x86 $S/hibysync.c

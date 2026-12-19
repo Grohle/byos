@@ -95,7 +95,7 @@ static void vl_key_event(int code)
 {
     if (!vl_in_effect() || (ps_ok[PS_LINEOUT] && ps_v[PS_LINEOUT])) { vl_est = -1; return; }
     double t = now_ms();
-    int up = code == KEY_RIGHT;
+    int up = code == HM_KEY_VUP;
     int real = st->vol_now ? (int)st->vol_now - 1 : ocr_volume(st->capture ? fr1 : visible());
     if (vl_est < 0 || t - vl_est_t > 700) vl_est = real;
     if (vl_est < 0) { lg("volumen: sin lectura del nivel para el limite"); return; }

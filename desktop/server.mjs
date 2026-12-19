@@ -12,10 +12,11 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { buildArgs, cliConfigDir, DESKTOP_DIR, Job, resolveCli, UsageError } from './lib/cli.mjs';
 import { checkPath } from './lib/btp-path.mjs';
+import { parsePnp } from './lib/models.mjs';
 import { AppUpdater, UpdateError } from './lib/app-update.mjs';
 import { DEMO_API, DEMO_DOWNLOADS, DEMO_OTHERS, demoRelease } from './mock/app-update-mock.mjs';
 import {
@@ -37,6 +38,8 @@ const STATIC = {
   '/btp-path.js': ['../lib/btp-path.mjs', 'text/javascript; charset=utf-8'],
   // The Updates page's build-and-install steps, shared with the tests.
   '/build-flow.js': ['../lib/build-flow.mjs', 'text/javascript; charset=utf-8'],
+  // which player: the table's rules (shared with the tests)
+  '/models.js': ['../lib/models.mjs', 'text/javascript; charset=utf-8'],
   // The Library and Music tabs, and their formatting rules (shared with the tests).
   '/media.js': ['media.js', 'text/javascript; charset=utf-8'],
   '/media-format.js': ['../lib/media-format.mjs', 'text/javascript; charset=utf-8'],
@@ -58,7 +61,7 @@ const MAX_UPLOAD = 4 * 1024 ** 3 - 1; // FAT32 file limit
 const MAX_FIRMWARE = 512 * 1024 ** 2; // HiBy's official firmware is about 47 MB
 // Commands that need no HiBy: they never wait behind a device's queue. "build-info" and
 // "bundle-update --check" answer at once; the long ones (download, build) share one queue.
-const INSTANT = new Set(['devices', 'build-info']);
+const INSTANT = new Set(['devices', 'build-info', 'model-detect']);
 const LOCAL_QUEUE = '#local';
 const LOCAL = new Set(['firmware-fetch', 'build', 'build-clean', 'bundle-update', 'music-scan',
   'settings-show', 'autoeq-search', 'spotify-client-id', 'spotify-login', 'spotify-status', 'spotify-logout', 'spotify-playlists']);
@@ -86,6 +89,26 @@ function safeEqual(a, b) {
   return x.length === y.length && timingSafeEqual(x, y);
 }
 
+// Get-PnpDevice for HiBy's vendor id (0x32BB) with the product string each device reported.
+const USB_PS = "Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like 'USB\\VID_32BB*' } | ForEach-Object { " +
+  "$d = (Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName 'DEVPKEY_Device_BusReportedDeviceDesc' -ErrorAction SilentlyContinue).Data; " +
+  "[pscustomobject]@{ id = $_.InstanceId; cls = $_.Class; service = $_.Service; desc = $d } } | ConvertTo-Json -Compress";
+
+export function windowsUsbQuery() {
+  if (process.platform !== 'win32') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', USB_PS], { timeout: 8000, windowsHide: true },
+      (err, stdout) => resolve(err ? null : String(stdout || '[]')));
+  });
+}
+
+// The demo's own folders (byos-cli cache, settings, the made-up app update): one set per runner
+// process, so demo runners never share state (the tests start several at once); a dead runner's
+// set is removed by sweepStaleTemp.
+function demoDir(kind) {
+  return path.join(os.tmpdir(), `byos-desktop-mock-${process.pid}-${kind}`);
+}
+
 // Removes temporary upload folders left by runners that are no longer alive (a crash, or a
 // kill during an upload). Each runner names its folders byos-desktop-<pid>-....
 export function sweepStaleTemp(tmpdir = os.tmpdir()) {
@@ -94,7 +117,7 @@ export function sweepStaleTemp(tmpdir = os.tmpdir()) {
   try { names = readdirSync(tmpdir); } catch { return 0; }
   for (const name of names) {
     const full = path.join(tmpdir, name);
-    const m = /^byos-desktop-(\d+)-[A-Za-z0-9]{6}$/.exec(name);
+    const m = /^byos-desktop-(\d+)-[A-Za-z0-9]{6}$/.exec(name) ?? /^byos-desktop-mock-(\d+)-(config|settings|home)$/.exec(name);
     if (m) {
       if (!pidGone(Number(m[1]))) continue;
     } else if (/^byos-desktop-[A-Za-z0-9]{6}$/.test(name)) {
@@ -171,10 +194,10 @@ export function createApp(options = {}) {
   const token = options.token ?? randomBytes(24).toString('hex');
   const resolved = resolveCli({ cli: options.cli, mock: options.mock, env: options.env });
   // The demo keeps its own byos-cli folder, so it never mixes with a real HiBy's cache.
-  const config = options.config ?? (options.mock ? path.join(os.tmpdir(), 'byos-desktop-mock-config') : undefined);
+  const config = options.config ?? (options.mock ? demoDir('config') : undefined);
   const globals = { config, adb: options.adb };
   const cache = path.join(config ?? cliConfigDir(options.env ?? process.env), 'cache');
-  const settings = new Settings(options.settingsDir ?? (options.mock ? path.join(os.tmpdir(), 'byos-desktop-mock-settings') : defaultSettingsDir(options.env ?? process.env)));
+  const settings = new Settings(options.settingsDir ?? (options.mock ? demoDir('settings') : defaultSettingsDir(options.env ?? process.env)));
   const incoming = options.incomingDir ?? defaultIncomingDir(options.env ?? process.env);
   const pickFolder = options.pickFolder ?? (options.mock ? demoFolder : windowsFolderPicker);
   const configDir = config ?? cliConfigDir(options.env ?? process.env);
@@ -193,6 +216,12 @@ export function createApp(options = {}) {
     ? demoUpdater()
     : new AppUpdater({ version: options.appVersion ?? null, home: options.appHome ?? null, osRelease: process.platform === 'win32' ? os.release() : null }));
   updater.cleanup();
+  // The USB devices of HiBy's vendor id with the product string the player reported (Windows:
+  // "bus reported device description"); null where it cannot be asked. The demo answers with a
+  // player in storage mode, which names no model (both models report "R1" there).
+  const usbQuery = options.usbQuery ?? (options.mock
+    ? async () => JSON.stringify([{ id: 'USB\\VID_32BB&PID_0004\\HiBy_R1', cls: 'USB', service: 'USBSTOR', desc: 'R1' }])
+    : windowsUsbQuery);
   const jobs = new Map();
   // One queue per device spec: hibysync serves one session, so jobs for the same HiBy run one
   // at a time, while another HiBy is not held up. "devices" (discovery) needs no session and
@@ -471,7 +500,12 @@ export function createApp(options = {}) {
         return await upload(req, res, url);
       }
       if (req.method === 'POST' && url.pathname === '/api/firmware') {
-        return await firmwareUpload(req, res);
+        return await firmwareUpload(req, res, url);
+      }
+      // the HiBy players on USB as Windows describes them (model detection in storage/DAC mode)
+      if (req.method === 'GET' && url.pathname === '/api/usb-players') {
+        const text = await usbQuery();
+        return send(res, 200, { supported: text !== null, devices: text === null ? [] : parsePnp(text) });
       }
       if (m) {
         const job = jobs.get(m[1]);
@@ -790,7 +824,10 @@ export function createApp(options = {}) {
   // Receives an official firmware file the user picked into a private temporary folder, then
   // runs "byos-cli firmware-fetch --from" on it: byos-cli checks it (size, MD5, SHA-256) and
   // keeps its own copy. The temporary copy is deleted when the job ends.
-  async function firmwareUpload(req, res) {
+  async function firmwareUpload(req, res, url) {
+    // the player the user chose: byos-cli then says when the file is another player's firmware
+    const model = url?.searchParams.get('model') || undefined;
+    if (model !== undefined && !/^[a-z0-9_]{1,32}$/.test(model)) throw new UsageError('model: a player id');
     const length = Number(req.headers['content-length']);
     if (!Number.isFinite(length) || length <= 0 || length > MAX_FIRMWARE) throw new UsageError('bad Content-Length');
     if (resolved.error) throw Object.assign(new Error(resolved.error), { status: 503 });
@@ -800,7 +837,7 @@ export function createApp(options = {}) {
     let job;
     try {
       await pipeline(req, createWriteStream(local, { flags: 'wx' }));
-      job = startJob('firmware-fetch', { from: local }, cleanup);
+      job = startJob('firmware-fetch', { from: local, model }, cleanup);
     } catch (e) {
       cleanup();
       throw e;
@@ -902,7 +939,7 @@ function demoUpdater() {
   const current = /^\d+\.\d+\.\d+(-beta(\.\d+)?)?$/.test(process.env.BYOS_MOCK_APP_VERSION ?? '') ? process.env.BYOS_MOCK_APP_VERSION : '0.9.0';
   const others = DEMO_OTHERS.filter((v) => v.version !== current);
   const d = demoRelease({ current, latest: none ? current : '0.9.1', others });
-  const home = path.join(os.tmpdir(), 'byos-desktop-mock-home');
+  const home = demoDir('home');
   rmSync(path.join(home, 'updates'), { recursive: true, force: true });
   return new AppUpdater({ version: d.current, home, keys: [d.key.pub], api: DEMO_API, downloads: DEMO_DOWNLOADS, fetch: d.fetch });
 }

@@ -528,6 +528,9 @@ static int ota_name_ok(const char *n)
 static int ota_parse(const char *js, struct ota_info *o)
 {
     memset(o, 0, sizeof *o);
+#ifdef HM_MODEL_R1
+    (void)js; return -1;    /* R1: no online update until the per-model format (docs/OTA.md, format 2) is in this client; card updates work */
+#endif
     if (!oj_valid(js)) return -1;
     char tmp[32]; long long n; const char *v, *pl;
     if (oj_str(oj_get(js, "product"), tmp, sizeof tmp) < 0 || strcmp(tmp, "hibyos")) return -1;

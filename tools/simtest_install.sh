@@ -13,6 +13,12 @@
 #   SIM_BB     command that runs the player's own busybox, e.g.
 #              "qemu-mipsel-static -L ROOTFS ROOTFS/bin/busybox": the installer and every tool
 #              it calls (awk, dd, sha256sum, cp...) then run with that busybox, not the PC's
+#   SRC_SD_R1  a ByOS folder with the HiBy R1 payload, payload-r1/ ("make_payload.py --model r1";
+#              default: SRC_SD if it has payload-r1/). Without one the R1 cases (17-21) are skipped.
+#   STOCKRES_R1  usr/resource of YOUR unpacked official R1 V2.0 firmware
+#              (default ~/hiby/r1v20/extracted/rootfs/usr/resource)
+# The simulated player is an R3 II (2025) (usr/share/web/hostname "R3II_2025") except in the R1
+# cases, where it says "R1" and has the R1's own theme folders (theme1, theme2; no theme3).
 # The official files that ByOS edits are rebuilt from STOCKRES with tools/vendor_edits.py
 # into /tmp/hisim_vendor (never inside the repository).
 R=$(cd "$(dirname "$0")/.." && pwd)
@@ -44,11 +50,21 @@ reset_dev()
     rm -rf $T; mkdir -p $T/bin $T/data/hibymod $T/sd $T/tmp $T/res $T/rootbin
     # recursos "del rootfs": fabrica + nuestros ficheros del overlay + los ficheros oficiales
     # editados por el parcheador (como en el .upt). "reset_dev stock": without those edits.
+    # SIM_MODEL=r1: the R1's own theme folders, untouched (its firmware gets no R3 II artwork
+    # and no layout edits: tools/build.py OVERLAY_SKIP, vendor_edits.json "models")
+    if [ "$SIM_MODEL" = r1 ]; then
+        for s in layout/theme1 layout/theme2 litegui/theme1 litegui/theme2; do
+            mkdir -p $T/res/$s; cp -a $STOCKRES_R1/$s/. $T/res/$s/
+        done
+        echo R1 > $T/webhost
+    else
     for s in layout/theme2 layout/theme3 litegui/theme2 litegui/theme3; do
         mkdir -p $T/res/$s; cp -a $STOCKRES/$s/. $T/res/$s/
         [ -d $R/overlay/usr/resource/$s ] && cp -a $R/overlay/usr/resource/$s/. $T/res/$s/
         [ "$1" != stock ] && [ -d $VEND/usr/resource/$s ] && cp -a $VEND/usr/resource/$s/. $T/res/$s/
     done
+        echo R3II_2025 > $T/webhost
+    fi
     # /usr/bin of the firmware: the installer itself (what hiby_player.sh and S95hibymod call)
     cp ${2:-$INST} $T/rootbin/hibyos_install.sh
     # vista "de solo lectura" de / (montaje bind sin los montajes de encima)
@@ -62,6 +78,8 @@ rmdir "\$4" 2>/dev/null; ln -sfn "\$3" "\$4"; echo "\$*" >> $T/mount.log
 X
     printf '#!/bin/sh\nrm -f "$1"; mkdir -p "$1"\n' > $T/bin/umount
     printf '#!/bin/sh\nexit 0\n' > $T/bin/sync
+    # restart_player (no 8 MiB block after an install, as on a PC): never the PC's own reboot
+    printf '#!/bin/sh\necho "reboot $*" >> %s/reboot.log\nexit 0\n' $T > $T/bin/reboot
     # with SIM_BB every tool the installer calls is the player's busybox
     if [ -n "$SIM_BB" ]; then
         for a in awk cat chmod cmp cp cut date dd df dirname du find grep head md5sum mkdir mv rm sed sha256sum sleep tail touch tr wc; do
@@ -78,7 +96,8 @@ remanifest() { (cd $1 && find . -type f ! -name MANIFEST.md5 | sed 's#^\./##' | 
 PCPATH=$PATH
 export HIBYOS_HM=$T/data/hibymod HIBYOS_DATA=$T/data HIBYOS_SD=$T/sd \
     HIBYOS_SD_RE=" $T/sd " HIBYOS_RES=$T/res HIBYOS_MOUNTS=$T/mounts HIBYOS_ROOTFS=$T/proot \
-    HIBYOS_TMP=$T/tmp HIBYOS_WAIT=2 HIBYOS_ROOTBIN=$T/rootbin
+    HIBYOS_TMP=$T/tmp HIBYOS_WAIT=2 HIBYOS_ROOTBIN=$T/rootbin \
+    HIBYOS_WEBHOST=$T/webhost HIBYOS_USERINI=$T/data/user.ini
 # the firmware's copy of the installer (it hands over to a newer valid one in sys/, docs/OTA.md);
 # the test doubles (mount, umount, sync) and SIM_BB tools are only in the installer's PATH
 run() { PATH=$T/bin:$PCPATH $SH $T/rootbin/hibyos_install.sh "$@"; }
@@ -129,6 +148,9 @@ chk "9 fondos en /Pictures de la SD" "[ \$(ls $T/sd/Pictures | wc -l) = 9 ]"
 chk "install.log en la SD" "grep -q 'instalado' $T/sd/ByOS/install.log"
 chk "nada de estado de usuario creado (launcher.conf)" "[ ! -f $H/shell/launcher.conf ]"
 grep instalado $T/sd/ByOS/install.log | tail -1 | sed 's/^/       /'
+touch $T/stamp; sleep 1
+run verify; rc=$?
+chk "verify on the clean install: 0, and it writes nothing in /usr/data" "[ $rc = 0 ] && [ -z \"\$(snap)\" ] && grep -q 'verify: .*coinciden con la SD' $T/sd/ByOS/install.log"
 
 echo; echo "=== 2. misma version: no hace nada"
 touch $T/stamp; sleep 1
@@ -151,6 +173,47 @@ chk "mirror_on y vista espejo" "[ -f $H/mirror_on ] && same mirror/layout/theme3
 chk "iconos transparentes en el tema" "cmp -s $PL/mirror/litegui/theme3/launcher/music.png $H/theme/litegui/theme3/launcher/music.png"
 touch $T/stamp; sleep 1; run boot
 chk "siguiente arranque: sin escrituras" "[ -z \"\$(snap)\" ]"
+sd_in   # (out since case 3)
+run verify; chk "verify with the mirror home active: 0" "[ \$? = 0 ]"
+
+echo; echo "=== 4b. verify finds a wrong installed file; install puts it right"
+cp $H/shell/home_btn.ov $T/keep.ov; printf 'x' >> $H/shell/home_btn.ov
+run verify; rc=$?
+chk "a changed payload file: verify 1 and names it" "[ $rc = 1 ] && tail -n 1 $T/sd/ByOS/install.log | grep -q 'shell/home_btn.ov'"
+cp $T/keep.ov $H/shell/home_btn.ov
+# the shell edits volume.dlg on purpose (Settings > Sound > Volume Indicator: "visible":"hide" lines)
+VD=$H/theme/layout/theme3/dialog/volume.dlg; cp $VD $T/keep.dlg
+sed -i 's/^\([[:space:]]*\)"imageview":true/\1"visible":"hide",\n\1"imageview":true/; s/^\([[:space:]]*\)"progress_bar":true/\1"visible":"hide",\n\1"progress_bar":true/' $VD
+run verify; rc=$?
+chk "volume.dlg with the shell's hide lines (ByOS indicator): verify 0" "[ $rc = 0 ] && ! cmp -s $T/keep.dlg $VD"
+sed -i '/"visible":"hide",/d' $VD
+run verify; chk "volume.dlg without any hide line (HiBy indicator): verify 0" "[ \$? = 0 ]"
+printf '\n{"broken":1}\n' >> $VD
+run verify; rc=$?
+chk "volume.dlg really changed: verify 1 and names it" "[ $rc = 1 ] && tail -n 1 $T/sd/ByOS/install.log | grep -q 'dialog/volume.dlg'"
+cp $T/keep.dlg $VD
+# what two installers racing left on the player (VM 18-12): the About layout as the status bar
+cp $H/theme/layout/theme3/topbar/topbar.view $T/keep.view
+cp $H/theme/layout/theme3/hiby_about_dev.view $H/theme/layout/theme3/topbar/topbar.view
+touch $T/stamp; sleep 1
+run verify; rc=$?
+chk "a derived file replaced by another layout (topbar.view <- About): verify 1 and names it" "[ $rc = 1 ] && tail -n 1 $T/sd/ByOS/install.log | grep -q 'theme/layout/theme3/topbar/topbar.view'"
+chk "verify changed nothing" "[ -z \"\$(snap)\" ] && cmp -s $H/theme/layout/theme3/hiby_about_dev.view $H/theme/layout/theme3/topbar/topbar.view"
+tail -n 1 $T/sd/ByOS/install.log | sed 's/^/       /'
+run install >/dev/null; rc=$?
+chk "install repairs it: right topbar.view, verify 0" "[ $rc = 0 ] && same theme/layout/theme3/topbar/topbar.view $H/theme/layout/theme3/topbar/topbar.view && run verify"
+sd_out; run verify; chk "verify without the card: 2" "[ \$? = 2 ]"
+
+echo; echo "=== 4c. two installers started in the same moment: one installs, the other leaves"
+sd_in; n0=$(wc -l < $T/sd/ByOS/install.log)
+run install >/dev/null 2>&1 & p1=$!
+run install >/dev/null 2>&1 & p2=$!
+wait $p1; wait $p2
+tail -n +$((n0 + 1)) $T/sd/ByOS/install.log > $T/race.log
+chk "exactly one 'instalando' and one 'otra instalacion en curso'" "[ \$(grep -c instalando $T/race.log) = 1 ] && [ \$(grep -c 'otra instalacion en curso' $T/race.log) = 1 ]"
+chk "and the result verifies" "run verify"
+grep -E 'instalando|otra instalacion' $T/race.log | sed 's/^/       /'
+sd_out
 
 echo; echo "=== 5. actualizacion (S95 'late', tema montado) conservando el estado del usuario"
 # estado del usuario
@@ -249,6 +312,7 @@ chk "topbar.view: the firmware's own file stays" "cmp -s $T/proot$T/res/layout/t
 chk "it is logged and not listed as ours" "grep -q 'derive: theme/layout/theme3/topbar/topbar.view skipped' $T/sd/ByOS/install.log && ! grep -qx theme/layout/theme3/topbar/topbar.view $H/payload_files"
 chk "the other derived files are right" "same theme/layout/theme3/launcher/hiby_launcher_apps.view $H/theme/layout/theme3/launcher/hiby_launcher_apps.view && same theme/layout/theme3/dialog/volume.dlg $H/theme/layout/theme3/dialog/volume.dlg && same theme/layout/theme3/hiby_about_dev.view $H/theme/layout/theme3/hiby_about_dev.view"
 grep 'derive:' $T/sd/ByOS/install.log | tail -1 | sed 's/^/       /'
+run verify; chk "verify: 0 (the skipped optional layout is the firmware's own, not checked)" "[ \$? = 0 ]"
 
 echo; echo "=== 12. the home screen layout of the firmware is not a known version: refused, nothing changed"
 reset_dev; alter layout/theme3/launcher/hiby_launcher_apps.view; sd_in; put_payload
@@ -303,6 +367,77 @@ else
 fi
 rm -f $OLDINST
 
+fi
+
+# ---------------------------------------------------------------- players (HiBy R1)
+# The R1 reads its own folder ByOS/payload-r1 and refuses a payload of another player; an R3 II
+# never takes an R1 payload. dark_theme: 2 on the R3 II, 1 on the R1 (theme2 is its dark theme).
+echo; echo "=== 17. R3 II: dark_theme sets 2, theme colour off"
+reset_dev; sd_in; put_payload
+head -c 1024 /dev/zero > $T/data/user.ini; printf '\001' | dd of=$T/data/user.ini bs=1 seek=992 conv=notrunc 2>/dev/null
+run boot
+chk "user.ini 0x1c = 2, 0x3e0 = 0" "[ \"\$(od -An -tu1 -j28 -N1 $T/data/user.ini | tr -d ' ')\" = 2 ] && [ \"\$(od -An -tu1 -j992 -N1 $T/data/user.ini | tr -d ' ')\" = 0 ]"
+
+SRC_SD_R1=${SRC_SD_R1:-$SRC_SD}
+STOCKRES_R1=${STOCKRES_R1:-$HOME/hiby/r1v20/extracted/rootfs/usr/resource}
+PR1=$SRC_SD_R1/payload-r1
+if [ -f $PR1/VERSION ] && [ -d $STOCKRES_R1/layout/theme2 ]; then
+V1=$(cat $PR1/VERSION)
+put_both() { rm -rf $T/sd/ByOS; mkdir -p $T/sd/ByOS; cp -a $PL $T/sd/ByOS/payload; cp -a ${1:-$PR1} $T/sd/ByOS/payload-r1; }
+
+echo; echo "=== 18. R1: fresh install from ByOS/payload-r1 (the R3 II payload next to it is ignored)"
+SIM_MODEL=r1; reset_dev; sd_in; put_both
+head -c 1024 /dev/zero > $T/data/user.ini
+run boot; rc=$?
+chk "sale con 0, payload_version = $V1 (the R1 payload)" "[ $rc = 0 ] && [ \"\$(cat $H/payload_version 2>/dev/null)\" = $V1 ]"
+chk "the R1 binaries (hibyshell, hibymod_disp.so) and its shell assets" "cmp -s $PR1/bin/hibyshell $H/shell/hibyshell && cmp -s $PR1/bin/hibymod_disp.so $H/preload/hibymod_disp.so && cmp -s $PR1/shell/wall.raw $H/shell/wall.raw && cmp -s $PR1/shell/home.sig $H/shell/home.sig && [ -f $H/preload_ok ]"
+chk "R1 wall.raw is 320x533" "[ \$(wc -c < $H/shell/wall.raw) = $((320 * 533 * 2)) ]"
+chk "no theme, no mirror, no launcher backups (no ByOS theme for the R1 yet)" "[ ! -e $H/theme ] && [ ! -e $H/payload_mirror ] && [ ! -e $H/mirror_bak ] && [ ! -e $H/launcher_view.bak ] && [ ! -f $H/mirror_on ] && [ -z \"\$(tr -d ' \n' < $H/payload_subs)\" ]"
+chk "user.ini 0x1c = 1 (R1 dark theme)" "[ \"\$(od -An -tu1 -j28 -N1 $T/data/user.ini | tr -d ' ')\" = 1 ]"
+chk "wallpapers in /Pictures are 533 rows (9)" "[ \$(ls $T/sd/Pictures | wc -l) = 9 ] && cmp -s $PR1/Pictures/Aurora.png $T/sd/Pictures/Aurora.png"
+chk "the R3 II shell was not installed" "! cmp -s $PL/bin/hibyshell $H/shell/hibyshell"
+touch $T/stamp; sleep 1
+run verify; rc=$?
+chk "verify: 0 and writes nothing" "[ $rc = 0 ] && [ -z \"\$(snap)\" ]"
+run boot; chk "second boot: nothing to do, no writes" "[ -z \"\$(snap)\" ]"
+grep instalado $T/sd/ByOS/install.log | tail -1 | sed 's/^/       /'
+
+echo; echo "=== 19. R1 with only an R3 II payload on the card: nothing installed"
+SIM_MODEL=r1; reset_dev; sd_in; rm -rf $T/sd/ByOS; mkdir -p $T/sd/ByOS; cp -a $PL $T/sd/ByOS/payload
+touch $T/stamp; sleep 1
+run boot; rc=$?
+chk "boot 0, not installed, R3 II binaries not copied" "[ $rc = 0 ] && [ ! -f $H/payload_version ] && [ ! -f $H/shell/hibyshell ]"
+run late; chk "late 1 (nothing to do)" "[ \$? = 1 ]"
+
+echo; echo "=== 20. a payload of the other player in a player's folder: refused, nothing changed"
+P6=$T/../hisim_p6; rm -rf $P6; mkdir -p $P6; cp -a $PR1 $P6/payload-r1
+echo r3ii_2025 > $P6/payload-r1/MODEL; remanifest $P6/payload-r1
+SIM_MODEL=r1; reset_dev; sd_in; rm -rf $T/sd/ByOS; mkdir -p $T/sd/ByOS; cp -a $P6/payload-r1 $T/sd/ByOS/
+touch $T/stamp; sleep 1
+run boot; rc=$?
+chk "R1, payload-r1 whose MODEL says r3ii_2025: refused, only install_failed written" "[ $rc = 0 ] && [ ! -f $H/payload_version ] && [ \"\$(snap)\" = './hibymod/install_failed' ] && grep -q 'para otro reproductor (r3ii_2025)' $T/sd/ByOS/install.log"
+SIM_MODEL=; reset_dev; sd_in; rm -rf $T/sd/ByOS; mkdir -p $T/sd/ByOS; cp -a $PR1 $T/sd/ByOS/payload
+touch $T/stamp; sleep 1
+run boot; rc=$?
+chk "R3 II, the R1 payload renamed to ByOS/payload: refused, only install_failed written" "[ $rc = 0 ] && [ ! -f $H/payload_version ] && [ \"\$(snap)\" = './hibymod/install_failed' ] && grep -q 'para otro reproductor (r1)' $T/sd/ByOS/install.log"
+reset_dev; sd_in; rm -rf $T/sd/ByOS; mkdir -p $T/sd/ByOS; cp -a $PR1 $T/sd/ByOS/payload-r1
+run boot; chk "R3 II with only ByOS/payload-r1: nothing installed" "[ ! -f $H/payload_version ] && [ ! -f $H/shell/hibyshell ]"
+rm -rf $P6
+
+echo; echo "=== 21. R1: update keeps the user's state; HIBYOS_MODEL overrides the hostname"
+SIM_MODEL=r1; reset_dev; sd_in; put_both; run boot
+printf 'wall x\n' > $H/shell/launcher.conf
+P7=$T/../hisim_p7; rm -rf $P7; cp -a $PR1 $P7; echo 9.9.13 > $P7/VERSION; printf 'NUEVO' > $P7/shell/home_bar.ov; remanifest $P7
+put_both $P7; run late; rc=$?
+chk "late 0, 9.9.13, changed layer, launcher.conf kept" "[ $rc = 0 ] && [ \"\$(cat $H/payload_version)\" = 9.9.13 ] && [ \"\$(cat $H/shell/home_bar.ov)\" = NUEVO ] && grep -q 'wall x' $H/shell/launcher.conf"
+rm -rf $P7
+SIM_MODEL=; reset_dev; sd_in; put_both
+HIBYOS_MODEL=r1 run boot
+chk "HIBYOS_MODEL=r1 on a player that says R3II_2025: the R1 payload" "[ \"\$(cat $H/payload_version 2>/dev/null)\" = $V1 ] && cmp -s $PR1/bin/hibyshell $H/shell/hibyshell"
+HIBYOS_MODEL=r9 run status >/dev/null 2>&1; chk "an unknown HIBYOS_MODEL stops (1)" "[ \$? = 1 ]"
+SIM_MODEL=
+else
+    echo; echo "=== 18-21. (skipped: no payload-r1 in $SRC_SD_R1 or no R1 firmware in $STOCKRES_R1)"
 fi
 
 echo

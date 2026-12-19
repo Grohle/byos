@@ -1,0 +1,156 @@
+#!/bin/sh
+# S00bootguard: boot guard for the ByOS kernel (os/kernel44) on the HiBy R3 II (2025)
+# and HiBy R1. PROTOTYPE, tested only in the X1600 VM (docs/research_bootloader.md §6).
+#
+# Install as /etc/init.d/S00bootguard (mode 755) in the rootfs that runs on our kernel.
+# The stock rcS runs it first, before mdev. It returns at once and leaves two
+# background watchers. What it protects against, and what it does not:
+#
+#   1. Boot counter in the "ota" partition, erase block 2 (offset 0x40000; the stock
+#      firmware uses only block 0 = "ota:kernel|kernel2" and block 1 = "theme:N").
+#      +1 at every start, back to 0 once the system is healthy (HEALTH_PROC up for
+#      HEALTH_SECS). A start that is not healthy after DEADLINE s is a failed start.
+#      After MAX_FAILS failed starts the guard writes "ota:kernel2" to block 0 exactly
+#      like the stock /usr/bin/bootmode.sh Recovery, so the stock SPL boots the stock
+#      recovery (kernel2/rootfs2), which reflashes the .upt from the SD card root.
+#      A start that hangs so hard that this script never runs again also counts: the
+#      watchdog resets it, and the next start that reaches this script finds the
+#      counter above MAX_FAILS.
+#   2. Hardware watchdog armed here (bgwd, WD_TIMEOUT s), fed only until the system is
+#      healthy or DEADLINE + 15 s has passed: a userland that wedges is reset.
+#   3. Recovery key: press and hold the PC28 key (PREV on the R3 II, NEXT on the R1)
+#      for KEY_HOLD x 100 ms while the boot logo is shown (KEY_WINDOW s after the
+#      stock key driver loads) -> stock recovery. Do NOT hold it before switching on:
+#      PC28 is also the SoC's BOOT_SEL1 pin (X1600 datasheet §3.5.4, unverified on
+#      the device), so held at power-on it may select the boot ROM's USB boot.
+#
+# Not covered: a kernel that never reaches userspace (bad image, early crash, panic
+# before init). The stock SPL then keeps loading it (it has no fallback); only the R1
+# Volume Up recovery level, or the boot ROM, can help. Verify the image before flashing.
+#
+# Config: /etc/bootguard.conf (sourced, same variable names). Off: BOOTGUARD=off.
+
+BOOTGUARD=on
+MAX_FAILS=2          # failed starts in a row; the next start goes to stock recovery
+DEADLINE=180         # s from this script until the system must be healthy
+HEALTH_PROC=hiby_player
+HEALTH_SECS=20       # the health process must keep the same pid this long
+WD_TIMEOUT=30        # hardware watchdog timeout (s), see bgwd
+KEY_WAIT=60          # s to wait for the stock GPIO key driver (keyboard_gpio_add)
+KEY_WINDOW=12        # s the recovery key is watched once the driver is up
+KEY_HOLD=15          # consecutive 100 ms samples with PC28 high = 1.5 s
+CNT_OFF=0x40000      # counter: ota partition, erase block 2
+GPIOC_PIN=0x10010200 # X1600 GPIO port C PIN register (bit 28 = PC28, active high)
+BGWD=/usr/bin/bgwd
+OKFILE=/tmp/bootguard.healthy
+[ -f /etc/bootguard.conf ] && . /etc/bootguard.conf
+[ "$1" = start ] || [ -z "$1" ] || exit 0
+[ "$BOOTGUARD" = on ] || exit 0
+
+log() {
+    echo "bootguard: $*" > /dev/console 2>/dev/null
+    echo "bootguard: $*" > /dev/kmsg 2>/dev/null
+    echo "$(cut -d' ' -f1 /proc/uptime) $*" >> /tmp/bootguard.log
+}
+
+# device nodes: this runs before mdev
+mk() { [ -e "$2" ] || mknod "$2" c "${1%%:*}" "${1##*:}" 2>/dev/null; }
+for d in /sys/class/mtd/mtd*; do
+    n=${d##*/}; case $n in *ro) continue ;; esac
+    [ -r "$d/dev" ] && mk "$(cat "$d/dev")" "/dev/$n"
+done
+mk 1:1 /dev/mem
+mk 1:11 /dev/kmsg
+[ -f /dev/console ] && rm -f /dev/console      # never a plain file (the stock /dev is a fresh tmpfs)
+mk 5:1 /dev/console
+[ -r /sys/class/misc/watchdog/dev ] && mk "$(cat /sys/class/misc/watchdog/dev)" /dev/watchdog
+
+OTA=$(sed -n 's/^\(mtd[0-9]*\):.*"ota"$/\1/p' /proc/mtd)
+[ -n "$OTA" ] && [ -e "/dev/$OTA" ] || { log "no ota partition: guard off"; exit 0; }
+OTA=/dev/$OTA
+
+str_read() {    # str_read OFFSET -> the 256-byte string at OFFSET (printable part)
+    nanddump -q -s "$1" -l 2048 -a "$OTA" 2>/dev/null | head -c 256 | tr -cd 'a-z0-9:_-'
+}
+str_write() {   # str_write OFFSET STRING: one erase block, 256-byte space-padded string
+    flash_erase -q "$OTA" "$1" 1 >/dev/null 2>&1 || return 1
+    printf "%-256s" "$2" | nandwrite -q -s "$1" -p "$OTA" - >/dev/null 2>&1 || return 1
+    [ "$(str_read "$1")" = "$2" ]
+}
+cnt_read() { v=$(str_read "$CNT_OFF"); v=${v#byos-boot:}; case $v in ''|*[!0-9]*) echo 0 ;; *) echo "$v" ;; esac; }
+
+reboot_now() {
+    sync; sleep 1                                  # let the console drain
+    echo wdt > /proc/jz/reset/reset 2>/dev/null   # SDK reset driver: watchdog restart
+    sleep 3
+    reboot -f                                      # last resort (powers some units off)
+}
+
+to_recovery() {
+    log "-> stock recovery ($*)"
+    if str_write 0 "ota:kernel2" || str_write 0 "ota:kernel2"; then
+        log "ota flag now: $(str_read 0); restarting"
+    else
+        log "ERROR: could not write ota:kernel2 (flag reads '$(str_read 0)')"
+    fi
+    reboot_now
+}
+
+n=$(( $(cnt_read) + 1 ))
+str_write "$CNT_OFF" "byos-boot:$n" || log "WARNING: boot counter not writable"
+log "start $n (recovery after $MAX_FAILS failed starts), flag $(str_read 0)"
+[ "$n" -gt "$MAX_FAILS" ] && to_recovery "$((n - 1)) starts in a row never became healthy"
+
+# watchdog backstop: armed now, fed until healthy (OKFILE) or DEADLINE + 15 s
+if [ -x "$BGWD" ] && [ -e /dev/watchdog ]; then
+    { "$BGWD" "$WD_TIMEOUT" $((DEADLINE + 15)) "$OKFILE" </dev/null
+      echo "bootguard: watchdog helper exited ($?)"; } 2>&1 | while read -r l; do log "${l#bootguard: }"; done &
+else
+    log "no watchdog helper ($BGWD) or /dev/watchdog: hangs are not reset"
+fi
+
+# health watcher
+(
+    t0=$(cut -d. -f1 /proc/uptime); pid=; since=0
+    while :; do
+        now=$(cut -d. -f1 /proc/uptime)
+        p=$(pidof "$HEALTH_PROC" 2>/dev/null | cut -d' ' -f1)
+        if [ -n "$p" ] && [ "$p" = "$pid" ]; then
+            if [ $((now - since)) -ge "$HEALTH_SECS" ]; then
+                str_write "$CNT_OFF" "byos-boot:0" || log "WARNING: counter not cleared"
+                : > "$OKFILE"
+                log "healthy ($HEALTH_PROC pid $p up ${HEALTH_SECS} s): counter 0, watchdog released"
+                exit 0
+            fi
+        else
+            pid=$p; since=$now
+        fi
+        if [ $((now - t0)) -ge "$DEADLINE" ]; then
+            if [ "$(cnt_read)" -ge "$MAX_FAILS" ]; then
+                to_recovery "start $n not healthy after $DEADLINE s"
+            fi
+            log "start $n not healthy after $DEADLINE s: restarting"
+            reboot_now
+        fi
+        sleep 2
+    done
+) </dev/null >/dev/null 2>&1 &
+
+# recovery key watcher (PC28 high), only once the stock key driver owns the pin
+(
+    i=0
+    while [ ! -d /sys/module/keyboard_gpio_add ] && [ $i -lt "$KEY_WAIT" ]; do sleep 1; i=$((i + 1)); done
+    [ -d /sys/module/keyboard_gpio_add ] || { log "key driver not loaded: no recovery key"; exit 0; }
+    sleep 1
+    log "recovery key window open ($KEY_WINDOW s): hold PREV (R3 II) / NEXT (R1) for $((KEY_HOLD * 100)) ms"
+    held=0; s=0
+    while [ $s -lt $((KEY_WINDOW * 10)) ]; do
+        v=$(devmem "$GPIOC_PIN" 32 2>/dev/null) || break
+        if [ $(( (v >> 28) & 1 )) = 1 ]; then held=$((held + 1)); else held=0; fi
+        [ $held -ge "$KEY_HOLD" ] && to_recovery "recovery key held"
+        usleep 100000; s=$((s + 1))
+    done
+    log "recovery key window closed"
+) </dev/null >/dev/null 2>&1 &
+
+exit 0

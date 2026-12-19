@@ -1297,22 +1297,31 @@ static const char *mu_back_label(void)
 }
 /* barra de estado sobre negro: debajo esta el inicio de fabrica, cuya barra es transparente
  * sobre el fondo (compose_statusbar: fondo oscurecido * (1 - a) + icono). Se recupera la
- * cobertura a de cada pixel y se pinta en gris sobre negro, como en las apps de iOS. */
+ * cobertura a de cada pixel y el color del icono, y se pinta sobre negro como en las apps de iOS:
+ * los iconos blancos quedan en gris (a), los de color conservan su color (la bateria verde al
+ * cargar, roja con poca carga). Antes todo salia en gris y la bateria cargando perdia el verde. */
 static void mu_statusbar(uint16_t *d)
 {
-    if (!is_home(fr1)) { memcpy(d, fr1, 30 * W * 2); return; }
-    for (int y = 0; y < 30; y++) {
-        int k = 22 + y * 10 / 30;
+    if (!is_home(fr1)) { memcpy(d, fr1, HM_SB_H * W * 2); return; }
+    for (int y = 0; y < HM_SB_H; y++) {
+        int k = 22 + y * 10 / HM_SB_H;
         const uint16_t *s = fr1 + y * W, *w = wall + y * W; uint16_t *o = d + y * W;
         for (int x = 0; x < W; x++) {
             uint16_t p = s[x], b = dim565(w[x], k);
-            int pr = p >> 11, pg = (p >> 5) & 63, pb = p & 31, br = b >> 11, bg = (b >> 5) & 63, bb = b & 31;
+            int P[3] = { (p >> 11) * 255 / 31, ((p >> 5) & 63) * 255 / 63, (p & 31) * 255 / 31 };
+            int B[3] = { (b >> 11) * 255 / 31, ((b >> 5) & 63) * 255 / 63, (b & 31) * 255 / 31 };
             int a = 0;                                 /* 0..255 */
-            if (pr > br && br < 31) { int t = (pr - br) * 255 / (31 - br); if (t > a) a = t; }
-            if (pg > bg && bg < 63) { int t = (pg - bg) * 255 / (63 - bg); if (t > a) a = t; }
-            if (pb > bb && bb < 31) { int t = (pb - bb) * 255 / (31 - bb); if (t > a) a = t; }
+            for (int c = 0; c < 3; c++) if (P[c] > B[c] && B[c] < 255) { int t = (P[c] - B[c]) * 255 / (255 - B[c]); if (t > a) a = t; }
             if (a > 255) a = 255;
-            o[x] = rgb(a, a, a);
+            if (a < 8) { o[x] = 0; continue; }
+            int f[3];                                  /* color del icono: (P - B * (1 - a)) / a */
+            for (int c = 0; c < 3; c++) { int v = (P[c] - B[c] * (255 - a) / 255) * 255 / a; f[c] = v < 0 ? 0 : v > 255 ? 255 : v; }
+            /* only clearly coloured, solid parts keep their colour: at low coverage the recovered
+             * colour is noise (the grey Bluetooth icon came out blue over the wallpaper) */
+            int mx = f[0] > f[1] ? f[0] : f[1], mn = f[0] < f[1] ? f[0] : f[1];
+            if (f[2] > mx) mx = f[2]; if (f[2] < mn) mn = f[2];
+            if (a < 100 || mx - mn < 100) { o[x] = rgb(a, a, a); continue; }
+            o[x] = rgb(f[0] * a / 255, f[1] * a / 255, f[2] * a / 255);
         }
     }
 }

@@ -297,7 +297,7 @@ static void cc_render(uint16_t *dst, const uint16_t *blur, int pressed)
     memcpy(dst, blur, HM_FRAME_BYTES);
     /* barra de estado nitida encima (como iOS): la del reproductor es negra con glifos
      * claros, asi que su brillo sirve de alfa premultiplicado sobre el desenfoque */
-    if (cc_under && has_statusbar(fr1)) for (int i = 0; i < 30 * W; i++) {
+    if (cc_under && has_statusbar(fr1)) for (int i = 0; i < HM_SB_H * W; i++) {
         uint16_t q = fr1[i]; int r = q >> 11, g = (q >> 5) & 63, b = q & 31, a = r * 2 > g ? r * 2 : g; if (b * 2 > a) a = b * 2;
         if (!a) continue;
         uint16_t bg = dst[i]; int na = 63 - a;

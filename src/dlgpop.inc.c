@@ -28,6 +28,21 @@ struct hd_def {
     short lx0, ly0, lx1, ly1;           /* rows lifted into the sheet (0 = none) */
     short t0x, t0y, t1x, t1y;           /* taps on HiBy's buttons for the left / right button */
 };
+#ifdef HM_MODEL_R1
+/* HiBy R1 V2.0 (logical 320x533): the confirm family has its buttons across the bottom (rows
+ * 473-533, taps at 503) and its text in rows ~173-273. The other dialogs were not measured on the
+ * R1: hold 0 = the library does not freeze for them and HiBy shows its own dialog. */
+static const struct hd_def hd_defs[HD_N] = {
+    [HD_CONFIRM]   = { "confirm.dlg", 1, 1, 0, 0, 0, 0, 4, 160, 316, 290, 80, 503, 240, 503 },
+    [HD_PWRSAVE]   = { "power_save_shutdown_timer.dlg", 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 240, 503, 80, 503 },
+    [HD_LINEOUT]   = { "output_select.dlg", 1, 4, 0, 0, 0, 0, 0, 0, 0, 0, 80, 503, 240, 503 },
+    [HD_NOTICE]    = { "notice.dlg", 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+    [HD_NOSUPPORT] = { "song_nosupport.dlg", 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+    [HD_WORKING]   = { "data_dealing.dlg", 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+    [HD_SHUTDOWN]  = { "shutdown_timer.dlg", 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+    [HD_LOWBATT]   = { "notice_second.dlg", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+};
+#else
 static const struct hd_def hd_defs[HD_N] = {
     [HD_CONFIRM]   = { "confirm.dlg", 1, 1, 0, 0, 0, 0, 4, 160, 316, 262, 80, 448, 240, 448 },
     [HD_PWRSAVE]   = { "power_save_shutdown_timer.dlg", 1, 1, 0, 0, 0, 0, 4, 206, 316, 252, 240, 448, 80, 448 },
@@ -38,6 +53,7 @@ static const struct hd_def hd_defs[HD_N] = {
     [HD_SHUTDOWN]  = { "shutdown_timer.dlg", 1, 3, 10, 163, 310, 363, 14, 259, 306, 307, 0, 0, 0, 0 },
     [HD_LOWBATT]   = { "notice_second.dlg", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
 };
+#endif
 static int hd_off = -1, hd_k = -1, hd_cand = -1, hd_held, hd_batt, hd_miss, hd_suppress;
 static uint32_t hd_vseq, hd_holds_seen, hd_lift_frames = ~0u, hd_miss_frames;
 static double hd_cand_t, hd_hold_t, hd_t0;
@@ -71,7 +87,7 @@ static int hd_sig(int k, const uint16_t *img)
 {
     const struct hd_def *d = &hd_defs[k];
     if (d->sig == 1) return is_hiby_modal(img);
-    if (d->sig == 4) return px_near(img[424 * W + 308], 0x04FE) && px_near(img[424 * W + 12], 0x18E3) && px_near(img[452 * W + 300], 0x04FE) && px_near(img[452 * W + 20], 0x18E3);
+    if (d->sig == 4) return px_near(img[SK_MODAL_Y0 * W + 308], 0x04FE) && px_near(img[SK_MODAL_Y0 * W + 12], SK_MODAL_GREY) && px_near(img[SK_MODAL_Y1 * W + 300], 0x04FE) && px_near(img[SK_MODAL_Y1 * W + 20], SK_MODAL_GREY);
     if (d->sig < 2) return 0;
     const int pt[4][2] = { { d->bx0 + 4, d->by0 + 4 }, { d->bx1 - 5, d->by0 + 4 }, { d->bx0 + 4, d->by1 - 5 }, { d->bx1 - 5, d->by1 - 5 } };
     for (int i = 0; i < 4; i++) if (!px_near(img[pt[i][1] * W + pt[i][0]], 0x18E3)) return 0;

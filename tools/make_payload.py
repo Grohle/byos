@@ -1,9 +1,34 @@
 #!/usr/bin/env python3
 """Builds the ByOS/ folder for the SD card of a public release (see docs/INSTALLER.md).
 
-  python tools/make_payload.py [--version 0.6.0] [--out out/sd]
+  python tools/make_payload.py [--version 0.6.0] [--out out/sd] [--model r3ii_2025|r1]
 
-Result: out/sd/ByOS/payload/
+One payload per player (--model, ids of tools/models.json; default r3ii_2025):
+
+  player        SD folder            binaries from                 official rootfs (default)
+  r3ii_2025     ByOS/payload/        bin/ (+ out/agent_buds/)      ~/hiby/rootfs
+  r1            ByOS/payload-r1/     bin_r1/ (-DHM_MODEL_R1)       ~/hiby/r1v20/extracted/rootfs
+
+The R1 payload has its own folder so that no installer that predates the R1 (ByOS 1.2.x knows
+only ByOS/payload) can ever install it on an R3 II, and both can sit on the same card. Only the
+model's own folder is replaced; the rest of ByOS/ is left as it is. tools/wsl/zbuild_all.sh
+[--model r1] builds the binaries of either folder.
+
+  MODEL          (r1 only) one line, the model id ("r1"), listed in MANIFEST.md5. The installer
+                 refuses a payload whose MODEL names another player; a payload without MODEL is
+                 an R3 II (2025) payload. The R3 II payload does NOT get the file: adding it would
+                 change its MANIFEST.md5 (and announce a restart for that one new path to every
+                 R3 II that updates online) for nothing, since its folder name already says it.
+
+The R1 payload differs from the R3 II one in: bin/ built with -DHM_MODEL_R1; shell/wall.raw
+rendered at 320x533 (tools/shell_assets.py default_wall, the shell's logical R1 screen);
+shell/home.sig = shell/r1/home.sig (8 points of the stock R1 home screen in the dark theme:
+python tools/shell_assets.py --r1-home-sig SCREENSHOT.png); Pictures/ at 320x533
+(theme/wallpapers.py, BYOS_SCREEN_H=533); NO theme/, mirror/ or theme files in derive/ (there is
+no ByOS theme for the R1 yet: the installer keeps the player's own). sys/ and its derive/ lines
+are the same as for the R3 II (the R1 V2.0 hiby_player.sh is byte-identical to the R3 II v1.3 one).
+
+Result (R3 II): out/sd/ByOS/payload/
   VERSION        payload version (default: the one in overlay/usr/bin/hibymod)
   MANIFEST.md5   md5 of every file (the installer verifies it before touching anything)
   bin/           hibyshell hibywall hibymix hibytag hibymod_disp.so ...  (from bin/, built in WSL)
@@ -71,6 +96,17 @@ sys.path.insert(0, HERE)
 import viewlib as V  # noqa: E402
 import vendor_edits as VE  # noqa: E402
 import notices  # noqa: E402
+import byos_models  # noqa: E402
+
+DEFAULT_MODEL = "r3ii_2025"
+# what differs per player (see the table at the top)
+MODEL_SPECS = {
+    "r3ii_2025": {"folder": "payload", "bins": None, "theme": True, "screen_h": 480, "home_sig": None,
+                  "marker": False, "stock_root": None},
+    "r1": {"folder": "payload-r1", "bins": "bin_r1", "theme": False, "screen_h": 533,
+           "home_sig": os.path.join("shell", "r1", "home.sig"), "marker": True,
+           "stock_root": r"//wsl.localhost/Ubuntu/home/alber/hiby/r1v20/extracted/rootfs"},
+}
 
 BINS = {  # payload/bin/<name>: source
     "hibyshell": "bin/hibyshell",
@@ -124,6 +160,7 @@ OFFICIAL = {
 }
 # derived files without which ByOS must not be installed (the rest are optional)
 REQUIRED = ("layout/theme3/launcher/hiby_launcher_apps.view",)
+STOCK_LABEL = "official firmware v1.3"      # set per player in main()
 IMAGES = (".png", ".jpg", ".jpeg")
 # an alternative base (an older ByOS version of a file) is not used if the bytes we would
 # have to store contain a run of HiBy's text this long
@@ -209,7 +246,7 @@ def official(root_rel, entries):
                  "       A payload file may not be an edited copy of it unless its size and sha256 are\n"
                  "       listed in OFFICIAL (tools/make_payload.py) or in tools/vendor_edits.json.")
     if (len(data), VE.sha256(data)) != want:
-        sys.exit(f"ERROR: {os.path.join(STOCK_ROOT, root_rel)} is not the file of the official firmware v1.3\n"
+        sys.exit(f"ERROR: {os.path.join(STOCK_ROOT, root_rel)} is not the file of the {STOCK_LABEL}\n"
                  "       (set HIBY_STOCK_ROOT to a clean unpacked copy of its root filesystem).")
     return data
 
@@ -316,7 +353,23 @@ class Derive:
         return len(self.items)
 
 
+def check_stock_model(spec):
+    """The unpacked root filesystem must be the one of the player the payload is for (its
+    usr/share/web/hostname is the name tools/models.json gives that player)."""
+    want = (spec.get("identify") or {}).get("web_hostname")
+    p = os.path.join(STOCK_ROOT, "usr", "share", "web", "hostname")
+    try:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            got = f.read().strip()
+    except OSError:
+        got = None
+    if want and got != want:
+        sys.exit(f"ERROR: {STOCK_ROOT} is not the root filesystem of the {spec['name']} (its {p} says "
+                 f"{got!r}, not {want!r}); set HIBY_STOCK_ROOT to the right one")
+
+
 def main():
+    global STOCK, STOCK_ROOT, STOCK_LABEL
     ap = argparse.ArgumentParser(description="Build the ByOS/ folder for the SD card.")
     ap.add_argument("--version", default=version_default())
     ap.add_argument("--out", default=os.path.join(ROOT, "out", "sd"))
@@ -325,20 +378,33 @@ def main():
     ap.add_argument("--edits", help=argparse.SUPPRESS)       # another vendor_edits.json (tests)
     ap.add_argument("--channel", choices=("stable", "beta"), default="stable",
                     help="update channel the player follows until the user changes it (shell/channel)")
+    ap.add_argument("--model", choices=sorted(MODEL_SPECS), default=DEFAULT_MODEL,
+                    help="the player the payload is for (default %(default)s)")
     a = ap.parse_args()
+    ms = MODEL_SPECS[a.model]
+    try:
+        mspec = byos_models.by_id(byos_models.load(), a.model)
+    except (OSError, ValueError, byos_models.ModelError) as e:
+        sys.exit(f"ERROR: tools/models.json: {e}")
+    if ms["stock_root"] and not os.environ.get("HIBY_STOCK_ROOT") and not os.environ.get("HIBY_STOCK"):
+        STOCK_ROOT = ms["stock_root"]
+        STOCK = os.path.join(STOCK_ROOT, "usr", "resource")
+    if a.model != DEFAULT_MODEL:
+        STOCK_LABEL = f"{mspec['name']} official firmware {mspec['stock'].get('version') or '?'}"
 
     if not os.path.isdir(STOCK):
         sys.exit(f"ERROR: the official root filesystem was not found in {STOCK_ROOT}\n"
                  "       (set HIBY_STOCK_ROOT to your unpacked copy of the official firmware's rootfs)")
+    check_stock_model(mspec)
     try:
-        entries = {e["path"]: e for e in VE.load(a.edits)}
+        entries = {e["path"]: e for e in VE.load(a.edits, model=a.model)}
     except (OSError, ValueError, KeyError, VE.EditError) as e:
         sys.exit(f"ERROR: tools/vendor_edits.json: {e}")
 
     top = os.path.join(a.out, "ByOS")
-    pl = os.path.join(top, "payload")
-    if os.path.isdir(top):
-        shutil.rmtree(top)
+    pl = os.path.join(top, ms["folder"])
+    if os.path.isdir(pl):                    # only this player's folder: another one may be there too
+        shutil.rmtree(pl)
     os.makedirs(pl)
     if a.expect and os.path.isdir(a.expect):
         shutil.rmtree(a.expect)
@@ -347,9 +413,12 @@ def main():
 
     # ---- binaries
     for name, rel in BINS.items():
+        if ms["bins"]:                       # every binary of this player in its own folder
+            rel = ms["bins"] + "/" + name
         src = os.path.join(ROOT, rel)
         if not os.path.isfile(src):
-            sys.exit(f"ERROR: {rel} is missing (build it in WSL with tools/wsl/zbuild_*.sh)")
+            sys.exit(f"ERROR: {rel} is missing (build it in WSL with tools/wsl/zbuild_*.sh"
+                     + (f", MODEL={a.model}: tools/wsl/zbuild_all.sh --model {a.model})" if ms["bins"] else ")"))
         if name.endswith(".pem"):
             copy(src, os.path.join(pl, "bin", name)); continue
         check_mips(src)
@@ -365,8 +434,16 @@ def main():
     # ---- shell layers (no previews, working PNGs or device state)
     sh = os.path.join(ROOT, "shell")
     for f in sorted(os.listdir(sh)):
-        if f.endswith(".ov") or f in ("wall.raw", "home.sig"):
+        if f.endswith(".ov") or (f in ("wall.raw", "home.sig") and ms["home_sig"] is None):
             copy(os.path.join(sh, f), os.path.join(pl, "shell", f))
+    if ms["home_sig"] is not None:          # this player's screen: its own home.sig and wall.raw
+        if not os.path.isfile(os.path.join(ROOT, ms["home_sig"])):
+            sys.exit(f"ERROR: {ms['home_sig']} is missing (python tools/shell_assets.py --r1-home-sig SCREENSHOT.png)")
+        copy(os.path.join(ROOT, ms["home_sig"]), os.path.join(pl, "shell", "home.sig"))
+        import shell_assets
+        shell_assets.default_wall(os.path.join(pl, "shell"), ms["screen_h"])
+        if os.path.getsize(os.path.join(pl, "shell", "wall.raw")) != 320 * ms["screen_h"] * 2:
+            sys.exit("ERROR: internal: shell/wall.raw has the wrong size")
     for f in sorted(os.listdir(os.path.join(sh, "icons"))):
         if f.endswith(".ov"):
             if any(m.lower() in f.lower().encode() for m in SERVICE_MARKERS):
@@ -387,72 +464,77 @@ def main():
         if not os.path.isfile(os.path.join(pl, "shell", f)):
             sys.exit(f"ERROR: shell/{f} is missing (python tools/shell_assets.py)")
 
-    stage = tempfile.mkdtemp(prefix="hibyos_payload_")
-    try:
-        # ---- theme and mirror home screen, complete, in a private folder: what the player
-        #      must end up with. HiBy's layouts with our changes are among them.
-        th = os.path.join(stage, "theme")
-        for base in (os.path.join(THEME, "out"), os.path.join(ROOT, "overlay", "usr", "resource")):
-            for sub in THEME_SUBS:
-                d = os.path.join(base, *sub.split("/"))
-                for dp, _dn, fn in os.walk(d):
-                    for f in fn:
-                        s = os.path.join(dp, f)
-                        rel = os.path.relpath(s, base).replace("\\", "/")
-                        copy(s, os.path.join(th, *rel.split("/")))
-        for p, e in sorted(entries.items()):        # the layouts that the firmware builders edit
-            if p.startswith("usr/resource/") and p[len("usr/resource/"):].startswith(tuple(s + "/" for s in THEME_SUBS)):
-                write(os.path.join(th, *p[len("usr/resource/"):].split("/")), VE.apply(e, official(p, entries)))
-        official("usr/resource/layout/theme3/dialog/volume.dlg", entries)
-        volume_dlg(os.path.join(th, "layout", "theme3", "dialog", "volume.dlg"))
-        for f in ("layout/theme3/launcher/hiby_launcher_apps.view", "litegui/theme3/launcher/wallpaper.png",
-                  "layout/theme3/topbar/topbar.view"):
-            if not os.path.isfile(os.path.join(th, *f.split("/"))):
-                sys.exit(f"ERROR: theme/{f} is missing (theme/build_theme.py, theme/topbar.py, theme/hibyos_brand.py)")
+    # ---- theme and mirror: only for a player with a ByOS theme (the R3 II; none for the R1 yet)
+    if ms["theme"]:
+        stage = tempfile.mkdtemp(prefix="hibyos_payload_")
+        try:
+            # ---- theme and mirror home screen, complete, in a private folder: what the player
+            #      must end up with. HiBy's layouts with our changes are among them.
+            th = os.path.join(stage, "theme")
+            for base in (os.path.join(THEME, "out"), os.path.join(ROOT, "overlay", "usr", "resource")):
+                for sub in THEME_SUBS:
+                    d = os.path.join(base, *sub.split("/"))
+                    for dp, _dn, fn in os.walk(d):
+                        for f in fn:
+                            s = os.path.join(dp, f)
+                            rel = os.path.relpath(s, base).replace("\\", "/")
+                            copy(s, os.path.join(th, *rel.split("/")))
+            for p, e in sorted(entries.items()):        # the layouts that the firmware builders edit
+                if p.startswith("usr/resource/") and p[len("usr/resource/"):].startswith(tuple(s + "/" for s in THEME_SUBS)):
+                    write(os.path.join(th, *p[len("usr/resource/"):].split("/")), VE.apply(e, official(p, entries)))
+            official("usr/resource/layout/theme3/dialog/volume.dlg", entries)
+            volume_dlg(os.path.join(th, "layout", "theme3", "dialog", "volume.dlg"))
+            for f in ("layout/theme3/launcher/hiby_launcher_apps.view", "litegui/theme3/launcher/wallpaper.png",
+                      "layout/theme3/topbar/topbar.view"):
+                if not os.path.isfile(os.path.join(th, *f.split("/"))):
+                    sys.exit(f"ERROR: theme/{f} is missing (theme/build_theme.py, theme/topbar.py, theme/hibyos_brand.py)")
 
-        mi = os.path.join(stage, "mirror")
-        view = os.path.join(mi, "layout", "theme3", "launcher", "hiby_launcher_apps.view")
-        os.makedirs(os.path.dirname(view))
-        subprocess.run([sys.executable, os.path.join(THEME, "mirror_view.py"),
-                        os.path.join(th, "layout", "theme3", "launcher", "hiby_launcher_apps.view"), view],
-                       check=True, capture_output=True)
-        ldir = os.path.join(mi, "litegui", "theme3", "launcher")
-        os.makedirs(ldir)
-        for n in MIRROR_ICONS:
-            src = os.path.join(th, "litegui", "theme3", "launcher", n + ".png")
-            if not os.path.isfile(src):
-                sys.exit(f"ERROR: the theme icon {n}.png is missing (theme/build_theme.py)")
-            Image.new("RGBA", Image.open(src).size, (0, 0, 0, 0)).save(os.path.join(ldir, n + ".png"), optimize=True)
+            mi = os.path.join(stage, "mirror")
+            view = os.path.join(mi, "layout", "theme3", "launcher", "hiby_launcher_apps.view")
+            os.makedirs(os.path.dirname(view))
+            subprocess.run([sys.executable, os.path.join(THEME, "mirror_view.py"),
+                            os.path.join(th, "layout", "theme3", "launcher", "hiby_launcher_apps.view"), view],
+                           check=True, capture_output=True)
+            ldir = os.path.join(mi, "litegui", "theme3", "launcher")
+            os.makedirs(ldir)
+            for n in MIRROR_ICONS:
+                src = os.path.join(th, "litegui", "theme3", "launcher", n + ".png")
+                if not os.path.isfile(src):
+                    sys.exit(f"ERROR: the theme icon {n}.png is missing (theme/build_theme.py)")
+                Image.new("RGBA", Image.open(src).size, (0, 0, 0, 0)).save(os.path.join(ldir, n + ".png"), optimize=True)
 
-        # ---- what goes into the payload: our own files as they are; HiBy's files with our
-        #      changes only as a list of operations (derive/). Nothing identical to HiBy's.
-        for top_dir, base in (("theme", th), ("mirror", mi)):
-            for dp, dn, fn in os.walk(base):
-                dn.sort()
-                for f in sorted(fn):
-                    p = os.path.join(dp, f)
-                    rel = os.path.relpath(p, base).replace("\\", "/")
-                    root_rel = "usr/resource/" + rel
-                    has = in_official(root_rel)
-                    if has and md5(stock_path(rel)) == md5(p):
-                        warn.append(f"left out {top_dir}/{rel}: identical to the official file")
-                    elif rel.lower().endswith(IMAGES):
-                        if has and same_picture(p, stock_path(rel)):
-                            warn.append(f"left out {top_dir}/{rel}: same picture as the official file")
+            # ---- what goes into the payload: our own files as they are; HiBy's files with our
+            #      changes only as a list of operations (derive/). Nothing identical to HiBy's.
+            for top_dir, base in (("theme", th), ("mirror", mi)):
+                for dp, dn, fn in os.walk(base):
+                    dn.sort()
+                    for f in sorted(fn):
+                        p = os.path.join(dp, f)
+                        rel = os.path.relpath(p, base).replace("\\", "/")
+                        root_rel = "usr/resource/" + rel
+                        has = in_official(root_rel)
+                        if has and md5(stock_path(rel)) == md5(p):
+                            warn.append(f"left out {top_dir}/{rel}: identical to the official file")
+                        elif rel.lower().endswith(IMAGES):
+                            if has and same_picture(p, stock_path(rel)):
+                                warn.append(f"left out {top_dir}/{rel}: same picture as the official file")
+                            else:
+                                copy(p, os.path.join(pl, top_dir, *rel.split("/")))
+                        elif has or root_rel in entries:
+                            derive.add(f"{top_dir}/{rel}", root_rel, read(p))
                         else:
                             copy(p, os.path.join(pl, top_dir, *rel.split("/")))
-                    elif has or root_rel in entries:
-                        derive.add(f"{top_dir}/{rel}", root_rel, read(p))
-                    else:
-                        copy(p, os.path.join(pl, top_dir, *rel.split("/")))
-    finally:
-        shutil.rmtree(stage, ignore_errors=True)
+        finally:
+            shutil.rmtree(stage, ignore_errors=True)
 
     # ---- wallpapers for /Pictures
     tmp = tempfile.mkdtemp()
     try:
+        env = None
+        if ms["screen_h"] != 480:            # the shell's screen of this player
+            env = dict(os.environ, BYOS_SCREEN_H=str(ms["screen_h"]))
         subprocess.run([sys.executable, os.path.join(THEME, "wallpapers.py"), os.path.join(tmp, "p")],
-                       check=True, capture_output=True)
+                       check=True, capture_output=True, env=env)
         for f in sorted(os.listdir(os.path.join(tmp, "p"))):
             copy(os.path.join(tmp, "p", f), os.path.join(pl, "Pictures", f))
     finally:
@@ -496,9 +578,12 @@ def main():
                 if not rel.lower().endswith(IMAGES) and in_official("usr/resource/" + rel):
                     sys.exit(f"ERROR: internal: {top_dir}/{rel} would ship an edited official file")
 
-    # ---- version and manifest (LF; paths without spaces)
+    # ---- version, model and manifest (LF; paths without spaces)
     with open(os.path.join(pl, "VERSION"), "w", newline="\n") as f:
         f.write(a.version + "\n")
+    if ms["marker"]:
+        with open(os.path.join(pl, "MODEL"), "w", newline="\n") as f:
+            f.write(a.model + "\n")
     lines = []
     for dp, _dn, fn in os.walk(pl):
         for f in fn:
@@ -521,7 +606,7 @@ def main():
         tot.setdefault(k, [0, 0])
         tot[k][0] += 1
         tot[k][1] += os.path.getsize(os.path.join(pl, rel))
-    print(f"ByOS {a.version}: {os.path.abspath(top)}")
+    print(f"ByOS {a.version}: {os.path.abspath(top)}" + (f"  ({mspec['name']}: {ms['folder']}/)" if a.model != DEFAULT_MODEL else ""))
     for k, (n, b) in sorted(tot.items()):
         print(f"  {k:9s} {n:4d} files {b / 1024:8.1f} KB")
     print(f"  total     {len(lines):4d} files {sum(b for _n, b in tot.values()) / 1024:8.1f} KB")

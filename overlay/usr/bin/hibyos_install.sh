@@ -1,5 +1,5 @@
 #!/bin/sh
-# HIBYOS_SYS_REV=3
+# HIBYOS_SYS_REV=5
 # ByOS: instala/actualiza en /usr/data/hibymod el payload de la SD (ByOS/payload).
 # El rootfs no tiene sitio: shell, binarios, libreria de pantalla y tema viven en la
 # particion de datos (UBIFS, sobrevive al flasheo). Ver docs/INSTALLER.md.
@@ -11,6 +11,8 @@
 #                               instalado (el que llama reinicia), 1 si no habia nada que hacer.
 #   hibyos_install.sh install   a mano (ADB): instala aunque la version sea la misma.
 #   hibyos_install.sh status    versiones instalada y de la SD
+#   hibyos_install.sh verify    compara lo instalado con el payload de la SD (no cambia nada):
+#                               0 todo coincide, 1 hay ficheros distintos, 2 no se puede comprobar
 #   hibyos_install.sh sysok NOMBRE  0 si /usr/data/hibymod/sys/NOMBRE es un sustituto valido
 #                               de ese script del rootfs (ver "sustitutos" abajo, docs/OTA.md)
 #
@@ -25,6 +27,16 @@
 # in the payload: derive/ holds only our changes and the file is rebuilt here from the copy
 # in the player's own firmware, then checked against its SHA-256 (see "derived files" below
 # and docs/INSTALLER.md).
+#
+# Players (rev 5): the HiBy R3 II (2025) and the HiBy R1. The player is read from
+# /usr/share/web/hostname ("R1" = HiBy R1; anything else, or no file = R3 II (2025), the only player
+# before the R1 port); HIBYOS_MODEL (r3ii_2025 | r1) overrides it for the PC tests. Each player has
+# its own payload folder on the card: ByOS/payload (R3 II) and ByOS/payload-r1 (R1), so that an
+# installer that predates the R1 port (it only knows ByOS/payload) never meets an R1 payload. A
+# payload names its player in its MODEL file (no MODEL = r3ii_2025, as every payload before the R1
+# port) and one for another player is refused before anything is changed. On the R1 the ByOS
+# theme lives in theme2 (its dark theme; it has no theme3) and, while the R1 payload carries no
+# theme, the theme and home mirror steps have nothing to do. The R3 II path is unchanged.
 
 HM=${HIBYOS_HM:-/usr/data/hibymod}
 DATA=${HIBYOS_DATA:-/usr/data}
@@ -38,11 +50,31 @@ WAIT=${HIBYOS_WAIT:-15}
 FLAGS=${HIBYOS_FLAGS:-/data}
 SYSD=$HM/sys
 ROOTBIN=${HIBYOS_ROOTBIN:-/usr/bin}
+WEBHOST=${HIBYOS_WEBHOST:-/usr/share/web/hostname}
 
-PL=$SDM/ByOS/payload
+MODEL=$HIBYOS_MODEL
+if [ -z "$MODEL" ]; then
+    case "$(cat $WEBHOST 2>/dev/null | tr -d '\r\n\t ')" in R1) MODEL=r1 ;; *) MODEL=r3ii_2025 ;; esac
+fi
+# per player: payload folder, theme folders of /usr/resource, the one that must exist, the home
+# mirror (R3 II only) and the value of the dark theme in user.ini (see dark_theme)
+case "$MODEL" in
+  r3ii_2025)
+    PL=$SDM/ByOS/payload
+    ALLSUBS="layout/theme2 layout/theme3 litegui/theme2 litegui/theme3"
+    STOCK_REQ=layout/theme3
+    MIRROR_PNG=litegui/theme3/launcher/mirror.png
+    DARK=2 ;;
+  r1)
+    PL=$SDM/ByOS/payload-r1
+    ALLSUBS="layout/theme2 litegui/theme2"
+    STOCK_REQ=layout/theme2
+    MIRROR_PNG=
+    DARK=1 ;;
+  *) echo "hibyos_install.sh: unknown player '$MODEL' (r3ii_2025 or r1)" >&2; exit 1 ;;
+esac
 LOG=$SDM/ByOS/install.log
 TH=$HM/theme
-ALLSUBS="layout/theme2 layout/theme3 litegui/theme2 litegui/theme3"
 PRISTINE=$TMPD/rootfs_ro
 DRV=$TMPD/derive
 
@@ -106,6 +138,8 @@ log()
 ver_of() { [ -f "$1" ] && head -n 1 "$1" 2>/dev/null | tr -d '\r\n\t '; }
 installed_ver() { ver_of $HM/payload_version; }
 sd_ver() { ver_of $PL/VERSION; }
+# the player a payload is for (MODEL file; none = r3ii_2025)
+pl_model() { m=$(ver_of $PL/MODEL); echo ${m:-r3ii_2025}; }
 
 nfiles() { find "$1" -type f 2>/dev/null | wc -l; }
 mounted() { grep -q " $1 " $MOUNTS 2>/dev/null; }
@@ -138,7 +172,7 @@ stock_open()
         STOCK=$PRISTINE/${RES#/}
         break
     done
-    [ -d $STOCK/layout/theme3 ] || { log "ERROR: falta $STOCK/layout/theme3"; return 1; }
+    [ -d $STOCK/$STOCK_REQ ] || { log "ERROR: falta $STOCK/$STOCK_REQ"; return 1; }
 }
 stock_close() { [ "$STOCK" = "$RES" ] || umount $PRISTINE 2>/dev/null; STOCK=; }
 
@@ -188,10 +222,10 @@ clean_partial()
 # ------------------------------------------------------------------ inicio espejo
 # El inicio de fabrica pasa a ser un espejo del launcher cuando hibyshell ha generado
 # launcher/mirror.png (en el primer arranque aun no existe: se queda el inicio normal).
-MIRROR_PNG=litegui/theme3/launcher/mirror.png
+# MIRROR_PNG (arriba, por reproductor): vacio = sin inicio espejo (R1).
 mirror_apply()
 {
-    [ -f $TH/$MIRROR_PNG ] && [ -d $HM/payload_mirror ] || return 0
+    [ -n "$MIRROR_PNG" ] && [ -f $TH/$MIRROR_PNG ] && [ -d $HM/payload_mirror ] || return 0
     (cd $HM/payload_mirror && find . -type f) | while read -r f; do
         put "$HM/payload_mirror/$f" "$TH/$f" || exit 1
     done || return 1
@@ -325,7 +359,37 @@ dest_of()
     esac
 }
 
+# One installation at a time (rev 4). S95hibymod runs "late" at boot and shells since 0.9.2
+# also ran it when the card mounted after they started: two copies wrote the same .new files and
+# failed each other (VM 18-12, update 1.2.3 -> 1.2.4 from the card). The second one now leaves.
+install_lock()
+{
+    mkdir -p $TMPD 2>/dev/null
+    if ! mkdir $TMPD/install.lock 2>/dev/null; then
+        # the owner writes its pid right after mkdir: an empty pid is a lock being taken now, not a
+        # stale one (two copies started in the same second both installed: VM 19-12). Stale only
+        # if still empty after a few seconds or its process is gone.
+        op=; i=0
+        while [ $i -lt 5 ]; do
+            op=$(cat $TMPD/install.lock/pid 2>/dev/null); [ -n "$op" ] && break
+            sleep 1; i=$((i + 1))
+        done
+        if [ -n "$op" ] && kill -0 "$op" 2>/dev/null; then
+            log "otra instalacion en curso (pid $op): esta no hace nada"
+            return 1
+        fi
+        rm -rf $TMPD/install.lock; mkdir $TMPD/install.lock 2>/dev/null || return 1
+    fi
+    echo $$ > $TMPD/install.lock/pid
+}
 do_install()
+{
+    install_lock || return 1
+    do_install_locked; r=$?
+    rm -rf $TMPD/install.lock
+    return $r
+}
+do_install_locked()
 {
     NEWV=$(sd_ver)
     OLDV=$(installed_ver)
@@ -333,13 +397,16 @@ do_install()
     log "instalando ByOS $NEWV (instalada: ${OLDV:-ninguna})"
     [ -f $PL/MANIFEST.md5 ] || { fail "falta MANIFEST.md5"; return 1; }
     (cd $PL && md5sum -c MANIFEST.md5 >/dev/null 2>&1) || { fail "payload danado o incompleto en la SD (vuelve a copiar la carpeta ByOS)"; return 1; }
+    [ "$(pl_model)" = $MODEL ] || { fail "este payload es para otro reproductor ($(pl_model)), no para este ($MODEL): no se instala nada"; return 1; }
     mkdir -p $HM || { fail "no puedo crear $HM"; return 1; }
 
     # derived files (derive/): built and checked in $DRV before anything is changed
     stock_open || { fail "tema de fabrica no disponible"; return 1; }
     derive_prepare || { fail "this payload does not fit the firmware of this player (see the lines above); nothing was changed"; return 1; }
     # everything to install: the files of the payload + the derived ones
-    awk 'NF >= 2' $PL/MANIFEST.md5 > $DRV/all && cat $DRV/list >> $DRV/all || { fail "no puedo escribir en $TMPD"; return 1; }
+    # sys/ first (rev 4): if the copy stops half way, the newer installer is already in place and,
+    # being a newer revision, tries again at the next start
+    { awk 'NF >= 2 && $2 ~ /^sys\//' $PL/MANIFEST.md5; awk 'NF >= 2 && $2 !~ /^sys\//' $PL/MANIFEST.md5; cat $DRV/list; } > $DRV/all || { fail "no puedo escribir en $TMPD"; return 1; }
 
     # espacio: ficheros nuevos + el mayor (copia .new) + tema de fabrica si falta + 1 MB
     need=1024; big=0
@@ -397,12 +464,15 @@ do_install()
     done
 
     # 3. inicio de fabrica sin launcher (hiby_player.sh lo usa si el launcher no arranca):
-    #    iconos y vista normales del tema, tambien cuando el espejo esta activo
-    rm -rf $HM/mirror_bak; mkdir -p $HM/mirror_bak
-    for f in $PL/theme/litegui/theme3/launcher/*.png; do
-        [ -f "$f" ] && { put "$f" $HM/mirror_bak/$(basename "$f") || { fail "mirror_bak"; return 1; }; }
-    done
-    put "$(src_of theme/layout/theme3/launcher/hiby_launcher_apps.view)" $HM/launcher_view.bak || { fail "launcher_view.bak"; return 1; }
+    #    iconos y vista normales del tema, tambien cuando el espejo esta activo (solo con
+    #    inicio espejo: el R1 no tiene tema de ByOS todavia)
+    if [ -n "$MIRROR_PNG" ]; then
+        rm -rf $HM/mirror_bak; mkdir -p $HM/mirror_bak
+        for f in $PL/theme/litegui/theme3/launcher/*.png; do
+            [ -f "$f" ] && { put "$f" $HM/mirror_bak/$(basename "$f") || { fail "mirror_bak"; return 1; }; }
+        done
+        put "$(src_of theme/layout/theme3/launcher/hiby_launcher_apps.view)" $HM/launcher_view.bak || { fail "launcher_view.bak"; return 1; }
+    fi
     rm -f $HM/mirror_on
     mirror_apply || { fail "no se pudo aplicar el inicio espejo"; return 1; }
 
@@ -433,6 +503,100 @@ do_install()
     return 0
 }
 
+# Is what is installed exactly what the card's payload installs? Changes nothing (only logs).
+# Before rev 4 two installers could run at once (the boot script and the shell, both "late") and
+# leave a wrong file behind that no hash noticed afterwards: an update 1.2.3 -> 1.2.4 from the
+# card installed the About layout as the status bar's topbar.view, the status bar disappeared and
+# the shell never recognised HiBy's home again (VM 18-12). The 1.2.4 shell runs this once on the
+# first start of a version and reinstalls when it fails.
+#   payload files: md5 of the installed copy against MANIFEST.md5 (one md5sum run);
+#   derived files: sha256 of the installed copy against the result derive/INDEX states.
+# Theme files that the mirror home replaced (mirror_on) are compared with the mirror's copy.
+# "opt" derived files the installer skipped (not in payload_files) are the firmware's own: not
+# checked. Files the shell edits on purpose (SHELL_EDITED) are rebuilt here (derive_one) and
+# compared without those edits. Exit 0 = everything matches, 1 = some file differs (the first
+# ones are logged), 2 = cannot check now (no payload, other version on the card, an installation
+# is running).
+# volume.dlg: Settings > Sound > Volume Indicator (vol_ui_apply in hibyshell.c) adds or removes its
+# "visible":"hide", lines
+SHELL_EDITED=" theme/layout/theme3/dialog/volume.dlg "
+nohide() { grep -v '^[[:space:]]*"visible":"hide",[[:space:]]*$' "$1"; }
+do_verify()
+{
+    [ -f $PL/MANIFEST.md5 ] && [ -n "$(sd_ver)" ] || { log "verify: no hay payload en la SD"; return 2; }
+    [ "$(sd_ver)" = "$(installed_ver)" ] || { log "verify: la SD tiene $(sd_ver) y esta instalada $(installed_ver): no se compara"; return 2; }
+    [ "$(pl_model)" = $MODEL ] || { log "verify: el payload de la SD es para otro reproductor ($(pl_model)): no se compara"; return 2; }
+    op=$(cat $TMPD/install.lock/pid 2>/dev/null)
+    if [ -n "$op" ] && kill -0 "$op" 2>/dev/null; then log "verify: instalacion en curso (pid $op)"; return 2; fi
+    mkdir -p $TMPD || return 2
+    mir=0; [ -f $HM/mirror_on ] && mir=1
+    # 1. payload files -> "md5  path under $HM" (dest_of in awk: one pass, no process per file)
+    awk -v mir=$mir '
+        NF >= 2 && $2 !~ /\.\./ {
+            f = $2; d = ""
+            if (f == "bin/hibymod_disp.so") d = "preload/hibymod_disp.so"
+            else if (f ~ /^bin\//) d = "shell/" substr(f, 5)
+            else if (f ~ /^(shell|theme|sys)\//) d = f
+            else if (f ~ /^mirror\//) { d = "payload_mirror/" substr(f, 8); mm[substr(f, 8)] = $1 }
+            if (d == "") next
+            n++; dd[n] = d; s[n] = $1
+        }
+        END {
+            for (i = 1; i <= n; i++) {
+                x = s[i]
+                if (mir && dd[i] ~ /^theme\// && (substr(dd[i], 7) in mm)) x = mm[substr(dd[i], 7)]
+                print x "  " dd[i]
+            }
+        }' $PL/MANIFEST.md5 > $TMPD/verify.md5 || return 2
+    nf=$(wc -l < $TMPD/verify.md5)
+    (cd $HM && md5sum -c $TMPD/verify.md5 2>&1) | grep -v ': OK$' | grep -v '^md5sum:' | sed 's/: [^:]*$//' > $TMPD/verify.bad
+    # 2. derived files
+    if [ -f $PL/derive/INDEX ]; then
+        : > $TMPD/verify.seen
+        DRV=$TMPD/verify_derive; rm -rf $DRV; mkdir -p $DRV || return 2
+        while read -r kind dest want base bsum strip id rest; do
+            case "$kind" in req|opt) ;; *) continue ;; esac
+            case "$dest $base $id" in *..*) continue ;; esac
+            d=$(dest_of "$dest"); [ -n "$d" ] || continue
+            grep -qxF "$dest" $TMPD/verify.seen && continue
+            case "$d" in
+                payload_mirror/*) [ -f "$HM/$d" ] || continue ;;    # not built for this firmware
+                *) grep -qxF "$d" $HM/payload_files 2>/dev/null || continue ;;
+            esac
+            case "$SHELL_EDITED" in
+                *" $dest "*)
+                    # the expected file itself (first recipe whose firmware base matches), without
+                    # the lines the shell may have changed
+                    [ -n "$STOCK" ] || stock_open || { echo "$dest" >> $TMPD/verify.seen; continue; }
+                    b=$(drv_base "$base")
+                    [ -n "$b" ] && [ -f "$b" ] && [ "$(sha_of "$b")" = "$bsum" ] && derive_one "$b" "$strip" "$id" "$want" || continue
+                    echo "$dest" >> $TMPD/verify.seen; nf=$((nf + 1))
+                    nohide $DRV/out.tmp > $DRV/a.tmp; nohide "$HM/$d" > $DRV/b.tmp 2>/dev/null
+                    cmp -s $DRV/a.tmp $DRV/b.tmp || echo "$d" >> $TMPD/verify.bad
+                    continue ;;
+            esac
+            echo "$dest" >> $TMPD/verify.seen
+            exp=$want
+            if [ $mir = 1 ]; then
+                case "$d" in theme/*) [ -f "$HM/payload_mirror/${d#theme/}" ] && exp=$(sha_of "$HM/payload_mirror/${d#theme/}") ;; esac
+            fi
+            nf=$((nf + 1))
+            [ "$(sha_of "$HM/$d")" = "$exp" ] || echo "$d" >> $TMPD/verify.bad
+        done < $PL/derive/INDEX
+        [ -z "$STOCK" ] || stock_close
+        rm -rf $DRV $TMPD/verify.seen
+    fi
+    nb=$(wc -l < $TMPD/verify.bad)
+    if [ "$nb" -gt 0 ]; then
+        log "verify: ByOS $(sd_ver): $nb de $nf ficheros no coinciden con la SD: $(head -n 5 $TMPD/verify.bad | tr '\n' ' ')"
+        rm -f $TMPD/verify.md5 $TMPD/verify.bad
+        return 1
+    fi
+    log "verify: ByOS $(sd_ver): los $nf ficheros coinciden con la SD"
+    rm -f $TMPD/verify.md5 $TMPD/verify.bad
+    return 0
+}
+
 # ha que instalar? (version de la SD distinta y no fallida ya con esa misma version)
 pending()
 {
@@ -450,15 +614,16 @@ pending()
 # ByOS is drawn for the player's dark theme (theme3). After a factory reset the player starts
 # with the light one and its menus show over ByOS. user.ini is the player's settings struct as
 # is (docs/research_settings_api.md); the UI theme is the 32-bit value at 0x1c (2 = dark,
-# found by comparing the file before and after changing it in the stock settings).
+# found by comparing the file before and after changing it in the stock settings). On the R1 the
+# dark theme is theme2 and its value is 1 (DARK, set per player above; same offsets).
 dark_theme() {
     U=${HIBYOS_USERINI:-/usr/data/user.ini}
     [ -f $U ] || return 0
     [ "$(wc -c < $U)" -ge 32 ] || return 0
     v=$(dd if=$U bs=1 skip=28 count=1 2>/dev/null | od -An -tu1 | tr -d ' ')
-    if [ "$v" != 2 ]; then
-        printf '\002' | dd of=$U bs=1 seek=28 count=1 conv=notrunc 2>/dev/null && sync
-        log "tema de la interfaz: $v -> 2 (oscuro)"
+    if [ "$v" != $DARK ]; then
+        printf "\\00$DARK" | dd of=$U bs=1 seek=28 count=1 conv=notrunc 2>/dev/null && sync
+        log "tema de la interfaz: $v -> $DARK (oscuro)"
     fi
     # "Theme color" tints every screen with a hue, ByOS included: always off. 32-bit flag at
     # 0x3e0 (0 off, 1 on; the hue itself is at 0x3dc and is left alone). Same method.
@@ -482,6 +647,19 @@ mem_settle()
     [ -w /proc/sys/vm/compact_memory ] && echo 1 > /proc/sys/vm/compact_memory 2>/dev/null
     log "memoria liberada antes del reproductor ($(awk '/MemFree/ {print $2}' /proc/meminfo) KB libres, $(big_free) bloques de 8 MiB)"
 }
+# Restart, not power off: a plain "reboot" switches these players off. hibyguard restarts through
+# the watchdog it holds when asked (guard_reboot); without the guard, the watchdog is armed here and
+# not fed (it resets in about 30 s). "reboot" only as the last resort.
+restart_player()
+{
+    sync
+    if pidof hibyguard >/dev/null 2>&1; then
+        mkdir -p $TMPD 2>/dev/null; : > $TMPD/guard_reboot; sleep 45
+    fi
+    # an unexpected close (no 'V') leaves the watchdog running unfed
+    if echo 1 > /dev/watchdog 2>/dev/null; then sleep 45; fi
+    reboot; sleep 30
+}
 # free blocks of order >= 11 (the HGL buffer's size) in /proc/buddyinfo ("Node 0, zone Normal" then
 # one count per order from 0): a kernel without compaction (HiBy R1 V2.0: no compact_memory) cannot
 # rebuild one once the page cache has broken them up
@@ -498,7 +676,7 @@ case "$1" in
   boot)
     clean_partial
     dark_theme
-    [ -f $TH/$MIRROR_PNG ] && [ ! -f $HM/mirror_on ] && mirror_apply
+    [ -n "$MIRROR_PNG" ] && [ -f $TH/$MIRROR_PNG ] && [ ! -f $HM/mirror_on ] && mirror_apply
     if ! sd_ok; then
         # instalado (o sin payload la ultima vez): no se espera a la SD; si hay una version
         # nueva, la instala S95hibymod en cuanto se monte la SD (y reinicia)
@@ -519,7 +697,7 @@ case "$1" in
         # good). The install is complete; the next boot starts with clean memory and installs nothing.
         if [ "$(big_free)" = 0 ] && [ ! -w /proc/sys/vm/compact_memory ] && [ -n "$(installed_ver)" ]; then
             log "sin bloque de 8 MiB para la pantalla tras instalar: reinicio"
-            sync; reboot; sleep 30
+            restart_player
         fi
     elif [ -z "$(installed_ver)" ] && [ ! -f $PL/VERSION ]; then
         mkdir -p $HM && [ ! -f $HM/install_nowait ] && touch $HM/install_nowait && log "no hay ByOS/payload en la SD"
@@ -543,6 +721,11 @@ case "$1" in
     ;;
   sysok)
     sys_ok "$2"
+    exit $?
+    ;;
+  verify)
+    sd_ok || { log "verify: SD no montada"; exit 2; }
+    do_verify
     exit $?
     ;;
   status)

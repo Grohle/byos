@@ -267,9 +267,14 @@ object ByosBuild {
     private val OWN = setOf(RECORD, STAMP, MANIFEST, "ByOS", ".work")
     private val OWN_SUFFIX = listOf(".upt", ".part", ".new", ".tmp")
 
-    /** The stamp of a build of [bundle] made by [app] (for example "android 1.2.0" or "byos-cli 0.1.0"). */
-    fun stamp(bundle: Bundle, app: String): String =
-        "format 1\nbyos ${bundle.hibyosVersion}\nfrom ${bundle.generatedFrom}\nbundle ${fileSha256(bundle.file)}\napp $app\n"
+    /**
+     * The stamp of a build of [bundle] made by [app] (for example "android 1.2.0" or "byos-cli 0.1.0").
+     * [kernelSha256]: the build carries the optional ByOS kernel with that SHA-256 (a build with
+     * HiBy's kernel and one with ours are never taken for each other).
+     */
+    fun stamp(bundle: Bundle, app: String, kernelSha256: String? = null): String =
+        "format 1\nbyos ${bundle.hibyosVersion}\nfrom ${bundle.generatedFrom}\nbundle ${fileSha256(bundle.file)}\napp $app\n" +
+            (kernelSha256?.let { "kernel byos $it\n" } ?: "")
 
     private fun stampOk(outDir: File, stamp: String?): Boolean {
         if (stamp == null) return true

@@ -18,6 +18,9 @@
 #include <unistd.h>
 #define W 320
 #define H 480
+/* blur grid of the Control Centre background (hibyshell.c, follows H since the R1 port) */
+#define CB_N (H / 8)
+#define CB_ROWS ((((2 * H - 1) * 16 - 128) >> 8) + 2)
 #define HM_FRAME_BYTES (W * H * 2)
 #define ASSETS "shell"
 #define NP_COVER 160

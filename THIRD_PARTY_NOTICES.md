@@ -592,3 +592,44 @@ the HTTPS client `src/hibynet_core.inc.c`) and statically linked with:
 It has no copy of the Mozilla CA certificate list: it reads the one of the SD payload (3.8).
 Licence texts in the package: `licenses/` (`MbedTLS-LICENSE.txt`, `Apache-2.0.txt`,
 `musl-COPYRIGHT.txt`, `Zig-LICENSE.txt`, `LLVM-LICENSE.txt`).
+
+
+## 9. Linux kernel (optional ByOS kernel)
+
+ByOS can, **only when the user turns it on and accepts its warning**, put its own build of the
+player's Linux kernel in the firmware instead of HiBy's (the Patcher's `--kernel byos`, the
+"ByOS kernel" switch of ByOS for Android and ByOS Desktop). It is experimental and not
+recommended. It is not part of any file set unless a release says so: a release that carries it
+names it in the signed list of the ByOS files (`hibyos-install-bundle.json`, `kernels` of
+`bundle.json`) or as `kernel/<player>/xImage` in the Patcher packages.
+
+- Component: Linux 4.4.94 from the Ingenic X1600 SDK, built by `os/kernel44/build.sh`
+  (profile `k4-cpufreq-nodtb`). Its version string reads `Linux version 4.4.94+ (byos@k4)`.
+- Licence: GNU General Public License, version 2 (`LICENSES/GPL-2.0.txt`).
+- Copyright: Linus Torvalds and the Linux kernel contributors; Ingenic Semiconductor Co., Ltd.
+  for the X1600 SDK changes; the compas-kernel contributors (Starnished66, after Jepl4r's
+  hiby-custom-kernel; MatthewBriggs/hiby-r1-linux-kernel-compiling) for the kit patches; the
+  ByOS contributors for `os/kernel44/patches/` and the configuration.
+- **Complete corresponding source code** (written offer). Everything needed to rebuild the
+  exact image is public:
+  - the SDK tarball `ingenic-linux-kernel4.4.94-x1600-v6.0-20240606.tar.bz2`, sha256
+    `3e8c101b7c12667dcfed888e2eda63cfa833c6e20f22569e2b646c40f8523641`, mirrored at
+    https://github.com/Starnished66/compas-kernel/releases/tag/sdk-x1600-v6.0-20240606;
+  - the compas-kernel patches at commit `7154e8a928fe4e839787f5aa7d36766abc5b0f1c` of
+    https://github.com/Starnished66/compas-kernel (each patch's sha256 is in `build.sh`);
+  - `os/kernel44/` of https://github.com/Grohle/byos (`build.sh`, `config/*.fragment`,
+    `patches/`, `tools/`) at the commit the release names as the kernel's source: the `source`
+    link next to the kernel in the signed list of the ByOS files (`kernels` of `bundle.json`),
+    which is the release tag of that ByOS version unless the kernel was added to the release
+    later. The kernel added to ByOS 1.2.4 (sha256
+    `409c689b5fffa51d199ab13c155fe6562acf32523a09f4263b4567161f420480`) was built from commit
+    `0598aea809fe34cfead2362723a98765d1a91d71`:
+    https://github.com/Grohle/byos/tree/0598aea809fe34cfead2362723a98765d1a91d71/os/kernel44.
+  For three years after a release that carries the kernel, the ByOS project gives the same
+  source to anyone who asks, through the project's issue tracker.
+- **The device tree is not distributed.** The published image is built with profile
+  `k4-cpufreq-nodtb`: no device tree inside, an empty slot at the end of its compressed kernel.
+  The Patcher and the apps take HiBy's device tree out of the stock kernel of the user's own
+  firmware, check it against the one `tools/models.json` names, and write it into that slot
+  on the user's computer or phone. It is HiBy's work, not ByOS's, and not covered by this
+  notice.

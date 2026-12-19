@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Qué reproductor, el firmware oficial exacto del que parte una instalación limpia, el kernel opcional de ByOS. -->
+<resources>
+    <!-- el reproductor -->
+    <string name="model_title">Tu reproductor</string>
+    <string name="model_h">¿Qué HiBy tienes?</string>
+    <string name="model_row">Reproductor</string>
+    <string name="model_choose">Elige tu reproductor</string>
+    <string name="model_choose_button">Elegir tu reproductor</string>
+    <string name="model_none_sub">ByOS lo pregunta para no preparar nunca algo para otro reproductor.</string>
+    <string name="model_by_you">Lo has elegido tú</string>
+    <string name="model_from_file">Visto en el archivo de firmware</string>
+    <string name="model_from_wifi">Visto en el reproductor por Wi-Fi</string>
+    <string name="model_soon">Muy pronto</string>
+    <string name="model_soon_sub">ByOS para este reproductor aún no está listo.</string>
+    <string name="model_footer">Puedes cambiarlo cuando quieras. Si ByOS encuentra otro reproductor distinto del que has elegido, se detiene y pregunta.</string>
+    <string name="model_conflict">ByOS ha encontrado un %1$s, no un %2$s. Comprueba qué reproductor tienes y elígelo aquí.</string>
+    <string name="model_conflict_none">El archivo de firmware y el reproductor no coinciden. Comprueba qué reproductor tienes y elígelo aquí.</string>
+
+    <!-- el firmware oficial del que parte una instalación limpia -->
+    <string name="fw_from_h">ByOS parte de</string>
+    <string name="fw_from_footer">Solo se acepta este archivo exacto. Si no lo tienes, descárgalo de la página de HiBy.</string>
+    <string name="fw_md5">MD5</string>
+
+    <!-- un archivo que no es ese firmware, según lo que es -->
+    <string name="fw_wrong_model_title">Este archivo es para el %1$s</string>
+    <string name="fw_wrong_model_text">Necesitas el firmware oficial de tu reproductor: **%1$s**.</string>
+    <string name="fw_soon_title">Este archivo es para el %1$s</string>
+    <string name="fw_soon_text">ByOS para el %1$s llegará muy pronto. Todavía no se puede instalar.</string>
+    <string name="fw_version_title">Es el firmware v%1$s</string>
+    <string name="fw_version_text">ByOS solo parte de **%1$s**. Descarga ese archivo exacto de HiBy.</string>
+    <string name="fw_byos_title">Es un firmware de ByOS</string>
+    <string name="fw_byos_text">Lo hizo ByOS, no HiBy. ByOS parte del archivo de HiBy: **%1$s**.</string>
+    <string name="fw_modified_title">Este archivo se ha modificado</string>
+    <string name="fw_modified_text">Parece el firmware correcto, pero no es el archivo original de HiBy. Vuelve a descargarlo de HiBy: **%1$s**.</string>
+    <string name="fw_damaged_title">Este archivo está dañado</string>
+    <string name="fw_damaged_text">Una parte está rota. Vuelve a descargarlo de HiBy: **%1$s**.</string>
+    <string name="fw_notfw_title">No es un archivo de firmware de HiBy</string>
+    <string name="fw_notfw_text">ByOS necesita **%1$s**, el archivo de actualización que publica HiBy.</string>
+    <string name="fw_unknown_title">ByOS no conoce este reproductor</string>
+    <string name="fw_unknown_text">Este firmware es de un reproductor que ByOS no admite. ByOS necesita **%1$s**.</string>
+
+    <!-- el kernel opcional de ByOS -->
+    <string name="kernel_h">Experimental</string>
+    <string name="kernel_row">Kernel de ByOS</string>
+    <string name="kernel_row_sub">No recomendado. Apagado salvo que lo actives.</string>
+    <string name="kernel_row_none">No viene en estos archivos de ByOS.</string>
+    <string name="kernel_title">Kernel de ByOS</string>
+    <string name="kernel_hero_title">No recomendado</string>
+    <string name="kernel_hero_text">Es un experimento. Lo normal es quedarse con el kernel de HiBy.</string>
+    <string name="kernel_risk_h">Antes de activarlo</string>
+    <string name="kernel_risk_1">Sustituye el kernel del sistema de tu reproductor, el núcleo de su software.</string>
+    <string name="kernel_risk_2">Solo se ha probado en un emulador, nunca en un reproductor real.</string>
+    <string name="kernel_risk_r3">Si no arranca, hoy no hay ninguna combinación de botones para recuperar el HiBy R3 II (2025). **Tu reproductor podría quedar inservible.**</string>
+    <string name="kernel_risk_r1">Si no arranca en el HiBy R1, mantén pulsado Vol+ mientras lo enciendes: así se abre la recuperación de HiBy.</string>
+    <string name="kernel_ack">Entiendo que mi reproductor podría dejar de funcionar.</string>
+    <string name="kernel_use">Usar el kernel de ByOS</string>
+    <string name="kernel_keep">Mantener el kernel de HiBy</string>
+    <string name="kernel_source_h">Código fuente</string>
+    <string name="kernel_source">El kernel de ByOS es software libre bajo la Licencia Pública General de GNU, versión 2. Su código fuente completo es el kernel Ingenic X1600, los parches de compas-kernel y los parches, ajustes y script de compilación de ByOS en os/kernel44 del proyecto ByOS. Puedes obtenerlo ahí o pedir una copia al proyecto ByOS. El árbol de dispositivos (la descripción del hardware de tu reproductor) no forma parte de él: la app lo toma de tu propio firmware, en este teléfono.</string>
+    <string name="kernel_source_open">Abrir el código fuente</string>
+    <string name="kernel_version">Versión</string>
+    <string name="kernel_size">Tamaño</string>
+    <string name="patch_kernel_row">Kernel</string>
+    <string name="patch_kernel_byos">ByOS (experimental)</string>
+    <string name="patch_kernel_stock">El de HiBy</string>
+
+    <!-- un reproductor por Wi-Fi que es otro modelo distinto del preparado -->
+    <string name="wifi_model_conflict">Este reproductor dice que es un %1$s. ByOS se preparó para el %2$s, así que no se envía nada.</string>
+</resources>

@@ -1,0 +1,81 @@
+{
+ "format": 1,
+ "about": "The players ByOS knows, and the exact official HiBy firmware a clean install starts from. One table for the Patcher (tools/hibyos_patcher.py), the bundle of the apps (android/hibyos-install/tools/export_bundle.py copies it into bundle.json) and, through the bundle, ByOS (Android) and ByOS Desktop. Only facts measured on the user's own HiBy files are written here; null means not known yet.",
+ "models": [
+  {
+   "id": "r3ii_2025",
+   "name": "HiBy R3 II (2025)",
+   "supported": true,
+   "stock": {
+    "label": "HiBy R3 II (2025), official firmware v1.3 of 2 March 2026",
+    "version": "1.3",
+    "date": "2026-03-02",
+    "build": "Mar 2 2026",
+    "file": "r3ii_2025.upt",
+    "size": 46759936,
+    "md5": "0d16d09c1458dd2f2cdaf38d0047917a",
+    "sha256": "764f0c6724675d4c0009c065576fd8a5d21564396f531a1440f261d46dd8b81a",
+    "images": {
+     "kernel": {"name": "xImage", "size": 3731520, "md5": "5612f37f29f5ac1a05680ce8be22d067"},
+     "rootfs": {"name": "rootfs.squashfs", "size": 42610688, "md5": "848db3f500cea44b4f3688539c0480b7"}
+    },
+    "sources": [
+     "https://drive.usercontent.google.com/download?id=1cBNQby-X9kFE5uTcbjNEDHSQZAgFIvyF&export=download"
+    ],
+    "page": "https://store.hiby.com/apps/help-center#hc-r3-ii-2025-firmware-v13-update-not-available-in-r3-ii-2025-version",
+    "folder": "https://drive.google.com/drive/folders/1vkl5niBBi8cPC2rIGgQKYu_vaxgLEECy"
+   },
+   "out_name": "r3ii_2025.upt",
+   "identify": {
+    "web_hostname": "R3II_2025",
+    "resource_hostname": "HiBy R3II",
+    "config_device": "R3II_2025",
+    "usb_audio_product": "R3II_2025"
+   },
+   "kernel": {
+    "partition_size": 5242880,
+    "dtb": {"size": 15833, "md5": "e5c1217c3bc7b517bf1152d2bf4b36f0", "sha256": "8e99b1a2a0b18c18ba4bfd7240689c570a629e665147249ac2d2095974b33751"},
+    "recovery": "none"
+   },
+   "notes": "Menus of the official firmware: System > About shows BuildTime Mar 2 2026 for v1.3. There is no button combination that starts HiBy's recovery on this player."
+  },
+  {
+   "id": "r1",
+   "name": "HiBy R1",
+   "supported": false,
+   "todo": "R1 port: the official firmware V2.0 below was measured on HiBy's own file; what remains is setting supported to true when ByOS for the R1 is released (until then the Patcher refuses it, except for developers with --allow-unsupported).",
+   "stock": {
+    "label": "HiBy R1, official firmware V2.0",
+    "version": "2.0",
+    "date": null,
+    "build": null,
+    "file": "r1.upt",
+    "size": 44255232,
+    "md5": "c9577de224859fc76272ca340ed6eb82",
+    "sha256": "0fec88bb3ad0baa55a703e4e2b1038560d4a526f0dd024d2ed037f1560ed09f9",
+    "images": {
+     "kernel": {"name": "xImage", "size": 3731520, "md5": "c446c0a3b770674ea13bf8e42f63be7e"},
+     "rootfs": {"name": "rootfs.squashfs", "size": 40103936, "md5": "f50a0ca01ddf12d789668261c1af2f77"}
+    },
+    "sources": [
+     "https://drive.usercontent.google.com/download?id=1l1FJDWuyGZXMx0jQChfiEuLHaOIHxvoQ&export=download"
+    ],
+    "page": "https://store.hiby.com/apps/help-center#hc-r1-firmware-v20-update",
+    "folder": "https://drive.google.com/drive/folders/1SbpnO8DanVWB54M4UeIM6XEzTCwzBbfB"
+   },
+   "out_name": "r1.upt",
+   "identify": {
+    "web_hostname": "R1",
+    "resource_hostname": "HiBy R1",
+    "config_device": "R1",
+    "usb_audio_product": "R1"
+   },
+   "kernel": {
+    "partition_size": 5242880,
+    "dtb": {"size": 15833, "md5": "e5c1217c3bc7b517bf1152d2bf4b36f0", "sha256": "8e99b1a2a0b18c18ba4bfd7240689c570a629e665147249ac2d2095974b33751"},
+    "recovery": "vol_up"
+   },
+   "notes": "480x800 screen. Holding Vol+ while switching it on starts HiBy's recovery. V2.0 (HiBy's release notes: PEQ, Gaming function, scheduled pause, playlist operations, bug fixes): ota_compatibility hiby_r1_x1600_auto_rf_auto; date and BuildTime not read from the About screen yet (its hiby_player's newest compile date is Oct 9 2026)."
+  }
+ ]
+}

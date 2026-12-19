@@ -152,6 +152,16 @@ $PY $R/tools/ota_release.py --key $FIX/test1.key --changelog $T/cl_bad.json --ve
 chk "ota_release requires en/es/fr changelogs" "[ $? != 0 ]"
 $PY $R/tools/ota_release.py --key $FIX/test1.key --changelog $T/cl.json --version 0.9.5 --payload $P/0.9.1 --out $T/rel/x --allow-key-mismatch >/dev/null 2>&1
 chk "ota_release refuses a payload of another version" "[ $? != 0 ]"
+# players: an R1 payload (MODEL r1) is released as format 2 + "model", under its own names and
+# with its tar under payload-r1/ (docs/OTA.md, "Players"); neither tool mixes the two
+rm -rf $T/r1pl; cp -a $P/0.9.1 $T/r1pl; echo r1 > $T/r1pl/MODEL
+(cd $T/r1pl && find . -type f ! -name MANIFEST.md5 | sed 's#^\./##' | sort | xargs md5sum > MANIFEST.md5)
+$PY $R/tools/ota_release.py --model r1 --key $FIX/test1.key --changelog $T/cl.json --version 0.9.1 --payload $T/r1pl --out $T/rel/r1 --allow-key-mismatch >/dev/null 2>&1
+chk "ota_release --model r1: hibyos-update-r1.json format 2 + model r1, tar under payload-r1/ only" "grep -q '\"format\": 2' $T/rel/r1/hibyos-update-r1.json && grep -q '\"model\": \"r1\"' $T/rel/r1/hibyos-update-r1.json && tar tf $T/rel/r1/hibyos-payload-r1-0.9.1.tar | grep -qx payload-r1/MODEL && ! tar tf $T/rel/r1/hibyos-payload-r1-0.9.1.tar | grep -q '^payload/'"
+$PY $R/tools/ota_release.py --key $FIX/test1.key --changelog $T/cl.json --version 0.9.1 --payload $T/r1pl --out $T/rel/x --allow-key-mismatch >/dev/null 2>&1
+chk "ota_release refuses an R1 payload for the R3 II" "[ $? != 0 ]"
+$PY $R/tools/ota_release.py --model r1 --key $FIX/test1.key --changelog $T/cl.json --version 0.9.1 --payload $P/0.9.1 --out $T/rel/x --allow-key-mismatch >/dev/null 2>&1
+chk "ota_release refuses an R3 II payload (no MODEL) for the R1" "[ $? != 0 ]"
 
 printf '#!/bin/sh\nls /proc/self/fd > %s/fds.txt\nexec %s "$@"\n' $T $NET > $T/netwrap; chmod +x $T/netwrap
 exec 7>$T/leak.txt                                   # an fd the test process holds (like the shim socket)

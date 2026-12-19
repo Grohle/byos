@@ -1,0 +1,21 @@
+ByOS: build the gzip'd vmlinux.bin of the xImage with an empty device-tree slot
+(os/kernel44/tools/dtb_slot.py) when BYOS_DTB_SLOT is given on the make command line.
+The publishable kernel then carries no device tree; the Patcher puts the user's own in.
+Without BYOS_DTB_SLOT nothing changes.
+
+--- a/arch/mips/boot/zcompressed/Makefile	2026-12-18 19:00:02.193875872 +0100
++++ b/arch/mips/boot/zcompressed/Makefile	2026-12-18 19:00:02.205640756 +0100
+@@ -34,7 +34,13 @@
+ $(obj)/vmlinux.bin.gz: vmlinux
+ 	rm -f $(obj)/vmlinux.bin.gz
+ 	$(OBJCOPY) -O binary $(strip-flags) vmlinux $(obj)/vmlinux.bin
++ifneq ($(BYOS_DTB_SLOT),)
++	# ByOS: vmlinux.bin + an empty device-tree slot (os/kernel44/tools/dtb_slot.py)
++	$(BYOS_DTB_SLOT) make --nm $(NM) --vmlinux vmlinux $(obj)/vmlinux.bin $(obj)/vmlinux.bin.gz
++	rm -f $(obj)/vmlinux.bin
++else
+ 	gzip -v9f $(obj)/vmlinux.bin
++endif
+ 
+ $(obj)/head.o: $(obj)/head.S $(obj)/vmlinux.bin.gz vmlinux
+ 	echo $(CC)

@@ -139,6 +139,9 @@ for name, kw in (("format2", dict(format=2)), ("product", dict(product="other"))
                  ("name_dots", dict(pl_name="../x.tar")), ("name_ext", dict(pl_name="x.zip")), ("gzip", dict(pl_compression="gzip")),
                  ("needs_str", dict(needs_firmware="yes")), ("no_payload", dict(payload=None)), ("minver_bad", dict(min_version="x"))):
     put(name + ".json", S(doc(**kw)), 0, -1)
+# an R1 release (tools/ota_release.py --model r1: format 2 + "model"), signed with the right key:
+# a client that predates the R1 port (it reads format 1 only) must refuse it outright
+put("r1_release.json", S(doc(format=2, model="r1", pl_name="hibyos-payload-r1-0.9.1.tar")), 0, -1)
 put("trailing.json", S(doc()[:-1] + b"{}\n"), 0, -1)
 nest = "x"
 for _ in range(20):
@@ -221,6 +224,9 @@ with tarfile.open(fileobj=bio, mode="w", format=tarfile.PAX_FORMAT) as t:
     ti = tarfile.TarInfo("payload/" + "n" * 150 + ".txt"); ti.size = 1
     t.addfile(ti, io.BytesIO(b"x"))
 tput("pax.tar", bio.getvalue(), -1)
+# an R1 payload tar (entries under payload-r1/, its own SD folder): nothing for a "payload/" client
+tput("r1_payload.tar", entry(b"payload-r1/", typ=b"5", mode=0o755) + entry(b"payload-r1/VERSION", b"0.9.1\n") +
+     entry(b"payload-r1/MODEL", b"r1\n") + END, -1)
 # what tools/ota_release.py writes (python USTAR, directories with "/")
 bio = io.BytesIO()
 with tarfile.open(fileobj=bio, mode="w", format=tarfile.USTAR_FORMAT) as t:

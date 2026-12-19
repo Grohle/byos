@@ -37,9 +37,10 @@ OUT = os.path.join(REPO, "out", "patcher")
 sys.path.insert(0, TOOLS)
 import notices  # noqa: E402
 
-MODULES = ["hibyos_patcher.py", "build.py", "vendor_edits.py", "squashfs.py", "lzo1x.py"]
+MODULES = ["hibyos_patcher.py", "build.py", "vendor_edits.py", "squashfs.py", "lzo1x.py",
+           "byos_models.py", "byos_kernel.py"]
 # data files the modules read from their own folder (in the .exe: the PyInstaller bundle root)
-DATA = ["vendor_edits.json"]
+DATA = ["vendor_edits.json", "models.json"]
 ZIP_DATE = (2026, 1, 1, 0, 0, 0)
 
 README_WIN = """ByOS patcher {v} for Windows
@@ -60,6 +61,7 @@ HiBy R3 II (2025) firmware v1.3 into the ByOS firmware, on your computer.
 
 The patcher only accepts the exact official file (md5 0d16d09c1458dd2f2cdaf38d0047917a).
 It checks every step and writes nothing if anything is unexpected.
+ByOS-Patcher.exe --list-models shows the players ByOS knows (the HiBy R1 is coming soon).
 Windows SmartScreen may warn because the program is not signed: "More info" > "Run anyway".
 
 Third-party software: this program contains the Python runtime, the PyInstaller bootloader,
@@ -94,6 +96,17 @@ It checks every step and writes nothing if anything is unexpected.
 Third-party software: vendor/pycdlib and a few small programs in overlay/ that the patcher
 adds to the firmware. Their notices and licence texts are in the licenses folder, starting
 with licenses/THIRD_PARTY_NOTICES.md.
+"""
+
+README_KERNEL = """
+Optional ByOS kernel (EXPERIMENTAL, NOT RECOMMENDED)
+----------------------------------------------------
+This package also carries the ByOS kernel (kernel/{model}/xImage). It is used only with
+--kernel byos and after you accept the warning (--accept-kernel-risk, or typing "yes"):
+it replaces the player's system kernel, it was tested only in an emulator, and if it does
+not start, the HiBy R3 II (2025) has no button combination to recover today.
+It is free software (GPL-2.0); see licenses/THIRD_PARTY_NOTICES.md, "Linux kernel
+(optional ByOS kernel)", for where its complete source code is.
 """
 
 
@@ -156,11 +169,21 @@ def pycdlib_files():
 
 def main():
     global OUT
-    if len(sys.argv) == 3 and sys.argv[1] == "--out":
-        OUT = os.path.abspath(sys.argv[2])
-    elif len(sys.argv) != 1:
-        sys.exit(__doc__)
+    import argparse
+    ap = argparse.ArgumentParser(usage=__doc__)
+    ap.add_argument("--out")
+    # the optional ByOS kernel (os/kernel44/build.sh --profile k4-cpufreq-nodtb: no device tree inside,
+    # the patcher adds the user's own): GPL-2.0, published only with its source offer
+    ap.add_argument("--kernel-image", metavar="XIMAGE")
+    a = ap.parse_args()
+    if a.out:
+        OUT = os.path.abspath(a.out)
+    kimage = os.path.abspath(a.kernel_image) if a.kernel_image else None
+    if kimage and not os.path.isfile(kimage):
+        sys.exit(f"--kernel-image: {kimage} not found")
     ensure_tools()
+    import hibyos_patcher                         # the player the patcher builds for (needs pycdlib)
+    kmodel = hibyos_patcher.MODEL
     v = version()
     os.makedirs(OUT, exist_ok=True)
     problems = notices.check()
@@ -173,10 +196,13 @@ def main():
     top = f"ByOS-Patcher-{v}"
     pkg, lic = pycdlib_files()
     with zipfile.ZipFile(pyzip, "w") as z:
-        add_file(z, None, f"{top}/README.txt", README_PY.format(v=v).encode())
+        readme = README_PY.format(v=v) + (README_KERNEL.format(model=kmodel) if kimage else "")
+        add_file(z, None, f"{top}/README.txt", readme.encode())
         for m in MODULES + DATA:
             add_file(z, os.path.join(TOOLS, m), f"{top}/{m}")
         add_tree(z, os.path.join(REPO, "overlay"), f"{top}/overlay")
+        if kimage:
+            add_file(z, kimage, f"{top}/kernel/{kmodel}/xImage")
         add_notices(z, "patcher-python", f"{top}/licenses")
         for d, dirs, names in os.walk(pkg):
             dirs[:] = sorted(x for x in dirs if x != "__pycache__")
@@ -200,10 +226,13 @@ def main():
     cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--console",
            "--name", "ByOS-Patcher", "--distpath", OUT, "--workpath", work, "--specpath", work,
            "--paths", TOOLS, "--hidden-import", "build", "--hidden-import", "squashfs",
-           "--hidden-import", "lzo1x", "--hidden-import", "vendor_edits", "--exclude-module", "tkinter",
+           "--hidden-import", "lzo1x", "--hidden-import", "vendor_edits", "--hidden-import", "byos_models",
+           "--hidden-import", "byos_kernel", "--exclude-module", "tkinter",
            "--add-data", os.path.join(REPO, "overlay") + os.pathsep + "overlay"]
     for d in DATA:
         cmd += ["--add-data", os.path.join(TOOLS, d) + os.pathsep + "."]
+    if kimage:
+        cmd += ["--add-data", kimage + os.pathsep + f"kernel/{kmodel}"]
     cmd.append(os.path.join(TOOLS, "hibyos_patcher.py"))
     print("+", " ".join(cmd))
     subprocess.check_call(cmd)
@@ -212,7 +241,8 @@ def main():
     with zipfile.ZipFile(winzip, "w") as z:
         add_file(z, exe, f"ByOS-Patcher-{v}/ByOS-Patcher.exe")
         add_file(z, None, f"ByOS-Patcher-{v}/README.txt",
-                 README_WIN.format(v=v).replace("\n", "\r\n").encode())
+                 (README_WIN.format(v=v) + (README_KERNEL.format(model=kmodel) if kimage else ""))
+                 .replace("\n", "\r\n").encode())
         add_notices(z, "patcher-windows", f"ByOS-Patcher-{v}/licenses")
     print("->", exe, os.path.getsize(exe), "bytes")
     print("->", winzip, os.path.getsize(winzip), "bytes")

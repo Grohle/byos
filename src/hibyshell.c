@@ -218,16 +218,16 @@ static void buds_sb_draw(uint16_t *bar);   /* buds.inc.c: headphone battery in t
 static void statusbar_tint(uint16_t *d)
 {
     int dark = 0;
-    for (int y = 2; y < 30; y += 3) for (int x = 1; x < W; x += 5) { uint16_t q = d[y * W + x]; if ((q >> 11) < 2 && ((q >> 5) & 63) < 4 && (q & 31) < 2) dark++; }
+    for (int y = 2; y < HM_SB_H; y += 3) for (int x = 1; x < W; x += 5) { uint16_t q = d[y * W + x]; if ((q >> 11) < 2 && ((q >> 5) & 63) < 4 && (q & 31) < 2) dark++; }
     if (dark < 10 * 64 * 80 / 100) return;                      /* no es la barra negra del reproductor */
     buds_sb_draw(d);                                            /* bateria de los auriculares (hueco del codec) */
-    const uint16_t *ref = d + 31 * W;
+    const uint16_t *ref = d + (HM_SB_H + 1) * W;
     int lum = 0; for (int x = 0; x < W; x += 8) { uint16_t q = ref[x]; lum += (q >> 11) * 2 + ((q >> 5) & 63) + (q & 31) * 2 / 2; }
     lum /= W / 8;                                               /* ~0..157 */
     int any = 0; for (int x = 0; x < W; x += 8) if (ref[x] > 0x0841) { any = 1; break; }
     if (!any) return;                                           /* la app tambien es negra: nada que hacer */
     int light = lum > 90;
-    for (int y = 0; y < 30; y++) {
+    for (int y = 0; y < HM_SB_H; y++) {
         uint16_t *row = d + y * W;
         for (int x = 0; x < W; x++) {
             uint16_t q = row[x], bg = ref[x];
@@ -269,7 +269,7 @@ static void present(void)
     __sync_synchronize();
     if (dirty_y1 > dirty_y0) memcpy(fr0_shm + dirty_y0 * W, fr0 + dirty_y0 * W, (dirty_y1 - dirty_y0) * W * 2);
     else memcpy(fr0_shm, fr0, HM_FRAME_BYTES);
-    if (dirty_y1 <= dirty_y0 || dirty_y0 < 31) statusbar_tint(fr0_shm);   /* barra del color de la app */
+    if (dirty_y1 <= dirty_y0 || dirty_y0 < HM_SB_H + 1) statusbar_tint(fr0_shm);   /* barra del color de la app */
     homebar_layer(fr0_shm, fr0, &dirty_y0, &dirty_y1);                    /* barra de inicio de las apps */
     st->dirty_y0 = dirty_y0; st->dirty_y1 = dirty_y1;
     __sync_synchronize();
@@ -384,6 +384,7 @@ static inline uint16_t rgb(int r, int g, int b) { return (uint16_t)((r >> 3) << 
 
 /* firma de la pantalla de inicio (puntos x y r g b tolerancia) */
 static int home_sig[8][6], home_sig_n;
+static int sig_discarded;            /* load_home_sig dropped a black signature (see is_home) */
 static void load_home_sig(void)
 {
     /* firma del espejo cargado por HiBy en este arranque (ver mirror_sig_write) */
@@ -415,6 +416,7 @@ static void load_home_sig(void)
         if (dark) {
             lg("firma del inicio en negro (de una version anterior): se descarta");
             unlink(ASSETS "/mirror.sig");
+            sig_discarded = 1;
             home_sig_n = 0;
             if ((f = fopen(ASSETS "/home.sig", "r"))) {
                 while (home_sig_n < 8 && fscanf(f, "%d %d %d %d %d %d", &home_sig[home_sig_n][0], &home_sig[home_sig_n][1],
@@ -438,29 +440,89 @@ static int is_home_below(const uint16_t *img, int ymin)
     }
     return n >= 3;
 }
-static int is_home(const uint16_t *img)
+static int sig_match(const uint16_t *img, int pts[][6], int n)
 {
-    if (!home_sig_n) return 0;
-    for (int i = 0; i < home_sig_n; i++) {
-        uint16_t p = img[home_sig[i][1] * W + home_sig[i][0]];
-        int r = (p >> 11) * 255 / 31, g = ((p >> 5) & 63) * 255 / 63, b = (p & 31) * 255 / 31, t = home_sig[i][5];
-        if (abs(r - home_sig[i][2]) > t || abs(g - home_sig[i][3]) > t || abs(b - home_sig[i][4]) > t) return 0;
+    if (!n) return 0;
+    for (int i = 0; i < n; i++) {
+        uint16_t p = img[pts[i][1] * W + pts[i][0]];
+        int r = (p >> 11) * 255 / 31, g = ((p >> 5) & 63) * 255 / 63, b = (p & 31) * 255 / 31, t = pts[i][5];
+        if (abs(r - pts[i][2]) > t || abs(g - pts[i][3]) > t || abs(b - pts[i][4]) > t) return 0;
     }
     return 1;
 }
+/* After a black signature was discarded (load_home_sig) the shell samples a new one during this
+ * start (mirror.next.sig, normally used from the next start on). On a real R3 II updated from
+ * 1.2.3 that meant one start with HiBy's home not recognised (no ByOS launcher) although the new
+ * sample matched the screen exactly. So, only in that case, the new sample is adopted as soon as
+ * it exists AND matches what is on screen (sig_discarded is set by load_home_sig). */
+static int is_home(const uint16_t *img)
+{
+    if (sig_match(img, home_sig, home_sig_n)) return 1;
+    if (!sig_discarded) return 0;
+    static int cand[8][6], cand_n; static double cand_t;
+    double t = now_ms();
+    if (!cand_n && t - cand_t > 2000) {
+        cand_t = t;
+        FILE *f = fopen(ASSETS "/mirror.next.sig", "r");
+        char line[80];
+        if (f && fgets(line, sizeof line, f))
+            while (cand_n < 8 && fscanf(f, "%d %d %d %d %d %d", &cand[cand_n][0], &cand[cand_n][1], &cand[cand_n][2],
+                       &cand[cand_n][3], &cand[cand_n][4], &cand[cand_n][5]) == 6) cand_n++;
+        if (f) fclose(f);
+        if (cand_n < 3) cand_n = 0;
+    }
+    if (!cand_n || !sig_match(img, cand, cand_n)) return 0;
+    memcpy(home_sig, cand, sizeof cand); home_sig_n = cand_n; sig_discarded = 0;
+    rename(ASSETS "/mirror.next.sig", ASSETS "/mirror.sig");
+    lg("firma del inicio tomada en este arranque (%d puntos): coincide con la pantalla", cand_n);
+    return 1;
+}
 /* la barra de estado siempre tiene el icono de bateria arriba a la derecha */
+/* Stock UI geometry, in the shell's (logical) pixels. R3 II: the stock UI is the screen.
+ * HiBy R1 V2.0 (-DHM_MODEL_R1, dark theme2, measured on its 480x800 screens at 1/1.5): 50-px
+ * status bar (33 rows here), back arrow at (30,59) on pages and (21,25) on Now Playing, the
+ * confirm dialog's buttons fill the bottom (rows 473-533, Cancel 0x73AE, OK 0x04FE). */
+#ifdef HM_MODEL_R1
+#define SK_BATT_X0 296
+#define SK_BATT_Y0 10
+#define SK_BATT_Y1 30
+#define SK_BATT_MIN 20
+#define SK_PLANE_Y 487
+#define SK_MODAL_Y0 483
+#define SK_MODAL_Y1 513
+#define SK_MODAL_GREY 0x73AE
+#define SK_MODAL_DK { {20, 90}, {300, 90}, {20, 400}, {300, 400}, {160, 450} }
+#define SK_BACK_X 30
+#define SK_BACK_Y 59
+#define SK_PLANE_BACK_X 21
+#define SK_PLANE_BACK_Y 25
+#else
+#define SK_BATT_X0 286
+#define SK_BATT_Y0 8
+#define SK_BATT_Y1 22
+#define SK_BATT_MIN 12
+#define SK_PLANE_Y 440
+#define SK_MODAL_Y0 424
+#define SK_MODAL_Y1 452
+#define SK_MODAL_GREY 0x18E3
+#define SK_MODAL_DK { {20, 90}, {300, 90}, {20, 330}, {300, 330}, {160, 370} }
+#define SK_BACK_X 22
+#define SK_BACK_Y 48
+#define SK_PLANE_BACK_X 22
+#define SK_PLANE_BACK_Y 48
+#endif
 static int has_statusbar(const uint16_t *img)
 {
     int bright = 0;
-    for (int y = 8; y < 22; y++) for (int x = 286; x < 318; x++) if (lum(img[y * W + x]) > 150) bright++;
-    return bright > 12;
+    for (int y = SK_BATT_Y0; y < SK_BATT_Y1; y++) for (int x = SK_BATT_X0; x < 318; x++) if (lum(img[y * W + x]) > 150) bright++;
+    return bright > SK_BATT_MIN;
 }
 /* Now Playing: sin barra de estado y con el boton circular blanco de reproducir/pausa */
 static int is_plane(const uint16_t *img)
 {
     if (has_statusbar(img)) return 0;
     int white = 0;
-    static const int pts[][2] = { {140, 440}, {180, 440}, {160, 420}, {160, 460} };
+    static const int pts[][2] = { {140, SK_PLANE_Y}, {180, SK_PLANE_Y}, {160, SK_PLANE_Y - 20}, {160, SK_PLANE_Y + 20} };
     for (int i = 0; i < 4; i++) if (lum(img[pts[i][1] * W + pts[i][0]]) > 200) white++;
     return white >= 3;
 }
@@ -474,9 +536,9 @@ static int px_near(uint16_t p, uint16_t q)
 }
 static int is_hiby_modal(const uint16_t *img)
 {
-    if (!px_near(img[424 * W + 308], 0x04FE) || !px_near(img[424 * W + 12], 0x18E3)) return 0;
-    if (!px_near(img[452 * W + 300], 0x04FE) || !px_near(img[452 * W + 20], 0x18E3)) return 0;
-    static const int dk[][2] = { {20, 90}, {300, 90}, {20, 330}, {300, 330}, {160, 370} };
+    if (!px_near(img[SK_MODAL_Y0 * W + 308], 0x04FE) || !px_near(img[SK_MODAL_Y0 * W + 12], SK_MODAL_GREY)) return 0;
+    if (!px_near(img[SK_MODAL_Y1 * W + 300], 0x04FE) || !px_near(img[SK_MODAL_Y1 * W + 20], SK_MODAL_GREY)) return 0;
+    static const int dk[][2] = SK_MODAL_DK;
     for (int i = 0; i < 5; i++) if (lum(img[dk[i][1] * W + dk[i][0]]) > 24) return 0;
     return has_statusbar(img);
 }
@@ -484,6 +546,9 @@ static int is_hiby_modal(const uint16_t *img)
 /* centro de control: asa clara abajo en el centro y oscuro a los lados */
 static int is_cc(const uint16_t *img)
 {
+#ifdef HM_MODEL_R1
+    (void)img; return 0;       /* R1 V2.0's pull-down has no handle: not recognised */
+#endif
     int c = 0, s = 0;
     for (int x = 140; x < 180; x++) if (lum(img[460 * W + x]) > 70) c++;
     for (int x = 40; x < 80; x++) if (lum(img[460 * W + x]) > 70) s++;
@@ -494,6 +559,9 @@ static int is_cc(const uint16_t *img)
  * app y no tiene flecha de atras; se sale con "Cancel", que lleva a "Stream media") */
 static int is_stock_login(const uint16_t *img)
 {
+#ifdef HM_MODEL_R1
+    (void)img; return 0;       /* R1: not measured (needs a Qobuz login page) */
+#endif
     static const int box[][2] = { {54, 66}, {262, 66}, {54, 123}, {262, 123}, {262, 87}, {160, 236}, {8, 300}, {312, 340}, {160, 440} };   /* fondo de las casillas (sin texto) y teclas */
     /* los 4 ultimos son teclas de su T9: con el tema de ByOS son invisibles (0x0001 exacto, ver
      * hibykb.inc.c); sin aceptarlo, el gesto de inicio no podia salir de esta pantalla */
@@ -643,7 +711,7 @@ static void compose_sheet(uint16_t *dst, const uint16_t *under, const uint16_t *
         /* la hoja en movimiento no lleva barra de estado propia (iOS): sus 30 primeras filas son
          * su fondo (la fila 30), y la barra es la de debajo, fija arriba (mas abajo). Antes se
          * veian dos barras, una encima de otra, al arrastrar Reproduciendo (revisor, 12-11) */
-        memcpy(d, sheet + (top > 0 && r < 30 ? 30 : r) * W, W * 2);
+        memcpy(d, sheet + (top > 0 && r < HM_SB_H ? HM_SB_H : r) * W, W * 2);
         if (r < R && top > 0) {
             int c = R - r, cut = R - (int)(sqrtf((float)(R * R - c * c)) + 0.5f);
             const uint16_t *o = under + y * W;
@@ -651,7 +719,7 @@ static void compose_sheet(uint16_t *dst, const uint16_t *under, const uint16_t *
         }
     }
     if (top > 0)                                        /* la barra de estado: la de debajo, siempre arriba */
-        for (int y = top; y < 30 && y < H; y++) { const uint16_t *o = under + y * W; uint16_t *d = dst + y * W; for (int i = 0; i < W; i++) d[i] = dim565(o[i], k); }
+        for (int y = top; y < HM_SB_H && y < H; y++) { const uint16_t *o = under + y * W; uint16_t *d = dst + y * W; for (int i = 0; i < W; i++) d[i] = dim565(o[i], k); }
     /* sombra suave alrededor del borde redondeado de la hoja (no una franja recta) */
     if (top <= 0) return;
     for (int y = top - 6 > 0 ? top - 6 : 0; y < top + R && y < H; y++) {
@@ -694,7 +762,10 @@ static int back_to_home(void)
         uint32_t c = st->cap_frames;
         if (is_stock_login(fr1)) { lg("nav: inicio de sesion de fabrica -> Cancel"); inj_tap(80, 165); }
         else if (still >= 2) { lg("nav: la flecha no responde; deslizamiento de atras de HiBy"); inj_swipe(2, 240, 230, 240, 8, 120); still = 0; }
-        else inj_tap(22, 48);
+#ifdef HM_MODEL_R1
+        else if (is_plane(fr1)) inj_tap(SK_PLANE_BACK_X, SK_PLANE_BACK_Y);
+#endif
+        else inj_tap(SK_BACK_X, SK_BACK_Y);
         settle(c, 500, 120);
         if (st->cap_frames == c) still++; else still = 0;
     }
@@ -726,7 +797,7 @@ static void *nav_thread(void *arg)
             }
         } else if (req == NAV_BACK) {
             uint32_t c = st->cap_frames;
-            inj_tap(22, 48);
+            inj_tap(SK_BACK_X, SK_BACK_Y);
             settle(c, 600, 70);
             ok = st->cap_frames != c;
         } else if (req == NAV_HOME) {
@@ -838,7 +909,7 @@ static int read_pkt(struct pkt *p, int timeout_ms)
             if (r > 0 && keys >= 0 && (pk[1].revents & POLLIN)) {   /* rueda de volumen en cualquier app */
                 struct input_event ke[16]; ssize_t kn = read(keys, ke, sizeof ke);
                 for (int i = 0; i < (int)(kn / (ssize_t)sizeof ke[0]); i++)
-                    if (ke[i].type == EV_KEY && ke[i].value && (ke[i].code == KEY_LEFT || ke[i].code == KEY_RIGHT)) hud_key(ke[i].code);
+                    if (ke[i].type == EV_KEY && ke[i].value && (ke[i].code == HM_KEY_VDN || ke[i].code == HM_KEY_VUP)) hud_key(ke[i].code);
                 if (!(pk[0].revents & POLLIN)) r = 0;
             }
             pf.revents = pk[0].revents;
@@ -1023,7 +1094,7 @@ static int sheet_open_drag(int start_y)
         /* no hay musica cargada o no se pudo: la hoja vuelve a bajar */
         animate_sheet(img_under, placeholder, 0, H, 260, 0);
         if (ok == -1) nav_wait(3000);
-        if (!is_home(fr1) && is_plane(fr1)) { uint32_t c = st->cap_frames; inj_tap(22, 48); settle(c, 500, 100); }
+        if (!is_home(fr1) && is_plane(fr1)) { uint32_t c = st->cap_frames; inj_tap(SK_PLANE_BACK_X, SK_PLANE_BACK_Y); settle(c, 500, 100); }
         if (!launcher_resume()) { memcpy(fr1, img_under, sizeof img_under); cmd('R'); }
         return 0;
     }
@@ -1476,7 +1547,7 @@ static void hud_key(int code)
     if (sp_on) { lcd_boost(); return; }           /* su ventana es modal: la rueda no la atraviesa */
     vl_service();                                 /* desarma el aviso oculto de HiBy si aun lo estaba */
     vl_key_event(code);                           /* limite de volumen: ventana propia al pasar de 50 */
-    if (!hiby_modal) vl_wheel_key(code == KEY_RIGHT);   /* por si el reproductor no la aplica */
+    if (!hiby_modal) vl_wheel_key(code == HM_KEY_VUP);   /* por si el reproductor no la aplica */
     if (hiby_modal) { lcd_boost(); lg("volumen: tecla %d (dialogo de HiBy en pantalla)", code); return; }
     /* indicador de HiBy: en sus pantallas lo dibuja el reproductor; nada que hacer aqui */
     if (!vol_ui && !st->capture) { lcd_boost(); lg("volumen: tecla %d (indicador de HiBy)", code); return; }
@@ -1484,7 +1555,7 @@ static void hud_key(int code)
     hud_last_key = t; lcd_boost();
     hud_bump_t = t;                                 /* la pildora se ensancha un instante (iOS), suave */
     /* sin barra de estado (Now Playing): se sigue el paso de la rueda */
-    if (!st->vol_now && ocr_volume(st->capture ? fr1 : visible()) < 0) { vol_guess += code == KEY_RIGHT ? 1 : -1; if (vol_guess < 0) vol_guess = 0; if (vol_guess > 100) vol_guess = 100; }
+    if (!st->vol_now && ocr_volume(st->capture ? fr1 : visible()) < 0) { vol_guess += code == HM_KEY_VUP ? 1 : -1; if (vol_guess < 0) vol_guess = 0; if (vol_guess > 100) vol_guess = 100; }
     lg("volumen: tecla %d (pans al bufer visible: %u)", code, st->same_pans);
 }
 /* un paso de animacion; devuelve 1 mientras siga activo. present = 0: solo avanza el estado y
@@ -1927,6 +1998,9 @@ static void first_setup_tick(void)
     static double next; double t = now_ms();
     if (t < next) return;
     next = t + 3000;
+#ifdef HM_MODEL_R1
+    return;          /* no mirror home on the R1 yet (no R1 theme): nothing to save or activate */
+#endif
     if (mirror_dirty && !launcher_on) mirror_save();
     if (access(MIRROR_PNG, F_OK) || !access("/usr/data/hibymod/mirror_on", F_OK) || !access(FIRST_SETUP_DONE, F_OK)) return;
     if (st->pcm_open && t - st->pcm_last_ms < 2000) return;          /* sonando: esperar */
@@ -2374,28 +2448,122 @@ static int hiby_modal_tick(void)
  * mode with the cable in, after the Windows app sent a new ByOS): the boot script only installs
  * from the card at boot, so it waited forever. When the card comes back, install it now (the
  * installer exits at once when the card's ByOS/payload is not newer) and restart. */
+/* heal_tries: repairs from the card's installer (self-repair below and verify), at most 2 per player */
+static int heal_tries_take(void)
+{
+    int tries = 0;
+    FILE *f = fopen("/usr/data/hibymod/heal_tries", "r");
+    if (f) { if (fscanf(f, "%d", &tries) != 1) tries = 0; fclose(f); }
+    if (tries >= 2) return 0;
+    if ((f = fopen("/usr/data/hibymod/heal_tries", "w"))) { fprintf(f, "%d\n", tries + 1); fclose(f); }
+    return 1;
+}
+/* the card's installer (its newer revision, HIBYOS_SELF=sys: no hand-over to another copy) */
+static pid_t card_installer(const char *mode)
+{
+    pid_t p = 0;
+    char *argv[] = { "/bin/sh", FS_SD HM_PAYLOAD "/sys/hibyos_install.sh", (char *)mode, 0 };
+    char *envp[] = { "HIBYOS_SELF=sys", "PATH=/usr/bin:/bin:/usr/sbin:/sbin", 0 };
+    if (posix_spawn(&p, argv[0], 0, 0, argv, envp)) p = 0;
+    return p;
+}
 static void sd_return_tick(void)
 {
-    static double next; static int prev = -1; static pid_t child;
+    enum { CK_LATE, CK_REPAIR, CK_VERIFY };
+    static double next; static int prev = -1, seen, kind; static pid_t child;
+    static char vver[32];
     double t = now_ms(); if (t < next) return; next = t + 2000;
     if (child > 0) {
         int stt; pid_t r = waitpid(child, &stt, WNOHANG);
         if (r == 0) return;
         child = 0;
-        if (r > 0 && WIFEXITED(stt) && WEXITSTATUS(stt) == 0) {
-            lg("sd: ByOS installed from the card after USB storage; restarting");
+        int rc = r > 0 && WIFEXITED(stt) ? WEXITSTATUS(stt) : -1;
+        if (kind == CK_VERIFY) {
+            if (rc == 0) {
+                FILE *f = fopen("/usr/data/hibymod/verified", "w");
+                if (f) { fprintf(f, "%s\n", vver); fclose(f); }
+                lg("sd: ByOS %s checked against the card: every installed file is right", vver);
+            } else if (rc == 1 && heal_tries_take() && (child = card_installer("install")) > 0) {
+                kind = CK_REPAIR;
+                lg("sd: ByOS %s does not match the card (install.log names the files); reinstalling it from the card once", vver);
+            } else if (rc == 1) {
+                lg("sd: ByOS %s does not match the card, but the repair limit is reached (Settings: reinstall from the card)", vver);
+            } else lg("sd: could not check ByOS %s against the card now (verify exit %d); at the next start", vver, rc);
+            return;
+        }
+        if (rc == 0) {
+            lg(kind == CK_REPAIR ? "sd: ByOS reinstalled from the card; restarting"
+                                 : "sd: ByOS installed from the card after USB storage; restarting");
             ota_st.restart = OTA_RS_REBOOT;
             progress_card(tr("Reiniciando para actualizar…"), 0, 1);
             act_ota_restart();
-        } else lg("sd: card back, nothing newer to install");
+        } else lg(kind == CK_REPAIR ? "sd: the reinstall from the card failed (see install.log)" : "sd: card back, nothing newer to install");
         return;
     }
     int m = sd_mounted();
-    if (prev == 0 && m == 1 && !access("/usr/bin/hibyos_install.sh", X_OK) && access("/data/.hibymod_noinstall", F_OK)) {
+    /* Self-repair of an update from the card that two installers broke (shells before 1.2.4 also
+     * ran "late" at the first mount: VM 18-12). It leaves install_failed = "<version>\nrev <n>"
+     * and the rootfs installer of the same revision never retries it, while this new shell is
+     * already in place. If the card still holds that version and its installer is a newer
+     * revision (it has the install lock), run that one once. At most twice per player. */
+    if (m == 1 && !child) {
+        static int heal_done;
+        if (!heal_done) {
+            heal_done = 1;
+            char fv[32] = "", fr[32] = "", sv[32] = "", sl[96] = "";
+            int frev = -1, srev = -1, tries = 0;
+            FILE *f = fopen("/usr/data/hibymod/install_failed", "r");
+            if (f) { if (fgets(fv, sizeof fv, f) && fgets(fr, sizeof fr, f)) sscanf(fr, "rev %d", &frev); fclose(f); }
+            f = fopen(FS_SD HM_PAYLOAD "/VERSION", "r");
+            if (f) { if (!fgets(sv, sizeof sv, f)) sv[0] = 0; fclose(f); }
+            int has_verify = 0;
+            f = fopen(FS_SD HM_PAYLOAD "/sys/hibyos_install.sh", "r");
+            if (f) {
+                while (fgets(sl, sizeof sl, f)) {
+                    if (srev < 0) sscanf(sl, "# HIBYOS_SYS_REV=%d", &srev);
+                    if (!strncmp(sl, "  verify)", 9)) has_verify = 1;
+                }
+                fclose(f);
+            }
+            f = fopen("/usr/data/hibymod/heal_tries", "r");
+            if (f) { if (fscanf(f, "%d", &tries) != 1) tries = 0; fclose(f); }
+            fv[strcspn(fv, "\r\n")] = 0; sv[strcspn(sv, "\r\n")] = 0;
+            if (fv[0] && !strcmp(fv, sv) && frev >= 0 && srev > frev && tries < 2 && heal_tries_take()) {
+                if ((child = card_installer("install")) > 0) {
+                    kind = CK_REPAIR;
+                    lg("sd: ByOS %s did not finish installing (installer rev %d); retrying once with the card's rev %d", fv, frev, srev);
+                }
+                return;
+            }
+            /* The update finished, but before rev 4 two installers could run at once and leave a
+             * wrong file that no later check notices (VM 18-12: 1.2.3 -> 1.2.4 from the card put the
+             * About layout in the status bar's topbar.view; the status bar vanished and ByOS never
+             * recognised HiBy's home again). Once per version, on the first start that has the same
+             * version on the card: the card's installer compares every installed file with the
+             * payload; if one differs it reinstalls (same limit as above) and the shell restarts. */
+            char iv[32] = "", done[32] = "";
+            if ((f = fopen("/usr/data/hibymod/payload_version", "r"))) { if (!fgets(iv, sizeof iv, f)) iv[0] = 0; fclose(f); }
+            if ((f = fopen("/usr/data/hibymod/verified", "r"))) { if (!fgets(done, sizeof done, f)) done[0] = 0; fclose(f); }
+            iv[strcspn(iv, "\r\n")] = 0; done[strcspn(done, "\r\n")] = 0;
+            if (iv[0] && !strcmp(iv, sv) && strcmp(done, iv) && has_verify) {
+                snprintf(vver, sizeof vver, "%s", iv);
+                if ((child = card_installer("verify")) > 0) {
+                    kind = CK_VERIFY;
+                    lg("sd: first start of ByOS %s: checking every installed file against the card", iv);
+                }
+                return;
+            }
+        }
+    }
+    /* only a card that comes BACK (it was mounted earlier in this run, e.g. lent to the PC as USB
+     * storage): its first mount after start-up is S95hibymod's job, and running "late" then too
+     * made two installers fail each other (VM 18-12, update from the card) */
+    if (seen && prev == 0 && m == 1 && !access("/usr/bin/hibyos_install.sh", X_OK) && access("/data/.hibymod_noinstall", F_OK)) {
         char *argv[] = { "/usr/bin/hibyos_install.sh", "late", 0 };
         if (posix_spawn(&child, argv[0], 0, 0, argv, environ)) child = 0;
-        else lg("sd: card back, checking for a ByOS update on it");
+        else { kind = CK_LATE; lg("sd: card back, checking for a ByOS update on it"); }
     }
+    if (m == 1) seen = 1;
     prev = m;
 }
 int main(int argc, char **argv)
@@ -2460,7 +2628,7 @@ int main(int argc, char **argv)
         int f = open(pth, O_RDONLY | O_NONBLOCK);
         if (f < 0) continue;
         ioctl(f, EVIOCGNAME(sizeof name), name);
-        if (!strcmp(name, "sa-ring-keys")) { keys = f; fcntl(f, F_SETFD, FD_CLOEXEC); } else close(f);
+        if (!strcmp(name, HM_VOLKEYS)) { keys = f; fcntl(f, F_SETFD, FD_CLOEXEC); } else close(f);
     }
     pthread_t th; pthread_create(&th, 0, nav_thread, 0);
     text_init();
@@ -2529,7 +2697,7 @@ int main(int argc, char **argv)
             struct input_event ke[16];
             ssize_t n = read(keys, ke, sizeof ke);
             for (int i = 0; i < n / (ssize_t)sizeof ke[0]; i++)
-                if (ke[i].type == EV_KEY && ke[i].value && (ke[i].code == KEY_LEFT || ke[i].code == KEY_RIGHT)) hud_key(ke[i].code);
+                if (ke[i].type == EV_KEY && ke[i].value && (ke[i].code == HM_KEY_VDN || ke[i].code == HM_KEY_VUP)) hud_key(ke[i].code);
         }
         if (hiby_modal_tick()) {
             /* dialogo de HiBy (p. ej. el aviso de volumen alto): ni inicio, ni pildora, ni barra
@@ -2581,7 +2749,7 @@ int main(int argc, char **argv)
                     cmd('C');
                     double tc = now_ms(); while (!st->capture && now_ms() - tc < 200) msleep(2);
                     if (st->capture) {
-                        inj_tap(22, 48);
+                        inj_tap(SK_BACK_X, SK_BACK_Y);
                         double tw = now_ms(); while (!is_home(fr1) && now_ms() - tw < 1500) { msleep(10); st->shell_beat++; }
                         if (!launcher_resume()) cmd('R');
                         last_cap = st->cap_frames;

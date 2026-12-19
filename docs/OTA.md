@@ -153,6 +153,49 @@ Devices fetch `https://github.com/Grohle/hibyos/releases/latest/download/hibyos-
 (GitHub redirects it to the latest release's asset; `hibynet` follows up to 8 redirects).
 Pre-releases are never "latest", so they never reach devices.
 
+### Players (R3 II (2025) and R1)
+
+A device must never install another player's payload. `tools/ota_release.py --model ID`:
+
+| | R3 II (2025) (`--model r3ii_2025`, default) | R1 (`--model r1`) |
+|---|---|---|
+| JSON asset | `hibyos-update.json` | `hibyos-update-r1.json` |
+| `format` / `model` | `1`, no `model` field (format 1 means r3ii_2025) | `2`, `"model": "r1"` |
+| tar asset | `hibyos-payload-X.Y.Z.tar`, entries under `payload/` | `hibyos-payload-r1-X.Y.Z.tar`, entries under `payload-r1/` |
+| SD folder | `ByOS/payload` | `ByOS/payload-r1` |
+| payload `MODEL` file | none | `r1` |
+
+The R3 II release is byte for byte what the script wrote before the R1 port. Every layer is
+signed or verified, so a document cannot be moved to the other player without failing:
+
+1. a client that predates the R1 port (every R3 II in the field) only reads
+   `hibyos-update.json`, and `ota_parse()` accepts only `"format": 1`: an R1 document, even
+   one published under the wrong name, is refused as invalid (test: `r1_release.json`);
+2. it extracts only `payload/` entries, and an R1 tar has none: the extraction fails
+   (test: `r1_payload.tar`), nothing is swapped in;
+3. the installer (revision 5) refuses a payload whose `MODEL` is not the player's.
+
+What the shell (`src/ota_net.inc.c`, not changed yet) must do for the R1 build, and for the
+R3 II from the version that learns about players:
+
+- the model of the build: `r1` with `HM_MODEL_R1`, else `r3ii_2025`;
+- URLs: the R1 reads `.../releases/latest/download/hibyos-update-r1.json` and, for the beta
+  channel, `.../releases/download/ota-beta/hibyos-update-r1.json`; the R3 II keeps its URLs;
+- `ota_parse()`: accept format 1 (model = r3ii_2025; a `model` field, if any, must say so) and
+  format 2 (a `model` field is required); refuse a document whose model is not the build's
+  (a new error, or `OE_FORMAT`). The check runs after the signature, on the signed text;
+- the SD folder and the tar prefix of its model: `payload-r1` / `"payload-r1/"` on the R1
+  (`ota_path(..., "payload-r1")`, `ota/stage/payload-r1`, `ota/previous/payload-r1`), the
+  rest of the flow unchanged; `MODEL` restarts nothing (`ota_path_restart()`: like `VERSION`);
+- before installing, compare the extracted `MODEL` (none = r3ii_2025) with the build's;
+- `hibyshell.c` also reads `ByOS/payload/VERSION` and runs `ByOS/payload/sys/hibyos_install.sh`
+  (`card_installer`, `sd_return_tick`): on the R1 these must be `ByOS/payload-r1/...`.
+
+A "latest" GitHub release must carry the JSON (and tar) of every player that has releases:
+GitHub serves `latest/download/NAME` only from the latest release, so a release without
+`hibyos-update-r1.json` leaves the R1 without updates until the next one (re-attach the
+previous R1 assets when only one player changed).
+
 ## 3. Security model
 
 - **Root of trust**: an Ed25519 public key compiled into `hibyshell`

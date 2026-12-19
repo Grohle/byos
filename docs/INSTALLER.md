@@ -20,7 +20,22 @@ flashing). A public release is distributed in two pieces:
 python tools\make_payload.py            # version = the one in overlay/usr/bin/hibymod ("ByOS 0.6.0")
 python tools\make_payload.py --version 0.6.1
 python tools\make_payload.py --out DIR --expect DIR2   # another output folder; --expect: see "Testing on the PC"
+python tools\make_payload.py --model r1   # the HiBy R1 payload: out/sd/ByOS/payload-r1/ (binaries from bin_r1/)
 ```
+
+Players: each one has its own folder on the card, `ByOS/payload` (R3 II (2025)) and
+`ByOS/payload-r1` (R1), and a build replaces only its own folder, so one card can hold both.
+An installer older than the R1 port only knows `ByOS/payload` and can never see an R1
+payload. The R1 payload also carries `MODEL` ("r1"); a payload without it is an R3 II one
+(the R3 II payload does not get the file, so it stays byte-identical). The R1 binaries are
+built with `-DHM_MODEL_R1` by `bash tools/wsl/zbuild_all.sh --model r1` (into `bin_r1/`;
+without `--model` it builds the R3 II ones into `bin/` with the usual command lines). The R1
+payload has `wall.raw` and `Pictures/` at 320x533, `shell/home.sig` from `shell/r1/home.sig`
+(`python tools/shell_assets.py --r1-home-sig SCREENSHOT.png`, from a 480x800 screenshot of the
+stock home screen in the dark theme, kept outside the repository) and no `theme/`, `mirror/`
+or theme files in `derive/` yet. Its stock root file system defaults to
+`~/hiby/r1v20/extracted/rootfs`; the script checks that `usr/share/web/hostname` of the one
+used is the player's.
 
 The script needs **your own unpacked copy** of the official root file system, outside the
 repository: set `HIBY_STOCK_ROOT` to it (or `HIBY_STOCK` to its `usr/resource` folder). It
@@ -106,9 +121,21 @@ does it again byte by byte with `dd`. A payload in the old format (full files, n
 | `hiby_player.sh`, before the theme and the player | `boot` | If the SD is already mounted and its version differs, installs. If ByOS is **not** installed, waits up to 15 s for the SD (the boot animation keeps running). Installed and no SD: exits immediately (0 ms wait). It also enables the home-screen mirror and removes a half-finished `theme2`. |
 | `S95hibymod`, with the SD mounted (~8 s) | `late` | If the SD version differs, installs and S95 **reboots** (the SD is mounted ~4 s after the player starts, so an update costs one reboot). |
 | ADB | `install` / `status` | Force the installation / show versions and the tail of the log. |
+| hibyshell (1.2.4+), first start of a version with the same version on the card | `verify` | Changes nothing: compares every installed file with the card's payload (md5 against `MANIFEST.md5`; derived files: sha256 against `derive/INDEX`; theme files the mirror home replaced against the mirror's copy). Exit 0 all match (the shell writes `verified`), 1 some differ (logged; the shell reinstalls from the card once, within `heal_tries`), 2 cannot check now. |
 
 Never in safe mode; `/data/.hibymod_noinstall` disables it. Log in `ByOS/install.log`
 on the SD (and `/tmp/hibymod/install.txt`).
+
+Players (revision 5): the installer reads the player from `/usr/share/web/hostname` (`R1` =
+HiBy R1, anything else = R3 II (2025); `HIBYOS_MODEL` overrides it in the PC tests) and uses
+its folder (`ByOS/payload` or `ByOS/payload-r1`). A payload whose `MODEL` names another
+player is refused after the MANIFEST check and before anything is changed (logged, recorded in
+`install_failed` like any failed version); `verify` does not compare it (2). On the R1 the
+theme folders are `layout/theme2` and `litegui/theme2` (its dark theme; it has no theme3),
+the home mirror and the launcher backups do not exist, and with no theme in its payload those
+steps simply have nothing to do. `dark_theme` writes 2 at 0x1c of `user.ini` on the R3 II and
+1 on the R1 (same offsets; the colour flag at 0x3e0 is cleared on both). The R3 II path is the
+one of revision 4.
 
 Installation steps:
 1. Verifies `MANIFEST.md5`, builds the files of `derive/` (previous section) and checks the
@@ -176,7 +203,12 @@ simulation compares the rebuilt files with them byte by byte. Environment of the
 `hibyos_install.sh` carries `# HIBYOS_SYS_REV=N`; a payload brings the newest installer in
 `sys/` and the installer in the firmware hands over to it when it is newer (docs/OTA.md).
 
-- **Revision 2** (current): understands `derive/` and writes the revision in
+- **Revision 5** (current): one folder per player (`ByOS/payload`, `ByOS/payload-r1`),
+  refuses a payload of another player (`MODEL`), theme steps per player (see "Players" above).
+  On the R3 II it does what revision 4 did.
+- **Revisions 3 and 4**: see the comments of the script (revision 4: one installation at a
+  time, `sys/` copied first).
+- **Revision 2**: understands `derive/` and writes the revision in
   `install_failed`.
 - **Revision 1** (development firmware only, never published): does not know `derive/`.
   With a payload that has `derive/`, its first attempt stops at the home-view backup and

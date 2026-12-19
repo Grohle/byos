@@ -1,7 +1,12 @@
 package org.hibyos.cli
 
+import org.hibyos.install.core.AdbProbe
 import org.hibyos.install.core.Bundle
 import org.hibyos.install.core.BundleException
+import org.hibyos.install.core.FirmwareCheck
+import org.hibyos.install.core.FirmwareProblem
+import org.hibyos.install.core.FirmwareVerdict
+import org.hibyos.install.core.ModelDetect
 import org.hibyos.install.core.BundleStore
 import org.hibyos.install.core.BundleUpdater
 import org.hibyos.install.core.ByosBuild
@@ -147,8 +152,11 @@ class Cli(
             "db-push" to (setOf("--force") to setOf("--base-sha256")),
             "build-info" to (emptySet<String>() to setOf("--bundle", "--dir")),
             "bundle-update" to (setOf("--check", "--betas", "--list") to setOf("--pick")),
-            "firmware-fetch" to (emptySet<String>() to setOf("--bundle", "--out", "--from")),
-            "build" to (setOf("--force") to setOf("--bundle", "--firmware", "--out")),
+            "firmware-fetch" to (emptySet<String>() to setOf("--bundle", "--out", "--from", "--model")),
+            // --kernel byos (EXPERIMENTAL, not recommended) needs --accept-kernel-risk; --kernel-image: a file instead of the bundle's
+            "build" to (setOf("--force", "--accept-kernel-risk") to setOf("--bundle", "--firmware", "--out", "--model", "--kernel", "--kernel-image")),
+            // which player is on the cable: its own files read over adb (docs/BYOS_CLI.md, "Players")
+            "model-detect" to (emptySet<String>() to setOf("--bundle")),
             "build-clean" to (emptySet<String>() to setOf("--dir")),
             "build-send" to (setOf("--install", "--yes", "--no-wait") to setOf("--dir", "--wait-max")),
             "patch" to (emptySet<String>() to setOf("--firmware", "--bundle", "--out", "--work")),
@@ -282,6 +290,7 @@ class Cli(
                 "firmware-fetch" -> cmdFirmwareFetch()
                 "build" -> cmdBuild()
                 "build-clean" -> cmdBuildClean()
+                "model-detect" -> cmdModelDetect()
                 "build-send" -> cmdBuildSend()
                 "patch" -> cmdPatch()
                 "update-send" -> cmdUpdateSend()
@@ -1331,17 +1340,87 @@ class Cli(
         "label" to spec.label, "version" to spec.version, "file" to spec.fileName, "size" to spec.size, "md5" to spec.md5,
         "sha256" to spec.sha256, "build" to spec.build, "page" to spec.page, "can_download" to spec.sources.isNotEmpty())
 
+    /** Every player ByOS knows (tools/models.json, through the bundle) as build-info shows them. */
+    private fun modelFields(b: Bundle): List<Map<String, Any?>> = b.models.models.map { m ->
+        linkedMapOf("id" to m.id, "name" to m.name, "supported" to m.supported, "buildable" to (m.id == b.model.id),
+            "stock" to if (m.supported) linkedMapOf("label" to m.stock.label, "version" to m.stock.version, "date" to m.stock.date,
+                "file" to m.stock.file, "size" to m.stock.size, "md5" to m.stock.md5, "sha256" to m.stock.sha256, "page" to m.stock.page) else null,
+            "recovery" to m.recovery, "identify" to m.identify)
+    }
+
+    private fun kernelFields(b: Bundle): Map<String, Any?>? = b.kernelFor(b.model.id)?.let {
+        linkedMapOf("model" to it.model, "version" to it.version, "size" to it.file.size, "sha256" to it.file.sha256, "source" to it.source)
+    }
+
     private fun cmdBuildInfo(): Map<String, Any?> {
         val b = openBundle()
         val fw = FirmwareCache.ready(firmwareDir(), b.firmware)
         val dir = buildDir("--dir")
-        val built = readBuild(dir)?.takeIf { it.hibyosVersion == b.hibyosVersion && ByosBuild.restore(b, dir, buildStamp(b)) != null }
+        // a finished build of these files, with HiBy's kernel or with the ByOS kernel
+        val ksha = b.kernelFor(b.model.id)?.file?.sha256
+        val withKernel = ksha != null && ByosBuild.restore(b, dir, buildStamp(b, ksha)) != null
+        val built = readBuild(dir)?.takeIf { it.hibyosVersion == b.hibyosVersion && (withKernel || ByosBuild.restore(b, dir, buildStamp(b)) != null) }
         return linkedMapOf("hibyos_version" to b.hibyosVersion, "generated_from" to b.generatedFrom, "bundle" to bundleSource,
             "bundle_path" to b.file.path, "firmware" to firmwareFields(b.firmware), "firmware_ready" to (fw != null),
             "firmware_path" to fw?.file?.path, "build" to built?.let {
                 linkedMapOf("dir" to dir.path, "upt" to File(dir, it.upt).path, "size" to it.size, "sha256" to it.sha256,
-                    "hibyos_version" to it.hibyosVersion, "build_id" to it.buildId, "files" to it.files.size, "sd_size" to it.files.sumOf { f -> f.second })
-            })
+                    "hibyos_version" to it.hibyosVersion, "build_id" to it.buildId, "files" to it.files.size, "sd_size" to it.files.sumOf { f -> f.second },
+                    "kernel" to if (withKernel) "byos" else "stock")
+            },
+            "model" to b.model.id, "models" to modelFields(b), "kernel" to kernelFields(b))
+    }
+
+    /**
+     * --model ID: the player the user named. It must be the one these ByOS files build for; a
+     * player "coming soon" or an unknown one is refused with what to do.
+     */
+    private fun checkModel(b: Bundle): String {
+        val want = a.opt("--model") ?: return b.model.id
+        val m = b.models.byId(want) ?: throw CliError("usage", "unknown player \"$want\"; known: " + b.models.models.joinToString(", ") { it.id },
+            extra = mapOf("reason" to "unknown_model"))
+        if (!m.supported) throw CliError("verify", "ByOS for the ${m.name} is coming soon: it cannot be installed yet",
+            extra = mapOf("reason" to "model_not_supported", "model" to m.id))
+        if (m.id != b.model.id) throw CliError("verify", "these ByOS files are for the ${b.model.name}, not for the ${m.name}",
+            extra = mapOf("reason" to "wrong_model", "model" to m.id))
+        return m.id
+    }
+
+    /** What a refused firmware file is, in plain words (the Patcher's wording, tools/byos_models.py). */
+    private fun refusal(v: FirmwareVerdict, b: Bundle): String {
+        val label = b.firmware.label
+        val other = v.fileModel?.name ?: "another player"
+        return when (v.problem) {
+            FirmwareProblem.WRONG_MODEL -> "this is firmware for the $other, not for the ${b.model.name}"
+            FirmwareProblem.MODEL_NOT_SUPPORTED -> "this is firmware for the $other. ByOS for the $other is coming soon: it cannot be installed yet"
+            FirmwareProblem.WRONG_VERSION -> "this is ${v.fileModel?.name} firmware v${v.identity.version}, but ByOS starts only from $label"
+            FirmwareProblem.BYOS_BUILD -> "this is a ByOS firmware, not HiBy's official file. ByOS starts from $label"
+            FirmwareProblem.MODIFIED -> "this is not HiBy's original file (it was changed or damaged). Download $label again from HiBy"
+            FirmwareProblem.DAMAGED -> "this firmware file is damaged. Download $label again from HiBy"
+            FirmwareProblem.UNKNOWN_MODEL -> "this is a firmware for a player ByOS does not know. ByOS needs $label"
+            FirmwareProblem.NOT_FIRMWARE, null -> "this is not a HiBy firmware file. ByOS needs $label"
+        }
+    }
+
+    /**
+     * Which player is on the cable, from its own files read over adb (/usr/share/web/hostname,
+     * /usr/resource/hostname, the "device" of /usr/resource/config.json). Never guesses: when the
+     * files disagree or cannot be read, "ask" is true and "model" is null.
+     */
+    private fun cmdModelDetect(): Map<String, Any?> {
+        val b = openBundle()
+        val adb = Adb(adbPath() ?: throw CliError("no_device", "adb was not found: install Android platform-tools or pass --adb PATH"), runner)
+        val serial = a.opt("--device")?.removePrefix("usb:")?.takeIf { it.isNotEmpty() && !it.contains(':') }
+            ?: adb.devices().firstOrNull { it.state == "device" }?.serial
+            ?: throw CliError("no_device", "no HiBy on the USB cable with adb on")
+        val (_, text) = adb.shell(serial, AdbProbe.COMMAND)
+        val probe = AdbProbe.parse(text)
+        val signals = ModelDetect.fromAdb(probe, b.models)
+        val d = ModelDetect.decide(signals, null)
+        return linkedMapOf("serial" to serial, "model" to d.model, "name" to b.models.byId(d.model)?.name, "ask" to d.ask,
+            "conflict" to d.conflict, "supported" to (b.models.byId(d.model)?.supported == true),
+            "firmware_version" to probe.configVersion, "byos" to (probe.byosBuild != null),
+            "byos_kernel" to (probe.byosBuild?.lines()?.any { it.startsWith("kernel=byos") } == true),
+            "signals" to signals.map { linkedMapOf("source" to it.source.name.lowercase(), "model" to it.model, "detail" to it.detail) })
     }
 
     private fun cmdBundleUpdate(): Map<String, Any?> {
@@ -1408,6 +1487,7 @@ class Cli(
 
     private fun cmdFirmwareFetch(): Map<String, Any?> {
         val b = openBundle()
+        val model = checkModel(b)
         val spec = b.firmware
         val dir = firmwareDir()
         val outF = a.opt("--out")?.let { File(it) }
@@ -1429,10 +1509,18 @@ class Cli(
             } catch (e: PatchException) { throw patchError(e) }
             if (c == null) {
                 val w = wrong
-                throw CliError("verify", "this file is not ${spec.label}" + (w?.md5?.takeIf { it.isNotEmpty() }?.let { " (MD5 $it)" } ?: ""),
-                    path = from, extra = linkedMapOf("page" to spec.page, "size" to w?.size, "md5" to w?.md5?.ifEmpty { null }))
+                // what it is instead: another player, another version, a ByOS build, a changed file
+                val v = try {
+                    FirmwareCheck.check(FirmwareCheck.identify(src, b.models, { cancelled.get() },
+                        w?.takeIf { it.md5.isNotEmpty() }), b.models, a.opt("--model"))
+                } catch (e: Exception) { null }
+                throw CliError("verify", (v?.let { refusal(it, b) } ?: "this file is not ${spec.label}") +
+                    (w?.md5?.takeIf { it.isNotEmpty() }?.let { " (MD5 $it)" } ?: ""),
+                    path = from, extra = linkedMapOf("page" to spec.page, "size" to w?.size, "md5" to w?.md5?.ifEmpty { null },
+                        "reason" to (v?.problem?.name?.lowercase() ?: "not_firmware"), "file_model" to v?.identity?.model,
+                        "file_version" to v?.identity?.version, "expected" to spec.label))
             }
-            return done(c.file, c.size, spec.md5, c.sha256, false, "file")
+            return done(c.file, c.size, spec.md5, c.sha256, false, "file").let { it + ("model" to model) }
         }
         FirmwareCache.ready(dir, spec)?.let { return done(it.file, it.size, spec.md5, it.sha256, true, "cache") }
         val dest = FirmwareCache.file(dir, spec)
@@ -1468,10 +1556,10 @@ class Cli(
     private fun buildResult(dir: File, m: BuildManifest, cached: Boolean): Map<String, Any?> = linkedMapOf(
         "out" to dir.path, "upt" to File(dir, m.upt).path, "size" to m.size, "md5" to m.md5, "sha256" to m.sha256,
         "hibyos_version" to m.hibyosVersion, "build_id" to m.buildId, "files" to m.files.size, "sd_size" to m.files.sumOf { it.second },
-        "cached" to cached)
+        "cached" to cached, "kernel" to if (a.opt("--kernel") == "byos") "byos" else "stock")
 
-    /** What a build is made from: these ByOS files and this byos-cli (ByosBuild.stamp). */
-    private fun buildStamp(b: Bundle): String = ByosBuild.stamp(b, "byos-cli $VERSION")
+    /** What a build is made from: these ByOS files and this byos-cli (ByosBuild.stamp), and the ByOS kernel if any. */
+    private fun buildStamp(b: Bundle, kernelSha256: String? = null): String = ByosBuild.stamp(b, "byos-cli $VERSION", kernelSha256)
 
     /**
      * "Start over": removes the build steps (the build folder's record, patched firmware, ByOS
@@ -1485,13 +1573,43 @@ class Cli(
         return linkedMapOf("dir" to dir.path, "removed" to (before - after), "firmware_kept" to true)
     }
 
+    /**
+     * The optional ByOS kernel of a build: null (HiBy's own, the default), or the image of the
+     * bundle (or --kernel-image) with --kernel byos, only together with --accept-kernel-risk.
+     */
+    private fun buildKernel(b: Bundle): ByteArray? {
+        when (val k = a.opt("--kernel") ?: "stock") {
+            "stock" -> {
+                if (a.opt("--kernel-image") != null) throw CliError("usage", "--kernel-image is only used with --kernel byos")
+                return null
+            }
+            "byos" -> {}
+            else -> throw CliError("usage", "--kernel must be stock or byos, not \"$k\"")
+        }
+        if (!a.has("--accept-kernel-risk")) {
+            throw CliError("usage", "the ByOS kernel is experimental and not recommended: it replaces the player's system kernel, " +
+                "was tested only in an emulator, and if it does not start the HiBy R3 II (2025) has no button combination to recover. " +
+                "Add --accept-kernel-risk to use it anyway", extra = mapOf("reason" to "kernel_not_accepted"))
+        }
+        a.opt("--kernel-image")?.let { p ->
+            val f = File(p)
+            if (!f.isFile) throw CliError("local_io", "$p does not exist", path = p)
+            return f.readBytes()
+        }
+        val k = b.kernelFor(b.model.id) ?: throw CliError("verify", "these ByOS files carry no ByOS kernel for the ${b.model.name}",
+            extra = mapOf("reason" to "no_kernel"))
+        return b.read(k.file)
+    }
+
     private fun cmdBuild(): Map<String, Any?> {
         val b = openBundle()
+        checkModel(b)
+        val kernel = buildKernel(b)
         val dir = buildDir("--out")
         val fw = a.opt("--firmware")?.let { File(it) } ?: FirmwareCache.ready(firmwareDir(), b.firmware)?.file
             ?: throw CliError("usage", "there is no official firmware yet: run firmware-fetch first, or give --firmware FILE.upt")
         if (!fw.isFile) throw CliError("local_io", "${fw.path} does not exist", path = fw.path)
-        val stamp = buildStamp(b)
+        val stamp = buildStamp(b, kernel?.let { hex(MessageDigest.getInstance("SHA-256").digest(it)) })
         val work = File(dir, ".work")
         // a finished build of the same ByOS files by this byos-cli is reused (the patch takes a
         // minute); whatever else an earlier run left (stopped half way, older ByOS files, another
@@ -1506,7 +1624,7 @@ class Cli(
         File(dir, BUILD_MANIFEST).delete()
         val upt = File(dir, b.outName)
         val (r, _) = try {
-            ByosBuild.patch(fw, b, dir, work, PatchOptions(cancelled = { cancelled.get() }), PatchListener { stage, fraction ->
+            ByosBuild.patch(fw, b, dir, work, PatchOptions(cancelled = { cancelled.get() }, kernel = kernel), PatchListener { stage, fraction ->
                 out.progress("patch", upt.path, (stage.overall(fraction) * 1000).toLong(), 1000, unit = "permille",
                     extra = mapOf("stage" to stage.name.lowercase()))
             }, stamp)
@@ -1516,7 +1634,8 @@ class Cli(
         } catch (e: PatchException) { throw patchError(e) } catch (e: BundleException) { throw CliError("verify", e.message ?: "bad bundle") }
         val m = BuildManifest(r.hibyosVersion, b.outName, r.size, r.md5, r.sha256, r.buildId, files.map { Triple(it.path, it.size, it.sha256) })
         writeJson(File(dir, BUILD_MANIFEST), linkedMapOf("format" to 1, "hibyos_version" to m.hibyosVersion, "generated_from" to b.generatedFrom,
-            "firmware_version" to b.firmware.version, "upt" to m.upt, "size" to m.size, "md5" to m.md5, "sha256" to m.sha256,
+            "firmware_version" to b.firmware.version, "model" to b.model.id, "kernel" to (r.kernel?.record ?: "stock"),
+            "upt" to m.upt, "size" to m.size, "md5" to m.md5, "sha256" to m.sha256,
             "build_id" to m.buildId, "files" to m.files.map { (p, s, h) -> linkedMapOf("path" to p, "size" to s, "sha256" to h) }))
         return buildResult(dir, m, false)
     }

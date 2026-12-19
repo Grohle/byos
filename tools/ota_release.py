@@ -26,8 +26,27 @@ hibyos-update.json and the release notes, and prints the `gh release create` com
   --date YYYY-MM-DD     default today (UTC)
   --allow-key-mismatch  sign even if the key is not the one compiled into src/ota_net.inc.c
                         (tests only: devices would refuse the release)
+  --model ID            the player (ids of tools/models.json): r3ii_2025 (default) or r1
 
 Output (out/release/vX.Y.Z/): hibyos-payload-X.Y.Z.tar, hibyos-update.json, notes.md
+
+Players. A release of one player can never be installed by another (docs/OTA.md, "Players"):
+
+  player      SD folder (payload)   JSON                     tar                          format
+  r3ii_2025   ByOS/payload          hibyos-update.json       hibyos-payload-X.Y.Z.tar     1
+  r1          ByOS/payload-r1       hibyos-update-r1.json    hibyos-payload-r1-X.Y.Z.tar  2
+
+  - R3 II (2025): exactly what this script wrote before the R1 port (no "model" field: the
+    model of a format 1 document is r3ii_2025), so the R3 II devices in the field are served
+    as before.
+  - R1: "format": 2 and "model": "r1" (both signed). A client that predates the R1 port
+    accepts only format 1, so it refuses the document outright. Its tar entries are under
+    "payload-r1/" (the R1's own SD folder), so even a client that ignored the format would
+    extract nothing from the "payload/" it looks for; and the payload's MODEL file ("r1",
+    checked by the installer) is the last guard.
+  - the payload given must be that player's: its MODEL file (none = r3ii_2025) must be --model.
+  - a GitHub release that is "latest" must carry the JSON of every player that has releases,
+    or the players whose JSON is missing see no update until the next one.
 """
 import argparse
 import datetime
@@ -49,6 +68,14 @@ LANGS = ("es", "en", "fr", "de", "it", "ja", "ko", "pl", "ru", "zh-Hans", "th", 
 PATH_OK = re.compile(r"^[A-Za-z0-9._+@/-]+$")
 MTIME = 1700000000            # fixed: the same payload gives the same tar (reproducible)
 MAX_PAYLOAD = 64 * 1024 * 1024
+DEFAULT_MODEL = "r3ii_2025"
+# per player: SD folder (= the tar's top folder), file names, document format, firmware file
+MODELS = {
+    "r3ii_2025": {"folder": "payload", "json": "hibyos-update.json", "tar": "hibyos-payload-{v}.tar",
+                  "format": 1, "fw": "r3ii_2025.upt"},
+    "r1": {"folder": "payload-r1", "json": "hibyos-update-r1.json", "tar": "hibyos-payload-r1-{v}.tar",
+           "format": 2, "fw": "r1.upt"},
+}
 
 
 def version_default():
@@ -79,6 +106,15 @@ def read_manifest(pl):
     return m
 
 
+def payload_model(pl):
+    """The player of a payload: its MODEL file (tools/make_payload.py), none = r3ii_2025."""
+    p = os.path.join(pl, "MODEL")
+    if not os.path.isfile(p):
+        return DEFAULT_MODEL
+    with open(p, encoding="utf-8") as f:
+        return f.readline().strip() or DEFAULT_MODEL
+
+
 def check_payload(pl, version):
     vf = os.path.join(pl, "VERSION")
     if not os.path.isfile(vf):
@@ -106,7 +142,7 @@ def check_payload(pl, version):
 
 
 def path_restart(p):   # same rules as ota_path_restart() in src/ota_net.inc.c
-    if p in ("VERSION", "MANIFEST.md5") or p.startswith("Pictures/"):
+    if p in ("VERSION", "MANIFEST.md5", "MODEL") or p.startswith("Pictures/"):
         return 0
     if p in ("sys/hibyos_install.sh", "sys/MANIFEST.sha256"):
         return 0
@@ -128,17 +164,18 @@ def restart_kind(old, new):
     return k
 
 
-def build_tar(pl, out):
-    """ustar, sorted, root:root, fixed mtime; entries under payload/ (what the device accepts)."""
+def build_tar(pl, out, top="payload"):
+    """ustar, sorted, root:root, fixed mtime; entries under top/ (the player's SD folder, what
+    the device accepts: payload/ on the R3 II, payload-r1/ on the R1)."""
     entries = []
     for dp, dn, fn in os.walk(pl):
         dn.sort()
         rel_d = os.path.relpath(dp, pl).replace("\\", "/")
-        entries.append(("payload" if rel_d == "." else "payload/" + rel_d, None))
+        entries.append((top if rel_d == "." else top + "/" + rel_d, None))
         for n in sorted(fn):
             p = os.path.join(dp, n)
             rel = os.path.relpath(p, pl).replace("\\", "/")
-            entries.append(("payload/" + rel, p))
+            entries.append((top + "/" + rel, p))
     entries.sort(key=lambda e: e[0])
     tmp = out + ".tmp"
     with tarfile.open(tmp, "w", format=tarfile.USTAR_FORMAT) as t:
@@ -154,7 +191,7 @@ def build_tar(pl, out):
                 ti.mode = 0o755
                 t.addfile(ti)
                 continue
-            rel = name[len("payload/"):]
+            rel = name[len(top) + 1:]
             ti.mode = 0o755 if rel.startswith("bin/") and not rel.endswith((".so", ".pem")) else 0o644
             ti.size = os.path.getsize(src)
             with open(src, "rb") as f:
@@ -200,7 +237,7 @@ def main():
     ap.add_argument("--changelog", required=True)
     ap.add_argument("--version", default=version_default())
     ap.add_argument("--build", action="store_true")
-    ap.add_argument("--payload", default=os.path.join(ROOT, "out", "sd", "ByOS", "payload"))
+    ap.add_argument("--payload", help="payload folder (default out/sd/ByOS/<the player's folder>)")
     ap.add_argument("--prev-payload")
     ap.add_argument("--min-version", default="0.6.0")
     ap.add_argument("--min-firmware")
@@ -210,7 +247,11 @@ def main():
     ap.add_argument("--out")
     ap.add_argument("--date", default=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"))
     ap.add_argument("--allow-key-mismatch", action="store_true")
+    ap.add_argument("--model", choices=sorted(MODELS), default=DEFAULT_MODEL)
     a = ap.parse_args()
+    mo = MODELS[a.model]
+    if a.payload is None:
+        a.payload = os.path.join(ROOT, "out", "sd", "ByOS", mo["folder"])
 
     v = a.version
     for name, x in (("--version", v), ("--min-version", a.min_version), ("--min-firmware", a.min_firmware)):
@@ -229,9 +270,12 @@ def main():
     changelog = load_changelog(a.changelog)
 
     if a.build:
-        subprocess.run([sys.executable, os.path.join(HERE, "make_payload.py"), "--version", v], check=True)
+        subprocess.run([sys.executable, os.path.join(HERE, "make_payload.py"), "--version", v]
+                       + (["--model", a.model] if a.model != DEFAULT_MODEL else []), check=True)
     pl = os.path.abspath(a.payload)
     man = check_payload(pl, v)
+    if payload_model(pl) != a.model:
+        sys.exit(f"ERROR: {pl} is a payload for {payload_model(pl)}, not for {a.model} (its MODEL file)")
     restart = "reboot"
     if a.prev_payload:
         k = restart_kind(read_manifest(a.prev_payload), man)
@@ -239,9 +283,9 @@ def main():
 
     out = os.path.abspath(a.out or os.path.join(ROOT, "out", "release", "v" + v))
     os.makedirs(out, exist_ok=True)
-    tname = f"hibyos-payload-{v}.tar"
+    tname = mo["tar"].format(v=v)
     tpath = os.path.join(out, tname)
-    build_tar(pl, tpath)
+    build_tar(pl, tpath, mo["folder"])
     size = os.path.getsize(tpath)
     if size > MAX_PAYLOAD:
         sys.exit(f"ERROR: the payload tar is {size} bytes (the device accepts {MAX_PAYLOAD})")
@@ -250,8 +294,12 @@ def main():
     if not base.endswith("/"):
         base += "/"
     doc = {
-        "format": 1,
+        "format": mo["format"],
         "product": "hibyos",
+    }
+    if mo["format"] >= 2:                    # format 1 = r3ii_2025, without the field (see above)
+        doc["model"] = a.model
+    doc.update({
         "version": v,
         "date": a.date,
         "min_version": a.min_version,
@@ -262,14 +310,14 @@ def main():
         "payload": {"name": tname, "url": base + tname, "size": size, "sha256": sha256(tpath), "compression": "none"},
         "changelog": changelog,
         "signature": "ed25519:" + "0" * 128,
-    }
+    })
     data = (json.dumps(doc, ensure_ascii=False, indent=1) + "\n").encode("utf-8")
     if len(data) > 60 * 1024:
         sys.exit("ERROR: hibyos-update.json is too big (device limit 64 KB): shorten the changelog")
     data = ota_sign.sign_bytes(data, seed)
     if not ota_sign.verify_bytes(data, [pub]):
         sys.exit("ERROR: the signature does not verify (backend problem)")
-    jpath = os.path.join(out, "hibyos-update.json")
+    jpath = os.path.join(out, mo["json"])
     with open(jpath, "wb") as f:
         f.write(data)
 
@@ -280,16 +328,16 @@ def main():
         f.write(("\n".join(f"- {x}" for x in en) if isinstance(en, list) else en) + "\n\n")
         if a.needs_firmware:
             f.write("**This release changes the firmware: run the ByOS Patcher on your official "
-                    "firmware and install the resulting r3ii_2025.upt from the SD.**\n\n")
+                    f"firmware and install the resulting {mo['fw']} from the SD.**\n\n")
         f.write("Installed ByOS devices update from *Settings > General > Software Update*.\n")
         f.write(f"Payload sha256: `{doc['payload']['sha256']}` ({size} bytes). Signed with `{pub[:16]}…`.\n")
 
     print(f"ByOS {v}: {out}")
     print(f"  {tname}  {size} bytes  sha256 {doc['payload']['sha256']}")
-    print(f"  hibyos-update.json  restart={restart}  needs_firmware={doc['needs_firmware']}  key {pub[:16]}...")
+    print(f"  {mo['json']}  restart={restart}  needs_firmware={doc['needs_firmware']}  key {pub[:16]}...")
     print()
     print("Publish (not run here). The release must be the repository's *latest* one, because devices read")
-    print(f"https://github.com/{a.repo}/releases/latest/download/hibyos-update.json :")
+    print(f"https://github.com/{a.repo}/releases/latest/download/{mo['json']} :")
     print()
     print(f'  gh release create {tag} "{tpath}" "{jpath}" --repo {a.repo} --title "ByOS {v}" '
           f'--notes-file "{notes}" --latest')

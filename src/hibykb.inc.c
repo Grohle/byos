@@ -24,6 +24,9 @@ static int hk_row(const uint16_t *img, int y) { int n = 0; for (int x = 0; x < W
 static int hk_rowm(const uint16_t *img, int y) { int n = 0; for (int x = 0; x < W; x++) n += img[y * W + x] == HK_MARK; return n; }
 static int is_hiby_kb(const uint16_t *img)
 {
+#ifdef HM_MODEL_R1
+    (void)img; return 0;     /* R1 V2.0 keyboard not measured yet: HiBy shows its own */
+#endif
     if (hk_rowm(img, 258) >= W / 2 && hk_rowm(img, 322) >= W / 2 && hk_rowm(img, 386) >= W / 2 && hk_rowm(img, 215) < W / 10) return 1;
     return hk_row(img, 231) >= W * 95 / 100 && hk_row(img, 290) >= W * 95 / 100 && hk_row(img, 353) >= W * 95 / 100 &&
            hk_row(img, 415) >= W * 80 / 100 && hk_row(img, 215) < W / 2;

@@ -580,7 +580,7 @@ static int load_wall(void)
     /* el fondo de serie trae en las filas 0-29 (detras de la barra de estado) una COPIA de las
      * 30-59: en un degradado se veia un corte en la fila 30. Reflejadas (29 = 30, 28 = 31...)
      * el degradado sigue sin salto. */
-    if (def) for (int y = 0; y < 30; y++) memcpy(wall + y * W, wall + (59 - y) * W, W * 2);
+    if (def) for (int y = 0; y < HM_SB_H; y++) memcpy(wall + y * W, wall + (2 * HM_SB_H - 1 - y) * W, W * 2);
     if (L.dim) dim_buf(wall, wall, W * H, 21);   /* "Oscurecer fondo" (~65 %) */
     build_dock_glass();
     mirror_dirty = 1; edit_bg_ok = 0;
@@ -705,21 +705,21 @@ static void compose_statusbar(uint16_t *dst) { compose_statusbar_on(dst, wall); 
  * iconos. Tras cerrar una app propia, fr1 puede llevar aun la barra de la app (el reproductor
  * recibe de vuelta sus buferes con la imagen del shell) hasta que redibuja la suya: se usa la
  * ultima buena (si no, la barra del inicio salia negra ~0,6 s, revisor 12-11) */
-static uint16_t sb_good[30 * W]; static int sb_good_ok;
+static uint16_t sb_good[HM_SB_H * W]; static int sb_good_ok;
 static const uint16_t *sb_source(void)
 {
     int black = 0, n = 0;
-    for (int y = 1; y < 30; y += 4) for (int x = 2; x < W; x += 6) { uint16_t q = fr1[y * W + x]; n++; if (q < 0x0841) black++; }
+    for (int y = 1; y < HM_SB_H; y += 4) for (int x = 2; x < W; x += 6) { uint16_t q = fr1[y * W + x]; n++; if (q < 0x0841) black++; }
     if (black * 100 >= n * 80) { memcpy(sb_good, fr1, sizeof sb_good); sb_good_ok = 1; return fr1; }
     return sb_good_ok ? sb_good : fr1;
 }
 static void compose_statusbar_on(uint16_t *dst, const uint16_t *bg)
 {
-    if (bg != dst) memcpy(dst, bg, 30 * W * 2);
-    static uint16_t sb_tmp[30 * W];                     /* the bar + the headphone battery (buds.inc.c) */
+    if (bg != dst) memcpy(dst, bg, HM_SB_H * W * 2);
+    static uint16_t sb_tmp[HM_SB_H * W];                     /* the bar + the headphone battery (buds.inc.c) */
     memcpy(sb_tmp, sb_source(), sizeof sb_tmp); buds_sb_draw(sb_tmp);
     const uint16_t *src = sb_tmp;
-    for (int y = 0; y < 30; y++) {
+    for (int y = 0; y < HM_SB_H; y++) {
         uint16_t *d = dst + y * W; const uint16_t *s = src + y * W;
         int k = 22 + y * 10 / 30;
         for (int x = 0; x < W; x++) {
@@ -742,7 +742,7 @@ static void render_launcher(uint16_t *dst, double t)
      * opaca con iconos/texto encima, asi que su brillo es la cobertura (alfa premultiplicado):
      * resultado = fondo * (1 - a) + pixel. La franja se oscurece un poco para leerse siempre. */
     if (rl_mode != 2) {
-        memcpy(dst + 30 * W, wall + 30 * W, (H - 30) * W * 2);
+        memcpy(dst + HM_SB_H * W, wall + HM_SB_H * W, (H - HM_SB_H) * W * 2);
         compose_statusbar(dst);
         if (V.edit) {
             draw_pill(dst, 12, 34, &pill_cfg, 92);
@@ -863,8 +863,8 @@ static void launcher_statusbar(void)
      * la barra nitida del fondo normal aparecia sobre el oscurecido y no iban a la par) */
     if (!lclean_ok || V.scroll < 0) { launcher_present(); return; }
     compose_statusbar(img_cache_home);
-    memcpy(fr0, img_cache_home, 30 * W * 2);
-    { int hi = hud_in; hud_in = 1; present_rows(0, 30); hud_in = hi; }   /* the pill already in fr0 stays as is */
+    memcpy(fr0, img_cache_home, HM_SB_H * W * 2);
+    { int hi = hud_in; hud_in = 1; present_rows(0, HM_SB_H); hud_in = hi; }   /* the pill already in fr0 stays as is */
 }
 
 /* ------------------------------------------------------------------ entrar / salir */
@@ -908,8 +908,8 @@ static uint16_t *home_shm;
 static void home_publish(void)
 {
     if (!home_shm || !have_cache_home) return;
-    memcpy(home_shm + 30 * W, img_cache_home + 30 * W, (H - 30) * W * 2);
-    memcpy(home_shm, wall, 30 * W * 2);
+    memcpy(home_shm + HM_SB_H * W, img_cache_home + HM_SB_H * W, (H - HM_SB_H) * W * 2);
+    memcpy(home_shm, wall, HM_SB_H * W * 2);
 }
 
 /* home_publish dejando antes el inicio en su pagina de iconos: si se sale con la pagina de

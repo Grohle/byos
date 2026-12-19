@@ -81,10 +81,13 @@ class ScreensTest {
             NoticeItem("SIL Open Font License 1.1", "notices/LICENSES/OFL-1.1.txt"),
         ),
         canUpdate = true,
+        firmwareMd5 = "0d16d09c1458dd2f2cdaf38d0047917a",
+        models = listOf(ModelInfo("r3ii_2025", "HiBy R3 II (2025)", true, "none"), ModelInfo("r1", "HiBy R1", false, "vol_up")),
+        model = "r3ii_2025",
     )
 
     private val sha = "764f0c6724675d4c0009c065576fd8a5d21564396f531a1440f261d46dd8b81a"
-    private val base = UiState(bundle = bundle, appVersion = "1.0.0")
+    private val base = UiState(bundle = bundle, appVersion = "1.0.0", model = ModelChoice("r3ii_2025", manual = true))
     private val ready = base.copy(firmware = FirmwareState.Ready(46_759_936, sha))
     private val patched = ready.copy(patch = PatchState.Done(47_972_352,
         "375238efbc682f7dd15919cf2cfda3610dff2d59327f94697ad301c9c1e61291", "0.6.1-f08b218", 145, "0.6.1"))
@@ -138,6 +141,62 @@ class ScreensTest {
             ErrorInfo(R.string.err_offline, "Unable to resolve host \"drive.usercontent.google.com\"", R.string.hint_offline), true)), full = true)
         shot("firmware_7_file_failed", Screen.FIRMWARE, base.copy(firmware = FirmwareState.Failed(
             ErrorInfo(R.string.err_read, "Permission denied"), false)))
+    }
+
+    /** The player (chosen, detected, disagreeing), the exact official file, and every kind of refused file. */
+    @Test
+    fun modelsAndStockFirmware() {
+        val none = base.copy(model = ModelChoice())
+        val fileR1 = ModelChoice("r3ii_2025", manual = true, detected = "r1", detectedFrom = org.hibyos.install.core.ModelDetect.Source.FILE, conflict = true)
+        for (lang in listOf("en", "es", "fr")) {
+            val l = if (lang == "en") null else lang
+            shot("models_${lang}_1_choose", Screen.MODEL, none, full = true, lang = l)
+            shot("models_${lang}_2_firmware_no_player", Screen.FIRMWARE, none, full = true, lang = l)
+            shot("models_${lang}_3_firmware_starts_from", Screen.FIRMWARE, base, full = true, lang = l)
+        }
+        shot("models_en_4_chosen", Screen.MODEL, base, full = true)
+        shot("models_en_5_conflict", Screen.MODEL, base.copy(model = fileR1), full = true)
+        shot("models_en_6_detected_in_file", Screen.FIRMWARE, ready.copy(model = ModelChoice("r3ii_2025", detected = "r3ii_2025",
+            detectedFrom = org.hibyos.install.core.ModelDetect.Source.FILE)), full = true)
+        val P = org.hibyos.install.core.FirmwareProblem.entries
+        val names = mapOf(P[0] to "notes.txt", P[1] to "r3ii_2025 (2).upt", P[2] to "r6pro.upt", P[3] to "r1.upt", P[4] to "r1.upt",
+            P[5] to "r3ii_2025.upt", P[6] to "r3ii_2025_v12.upt", P[7] to "r3ii_2025.upt")
+        for (p in org.hibyos.install.core.FirmwareProblem.entries) {
+            val other = when (p) {
+                org.hibyos.install.core.FirmwareProblem.WRONG_MODEL, org.hibyos.install.core.FirmwareProblem.MODEL_NOT_SUPPORTED -> "HiBy R1"
+                org.hibyos.install.core.FirmwareProblem.UNKNOWN_MODEL, org.hibyos.install.core.FirmwareProblem.NOT_FIRMWARE,
+                org.hibyos.install.core.FirmwareProblem.DAMAGED -> null
+                else -> "HiBy R3 II (2025)"
+            }
+            val st = base.copy(firmware = FirmwareState.Wrong(names[p], 41_652_224, "494e7bfbd46d623ceb56938c042f576e", p, other,
+                if (p == org.hibyos.install.core.FirmwareProblem.WRONG_VERSION) "1.2" else null),
+                model = if (p == org.hibyos.install.core.FirmwareProblem.WRONG_MODEL) fileR1 else base.model)
+            shot("models_wrong_${p.name.lowercase()}", Screen.FIRMWARE, st, full = true)
+        }
+        shot("models_es_wrong_model_not_supported", Screen.FIRMWARE, base.copy(firmware = FirmwareState.Wrong("r1.upt", 41_652_224,
+            "494e7bfbd46d623ceb56938c042f576e", org.hibyos.install.core.FirmwareProblem.MODEL_NOT_SUPPORTED, "HiBy R1")), full = true, lang = "es")
+    }
+
+    /** The optional ByOS kernel: the switch, the warning (not yet and acknowledged), and a build with it. */
+    @Test
+    fun byosKernel() {
+        val withKernel = bundle.copy(kernel = KernelOffer("Linux version 4.4.94+ (byos@k4) (gcc version 7.2.0 (Ingenic) ) #1 PREEMPT Thu Jan 1 00:00:00 UTC 2026",
+            3_776_576, "https://github.com/Grohle/hibyos/tree/v1.2.4/os/kernel44"))
+        val r = ready.copy(bundle = withKernel)
+        for (lang in listOf("en", "es", "fr")) {
+            val l = if (lang == "en") null else lang
+            shot("kernel_${lang}_1_option_off", Screen.PATCH, r, full = true, lang = l)
+            shot("kernel_${lang}_2_warning", Screen.KERNEL, r, full = true, lang = l)
+            shot("kernel_${lang}_3_acknowledged", Screen.KERNEL, r.copy(kernel = KernelChoice(on = false, acknowledged = true)), full = true, lang = l)
+        }
+        shot("kernel_en_4_option_on", Screen.PATCH, r.copy(kernel = KernelChoice(on = true, acknowledged = true)), full = true)
+        shot("kernel_en_5_built", Screen.PATCH, r.copy(kernel = KernelChoice(on = true, acknowledged = true),
+            patch = (patched.patch as PatchState.Done).copy(byosKernel = true)), full = true)
+        shot("kernel_en_6_not_in_bundle", Screen.PATCH, ready, full = true)
+        shot("kernel_en_7_wifi_other_player", Screen.WIFI, patched.copy(
+            model = ModelChoice("r3ii_2025", manual = true, detected = "r1", detectedFrom = org.hibyos.install.core.ModelDetect.Source.WIFI, conflict = true),
+            wifi = WifiState("192.168.1.20", player = FoundPlayer("192.168.1.20", 4399, "R1", true),
+                phase = WifiPhase.Connected(FoundPlayer("192.168.1.20", 4399, "R1", true)))), full = true)
     }
 
     @Test

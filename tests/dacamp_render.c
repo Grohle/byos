@@ -17,6 +17,9 @@
 #include <unistd.h>
 #define W 320
 #define H 480
+/* layouts that follow the screen height (hibyshell.c, since the R1 port); at H = 480 both are y */
+#define YB(y) ((y) + (H - 480))
+#define YM(y) ((y) + (H - 480) / 2)
 struct sprite { int w, h; uint16_t *rgb; uint8_t *a; };
 static double now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
 static inline uint16_t rgb(int r, int g, int b) { return (uint16_t)((r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)); }

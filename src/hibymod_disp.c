@@ -184,7 +184,7 @@ static int is_home_frame(const unsigned char *b)
  * launcher (w), oscurecido como lo hace el shell */
 static void home_row(uint16_t *d, const uint16_t *w, int y)
 {
-    int k = 22 + y * 10 / 30;
+    int k = 22 + y * 10 / HM_SB_H;
     for (int x = 0; x < HM_W; x++) {
         uint16_t p = d[x], q = w[x];
         unsigned r = p >> 11, g = (p >> 5) & 63, bl = p & 31;
@@ -214,8 +214,8 @@ static void home_substitute(unsigned char *b)
      * dc3a888 (11-11) dejo de componerla aqui y la dejo al shell: desde entonces, cada vez que el
      * reproductor repintaba su barra negra (reloj, bateria, volumen) asomaba sobre ByOS y la
      * interfaz parpadeaba (biseccion con el dueno, 12-11: 9cfbe9d bien, dc3a888 mal). */
-    memcpy(b + 30 * fline, homeimg + 30 * fline, fsize - 30 * fline);
-    for (int y = 0; y < 30; y++) home_row((uint16_t *)(b + y * fline), (const uint16_t *)(homeimg + y * fline), y);
+    memcpy(b + HM_SB_H * fline, homeimg + HM_SB_H * fline, fsize - HM_SB_H * fline);
+    for (int y = 0; y < HM_SB_H; y++) home_row((uint16_t *)(b + y * fline), (const uint16_t *)(homeimg + y * fline), y);
     st->home_hits++;
 }
 
@@ -725,7 +725,7 @@ static void compose_logical_player(void)
     if (!lp || !frames) return;
     int home = st->home_sub_on && home_map() && is_home_frame(lp);
     memcpy(frames, home ? homeimg : lp, LSZ);
-    if (home) memcpy(frames, lp, (size_t)30 * HM_W * 2);
+    if (home) memcpy(frames, lp, (size_t)HM_SB_H * HM_W * 2);
 }
 #else
 
@@ -751,7 +751,7 @@ static int compose(unsigned char *d, int src, uint32_t y0, uint32_t y1, int fl)
     for (uint32_t y = y0; y < y1; y++) {
         uint16_t *row = (uint16_t *)(d + y * fline);
         memcpy(row, (home && y >= 30 ? homeimg : s) + y * fline, HM_W * 2);
-        if (home && y < 30) home_row(row, (const uint16_t *)(homeimg + y * fline), (int)y);
+        if (home && y < HM_SB_H) home_row(row, (const uint16_t *)(homeimg + y * fline), (int)y);
         if (oh && y >= oy && y < oy + oh) ov_row(row, y - oy, ox, ow);
         if (cr && (y < cr || y >= HM_H - cr)) corner_row(row, y, cr);
     }

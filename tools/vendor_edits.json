@@ -4,6 +4,7 @@
  "files": [
   {
    "path": "etc/init.d/S11jpeg_display_shell",
+   "models": ["r3ii_2025", "r1"],
    "stock": {"size": 697, "sha256": "a18ed58e3c4e8a2e772988c18a66cac183406709f666ac0a96f84b778936acea"},
    "strip_cr": false,
    "result": {"size": 1118, "sha256": "8e326dbf5a54209748e1fbdeca7b87b1fa3bd9c072feb4eab41048c5700ead83"},
@@ -77,6 +78,7 @@
   },
   {
    "path": "usr/bin/hiby_player.sh",
+   "models": ["r3ii_2025", "r1"],
    "stock": {"size": 305, "sha256": "1ed03a80239032c6d363e8bdc9b6485dacac086e2bfe61403866a7c40fd25857"},
    "strip_cr": false,
    "result": {"size": 8670, "sha256": "20a6e7748e106c212fd9e5ec6af1928996d251f250897109415a1c37025b4f36"},
