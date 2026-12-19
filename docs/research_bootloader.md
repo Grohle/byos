@@ -325,6 +325,11 @@ What they say:
 If nothing enumerates and the player boots normally, PC28 is not BOOT_SEL1 on that board (or the
 key path differs), and the note above is wrong for that model.
 
+**Update 2026-12-19:** Rockbox's `jztool` documents this for the **R1**: power off, hold NEXT
+(PC28), plug in USB without pressing POWER, and the player enumerates as `a108:eaef`
+"Ingenic USB BOOT DEVICE" (§13). That confirms PC28 = BOOT_SEL1 on X1600 HiBy boards. The
+exact owner steps, in Spanish, are §12 B.
+
 ## 7. Safety nets of our own that do not touch the bootloader
 
 They all rely on one thing the SPL does honour: `ota:kernel2` at offset 0 of `ota`.
@@ -346,7 +351,10 @@ They all rely on one thing the SPL does honour: `ota:kernel2` at offset 0 of `ot
 - Power loss while block 0 is being rewritten leaves it erased (`0xff`). The SPL then boots
   `kernel`, so a torn write never bricks.
 
-**Prototype: `os/kernel44/recovery/`** (VM only, nothing run on a device):
+**Prototype: `os/kernel44/recovery/`** (VM only, nothing run on a device). Since 2026-12-19
+`S00bootguard` lives in `overlay_kernel/etc/init.d/` and, with the ByOS kernel, leaves the
+counter and the watchdog to the kernel (§10). The behaviour below is its fallback for a kernel
+without the guard (deadline now 300 s); `bgwd` is no longer installed.
 
 | file | what |
 |---|---|
@@ -467,11 +475,12 @@ a PC.
 2. `S00bootguard` + `bgwd` in the rootfs used with our kernel cover a userland that never gets
    healthy or wedges: back to stock recovery on the 3rd start. The recovery key (PREV for
    1.5 s while the logo shows) covers "I want out" and a system that boots but misbehaves.
-3. Our kernel arms the watchdog early and runs the counter from a `late_initcall` (§7, next
-   step, not built yet). That covers hangs between the MTD probe and init: driver init,
+3. Our kernel arms the watchdog early and runs the counter itself (**built 2026-12-19**:
+   `patches/0006`, §10–§11; it arms at `core_initcall` and counts when the flash driver comes
+   up). That covers hangs between the MTD probe and init: driver init,
    root mount, a missing init.
-4. Last resort, if a kernel never gets that far: boot ROM USB boot by holding PREV at power-on
-   (§6, unverified), plus our own loader (not built). Until (4) exists, **an R3 II whose new
+4. Last resort, if a kernel never gets that far: boot ROM USB boot by holding PREV while
+   plugging USB in (§6, §12 B), plus a loader (plan and effort in §13, not built). Until (4) exists, **an R3 II whose new
    kernel dies before the MTD probe stays dead**. That risk is what the user must accept in
    the warning.
 
@@ -504,3 +513,213 @@ the R1, so the same caveat applies: do not hold NEXT at power-on.
 5. *Restart path*: `echo wdt > /proc/jz/reset/reset` from ADB should restart (not power off)
    the player. The guard relies on it, and `hibyguard` already restarts the same way through
    the watchdog.
+
+## 10. The boot guard as shipped with the ByOS kernel (2026-12-19)
+
+The kernel option (`--kernel byos`, profile `k4-cpufreq-nodtb`) now carries the guard in two
+halves. A build with HiBy's kernel carries neither. The Patcher's output for `--kernel stock` is
+byte-identical before and after this change: md5 `ead9267b0770c7d3a0663346ea10ed1b` from the
+committed tools and from the new ones, same build id, `SOURCE_DATE_EPOCH`.
+
+**Layers, earliest first (what each protects against):**
+
+| layer | where | protects against | does not cover |
+|---|---|---|---|
+| image checks | Patcher / apps (`byos_kernel.py`, `Kernel.kt`) | a wrong, damaged or cut kernel image | a well-formed kernel that misbehaves |
+| kernel guard | `patches/0006` (`drivers/misc/byos_bootguard.c`) | the watchdog is armed at `core_initcall` (0.23 s into the boot in the VM), before any driver probes: a kernel that stops scheduling is reset. The boot counter in `ota` block 2 is written as soon as the flash driver registers `ota` (0.58 s in the VM), before the root filesystem and init. No healthy marker before the deadline (300 s) means a failed start. After 2 failed starts in a row the guard writes `ota:kernel2` and resets into the stock recovery | a kernel that never runs this code: wrong load address, a crash in the decompressor or early setup, a hang before `core_initcall` or before the flash driver probes (no counter then: only watchdog resets, into the same kernel) |
+| userland half | `overlay_kernel/etc/init.d/S00bootguard` | reports healthy (`hiby_player` up 20 s) so the kernel clears the counter and releases the watchdog. Recovery key: PREV (R3 II) / NEXT (R1) held 1.5 s while the logo is up → stock recovery even when the system boots but misbehaves | — |
+| one watchdog owner | `src/hibyguard.c` | `hibyguard` does not arm `/dev/watchdog` while `/proc/bootguard` says `armed`; it arms it as soon as the kernel says `released`. An intentional restart (`hibyguard reboot`) first reports healthy, so a deliberate restart (first setup, updates) never counts as a failed start | — |
+| stock recovery | `kernel2`/`rootfs2` (§8) | reflashes the official `.upt` from the card | needs the card with one official `.upt` |
+| boot ROM USB | §13 | the only path for a kernel that never runs | not built: plan only |
+
+**Kernel half (`patches/0006-byos-bootguard.patch`, `config/bootguard.fragment`).**
+
+- *Arming* (`core_initcall`): takes the `gate_tcu` and `mux_wdt` clocks by name (the X1600 clock
+  driver registers them with clkdev in `time_init`). It programs the TCU watchdog like the SDK
+  driver does: RTC clock / 1024 = 32 Hz, `CONFIG_BYOS_BOOTGUARD_WDT_TIMEOUT` = 60 s, `CLRZ` to
+  feed. Then it starts the `bootguard` kernel thread, which feeds it once a second.
+- *Counter:* an MTD notifier catches `ota`, and the thread reads `byos-boot:N` at `0x40000`,
+  writes N+1 and, if N+1 > `MAX_FAILS` (2), goes to recovery.
+- *Writing `ota` safely*, block 0 for the flag and block 2 for the counter:
+  - the same as the stock `bootmode.sh`: one block erased (`mtd_erase`; the SDK SFC NAND driver
+    completes it synchronously), one page written with the 256-byte space-padded string and
+    `0xff` after it (what `nandwrite -p` writes), then read back and compared;
+  - bad blocks are skipped (the counter is then simply not kept);
+  - a power cut between erase and write leaves an erased block, which the SPL reads as
+    `kernel` and the counter as 0.
+- *Healthy:* `kern_path("/tmp/bootguard.healthy")` once a second. Then the counter is set to 0,
+  the watchdog is stopped (`TCER = 0`; the SDK `ingenic_wdt` probe does not touch a running
+  counter, and its `start`/`set_timeout` reprogram everything when userland opens
+  `/dev/watchdog`), the state becomes `released` and the thread exits.
+- *Deadline* (`CONFIG_BYOS_BOOTGUARD_DEADLINE` = 300 s, generous: the VM reaches healthy at
+  ~40 s): with N ≥ `MAX_FAILS` it goes to recovery, otherwise it resets. The reset is the
+  watchdog with a ~125 ms timeout; `emergency_restart` is the fallback.
+- *Going to recovery:* writes `ota:kernel2` (retried once), sets the counter to 0 (so after a
+  power cycle out of a recovery with no card the kernel gets 2 fresh tries instead of bouncing
+  straight back), then resets.
+- `/proc/bootguard`: `armed|released|off boot=N max=2 deadline=300 up=S`. `bootguard=off` on
+  the command line disables it (the HiBy SPL's command line cannot be changed, so this is for
+  other loaders).
+- `CONFIG_BYOS_BOOTGUARD_TEST_HANG` (TEST ONLY, `recovery/vmtest/bootguard-testhang.fragment`,
+  never published) hangs in a `late_initcall`, i.e. after the guard armed and counted and
+  before init.
+- **ABI** (`tools/abiprobe` + `abi_diff.py`):
+  - compared trees: the published `k4-cpufreq-nodtb` tree (`~/hiby/os-work/companion/kernel`)
+    and the same profile with the guard;
+  - 1493 structs and 5337 enumerators on both sides, **differences: 0**;
+  - the only `.config` differences are the four `BYOS_BOOTGUARD` options;
+  - the stock module check is unchanged: 430 imported symbols, 0 missing.
+- `build.sh`: the fragment check now compares the *last* value a fragment asks for (as
+  `merge_config.sh` applies them), so a later `--fragment` may override a profile option.
+
+**Userland half and the apps.**
+
+- `overlay_kernel/` sits next to `overlay/` and holds files that go into the root filesystem
+  only with the ByOS kernel. Today that is just `etc/init.d/S00bootguard`.
+- With `/proc/bootguard` present, `S00bootguard` only reports health, mirrors the release in
+  `/tmp/bootguard.released` and watches the key. Without it (a kernel without the guard) it
+  keeps the phase-1 userland counter as a fallback, with no watchdog unless `/usr/bin/bgwd`
+  exists; `bgwd` is no longer installed, since the kernel owns the watchdog.
+- How each tool picks the files up:
+  - Python Patcher: `find_kernel_overlay()`, applied right after `overlay/` when `kinfo` is set;
+  - `build_patcher.py` packs the folder in the zip and in the `.exe`;
+  - bundle: `export_bundle.py` writes `kernel_overlay` (paths, modes, sizes, sha256) and
+    `kernel_overlay/...` zip entries whenever it adds a kernel;
+  - apps: `Bundle.kt` reads `kernelOverlay` (empty in older bundles), and `Patcher.kt` applies
+    it inside the overlay step only when a kernel is chosen, the same order as the Python
+    Patcher, so both still give the same bytes.
+
+
+## 11. VM evidence for the shipped guard (2026-12-19)
+
+The setup:
+
+- firmware made by the Patcher from the official R3 II 1.3 `.upt`, using
+  `--kernel byos --kernel-image xImage-r3ii_2025-k4-cpufreq-nodtb-bg` (the guard build,
+  sha256 `436b8174…`, 3 813 440 B, the user's DTB grafted by the Patcher);
+- `S00bootguard` lands in the rootfs with mode 0755; the Patcher reports 300 ByOS files,
+  299 + the kernel overlay;
+- `kernel2` = stock xImage, `rootfs2` = the recovery tree (§8);
+- debug `mtd0` copy, QEMU `qemu-system-mipsel.s1` with `wdt-clrz=on`;
+- runner `os/kernel44/recovery/vmtest/recovery_vm.sh pk-*`; logs in
+  `~/hiby/os-work/recovery/runs/` (outside the repository).
+
+| scenario | trace (kernel console) | result |
+|---|---|---|
+| `pk-hang`: TEST-ONLY kernel (`bootguard-testhang.fragment`) that hangs in a `late_initcall`, before init, deadline 60 s | start 1: `watchdog armed (60 s)` at 0.23 s, `start 1` at 0.58 s, `TEST build: hanging before init` at 0.67 s, `reset (not healthy before the deadline)` at 60.6 s. Start 2: the same, then at 60.6 s `-> stock recovery (not healthy before the deadline)`, `ota:kernel2 written`, `reset (recovery)`. **SPL run 3 boots `root=/dev/mtdblock_bbt_ro4`**, 137 s after power-on; counter back to `byos-boot:0` | PASS |
+| `pk-healthy` start 1: normal boot, plus a test-only `hibyguard` started at 17 s | `armed boot=1` … `hibyguard: watchdog: held by the kernel's boot guard until the system is healthy` (19 s) … `S00bootguard: healthy (hiby_player … up 20 s)` (57.9 s) → kernel `healthy after 58 s: counter 0, watchdog released` → `hibyguard: watchdog: armed, timeout 30 s` (59.8 s). No reset in the following 60 s | PASS |
+| `pk-healthy` start 2 (HMP reset): `hibyguard reboot` at 20 s, before healthy | `RESTART through the watchdog: requested` → kernel `healthy after 21 s: counter 0, watchdog released` → `hibyguard: boot guard released the watchdog for the restart` → watchdog restart. Start 3 counts `start 1`: the intentional restart was not a failed start | PASS |
+| `pk-healthy` start 3: `key-prev` held ~2 s after `recovery key window open` | `-> stock recovery (recovery key held)`, flag written, **next SPL run boots `ro4`** | PASS |
+| `pk-never`: Patcher firmware, `HEALTH_PROC=__never__` (production kernel, 300 s deadline) | start 1 at 0.62 s … `reset (not healthy before the deadline)` at 300.6 s. Start 2 … at 300.6 s `-> stock recovery`, `ota:kernel2 written`, `reset (recovery)`. **SPL run 3 boots `ro4`**, 666 s after power-on, and the stock recovery shows *Insert TF PLS*; counter `byos-boot:0` | PASS |
+| `counter`: the rewritten `S00bootguard` in fallback mode (kernel without the guard, `k4-cpufreq-v3`) | userland counter, deadline 50 s: **SPL run 3 boots `ro4`** at 126 s; counter back to 0 | PASS |
+| stock-kernel build unchanged | committed Patcher vs this one, `--kernel stock`, same build id and `SOURCE_DATE_EPOCH`: md5 `ead9267b0770c7d3a0663346ea10ed1b` both | identical |
+| apps | `:core:test` (Kotlin, `gradlew --offline`): BUILD SUCCESSFUL with the `kernelOverlay` change | PASS |
+
+## 12. Procedimiento para el dueño: dos comprobaciones de solo lectura (en español)
+
+Ninguna de las dos escribe nada en el reproductor. Se hacen con el cable USB y el PC, con
+Claude al otro lado. Si algo no sale como se describe, se para y se anota lo que se ve.
+
+**A. Niveles de los botones en la escalera ADC (R3 II y R1)**
+
+1. Enciende el reproductor normalmente y conéctalo al PC con ADB activado
+   (Ajustes > Desarrollador > ADB: USB).
+2. En PowerShell, desde la carpeta del repositorio:
+   `adb -d push os\kernel44\recovery\sadc_probe.sh /tmp/`
+3. Lanza la medida de 40 segundos:
+   `adb -d shell sh /tmp/sadc_probe.sh 40`
+   Salen 10 líneas por segundo. La columna `mV` es la tensión de la escalera y
+   `SPL-would-boot` dice qué arrancaría el cargador de HiBy con esa tensión.
+4. Sin tocar nada durante 3 s (debe leer unos 3300 mV). Luego mantén cada uno 3 s, soltando
+   entre uno y otro:
+   - R3 II: PLAY, NEXT, PLAY+NEXT, PREV+NEXT, PREV+PLAY, PREV+PLAY+NEXT.
+   - R1: VOL+, VOL−, VOL+ y VOL− juntos, NEXT+VOL+, PLAY+VOL+.
+5. Copia la salida entera y pégala en el chat. Lo que esperamos:
+   - R3 II: ninguna línea con `kernel2`;
+   - R1: VOL+ entre 1600 y 1800 mV, y apuntamos cuánto margen tiene.
+
+**B. Modo de arranque USB de la ROM (mantener PREV al conectar el cable)**
+
+La ROM del chip X1600 arranca por USB cuando la patilla PC28 está alta al encender. En el R3 II
+esa patilla es el botón PREV; en el R1 es NEXT, y así lo documenta Rockbox para el R1. En este
+modo el reproductor se queda esperando un programa del PC. Nosotros no le enviamos nada, así
+que no se escribe nada.
+
+1. Apaga el reproductor del todo: mantén POWER hasta que se apague.
+2. Desconecta el cable USB.
+3. Mantén pulsado PREV (R3 II) o NEXT (R1).
+4. Sin soltarlo, conecta el cable USB a un puerto del PC (mejor directo que en un hub).
+   **No pulses POWER.**
+5. Suelta el botón a los 3 segundos. La pantalla seguirá negra: es lo esperado.
+6. Mira si aparece un dispositivo nuevo:
+   - en el Administrador de dispositivos de Windows, "Otros dispositivos" o "Dispositivos USB",
+     un "Ingenic USB BOOT DEVICE" o "Dispositivo desconocido" con `VID_A108` y `PID_EAEF`
+     (Propiedades > Detalles > Id. de hardware);
+   - o en PowerShell: `Get-PnpDevice -PresentOnly | Where-Object InstanceId -match 'VID_A108'`.
+7. Haz una foto o copia el Id. de hardware.
+8. Para salir: desconecta el cable y mantén POWER unos 10 segundos. Reconectar el cable no
+   basta: hay que apagarlo del todo.
+9. Enciéndelo normalmente y comprueba que arranca como siempre.
+
+Qué significa:
+
+| resultado | conclusión |
+|---|---|
+| aparece `A108:EAEF` | PREV es BOOT_SEL1 en el R3 II. Existe una vía de rescate sin abrir el aparato, incluso para un kernel que no arranca, una vez construido el cargador de §13 |
+| no aparece nada y el reproductor arranca normal al soltar | en ese modelo PC28 no selecciona el arranque USB (o hace falta otra secuencia): lo anotamos y la vía de §13 no sirve sin abrirlo |
+
+## 13. USB boot from the ROM: what exists and the plan (no loader built)
+
+**What exists (public, GPL-2.0+).** Rockbox master supports the X1600 USB boot of the **HiBy
+R1** in `utils/jztool` ("jztool: support X1600 USB recovery boot", commit `dd164cad`,
+Sep 2026). Sources:
+<https://github.com/Rockbox/rockbox/blob/master/utils/jztool/src/device_info.c>,
+<https://github.com/Rockbox/rockbox/blob/master/utils/jztool/src/x1600.c>,
+<https://github.com/Rockbox/rockbox/blob/master/utils/jztool/src/usb.c>,
+<https://github.com/Rockbox/rockbox/blob/master/firmware/target/mips/ingenic_x1600/usbstage1-x1600.c>,
+<https://github.com/Rockbox/rockbox/blob/master/firmware/target/mips/ingenic_x1600/ddr-x1600.c>.
+I read `device_info.c` and the commit myself; the rest comes from a research sub-agent.
+
+- **Entering the mode** (`jztool` usage text for the R1):
+  1. power fully off;
+  2. hold NEXT and plug in USB, without pressing POWER;
+  3. release after ~3 s.
+
+  It enumerates as **`a108:eaef` "Ingenic USB BOOT DEVICE"**. Leaving needs a full power-off.
+  NEXT is PC28 on the R1, which confirms §6: PC28 is BOOT_SEL1. On the R3 II, PC28 is PREV
+  (§12 B checks it).
+- **Protocol details for the X1600** (from the code comments):
+  - `GET_CPU_INFO` must use `bmRequestType` `0xC0`, not the manual's `0x40`; it returns
+    `"X1600"`;
+  - stage 1 is a raw image of at most 20 KiB loaded and run at `0x8000A000` (above the ROM's
+    area). It trains the DDR, leaves a result block at `0x8000F000` (magic `0xC0DEF00D` plus
+    status) and returns to the ROM;
+  - the host reads the result block, flushes caches, loads stage 2 at `0x80100000` and starts
+    it with `PROGRAM_START2`.
+- **DDR values: we have them.** The stock SPL in our R3 II dump prints `DDR: M54D5121632A type
+  is : LPDDR2` and mode registers `mr1 = 0x83…`, `mr2 = 0x04…`, `mr3 = 0x02…`, `mr10 = 0xff…`,
+  `mr63` reset (§2b console). Rockbox's `ddr-x1600.c` table is named the same part, with the
+  same MR values (MR1 0x83, MR2 0x04, MR3 0x02, MR10 0xFF, MR63 reset), "verbatim from the
+  vendor SPL". So the R1's stage 1 should train the R3 II's DDR unchanged (inference: same SiP
+  name, same MR values; still to be proven on an R3 II).
+- **Other tools:**
+  - `ballaswag/ingenic-usbboot` (X2000, the same `a108:eaef` ID) is a small libusb loader;
+  - Ingenic's closed Cloner lists X1600 burning since 2.5.17, but has no public X1600 profile;
+  - nothing from HiBy is public.
+- **Secure boot:** the R1 runs Rockbox's unsigned stage 1, so its efuse is not locked. The R3 II
+  is unknown, and §12 B plus a stage-1 run would show it.
+
+**Plan (no device write until the last step; nothing built yet):**
+
+| step | what | effort |
+|---|---|---|
+| 1 | §12 B on the owner's R3 II: does PREV + USB give `a108:eaef`? | 10 min, with the owner |
+| 2 | build Rockbox `jztool` (Windows or WSL + libusb, WinUSB driver via Zadig on Windows) and its X1600 stage 1; on the R3 II in USB boot run stage 1 only and read the DDR result block. Read-only: proves DDR init and that the ROM accepts unsigned code | 1 day |
+| 3 | stage 2 "kernel flasher", our own, in the same returning style as stage 1 (no USB stack, no display): the host loads stage 2 + the official stock xImage (from the user's `.upt`) at `0x80100000`. Stage 2 then (a) reads the SPI NAND ID and the `nand` table at `0x5800` of `mtd0`; (b) refuses unless they are the known R3 II/R1 values; (c) erases and writes `kernel` only (`0x80000`, 5 MiB, bad blocks skipped as the SDK driver does); (d) reads it back and compares the CRC; (e) leaves a result block and returns to the ROM. SFC NAND code from Rockbox's X1600 port (GPL-2+) or the SDK driver logic | 4–6 days |
+| 4 | the flasher's logic tested in our QEMU X1600 (it has the SFC + W25N01GV model; the USB ROM is not modelled, so load stage 2 + payload into RAM with a test hook and check the NAND image byte for byte); a dry-run mode that only reads and verifies | 2 days |
+| 5 | first real use on the owner's R1 (it has Vol+ recovery as a second net), then the R3 II | 0.5 day each, with the owner |
+| 6 | packaging: a "rescue" command in the desktop app (driver install on Windows, one button), documented warnings | 2–3 days |
+
+Total ≈ 2–3 weeks of work for a no-opening rescue path that also covers a kernel that never
+runs, plus the owner's two sessions. It writes only the `kernel` partition, with the official
+stock image, and never `mtd0` or the recovery slot.

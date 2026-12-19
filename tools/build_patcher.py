@@ -201,6 +201,7 @@ def main():
         for m in MODULES + DATA:
             add_file(z, os.path.join(TOOLS, m), f"{top}/{m}")
         add_tree(z, os.path.join(REPO, "overlay"), f"{top}/overlay")
+        add_tree(z, os.path.join(REPO, "overlay_kernel"), f"{top}/overlay_kernel")
         if kimage:
             add_file(z, kimage, f"{top}/kernel/{kmodel}/xImage")
         add_notices(z, "patcher-python", f"{top}/licenses")
@@ -228,7 +229,8 @@ def main():
            "--paths", TOOLS, "--hidden-import", "build", "--hidden-import", "squashfs",
            "--hidden-import", "lzo1x", "--hidden-import", "vendor_edits", "--hidden-import", "byos_models",
            "--hidden-import", "byos_kernel", "--exclude-module", "tkinter",
-           "--add-data", os.path.join(REPO, "overlay") + os.pathsep + "overlay"]
+           "--add-data", os.path.join(REPO, "overlay") + os.pathsep + "overlay",
+           "--add-data", os.path.join(REPO, "overlay_kernel") + os.pathsep + "overlay_kernel"]
     for d in DATA:
         cmd += ["--add-data", os.path.join(TOOLS, d) + os.pathsep + "."]
     if kimage:

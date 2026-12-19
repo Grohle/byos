@@ -10,7 +10,7 @@ and adds:
 | `baseline` | nothing: the reproduction of the stock kernel (proof of the recipe) |
 | `k4` | `CONFIG_SWAP`, `CONFIG_ZSMALLOC`, `CONFIG_ZRAM` (+ built-in LZ4/LZO backends); kit patch 0013 (highatomic-reserve guard); `patches/0002` (OOM killer: recheck the watermark before killing a second victim) |
 | `k4-cpufreq` | `k4` + cpufreq core/governors (default `performance`) + `patches/0001` (our X1600 CPCCR-divider driver) |
-| `k4-cpufreq-nodtb` | `k4-cpufreq` with **no device tree inside**: the publishable image (below) |
+| `k4-cpufreq-nodtb` | `k4-cpufreq` with **no device tree inside**: the publishable image (below), and the **boot guard** (`patches/0006`, `config/bootguard.fragment`; below) |
 
 Recommended: `k4-cpufreq`; publish only `k4-cpufreq-nodtb`. Findings, ABI analysis and all VM evidence:
 `docs/research_kernel44_zram.md`. **Nothing here has been run on a real
@@ -124,7 +124,9 @@ a rebuild is checked by `.config`, `System.map` and the module check rather than
 | `tools/check_modules.py` | static vermagic + import check of the stock `.ko` against `System.map` |
 | `tools/abiprobe/`, `tools/abi_diff.py` | DWARF layout of every struct/union/enum of the vendor-relevant headers, diffed between two configured trees |
 | `vmtest/` | the VM probe and runners that produced the evidence (below) |
-| `recovery/` | boot guard prototype (VM only): `S00bootguard` (boot counter in `ota` block 2, recovery key, switch to stock recovery), `bgwd.c` (watchdog helper), `sadc_probe.sh` (read-only key-ladder probe), `vmtest/recovery_vm.sh`; see `docs/research_bootloader.md` §4–§9 |
+| `patches/0006-byos-bootguard.patch` | `drivers/misc/byos_bootguard.c`: X1600 watchdog armed at `core_initcall`, boot counter in `ota` block 2 from the kernel, `ota:kernel2` + reset after 2 starts that never reported `/tmp/bootguard.healthy` (deadline 300 s), `/proc/bootguard`; new code only (ABI diff 0) |
+| `config/bootguard.fragment` | `CONFIG_BYOS_BOOTGUARD=y`, max fails 2, deadline 300 s, watchdog 60 s (profile `k4-cpufreq-nodtb`) |
+| `recovery/` | `sadc_probe.sh` (read-only key-ladder probe), `bgwd.c` (userland watchdog helper of the fallback, not installed), `vmtest/recovery_vm.sh` (all boot-guard and stock-recovery VM scenarios), `vmtest/bootguard-testhang.fragment` (TEST ONLY hang before init), `vmtest/S99bgtest` (TEST ONLY); the userland half of the guard is `overlay_kernel/etc/init.d/S00bootguard` at the top of the repository; see `docs/research_bootloader.md` §4–§13 |
 
 ABI check between two built trees:
 
@@ -178,6 +180,29 @@ R3 II, suspend/resume, charging/PMIC, real timing under cpufreq (QEMU runs
 at one speed), long-run stability, the highatomic trigger (Wi-Fi + SD
 writeback). The R3 II has no recovery key combination with the stock
 bootloader: a kernel that does not boot there is a serious problem.
+
+## Boot guard (published profile)
+
+The stock SPL never falls back from a kernel that does not come up (`docs/research_bootloader.md`
+§4). The published image therefore carries `patches/0006`:
+- it arms the watchdog at `core_initcall`;
+- it counts starts in `ota` block 2 as soon as the flash driver is up;
+- after 2 starts in a row that never reported `/tmp/bootguard.healthy` within 300 s it writes
+  `ota:kernel2`, exactly like the stock `bootmode.sh`, and resets into the stock recovery. That
+  recovery reflashes the official `.upt` from the card.
+
+The Patcher adds `overlay_kernel/etc/init.d/S00bootguard` only to firmware built with this
+kernel. It reports healthy (`hiby_player` up 20 s) and offers the recovery key: PREV (R3 II) /
+NEXT (R1) held 1.5 s while the logo is up. ByOS `hibyguard` takes the watchdog only after
+`/proc/bootguard` says `released`.
+
+VM evidence: in-kernel hang before init → `kernel2` on the 3rd start; userland never healthy →
+`kernel2` on the 3rd start; healthy start → counter 0 and a clean hand-over; key → `kernel2`
+(`docs/research_bootloader.md` §11).
+
+It **cannot** help a kernel that never runs its own code (wrong image, crash in the
+decompressor or early setup). The image checks in the Patcher cover the wrong image; only
+the boot ROM's USB mode (§13 there, not built) covers the rest on the R3 II.
 
 ## VM test harness (`vmtest/`)
 

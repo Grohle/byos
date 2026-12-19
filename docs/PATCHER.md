@@ -71,6 +71,12 @@ against the intended kernel, and `/etc/hibymod_build` gets a second line:
 Without `--kernel` the output is byte for byte what it was before this option existed. The
 kernel is GPL-2.0: its source offer is in `THIRD_PARTY_NOTICES.md`, section 9.
 
+With the ByOS kernel the Patcher also adds the files of `overlay_kernel/`, right after
+`overlay/`. Today that is only `etc/init.d/S00bootguard`, the userland half of the kernel's boot
+guard: it reports healthy and offers the recovery key. Builds with HiBy's kernel never get it.
+In the app bundle these files are `kernel_overlay` (`export_bundle.py`, `Bundle.kt`) and are
+applied the same way. Design and VM evidence: `docs/research_bootloader.md` §10–§11.
+
 ## How it works
 
 `tools/hibyos_patcher.py`, using `tools/build.py` (the `.upt` code and the patch lists are

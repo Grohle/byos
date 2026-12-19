@@ -27,7 +27,9 @@
  * Hardware watchdog: fed every second while this runs. Disable it with the file
  * /usr/data/hibymod/guard_nowd. Two watchdog restarts within 30 minutes disable it by themselves
  * (guard_reboots), so a bug can never cause a restart loop. Any signal that stops the guard
- * disarms the watchdog first (magic close).
+ * disarms the watchdog first (magic close). With the ByOS kernel its boot guard holds the
+ * watchdog until the system is healthy (/proc/bootguard "armed"); the guard arms it only after
+ * that, and an intentional restart first reports healthy so it does not count as a failed start.
  *
  *   hibyguard            run (one instance; a second one exits)
  *   hibyguard reboot     restart the device through the watchdog (instead of "reboot", which
@@ -250,8 +252,26 @@ static int recent_reboots(time_t now)
     int n = 0; for (char *s = strtok(b, "\n"); s; s = strtok(0, "\n")) { long t = atol(s); if (t > 0 && now - t < 1800) n++; }
     return n;
 }
+/* The ByOS kernel's boot guard (os/kernel44/patches/0006) owns the hardware watchdog from its
+ * first second until userland reports healthy (/tmp/bootguard.healthy); /proc/bootguard then
+ * says "released". One owner at a time: the guard is not armed here before that. HiBy's own
+ * kernel has no /proc/bootguard, so nothing changes there. */
+#define BG_PROC    "/proc/bootguard"
+#define BG_HEALTHY "/tmp/bootguard.healthy"
+static int wd_wait_bg;                        /* arming deferred until the boot guard lets go */
+static int bg_holds(void)
+{
+    char b[64];
+    return read_file(BG_PROC, b, sizeof b) > 0 && !strncmp(b, "armed", 5);
+}
 static void wd_open(void)
 {
+    if (bg_holds()) {
+        if (!wd_wait_bg) logl(0, "watchdog: held by the kernel's boot guard until the system is healthy");
+        wd_wait_bg = 1;
+        return;
+    }
+    wd_wait_bg = 0;
     if (!access(NOWD, F_OK)) { logl(0, "watchdog: off (%s)", NOWD); return; }
     time_t now = time(0);
     if (recent_reboots(now) >= 2) {
@@ -274,6 +294,12 @@ static void wd_reboot(const char *why)
         if (f >= 0) { char b[32]; int n = snprintf(b, sizeof b, "%ld\n", (long)time(0)); if (write(f, b, n) != n) {} fsync(f); close(f); }
     }
     sync();
+    if (bg_holds()) {                         /* an intentional restart: the system did come up */
+        int f = open(BG_HEALTHY, O_WRONLY | O_CREAT | O_CLOEXEC, 0644); if (f >= 0) close(f);
+        for (int i = 0; i < 50 && bg_holds(); i++) { struct timespec ts = { 0, 100000000 }; nanosleep(&ts, 0); }
+        if (bg_holds()) { logl(1, "boot guard did not release the watchdog: SoC reset"); write_str("/proc/jz/reset/reset", "wdt"); }
+        logl(0, "boot guard released the watchdog for the restart");
+    }
     if (wd < 0) { wd = open("/dev/watchdog", O_WRONLY | O_CLOEXEC); if (wd < 0) { logl(1, "watchdog unavailable: no restart"); return; } }
     int to = 5; ioctl(wd, WDIOC_SETTIMEOUT, &to);
     for (;;) pause();                         /* not fed any more: the hardware restarts the device */
@@ -331,6 +357,7 @@ static int run(void)
     long rr_acc = 0; int rr_n = 0, avail_min = 1 << 30;
     for (;;) {
         struct timespec ts = { 1, 0 }; nanosleep(&ts, 0);
+        if (wd_wait_bg && !bg_holds()) wd_open();   /* the boot guard let it go: ours now */
         wd_feed();
         if (!access(REBOOT_REQ, F_OK)) { unlink(REBOOT_REQ); wd_reboot("requested (hibyguard reboot)"); }
         struct sample s; if (sample(&s)) continue;
