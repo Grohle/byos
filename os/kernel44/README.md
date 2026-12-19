@@ -92,6 +92,18 @@ the Patcher's code and checks with `stock_extract.py` that the stock DTB comes b
 byte. ABI against `k4-cpufreq` (`tools/abiprobe`, `abi_diff.py`): 1,493 structs and 5,337
 enumerators each, 0 differences; the only `.config` difference is `CONFIG_BUILTIN_DTB`.
 
+**Published image** (added to the ByOS 1.2.4 app bundle, `kernel/r3ii_2025/xImage`): built from
+commit `0598aea809fe34cfead2362723a98765d1a91d71`, 3,813,440 B, sha256
+`409c689b5fffa51d199ab13c155fe6562acf32523a09f4263b4567161f420480`
+(config `b619c77b…90c8`, System.map `41263cad…b001`).
+
+**Not yet bit-for-bit reproducible.** Two builds of the same commit with the same inputs (an
+earlier one in another work folder gave xImage `dacc20e1…70a4`) have identical `.config`,
+`System.map`, version string (the build date is fixed) and readable strings, but their `vmlinux`
+differs in 40 bytes (between offsets 5,809,281 and 8,008,232), so the compressed xImage differs
+too. The cause is not found yet; until it is, the published hash above is the reference, and
+a rebuild is checked by `.config`, `System.map` and the module check rather than by its hash.
+
 ## Files
 
 | file | |

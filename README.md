@@ -118,13 +118,13 @@ you copy it by hand. Get the APK and its SHA-256 from the project's releases pag
 your computer over the USB cable: it downloads the official v1.3 (or uses the file you pick),
 builds ByOS and installs it. It also manages the SD card, the music library and playlists.
 
-Both apps are now simply **ByOS**, published as betas (**ByOS 1.3.0 beta** for Android,
-**ByOS for Windows 0.10.0 beta**; the stable releases stay on the releases page): a **Library**
-of what is on the HiBy (music, podcasts, audiobooks, e-books, videos), **Playlists** with
-mixes made from your listening, **Organize** (unify artist names, find missing covers and
-lyrics, then send them to the HiBy with its library database regenerated), **backups**, and a
-HiBy that stays remembered when it is unplugged or changes Wi-Fi address. A beta offers the
-next betas by itself; **Beta Versions** in About is already on in a beta build.
+Both apps are now simply **ByOS** (**ByOS 1.3.0** for Android, **ByOS for Windows 0.10.0**):
+a **Library** of what is on the HiBy (music, podcasts, audiobooks, e-books, videos),
+**Playlists** with mixes made from your listening, **Organize** (unify artist names, find
+missing covers and lyrics, then send them to the HiBy with its library database regenerated),
+**backups**, and a HiBy that stays remembered when it is unplugged or changes Wi-Fi address.
+They find which player you have (or ask), and name the exact official firmware a clean install
+starts from. Turn on **Beta Versions** in About to also get the betas.
 Download `ByOS.exe` from the releases page and double-click it: one file,
 nothing else to install (it carries its own Node.js, Java and adb).
 
@@ -524,10 +524,9 @@ The player applies the command once and renames the file to `<name>.done`.
 ### The ByOS app (Windows and Android)
 
 The app for the computer and the phone installs ByOS and manages the HiBy. Both are simply
-called **ByOS** now, and are published as betas: **ByOS for Windows 0.10.0 beta 2**
-(`ByOS.exe`, one program that carries its own Node.js, Java and adb) and **ByOS for Android
-1.3.0 beta** (`hibyos-install-1.3.0-beta.apk`, which installs over ByOS Install 1.2.0 and
-carries ByOS 1.2.1). The stable releases stay on the releases page. Both apps update
+called **ByOS** now: **ByOS for Windows 0.10.0** (`ByOS.exe`, one program that carries its
+own Node.js, Java and adb) and **ByOS for Android 1.3.0** (`hibyos-install-1.3.0.apk`, which
+installs over ByOS Install 1.2.0 and the 1.3.0 beta). Both carry ByOS 1.2.4 and update
 themselves from this project's releases (signed and checked):
 
 - **Library**: what is on the HiBy — music, podcasts, audiobooks, e-books and videos.
@@ -547,7 +546,13 @@ themselves from this project's releases (signed and checked):
   Google Drive).
 - **Remembered HiBy**: stays selected when it is unplugged and is found again by cable or
   Wi-Fi, also at a new address.
-- **About**: **Beta Versions** (on by default in a beta) brings the next betas of the app and
+- **Your player**: found from the firmware file, over the cable or over Wi-Fi, or chosen by
+  you (HiBy R1: coming soon). A clean install names the exact official firmware it starts
+  from (R3 II 2025: v1.3 of 2 March 2026) and says why any other file is refused.
+- **ByOS kernel** (experimental, **not recommended**): off unless you turn it on and accept its
+  warning; included with the ByOS 1.2.4 files. Tested only in an emulator: on the R3 II there
+  is no button combination to recover the player today ([docs/PATCHER.md](docs/PATCHER.md)).
+- **About**: **Beta Versions** (off in a stable version) brings the next betas of the app and
   of the ByOS files; **All Versions** lists every published app version, older ones included,
   to install on the computer or to download and save on the phone (Android needs the app
   uninstalled first to install an older one). **ByOS versions** (under Check for a newer ByOS)

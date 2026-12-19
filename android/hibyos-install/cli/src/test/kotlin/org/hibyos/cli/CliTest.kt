@@ -872,9 +872,16 @@ class CliTest {
         assertEquals("usage", bad.last["code"])
         val stray = run("build", "--kernel-image", File(dir, "x").path, device = null)
         assertEquals("usage", stray.last["code"])
-        // these ByOS files carry no ByOS kernel: said so before anything is built
-        val none = run("build", "--kernel", "byos", "--accept-kernel-risk", device = null)
-        assertEquals(none.raw, "no_kernel", none.last["reason"])
+        val accepted = run("build", "--kernel", "byos", "--accept-kernel-risk", device = null)
+        if (run("build-info", device = null).last["kernel"] == null) {
+            // these ByOS files carry no ByOS kernel: said so before anything is built
+            assertEquals(accepted.raw, "no_kernel", accepted.last["reason"])
+        } else {
+            // the built-in ByOS files carry one (a release bundle given with -PhibyosBundle): the
+            // kernel is accepted and the build stops only because there is no firmware yet
+            assertEquals(accepted.raw, "usage", accepted.last["code"])
+            assertTrue(accepted.raw, accepted.last["message"].toString().contains("no official firmware"))
+        }
     }
 
     private fun probe(web: String, res: String, device: String) =

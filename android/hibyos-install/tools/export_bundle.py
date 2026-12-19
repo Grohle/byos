@@ -23,7 +23,9 @@ Output (default app/src/main/assets/hibyos-bundle.zip), a ZIP with:
                   SHA-256. It must be the publishable image (profile k4-cpufreq-nodtb: no device
                   tree inside; the apps put the user's own in at patch time). It is a GPL-2.0
                   binary: publish a bundle with it only together with the source offer
-                  (THIRD_PARTY_NOTICES.md, section 9)
+                  (THIRD_PARTY_NOTICES.md, section 9). Its "source" link is os/kernel44 at the
+                  release tag v<version>, or --kernel-source URL (a commit that really holds the
+                  sources, when the tag does not)
 
 It contains no HiBy firmware. The ZIP is reproducible: same inputs, same bytes.
 It also writes build/hibyos-install-bundle.json, the small index file to publish with a
@@ -224,7 +226,17 @@ def main():
                                   "(default: the GitHub release asset for this version)")
     ap.add_argument("--kernel", metavar="XIMAGE",
                     help="also carry the optional ByOS kernel (os/kernel44/build.sh output) for the bundle's player")
+    ap.add_argument("--kernel-source", metavar="URL",
+                    help="with --kernel: where the kernel's complete source is (an https link to os/kernel44 at a "
+                         "commit that holds the sources the image was built from, e.g. "
+                         "https://github.com/Grohle/byos/tree/<full commit>/os/kernel44). "
+                         "Default: os/kernel44 at this ByOS version's release tag (v<version>)")
     a = ap.parse_args()
+    if a.kernel_source is not None:
+        if not a.kernel:
+            die("--kernel-source is only used with --kernel")
+        if not re.fullmatch(r"https://[A-Za-z0-9.-]+/[!-~]+", a.kernel_source):
+            die(f"--kernel-source must be an https link without spaces: {a.kernel_source!r}")
     repo = os.path.abspath(a.repo)
     overlay = os.path.abspath(a.overlay or os.path.join(repo, "overlay"))
 
@@ -258,8 +270,10 @@ def main():
         kpath = f"kernel/{spec['id']}/xImage"
         kernels.append({"model": spec["id"], "path": kpath, "size": len(kdata), "sha256": sha256(kdata),
                         "version": line,
-                        # where the complete corresponding source is (GPL-2.0, see THIRD_PARTY_NOTICES.md)
-                        "source": "https://github.com/Grohle/hibyos/tree/v" + version + "/os/kernel44"})
+                        # where the complete corresponding source is (GPL-2.0, see THIRD_PARTY_NOTICES.md):
+                        # --kernel-source when the release tag does not hold the sources the image was
+                        # built from (a kernel added to an earlier ByOS version), else the release tag
+                        "source": a.kernel_source or "https://github.com/Grohle/hibyos/tree/v" + version + "/os/kernel44"})
         kernel_entries.append((kpath, kdata))
 
     ov = overlay_files(build, overlay)

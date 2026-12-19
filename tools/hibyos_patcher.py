@@ -72,8 +72,9 @@ The ByOS kernel is EXPERIMENTAL and NOT RECOMMENDED.
 Source code: the kernel is free software (GPL-2.0). Its complete source is the Ingenic X1600
 SDK kernel (sha256 3e8c101b7c12667dcfed888e2eda63cfa833c6e20f22569e2b646c40f8523641), the
 compas-kernel patches at commit 7154e8a928fe4e839787f5aa7d36766abc5b0f1c and our patches,
-configuration and build script in os/kernel44/ of https://github.com/Grohle/hibyos, at the
-same version as this ByOS. The device tree is not part of it and is not distributed: it is
+configuration and build script in os/kernel44/ of https://github.com/Grohle/byos, at the
+commit the published kernel names as its source (the "source" link of the ByOS files; by
+default this ByOS version's release tag). The device tree is not part of it and is not distributed: it is
 taken from your own firmware here, on your computer. See THIRD_PARTY_NOTICES.md, "Linux
 kernel (optional ByOS kernel)"."""
 

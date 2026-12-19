@@ -617,8 +617,14 @@ names it in the signed list of the ByOS files (`hibyos-install-bundle.json`, `ke
     https://github.com/Starnished66/compas-kernel/releases/tag/sdk-x1600-v6.0-20240606;
   - the compas-kernel patches at commit `7154e8a928fe4e839787f5aa7d36766abc5b0f1c` of
     https://github.com/Starnished66/compas-kernel (each patch's sha256 is in `build.sh`);
-  - `os/kernel44/` of https://github.com/Grohle/hibyos at the release tag of the ByOS version that
-    carries the kernel (`build.sh`, `config/*.fragment`, `patches/`, `tools/`).
+  - `os/kernel44/` of https://github.com/Grohle/byos (`build.sh`, `config/*.fragment`,
+    `patches/`, `tools/`) at the commit the release names as the kernel's source: the `source`
+    link next to the kernel in the signed list of the ByOS files (`kernels` of `bundle.json`),
+    which is the release tag of that ByOS version unless the kernel was added to the release
+    later. The kernel added to ByOS 1.2.4 (sha256
+    `409c689b5fffa51d199ab13c155fe6562acf32523a09f4263b4567161f420480`) was built from commit
+    `0598aea809fe34cfead2362723a98765d1a91d71`:
+    https://github.com/Grohle/byos/tree/0598aea809fe34cfead2362723a98765d1a91d71/os/kernel44.
   For three years after a release that carries the kernel, the ByOS project gives the same
   source to anyone who asks, through the project's issue tracker.
 - **The device tree is not distributed.** The published image is built with profile
