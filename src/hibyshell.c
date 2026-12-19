@@ -2673,8 +2673,12 @@ static void sd_return_tick(void)
     }
     /* only a card that comes BACK (it was mounted earlier in this run, e.g. lent to the PC as USB
      * storage): its first mount after start-up is S95hibymod's job, and running "late" then too
-     * made two installers fail each other (VM 18-12, update from the card) */
-    if (seen && prev == 0 && m == 1 && !access("/usr/bin/hibyos_install.sh", X_OK) && access("/data/.hibymod_noinstall", F_OK)) {
+     * made two installers fail each other (VM 18-12, update from the card). But a card that the
+     * PC already had at start-up and gives back later (the owner's R3 II, 19-12: the 1.2.6 payload
+     * sat on the card and nothing installed it) is past S95's 60 s wait: after 75 s of this run the
+     * first mount counts as a return too (the installer's lock makes any overlap harmless). */
+    static double t_start; if (!t_start) t_start = now_ms();
+    if ((seen || now_ms() - t_start > 75000) && prev == 0 && m == 1 && !access("/usr/bin/hibyos_install.sh", X_OK) && access("/data/.hibymod_noinstall", F_OK)) {
         char *argv[] = { "/usr/bin/hibyos_install.sh", "late", 0 };
         if (posix_spawn(&child, argv[0], 0, 0, argv, environ)) child = 0;
         else { kind = CK_LATE; lg("sd: card back, checking for a ByOS update on it"); }
