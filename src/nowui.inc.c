@@ -341,7 +341,15 @@ static void nu_lyr_btn(uint16_t *d)
 static void nu_page_status(void)
 {
     mu_statusbar(nu.page);
-    for (int i = 0; i < 30 * W; i++) { uint16_t q = nu.page[i]; int a = (q >> 5) & 63; nu.page[i] = a ? mix565(0xFFFF, nu.bg[i], a * 255 / 63) : nu.bg[i]; }
+    /* mu_statusbar deja icono * cobertura sobre negro: la cobertura es el canal mas alto y el color
+     * del icono es el pixel escalado a pleno (blanco para los iconos blancos, verde la bateria
+     * cargando) */
+    for (int i = 0; i < 30 * W; i++) {
+        uint16_t q = nu.page[i];
+        int r = (q >> 11) * 255 / 31, g = ((q >> 5) & 63) * 255 / 63, b = (q & 31) * 255 / 31;
+        int a = r > g ? r : g; if (b > a) a = b;
+        nu.page[i] = a ? mix565(rgb(r * 255 / a, g * 255 / a, b * 255 / a), nu.bg[i], a) : nu.bg[i];
+    }
 }
 /* pagina fija: fondo, barra de estado, asa, textos y botones que no cambian solos */
 static void nu_make_page(void)
