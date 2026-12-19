@@ -20,8 +20,11 @@ Players: --model (ids of tools/models.json, default r3ii_2025). The input must b
 official file models.json names for that player, and the output is named after its "out_name".
 What goes in per player follows tools/build.py (OVERLAY_SKIP, the "models" of
 tools/vendor_edits.json, the TEXT_PATCHES and BIN_PATCHES rules, ROOTFS_LIMITS). A player whose
-"supported" is false is refused, unless a developer passes --allow-unsupported (hidden; for the
-R1 port, whose ByOS is not released yet).
+"supported" is false is refused, unless --allow-unsupported is given (hidden; the HiBy R1, whose
+ByOS is an optional alpha that was never tested on a real player). Even then the patcher writes
+nothing until the user has read the alpha warning and typed its confirmation phrase at the
+keyboard ("R1 ALPHA AT MY OWN RISK"); without a keyboard (no terminal) or with any other answer it
+stops. --accept-alpha-risk (hidden) skips the typing, for automated tests only.
 """
 import argparse
 import hashlib
@@ -86,6 +89,21 @@ taken from your own firmware here, on your computer. See THIRD_PARTY_NOTICES.md,
 kernel (optional ByOS kernel)"."""
 
 
+ALPHA_WARNING = """\
+ByOS for the {name} is an ALPHA, and it is OPTIONAL.
+ - It has NEVER been tested on a real {name}: only in an emulator (a virtual player).
+ - You install it AT YOUR OWN RISK. The player may not start, and the touch screen, buttons,
+   battery, charging, Wi-Fi or other parts may not work.
+ - What is known to be missing and how to go back to HiBy's firmware are in the release
+   notes. Read them first. If you are not sure, stop here and keep HiBy's firmware.
+ - ByOS for the {name} is "coming soon" in the ByOS apps; this alpha is for testers."""
+
+
+def alpha_phrase(spec):
+    """What the user types to accept an alpha: "R1 ALPHA AT MY OWN RISK" for the R1."""
+    return f"{spec['id'].upper()} ALPHA AT MY OWN RISK"
+
+
 class PatchError(Exception):
     pass
 
@@ -105,6 +123,16 @@ def find_overlay(cli):
         if c and os.path.isfile(os.path.join(c, "usr", "bin", "hibymod")):
             return os.path.abspath(c)
     raise PatchError("the ByOS files (overlay folder) were not found next to the patcher")
+
+
+def find_kernel_overlay(overlay):
+    """overlay_kernel/: files that go into the firmware only with the ByOS kernel (the boot
+    guard's userland half, docs/research_bootloader.md section 10), next to overlay/."""
+    for c in (os.path.join(os.path.dirname(overlay), "overlay_kernel"), os.path.join(BASE, "overlay_kernel"),
+              os.path.join(HERE, "overlay_kernel"), os.path.join(HERE, "..", "overlay_kernel")):
+        if os.path.isfile(os.path.join(c, "etc", "init.d", "S00bootguard")):
+            return os.path.abspath(c)
+    raise PatchError("the ByOS kernel's files (overlay_kernel folder) were not found next to the patcher")
 
 
 def hibyos_version(overlay):
@@ -332,7 +360,8 @@ def check_firmware(upt_path, model, chosen=False, allow_unsupported=False):
             raise PatchError(f"ByOS for the {spec['name']} is coming soon: it cannot be installed yet. Nothing was changed.")
         if not (s.get("md5") and s.get("sha256") and s.get("size") and spec.get("out_name")):
             raise PatchError(f"the official firmware of the {spec['name']} is not known yet (tools/models.json). Nothing was changed.")
-        info(f"DEVELOPER BUILD: ByOS for the {spec['name']} is not supported yet (--allow-unsupported)")
+        info(f"ALPHA: ByOS for the {spec['name']} is not supported yet (--allow-unsupported); "
+             "you will be asked to confirm")
     info("ByOS starts from: " + byos_models.stock_line(spec))
     info(f"Download it from HiBy: {s['page']}")
     size, md5, sha = byos_models.file_hashes(upt_path)
@@ -359,8 +388,27 @@ def accept_kernel_risk(accepted):
         raise PatchError("the ByOS kernel was not accepted. Nothing was changed.")
 
 
+def accept_alpha_risk(spec, accepted):
+    """A player that is not supported (an alpha, never tested on the real player) needs the typed
+    confirmation phrase: --allow-unsupported alone is not enough. No terminal, an empty or any
+    other answer stops before anything is written. `accepted`: --accept-alpha-risk (tests only)."""
+    phrase = alpha_phrase(spec)
+    print("\n" + "!" * 78 + "\n" + ALPHA_WARNING.format(name=spec["name"]) + "\n" + "!" * 78)
+    if accepted:
+        info("accepted with --accept-alpha-risk (automated tests only)")
+        return
+    if not sys.stdin or not sys.stdin.isatty():
+        raise PatchError(f"ByOS for the {spec['name']} is an alpha: it needs your typed confirmation at the "
+                         "keyboard (run the patcher in a terminal window). Nothing was changed.")
+    print(f'To install this alpha at your own risk, type exactly:  {phrase}')
+    ans = input("Anything else stops here: ")
+    if " ".join(ans.split()).upper() != phrase:
+        raise PatchError(f"the {spec['name']} alpha was not accepted. Nothing was changed.")
+    info("accepted (typed)")
+
+
 def patch(upt_path, out_dir=None, overlay=None, build_id=None, model=None, kernel="stock", kernel_image=None,
-          accept_kernel=False, allow_unsupported=False):
+          accept_kernel=False, allow_unsupported=False, accept_alpha=False):
     t0 = time.time()
     overlay = find_overlay(overlay)
     version = hibyos_version(overlay)
@@ -378,6 +426,8 @@ def patch(upt_path, out_dir=None, overlay=None, build_id=None, model=None, kerne
         raise PatchError(f"file not found: {upt_path}")
     check_firmware(upt_path, model, chosen, allow_unsupported)
     spec = byos_models.by_id(MODELS, model)
+    if not spec["supported"]:                 # only reached with --allow-unsupported and the exact file
+        accept_alpha_risk(spec, accept_alpha)
     out_name = spec["out_name"]
     kimage = None
     if kernel == "byos":
@@ -424,6 +474,8 @@ def patch(upt_path, out_dir=None, overlay=None, build_id=None, model=None, kerne
     except (OSError, ValueError, KeyError, vendor_edits.EditError) as e:
         raise PatchError(f"cannot read the list of edits (vendor_edits.json): {e}")
     n = apply_overlay(root, overlay, img.mtime, {e["path"] for e in edits}, model)
+    if kinfo is not None:                     # the boot guard's userland half, only with the ByOS kernel
+        n += apply_overlay(root, find_kernel_overlay(overlay), img.mtime, {e["path"] for e in edits}, model)
     info(f"{n} ByOS files added or replaced")
     n = apply_vendor_edits(img, root, edits, img.mtime, lambda m: None)
     info(f"{n} official files edited in place (start-up scripts and screen layouts)")
@@ -522,7 +574,8 @@ def main(argv=None):
     ap.add_argument("--list-models", action="store_true", help="show the players ByOS knows and exit")
     ap.add_argument("--overlay", help=argparse.SUPPRESS)
     ap.add_argument("--build-id", help=argparse.SUPPRESS)
-    ap.add_argument("--allow-unsupported", action="store_true", help=argparse.SUPPRESS)   # developers
+    ap.add_argument("--allow-unsupported", action="store_true", help=argparse.SUPPRESS)   # the R1 alpha
+    ap.add_argument("--accept-alpha-risk", action="store_true", help=argparse.SUPPRESS)   # automated tests only
     a = ap.parse_args(argv)
     if a.list_models:
         for m in MODELS:
@@ -547,7 +600,7 @@ def main(argv=None):
                 raise PatchError("no file given")
         patch(path, a.out_dir, a.overlay, a.build_id, model=a.model, kernel=a.kernel,
               kernel_image=a.kernel_image, accept_kernel=a.accept_kernel_risk,
-              allow_unsupported=a.allow_unsupported)
+              allow_unsupported=a.allow_unsupported, accept_alpha=a.accept_alpha_risk)
     except PatchError as e:
         print("\nERROR:", e)
         rc = 1

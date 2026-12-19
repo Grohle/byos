@@ -243,6 +243,85 @@ static void statusbar_tint(uint16_t *d)
         }
     }
 }
+/* ------------------------------------------------------------------ barra de estado viva
+ * 19-12 (owner, 1.2.5: the volume number in the bar stayed old inside apps). The apps take
+ * HiBy's bar (rows 0-29 of fr1) only when they redraw: as a plain copy (most of them; present()
+ * then tints it, statusbar_tint) or processed (Music's coverage recovery mu_statusbar, the Control
+ * Centre's blend over its blur; Now Playing's blend is redone by nu_poll, the home screen by the
+ * main loop). Now one routine keeps every ByOS screen's bar live without redrawing the app:
+ *   - sbl_sample(): at most every 150 ms, and only after the library wrote a new HiBy frame
+ *     (fr1_seq), copies fr1's bar (never half written: fr1_copy) and hashes it. A real bar
+ *     (has_statusbar) that differs from the last one is the current bar; the last SBL_RING bar
+ *     hashes are kept;
+ *   - a screen whose rows 0-29 hash to one of those older bars shows a plain copy of an old bar:
+ *     it gets the current one. A processed bar is recognised by its own output: the function that
+ *     made it records (sbl_note) the hash of what it wrote and the bar it read; if the screen
+ *     still shows that output, made from an older bar, the same function runs again on it;
+ *   - sbl_tick() (read_pkt's waits: inside every app) does that on the screen and presents rows
+ *     0-30 only; present() does it on every frame that includes the bar, so an app that redraws
+ *     from a page cached with the old bar still shows the new one.
+ * Anything else in rows 0-29 (a dimmed sheet, a header of the app's own) matches nothing and is
+ * never touched. Cost: one 19 KB hash per HiBy frame (at most ~7 per second) and per presented bar. */
+#define SBL_RING 6
+static uint16_t sbl_bar[HM_SB_H * W];                 /* HiBy's current bar (copy) */
+static uint32_t sbl_cur, sbl_old[SBL_RING], sbl_gen; static int sbl_have, sbl_oi;
+static struct { uint32_t out, src; void (*fn)(uint16_t *); } sbl_fx[SBL_RING]; static int sbl_fi;
+static int has_statusbar(const uint16_t *img);
+static int hud_cap;                              /* 1: capturamos una pantalla de HiBy para la pildora */
+static uint32_t sbl_hash(const uint16_t *d)
+{
+    const uint32_t *w = (const uint32_t *)(const void *)d; uint32_t h = 2166136261u;
+    for (int i = 0; i < HM_SB_H * W / 2; i++) h = (h ^ w[i]) * 16777619u;
+    return h | 1;                                    /* 0 = nothing recorded */
+}
+static void sbl_sample(void)
+{
+    static double next; static uint32_t seq_seen = 0xffffffffu;
+    double t = now_ms();
+    if (!st || t < next) return;
+    next = t + 150;
+    uint32_t q = st->fr1_seq;
+    if (q && q == seq_seen) return;                  /* no HiBy frame since the last look */
+    seq_seen = q;
+    static uint16_t tmp[HM_SB_H * W];
+    fr1_copy(tmp, 0, HM_SB_H);
+    if (!has_statusbar(tmp)) return;                 /* HiBy shows a page without its bar */
+    uint32_t h = sbl_hash(tmp);
+    if (sbl_have && h == sbl_cur) return;
+    if (sbl_have) { sbl_old[sbl_oi] = sbl_cur; sbl_oi = (sbl_oi + 1) % SBL_RING; }
+    memcpy(sbl_bar, tmp, sizeof sbl_bar); sbl_cur = h; sbl_have = 1; sbl_gen++;
+}
+/* the function that made d's bar from fr1 (processed bars) */
+static void sbl_note(void (*fn)(uint16_t *), const uint16_t *d)
+{
+    uint32_t h = sbl_hash(d);
+    for (int i = 0; i < SBL_RING; i++) if (sbl_fx[i].fn == fn && sbl_fx[i].out == h) { sbl_fx[i].src = sbl_cur; return; }
+    sbl_fx[sbl_fi].out = h; sbl_fx[sbl_fi].src = sbl_cur; sbl_fx[sbl_fi].fn = fn; sbl_fi = (sbl_fi + 1) % SBL_RING;
+}
+/* d (rows 0-29) shows an older HiBy bar, plain or processed: bring it up to date. 1 if changed */
+static int sbl_rebind(uint16_t *d)
+{
+    if (!sbl_have) return 0;
+    uint32_t h = sbl_hash(d);
+    if (h == sbl_cur) return 0;
+    for (int i = 0; i < SBL_RING; i++) if (sbl_old[i] == h) { memcpy(d, sbl_bar, sizeof sbl_bar); return 1; }
+    for (int i = 0; i < SBL_RING; i++)
+        if (sbl_fx[i].fn && sbl_fx[i].out == h && sbl_fx[i].src != sbl_cur) { void (*fn)(uint16_t *) = sbl_fx[i].fn; fn(d); return 1; }
+    return 0;
+}
+static void present_rows(int y0, int y1);
+/* inside the apps (read_pkt's waits): the visible screen follows HiBy's bar */
+static void sbl_tick(void)
+{
+    static uint32_t gen_done;
+    sbl_sample();
+    if (sbl_gen == gen_done) return;
+    if (!st->capture || st->held || present_direct || sp_on || hud_cap) return;   /* not ours, or composed by a card */
+    gen_done = sbl_gen;
+    /* with the volume pill up (the wheel just changed the volume) its next frame is made from fr0
+     * (hud_frame): it carries the new bar by itself */
+    if (sbl_rebind(fr0) && !hud_active) present_rows(0, HM_SB_H);
+}
 static void present(void)
 {
     if (present_direct) {
@@ -265,6 +344,9 @@ static void present(void)
         if (perf_on) perf_frame(t, now_ms(), prow);
         return;
     }
+    /* a bar copied (or processed) from an older HiBy bar, e.g. from a page the app cached: the
+     * current one (sbl_rebind); then the bar's rows go to the panel whole */
+    if ((dirty_y1 <= dirty_y0 || dirty_y0 < HM_SB_H) && sbl_rebind(fr0) && dirty_y1 > dirty_y0) { dirty_y0 = 0; if (dirty_y1 < HM_SB_H) dirty_y1 = HM_SB_H; }
     st->fr0_seq++;                                   /* impar: copiando */
     __sync_synchronize();
     if (dirty_y1 > dirty_y0) memcpy(fr0_shm + dirty_y0 * W, fr0 + dirty_y0 * W, (dirty_y1 - dirty_y0) * W * 2);
@@ -309,14 +391,59 @@ static int mkev(struct input_event *e, int type, int code, int value)
  * 14 s tocando), asi que sigue siendo ABS_X, lejos de esos toques: nunca en los 2 s siguientes a un
  * toque mandado a HiBy (ese ya cuenta como actividad) y, por poke_service, 1,5 s despues del
  * levantar y solo si entretanto no se ha mandado nada a HiBy. */
+/* Auto-Lock activity with a v10 library ('A', hibymod_disp.c al_kick: the player's own
+ * user_activity(), no input event at all; st->caps says so, an older library leaves it 0).
+ * 19-12 (owner, 1.2.5: the panel still went off while using ByOS): the notice used to come only
+ * from poke_service(): 1.5 s after a lift, only with st->capture && !st->held (never in a Store
+ * app, which runs under 'H'), never during a long press or a long drag, and dropped whenever
+ * anything had been sent to HiBy since the lift (hiby_touch_ms: the main loop relays lifts with
+ * fwd(), the hidden navigation taps HiBy's pages). Those rules only exist because the old notice
+ * was a position event; 'A' is a function call, so now EVERY touch packet ByOS reads (read_pkt,
+ * the cards of syspop) and a finger held still lead to an 'A', at most one every 2 s, plus one
+ * trailing 'A' 2 s after the last one when touches were skipped in between (the idle counter then
+ * starts at the last touch, not up to 2 s before it). Debug: /usr/data/hibymod/debug_al exists ->
+ * one shell.log line per 'A' sent and per decision to send none ("al: ..."). */
+#define AL_GAP_MS 2000
+static double al_sent_t, al_skip_t; static unsigned al_skips; static int al_owed;
+static int al_dbg(void)
+{
+    static double t_chk = -1e9; static int on; double t = now_ms();
+    if (t - t_chk > 3000) { t_chk = t; on = !access("/usr/data/hibymod/debug_al", F_OK); }
+    return on;
+}
+static int al_cap(void) { return st && (st->caps & HM_CAP_ACTIVITY); }
+static void al_send(const char *why)
+{
+    double t = now_ms();
+    cmd('A');
+    if (al_dbg()) lg("al: A sent (%s; %.0f ms since the last; capture %u held %u; %u packets inside the 2 s gap)",
+                     why, al_sent_t ? t - al_sent_t : -1, st->capture, st->held, al_skips);
+    al_sent_t = t; al_skips = 0; al_owed = 0;
+}
+/* a touch (or a finger held down) the user made: 'A' now, or owed at the end of the 2 s gap */
+static void user_activity(const char *why)
+{
+    if (!al_cap()) return;                            /* older library: poke_service's notice */
+    double t = now_ms();
+    if (t - al_sent_t >= AL_GAP_MS) { al_send(why); return; }
+    al_skips++; al_owed = 1; al_skip_t = t;
+}
+/* idle points (read_pkt's waits, the main loop): the owed trailing 'A' */
+static void al_tick(void)
+{
+    if (al_owed && now_ms() - al_sent_t >= AL_GAP_MS) al_send(al_skip_t ? "trailing: last touch inside the gap" : "trailing");
+}
 static void player_poke(void)
 {
+    /* ByOS Sync's dialogs (and any other caller without a touch): the same 'A' */
+    if (al_cap()) { user_activity("ByOS Sync"); return; }
     static double last; static int v; double t = now_ms();
-    if (t - last < 2000 || t - hiby_touch_ms < 2000) return;
+    if (t - last < 2000 || t - hiby_touch_ms < 2000) {
+        if (al_dbg()) lg("al: no notice (old library, ABS_X): %s", t - last < 2000 ? "one sent < 2 s ago" : "a touch went to HiBy < 2 s ago");
+        return;
+    }
     last = t;
-    /* v10: the library can call the player's own activity function ('A', hibymod_disp.c al_kick):
-     * no input event at all. It says so in st->caps (an older library leaves it 0). */
-    if (st && (st->caps & HM_CAP_ACTIVITY)) { cmd('A'); return; }
+    if (al_dbg()) lg("al: ABS_X notice sent (old library without 'A')");
 #ifdef HM_MODEL_R1
     /* R1 without it (another player build): no fallback. Its Auto-Lock counts no input event that
      * leaves touches alone (VM: ABS_MISC, ABS_MT_PRESSURE, a lone SYN_MT_REPORT, EV_MSC/
@@ -872,11 +999,14 @@ static int cur_x, cur_y, cur_down;
 static double poke_at;
 static void poke_service(void)
 {
+    al_tick();                                    /* v10 library: the owed 'A' (user_activity) */
     if (!poke_at || cur_down || now_ms() - poke_at < 1500) return;
+    if (al_cap()) { poke_at = 0; return; }        /* v10: every touch already sent its 'A' */
     int sent_to_hiby = hiby_touch_ms >= poke_at;  /* ByOS paso un toque a HiBy tras este levantar */
     poke_at = 0;
-    if (sent_to_hiby) return;
+    if (sent_to_hiby) { if (al_dbg()) lg("al: no notice (old library, ABS_X): a touch went to HiBy after the lift"); return; }
     if (st && st->capture && !st->held) player_poke();
+    else if (al_dbg()) lg("al: no notice (old library, ABS_X): ByOS not in front (capture %u held %u)", st ? st->capture : 0, st ? st->held : 0);
 }
 static unsigned touch_drops;          /* veces que el nucleo descarto eventos (SYN_DROPPED) */
 /* tras SYN_DROPPED: el estado real de la tactil (dedo y posicion) leido del nucleo */
@@ -920,6 +1050,7 @@ static int fake_pkt(struct pkt *p)
     return 1;
 }
 static double last_touch_ms;          /* ultimo toque leido (para tareas en reposo) */
+static double last_pkt_ms;            /* ultimo paquete tactil leido (dedo quieto: user_activity) */
 static int read_pkt(struct pkt *p, int timeout_ms)
 {
     p->n = 0;
@@ -932,7 +1063,11 @@ static int read_pkt(struct pkt *p, int timeout_ms)
         int left = p->n ? 50 : timeout_ms, r;
         do {   /* en tramos cortos para mantener el latido (y mover los avisos del sistema) */
             int lim = sp_on || hud_active || homebar_moving() ? 16 : 250, slice = left > lim ? lim : left;
-            if (poke_at && slice > 50) slice = 50;    /* el aviso diferido sale a tiempo */
+            if ((poke_at || al_owed) && slice > 50) slice = 50;    /* el aviso diferido sale a tiempo */
+            /* a finger held still (long press, a drag that pauses): the panel must not go off
+             * under it. Only within 10 s of its last packet: a lift the kernel lost must never
+             * keep the panel on for good */
+            if (cur_down && now_ms() - last_pkt_ms < 10000) user_activity("finger held down");
             poke_service();
             st->shell_beat++;
             struct pollfd pk[2] = { { ts, POLLIN, 0 }, { keys, POLLIN, 0 } };
@@ -947,7 +1082,7 @@ static int read_pkt(struct pkt *p, int timeout_ms)
             left -= slice;
             if (r == 0 && timeout_ms > 0 && hud_active && !hud_in) hud_step();
             else if (r == 0 && timeout_ms != 0 && homebar_moving()) present_rows(BAR_Y - 2, H);   /* la barra de inicio sube/baja aunque la app este quieta */
-            if (r == 0 && timeout_ms > 0) { syspop_tick(); sync_tick(); vl_wheel_tick(); vl_service(); }
+            if (r == 0 && timeout_ms > 0) { syspop_tick(); sync_tick(); vl_wheel_tick(); vl_service(); sbl_tick(); }
         } while (r == 0 && left > 0);
         if (r <= 0) return 0;
         struct input_event e;
@@ -971,6 +1106,7 @@ static int read_pkt(struct pkt *p, int timeout_ms)
             n += mkev(&p->ev[n], EV_SYN, SYN_MT_REPORT, 0);
             n += mkev(&p->ev[n], EV_SYN, SYN_REPORT, 0);
             p->n = n; p->x = cur_x; p->y = cur_y; p->down = cur_down;
+            last_pkt_ms = now_ms(); user_activity("touch (after lost events)");
             return 1;
         }
         if (p->n < 24) p->ev[p->n++] = e;
@@ -988,6 +1124,10 @@ static int read_pkt(struct pkt *p, int timeout_ms)
             if (cur_down && !pos && p->n < 24) continue;
 #endif
             p->x = cur_x; p->y = cur_y; p->down = cur_down;
+            /* v10: every packet is user activity, wherever it goes next (ByOS, HiBy, a Store
+             * app, a card): 'A' at most every 2 s (user_activity) */
+            { static int was; last_pkt_ms = now_ms();
+              user_activity(!p->down ? "touch: lift" : !was ? "touch: press" : "touch: move"); was = p->down; }
             if (sp_on && syspop_touch(p)) { p->n = 0; return 0; }      /* el toque era del aviso */
             /* Las apps propias y las hojas leen el tactil con sus propios bucles y nunca pasan
              * por el bucle principal, donde estaba el unico aviso de actividad: dentro de
@@ -1335,7 +1475,6 @@ static void hud_draw(double vis, double width, double level)
  *  - pantalla de HiBy: captura ('C'): cada fotograma del reproductor (fr1, en vivo) + pildora,
  *    y se suelta ('R') al acabar. Antes iba como capa pegada a los fotogramas del reproductor
  *    y competia con su repintado: parpadeo, saltos de sitio y a veces ni aparecia. */
-static int hud_cap;                         /* 1: capturamos una pantalla de HiBy para la pildora */
 static uint16_t *hud_tmp;
 /* HiBy's screen as it was when the pill came up: the pill is composed over this still picture
  * until it goes (owner's idea, 13-11): whatever the player redraws underneath meanwhile (its
@@ -1746,6 +1885,7 @@ static void mem_trim(const char *why);
 #include "sync.inc.c"                  /* ByOS Sync: demonio hibysync, pagina de Ajustes y avisos de emparejamiento */
 #include "cfgsync.inc.c"               /* Companion inbox: settings, audio content and the Spotify hand-off from the apps (docs/COMPANION_SYNC.md) */
 #include "backup.inc.c"                /* Ajustes > General > Copia de seguridad: ByOS backups on the card (backup_core.inc.c) */
+#include "health.inc.c"                /* a good start (safe-mode counter) and HiBy's settings kept safe (user.ini) */
 
 /* ------------------------------------------------------------------ volumen de la barra */
 /* Lee la cifra del volumen de la barra de estado del reproductor (fondo negro): cada
@@ -2036,6 +2176,7 @@ static void sys_restart(void)
         int r = open("/tmp/hibymod/guard_reboot", O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
         if (r >= 0) { close(r); lg("reinicio: watchdog en uso por hibyguard, reinicio pedido al guardian"); return; }
     }
+    health_uncount("shell");                 /* a restart asked for: not a failed start (health.inc.c) */
     if (f < 0) { lg("reinicio: sin watchdog (%s), se usa reboot", strerror(e)); if (system("reboot")) {} return; }
     if (write(f, "1", 1) != 1) lg("reinicio: watchdog sin escritura");
     lg("reinicio: watchdog armado (~30 s)");
@@ -2414,6 +2555,16 @@ static void mem_trim(const char *why)
  * de hibyguard y el umbral para una fuga real. */
 #define REJUV_RSS_KB 6500
 #define REJUV_COOLDOWN_MS 90000
+/* 19-12 (owner, 1.2.5): hibyguard asked once a minute for five minutes with music and Bluetooth on
+ * (3 MB free, no thrash) and the request skipped the cool-down, so every return to the home screen
+ * was a restart that froze the screen under the user's finger. A request is now obeyed only if the
+ * shell is big enough for a restart to gain something and at most once every 10 min (otherwise it
+ * is dropped and logged); and any restart, requested or not, waits on the home screen until nobody
+ * has touched it for 20 s (also with the panel off): the ~1 s with the last image kept is not seen
+ * under a finger. Never inside an app (launcher_on). */
+#define REJUV_REQ_MIN_KB 5600
+#define REJUV_REQ_COOLDOWN_MS 600000
+#define REJUV_IDLE_MS 20000
 static double shell_t0;
 static int self_rss_kb(void)
 {
@@ -2423,13 +2574,13 @@ static int self_rss_kb(void)
     return (int)(res * (sysconf(_SC_PAGESIZE) / 1024));
 }
 /* enfriamiento: hora del ultimo rejuvenecimiento (la primera cifra de la ultima linea del registro) */
-static int rejuv_cool(double t)
+static int rejuv_cool(double t, double gap_ms)
 {
     char l[64] = ""; double last = 0;
     FILE *f = fopen("/tmp/hibymod/rejuv_count", "r"); if (!f) return 1;
     while (fgets(l, sizeof l, f)) {}
     fclose(f);
-    return !(sscanf(l, "%lf", &last) == 1 && t - last < REJUV_COOLDOWN_MS);
+    return !(sscanf(l, "%lf", &last) == 1 && t - last < gap_ms);
 }
 static void maybe_rejuvenate(int avail_kb)
 {
@@ -2440,8 +2591,18 @@ static void maybe_rejuvenate(int avail_kb)
     if (SY.sas_sid || SY.pair_ui || SY.up_phase != UP_NONE || SY.rescan_req || SY.up_req) return;
     int req = !access("/tmp/hibymod/rejuv_req", F_OK);
     int rss = self_rss_kb();
-    if (rss < 0 || (rss < REJUV_RSS_KB && !req)) return;
-    if (!req && !rejuv_cool(t)) return;
+    if (rss < 0) return;
+    if (req && (rss < REJUV_REQ_MIN_KB || !rejuv_cool(t, REJUV_REQ_COOLDOWN_MS))) {
+        unlink("/tmp/hibymod/rejuv_req");
+        lg("rejuvenecer: pedido por hibyguard, no se hace (%s; shell %d KB, %d KB libres)",
+           rss < REJUV_REQ_MIN_KB ? "el shell ya es pequeno: no liberaria casi nada" : "hubo uno hace menos de 10 min", rss, avail_kb);
+        return;
+    }
+    if (rss < REJUV_RSS_KB && !req) return;
+    if (!req && !rejuv_cool(t, REJUV_COOLDOWN_MS)) return;
+    /* nobody using it (the request waits; the restart must never freeze the screen under a finger) */
+    double last_in = last_pkt_ms > last_touch_ms ? last_pkt_ms : last_touch_ms;
+    if (t - last_in < REJUV_IDLE_MS) return;
     unlink("/tmp/hibymod/rejuv_req");
     lg("rejuvenecer: shell %d KB, %d KB libres%s -> exec", rss, avail_kb, req ? " (pedido por hibyguard)" : "");
     sync_handover();                              /* hibysync keeps running: the new shell takes it over */
@@ -2605,8 +2766,12 @@ static void sd_return_tick(void)
     }
     /* only a card that comes BACK (it was mounted earlier in this run, e.g. lent to the PC as USB
      * storage): its first mount after start-up is S95hibymod's job, and running "late" then too
-     * made two installers fail each other (VM 18-12, update from the card) */
-    if (seen && prev == 0 && m == 1 && !access("/usr/bin/hibyos_install.sh", X_OK) && access("/data/.hibymod_noinstall", F_OK)) {
+     * made two installers fail each other (VM 18-12, update from the card). But a card that the
+     * PC already had at start-up and gives back later (the owner's R3 II, 19-12: the 1.2.6 payload
+     * sat on the card and nothing installed it) is past S95's 60 s wait: after 75 s of this run the
+     * first mount counts as a return too (the installer's lock makes any overlap harmless). */
+    static double t_start; if (!t_start) t_start = now_ms();
+    if ((seen || now_ms() - t_start > 75000) && prev == 0 && m == 1 && !access("/usr/bin/hibyos_install.sh", X_OK) && access("/data/.hibymod_noinstall", F_OK)) {
         char *argv[] = { "/usr/bin/hibyos_install.sh", "late", 0 };
         if (posix_spawn(&child, argv[0], 0, 0, argv, environ)) child = 0;
         else { kind = CK_LATE; lg("sd: card back, checking for a ByOS update on it"); }
@@ -2712,6 +2877,7 @@ int main(int argc, char **argv)
         st->home_sub_on = 1;
     }
     lg("hibyshell activo (firma inicio %d puntos, fuente %s, launcher %s)", home_sig_n, font_ok ? "ok" : "NO", launcher_enabled ? "si" : "no");
+    health_start();                             /* good start + HiBy's settings (health.inc.c) */
     hd_poll();                                  /* the dialogs ByOS draws itself, for the library (dlg_watch) */
     {   /* toques hechos durante el arranque (animacion, carga de iconos y fondo): fuera. Llegaban de
          * golpe al primer bucle y abrian la multitarea antes de que el inicio estuviera listo; el

@@ -4,7 +4,8 @@
  *     LIST_NETWORKS, GET_NETWORK <id> ssid, unsolicited events ("<3>CTRL-EVENT-...");
  *   - /proc/net/route (default gateway of an interface);
  *   - "dbus-send --print-reply ... org.freedesktop.DBus.ObjectManager.GetManagedObjects" on
- *     org.bluez (adapter + devices with their properties) and dbus-send error lines.
+ *     org.bluez (adapter + devices with their properties) and dbus-send error lines;
+ *   - the same dump of org.bluealsa (codec in use of a device's A2DP stream).
  * Needs <stdio.h> <stdlib.h> <string.h> <ctype.h>. See docs/WIRELESS.md. */
 #ifndef WIRELESS_PARSE_INC_C
 #define WIRELESS_PARSE_INC_C
@@ -378,6 +379,35 @@ static int wlp_bluez_objects(const char *txt, struct wl_adapter *ad, struct wl_d
         if (!strncmp(dv[i].icon, "audio-", 6) || ((dv[i].cls >> 8) & 0x1F) == 4) dv[i].audio = 1;
     }
     return n;
+}
+
+/* GetManagedObjects of org.bluealsa (HiBy's bluealsa 4.x): the codec in use on the A2DP PCM of
+ * the device with that address ("AA:BB:..."), e.g. "LDAC", "aptX", "AAC", "SBC". The PCM object
+ * paths are /org/bluealsa/hci0/dev_AA_BB_.../a2dpsrc/sink; its org.bluealsa.PCM1 property
+ * "Codec" is a string. Returns 1 and the name, 0 if that device has no A2DP PCM. */
+static int wlp_bluealsa_codec(const char *txt, const char *addr, char *out, int cap)
+{
+    char dev[24]; snprintf(dev, sizeof dev, "/dev_%s/", addr);
+    for (char *p = dev; *p; p++) if (*p == ':') *p = '_';
+    int in = 0; char key[32] = "";
+    if (cap > 0) out[0] = 0;
+    for (const char *l = txt; l && *l; ) {
+        const char *e = strchr(l, '\n'); if (!e) e = l + strlen(l);
+        const char *s = wlp_skipsp(l);
+        int len = (int)(e - s);
+        if (len >= 12 && !strncmp(s, "object path ", 12)) {
+            char p[128] = ""; wlp_quoted(s, e, p, sizeof p);
+            in = !strncmp(p, "/org/bluealsa/", 14) && strstr(p, dev) && strstr(p, "/a2dp");
+            key[0] = 0;
+        } else if (len >= 7 && !strncmp(s, "string ", 7)) {
+            wlp_quoted(s, e, key, sizeof key);
+        } else if (in && len >= 8 && !strncmp(s, "variant ", 8) && !strcmp(key, "Codec")) {
+            const char *v = wlp_skipsp(s + 8);
+            if (!strncmp(v, "string ", 7) && wlp_quoted(v, e, out, cap) && out[0]) return 1;
+        }
+        l = *e ? e + 1 : 0;
+    }
+    return 0;
 }
 
 /* dbus-send prints "Error org.bluez.Error.X: message" on failure; 1 and the error name */

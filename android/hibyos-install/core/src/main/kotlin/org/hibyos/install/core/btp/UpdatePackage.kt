@@ -18,6 +18,8 @@ class UpdateException(val kind: Kind, message: String) : Exception(message) {
 class UpdatePackage(
     val json: ByteArray, val version: String, val payloadName: String, val payloadUrl: String, val payloadSize: Long,
     val payloadSha256: String, val restart: String, val needsFirmware: Boolean, val minVersion: String?, val minFirmware: String?,
+    /** The player the release is for (docs/OTA.md, "Players"): format 1 = r3ii_2025, format 2 names it. */
+    val model: String = MODEL_R3II,
 ) {
     /** Checks the tar against the signed size and SHA-256. */
     fun checkPayload(tar: File) {
@@ -35,6 +37,28 @@ class UpdatePackage(
         const val PAYLOAD_MAX = 64L shl 20
         const val JSON_MAX = 64 shl 10
         const val LATEST_URL = "https://github.com/Grohle/hibyos/releases/latest/download/hibyos-update.json"
+        const val MODEL_R3II = "r3ii_2025"
+        const val MODEL_R1 = "r1"
+        /** The release document's name: the R3 II's is hibyos-update.json, the R1's hibyos-update-r1.json. */
+        const val JSON_NAME = "hibyos-update.json"
+        const val JSON_NAME_R1 = "hibyos-update-r1.json"
+
+        /**
+         * The player a ByOS device says it is in its HELLO (TLV MODEL, src/hibysync.c SYNC_MODEL:
+         * "R3II-2025", "R1"), as a model id; null when it says nothing known.
+         */
+        fun modelOfDevice(helloModel: String?): String? = when (helloModel?.trim()?.uppercase()) {
+            "R1" -> MODEL_R1
+            "R3II-2025", "R3II_2025" -> MODEL_R3II
+            else -> null
+        }
+
+        /**
+         * The name an update document is staged under on a device (NS_UPDATE): the release name of
+         * its player when the device says which one it is, else the R3 II's (what every device
+         * accepts; an R1 takes both and checks the model after the signature).
+         */
+        fun stagingName(helloModel: String?): String = if (modelOfDevice(helloModel) == MODEL_R1) JSON_NAME_R1 else JSON_NAME
 
         fun versionOk(v: String): Boolean = v.length in 1..23 && Regex("[0-9]+(\\.[0-9]+)+(-[0-9A-Za-z.]+)?").matches(v)
         fun nameOk(n: String): Boolean = n.length in 5..90 && n[0] != '.' && n.all { it.isLetterOrDigit() && it.code < 128 || it in "._-" } && n.endsWith(".tar")
@@ -48,7 +72,16 @@ class UpdatePackage(
             try {
                 val m = Json.obj(Json.parse(String(json, Charsets.UTF_8)))
                 if (Json.optStr(m, "product") != "hibyos") bad("product")
-                if (Json.optLong(m, "format", -1) != 1L) bad("format")
+                // format 1: the R3 II (2025) (a "model" field, if any, must say so); format 2 names
+                // its player in "model" (required), as ota_parse() of the R1 build
+                val format = Json.optLong(m, "format", -1)
+                if (format != 1L && format != 2L) bad("format")
+                val model = when (val v = m["model"]) {
+                    null -> if (format == 2L) bad("model") else MODEL_R3II
+                    is String -> v.also { if (it.isEmpty() || it.length > 23) bad("model") }
+                    else -> bad("model")
+                }
+                if (format == 1L && model != MODEL_R3II) bad("model")
                 val version = Json.str(m, "version").also { if (!versionOk(it)) bad("version") }
                 val minV = Json.optStr(m, "min_version")?.also { if (!versionOk(it)) bad("min_version") }
                 val minF = Json.optStr(m, "min_firmware")?.also { if (!versionOk(it)) bad("min_firmware") }
@@ -61,7 +94,7 @@ class UpdatePackage(
                 val sha = Json.str(p, "sha256").lowercase().also { if (!Regex("[0-9a-f]{64}").matches(it)) bad("payload sha256") }
                 val size = Json.long(p, "size").also { if (it <= 0 || it > PAYLOAD_MAX) bad("payload size") }
                 Json.optStr(p, "compression")?.let { if (it != "none") bad("compression") }
-                return UpdatePackage(json, version, name, url, size, sha, restart, needs, minV, minF)
+                return UpdatePackage(json, version, name, url, size, sha, restart, needs, minV, minF, model)
             } catch (e: JsonException) {
                 bad(e.message ?: "JSON")
             }

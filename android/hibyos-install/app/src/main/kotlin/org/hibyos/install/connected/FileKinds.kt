@@ -18,7 +18,7 @@ object FileKinds {
         val e = ext(n)
         return when {
             n == "r3ii_2025.upt" || e == "upt" -> FileKind.FIRMWARE
-            n == "hibyos-update.json" || (n.startsWith("hibyos-payload-") && e == "tar") -> FileKind.BYOS_UPDATE
+            n == "hibyos-update.json" || n == "hibyos-update-r1.json" || (n.startsWith("hibyos-payload-") && e == "tar") -> FileKind.BYOS_UPDATE
             e in audio -> FileKind.AUDIO
             e in image -> FileKind.IMAGE
             e == "lrc" -> FileKind.LYRICS

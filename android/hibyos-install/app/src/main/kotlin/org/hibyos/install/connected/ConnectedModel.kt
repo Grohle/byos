@@ -1846,8 +1846,9 @@ class ConnectedModel(private val env: SyncEnv) : SyncActions {
         if (!state.otaPick.ready) return
         if (!begin()) return
         val skipSend = allowDowngrade && otaSentTo === s
+        val jsonName = UpdatePackage.stagingName(s.info.model)   // the R1's is hibyos-update-r1.json
         val total = if (skipSend) 0L else pkg.json.size + tar.size * (if (otaTarSha == null) 2 else 1)
-        state = state.copy(ota = if (skipSend) OtaPhase.Checking else OtaPhase.Sending(0, total, UPDATE_JSON))
+        state = state.copy(ota = if (skipSend) OtaPhase.Checking else OtaPhase.Sending(0, total, jsonName))
         env.execute {
             var staged: StagedUpdate? = null
             try {
@@ -1866,7 +1867,7 @@ class ConnectedModel(private val env: SyncEnv) : SyncActions {
                     }
                     done += if (total > pkg.json.size + tar.size) tar.size else 0
                     val js = pkg.json
-                    putLocal(Ns.UPDATE, UPDATE_JSON, js.size.toLong(), MessageDigest.getInstance("SHA-256").digest(js), 0, true, { off -> openAt({ js.inputStream() }, off) },
+                    putLocal(Ns.UPDATE, jsonName, js.size.toLong(), MessageDigest.getInstance("SHA-256").digest(js), 0, true, { off -> openAt({ js.inputStream() }, off) },
                         exact = PutMode.REPLACE) {}
                     done += js.size
                     val base = done
@@ -2072,8 +2073,9 @@ class ConnectedModel(private val env: SyncEnv) : SyncActions {
             }
         }
 
-        /** The name of the update description in NS_UPDATE (section 14.1). */
-        const val UPDATE_JSON = "hibyos-update.json"
+        /** The name of the update description in NS_UPDATE (section 14.1) on an R3 II (2025) or a
+         *  device that names no model; the R1 takes hibyos-update-r1.json (UpdatePackage.stagingName). */
+        const val UPDATE_JSON = UpdatePackage.JSON_NAME
 
         /** How long the app watches an install (the player's own limits end it much sooner). */
         const val INSTALL_WATCH_MS = 30 * 60_000L

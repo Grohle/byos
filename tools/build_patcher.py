@@ -3,6 +3,10 @@
 Packages the ByOS patcher (tools/hibyos_patcher.py).
 
   python tools/build_patcher.py [--out DIR]   (Windows: builds the .exe too)
+  python tools/build_patcher.py --alpha-model r1 --alpha-version 0.1.0-alpha [--out DIR]
+      the same patcher packaged for a player that is not supported yet (the HiBy R1 alpha):
+      ByOS-R1-Patcher-0.1.0-alpha-python.zip / -windows.zip, with that player's README
+      (the warnings, the command with --model r1 --allow-unsupported and the phrase to type)
 
 Produces in out/patcher/ (or DIR):
   ByOS-Patcher.exe                        (Windows only, PyInstaller one-file console app)
@@ -110,6 +114,60 @@ It is free software (GPL-2.0); see licenses/THIRD_PARTY_NOTICES.md, "Linux kerne
 """
 
 
+README_ALPHA = """ByOS for the {name}: Patcher {av} (ALPHA)
+{line}
+
+READ THIS FIRST
+ - This is an ALPHA, and it is OPTIONAL.
+ - It has NEVER been tested on a real {name}: only in an emulator (a virtual player).
+ - You use it AT YOUR OWN RISK. The player may not start, and the touch screen, buttons,
+   battery, charging, Wi-Fi or other parts may not work.
+ - In the ByOS apps (Android, Windows) the {name} stays "coming soon"; this alpha is
+   only for testers who accept the risk. Read the release notes before you start: they
+   list what was never tested and how to go back to HiBy's firmware.
+
+ByOS does not include HiBy's firmware. This program turns YOUR copy of HiBy's
+official firmware into the ByOS firmware, on your computer. It only accepts this file:
+   {stock}
+   {file}, {size} bytes, md5 {md5}
+   sha256 {sha256}
+   from HiBy: {page}
+
+1. Download {file} ({stock_short}) from HiBy's page above.
+2. Run the patcher from a terminal window (it asks you to type a confirmation, so it does
+   not work by dragging the file onto it):
+      Windows:      ByOS-Patcher.exe --model {id} --allow-unsupported C:\\path\\to\\{file}
+      Python:       python3 hibyos_patcher.py --model {id} --allow-unsupported /path/to/{file}
+                    (Windows: py hibyos_patcher.py --model {id} --allow-unsupported C:\\path\\to\\{file})
+3. It checks the file, shows the alpha warning and asks you to type exactly:
+      {phrase}
+   Anything else (or Enter alone) stops it, and nothing is written.
+4. The ByOS firmware is written to a "ByOS-{v}" folder next to your official file:
+      ByOS-{v}/{out}
+   ({v} is the version of the ByOS system files inside it, shared with the R3 II; the
+   {name} alpha itself is {av}.) Your original file is never modified.
+5. Unzip ByOS-{ID}-sd-{av}.zip of the same release to the root of the SD card (it makes
+   ByOS/payload-{id}; a ByOS/payload folder of an R3 II on the same card is left alone),
+   copy that {out} to the root of the card too, then use HiBy's own firmware update from
+   the SD card on the player (this step was never tried on a real {name}).
+
+Third-party software: see the licenses folder, starting with THIRD_PARTY_NOTICES.md.
+"""
+
+
+def alpha_readme(model_id, av, v):
+    """README of an alpha Patcher package (a player whose "supported" is false)."""
+    import byos_models
+    import hibyos_patcher
+    spec = byos_models.by_id(byos_models.load(), model_id)
+    s = spec["stock"]
+    head = f"ByOS for the {spec['name']}: Patcher {av} (ALPHA)"
+    return README_ALPHA.format(name=spec["name"], av=av, v=v, line="=" * len(head), stock=s["label"],
+                               stock_short=s["label"].replace(spec["name"] + ", ", ""), file=s["file"],
+                               size=s["size"], md5=s["md5"], sha256=s["sha256"], page=s["page"], id=model_id,
+                               ID=model_id.upper(), out=spec["out_name"], phrase=hibyos_patcher.alpha_phrase(spec))
+
+
 def version():
     t = open(os.path.join(REPO, "overlay", "usr", "bin", "hibymod"), encoding="utf-8").read()
     return re.search(r"ByOS (\d+(?:\.\d+)+)", t).group(1)
@@ -175,32 +233,54 @@ def main():
     # the optional ByOS kernel (os/kernel44/build.sh --profile k4-cpufreq-nodtb: no device tree inside,
     # the patcher adds the user's own): GPL-2.0, published only with its source offer
     ap.add_argument("--kernel-image", metavar="XIMAGE")
+    # an alpha package for a player that is not supported yet (the HiBy R1): the same patcher, named
+    # ByOS-R1-Patcher-<alpha version>-*.zip, with that player's README (warnings, command, phrase)
+    ap.add_argument("--alpha-model", metavar="ID")
+    ap.add_argument("--alpha-version", metavar="X.Y.Z-alpha")
     a = ap.parse_args()
     if a.out:
         OUT = os.path.abspath(a.out)
     kimage = os.path.abspath(a.kernel_image) if a.kernel_image else None
     if kimage and not os.path.isfile(kimage):
         sys.exit(f"--kernel-image: {kimage} not found")
+    if bool(a.alpha_model) != bool(a.alpha_version):
+        sys.exit("--alpha-model and --alpha-version go together")
+    if a.alpha_version and not re.fullmatch(r"[0-9]+(\.[0-9]+)+-[A-Za-z0-9.]+", a.alpha_version):
+        sys.exit(f"--alpha-version {a.alpha_version!r}: a pre-release version like 0.1.0-alpha")
+    if kimage and a.alpha_model:
+        sys.exit("--kernel-image is not offered in an alpha package")
     ensure_tools()
     import hibyos_patcher                         # the player the patcher builds for (needs pycdlib)
     kmodel = hibyos_patcher.MODEL
     v = version()
+    alpha = None
+    if a.alpha_model:
+        import byos_models
+        try:
+            spec = byos_models.by_id(hibyos_patcher.MODELS, a.alpha_model)
+        except byos_models.ModelError as e:
+            sys.exit(f"--alpha-model: {e}")
+        if spec["supported"]:
+            sys.exit(f"--alpha-model: the {spec['name']} is supported: build the normal package")
+        alpha = alpha_readme(a.alpha_model, a.alpha_version, v)
     os.makedirs(OUT, exist_ok=True)
     problems = notices.check()
     if problems:
         sys.exit("ERROR: third-party notices incomplete:\n  " + "\n  ".join(problems))
     print("ByOS patcher", v)
+    stem = f"ByOS-{a.alpha_model.upper()}-Patcher-{a.alpha_version}" if alpha else f"ByOS-Patcher-{v}"
 
     # ---- pure Python zip
-    pyzip = os.path.join(OUT, f"ByOS-Patcher-{v}-python.zip")
-    top = f"ByOS-Patcher-{v}"
+    pyzip = os.path.join(OUT, f"{stem}-python.zip")
+    top = stem
     pkg, lic = pycdlib_files()
     with zipfile.ZipFile(pyzip, "w") as z:
-        readme = README_PY.format(v=v) + (README_KERNEL.format(model=kmodel) if kimage else "")
+        readme = alpha or (README_PY.format(v=v) + (README_KERNEL.format(model=kmodel) if kimage else ""))
         add_file(z, None, f"{top}/README.txt", readme.encode())
         for m in MODULES + DATA:
             add_file(z, os.path.join(TOOLS, m), f"{top}/{m}")
         add_tree(z, os.path.join(REPO, "overlay"), f"{top}/overlay")
+        add_tree(z, os.path.join(REPO, "overlay_kernel"), f"{top}/overlay_kernel")
         if kimage:
             add_file(z, kimage, f"{top}/kernel/{kmodel}/xImage")
         add_notices(z, "patcher-python", f"{top}/licenses")
@@ -228,7 +308,8 @@ def main():
            "--paths", TOOLS, "--hidden-import", "build", "--hidden-import", "squashfs",
            "--hidden-import", "lzo1x", "--hidden-import", "vendor_edits", "--hidden-import", "byos_models",
            "--hidden-import", "byos_kernel", "--exclude-module", "tkinter",
-           "--add-data", os.path.join(REPO, "overlay") + os.pathsep + "overlay"]
+           "--add-data", os.path.join(REPO, "overlay") + os.pathsep + "overlay",
+           "--add-data", os.path.join(REPO, "overlay_kernel") + os.pathsep + "overlay_kernel"]
     for d in DATA:
         cmd += ["--add-data", os.path.join(TOOLS, d) + os.pathsep + "."]
     if kimage:
@@ -237,13 +318,13 @@ def main():
     print("+", " ".join(cmd))
     subprocess.check_call(cmd)
     exe = os.path.join(OUT, "ByOS-Patcher.exe")
-    winzip = os.path.join(OUT, f"ByOS-Patcher-{v}-windows.zip")
+    winzip = os.path.join(OUT, f"{stem}-windows.zip")
     with zipfile.ZipFile(winzip, "w") as z:
-        add_file(z, exe, f"ByOS-Patcher-{v}/ByOS-Patcher.exe")
-        add_file(z, None, f"ByOS-Patcher-{v}/README.txt",
-                 (README_WIN.format(v=v) + (README_KERNEL.format(model=kmodel) if kimage else ""))
+        add_file(z, exe, f"{stem}/ByOS-Patcher.exe")
+        add_file(z, None, f"{stem}/README.txt",
+                 (alpha or (README_WIN.format(v=v) + (README_KERNEL.format(model=kmodel) if kimage else "")))
                  .replace("\n", "\r\n").encode())
-        add_notices(z, "patcher-windows", f"ByOS-Patcher-{v}/licenses")
+        add_notices(z, "patcher-windows", f"{stem}/licenses")
     print("->", exe, os.path.getsize(exe), "bytes")
     print("->", winzip, os.path.getsize(winzip), "bytes")
 

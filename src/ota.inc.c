@@ -4,10 +4,11 @@
  *     siempre (hibyos_install.sh). Guarda la version anterior en la SD para volver a ella.
  *     Todo en segundo plano (ota_net.inc.c): la pagina solo pinta ota_st.
  *  2. En la tarjeta SD: elegir que firmware (.upt) instalar, ByOS o el oficial de HiBy. Usa el
- *     recovery oficial (`hibymod reinstall`), que instala el r3ii_2025.upt de la raiz de la SD.
+ *     recovery oficial (`hibymod reinstall`), que instala el FW_UPT de la raiz de la SD
+ *     (r3ii_2025.upt; HiBy R1: r1.upt).
  *       SD/ByOS/firmware/<x>.upt     -> ByOS (compilado por el usuario, ver README)
  *       SD/hibymod/oficial/<x>.upt     -> oficial de HiBy
- *       SD/r3ii_2025.upt              -> se identifica por tamano con la copia oficial
+ *       SD/<FW_UPT>                   -> se identifica por tamano con la copia oficial
  *     Volver al oficial NO esta probado: se avisa antes. Los datos de /usr/data se conservan. */
 #include "lang/ota_tr.inc.c"
 #include "ota_net.inc.c"
@@ -23,6 +24,30 @@ static const char *otr(const char *k)
 }
 
 #define SD_ROOT "/usr/data/mnt/sd_0"
+/* the .upt the official recovery installs from the root of the SD: its name is the player's */
+#ifdef HM_MODEL_R1
+#define FW_UPT "r1.upt"
+#else
+#define FW_UPT "r3ii_2025.upt"
+#endif
+#ifdef HM_MODEL_R1
+/* the texts that name the R3 II's file (r3ii_2025.upt, in the 13 languages), with the R1's file name */
+static const char *fw_upt_text(const char *k)
+{
+    static char b[3][1200]; static const char *const keys[3] = { "OTA_HELP", "OTA_NONE", "OTA_NEEDS_FW" };
+    int i = 0; while (i < 2 && strcmp(k, keys[i])) i++;
+    const char *s = otr(k), *q; char *o = b[i]; size_t n = 0, cap = sizeof b[i];
+    while ((q = strstr(s, "r3ii_2025.upt")) && n + (size_t)(q - s) + strlen(FW_UPT) < cap) {
+        memcpy(o + n, s, (size_t)(q - s)); n += (size_t)(q - s);
+        memcpy(o + n, FW_UPT, strlen(FW_UPT)); n += strlen(FW_UPT); s = q + 13;
+    }
+    snprintf(o + n, cap - n, "%s", s);
+    return o;
+}
+#define OTA_NEEDS_FW_TEXT() fw_upt_text("OTA_NEEDS_FW")
+#else
+#define OTA_NEEDS_FW_TEXT() otr("OTA_NEEDS_FW")
+#endif
 struct fw_c { char path[300], label[80]; int official; long long size; };
 static struct fw_c fws[8]; static int nfw;
 static long long file_size(const char *p) { struct stat sb; return stat(p, &sb) ? -1 : (long long)sb.st_size; }
@@ -41,9 +66,9 @@ static void fw_scan(void)
         }
         if (dd) closedir(dd);
     }
-    long long rs = file_size(SD_ROOT "/r3ii_2025.upt");
+    long long rs = file_size(SD_ROOT "/" FW_UPT);
     if (rs > 0 && nfw < 8) {
-        struct fw_c *f = &fws[nfw++]; snprintf(f->path, sizeof f->path, SD_ROOT "/r3ii_2025.upt");
+        struct fw_c *f = &fws[nfw++]; snprintf(f->path, sizeof f->path, SD_ROOT "/" FW_UPT);
         f->size = rs; f->official = offsz > 0 && rs == offsz;
         snprintf(f->label, sizeof f->label, "%s", f->official ? tr("Oficial (raíz de la SD)") : tr("ByOS (raíz de la SD)"));
     }
@@ -54,10 +79,10 @@ static void fw_install(int i)
     if (f->official) {
         if (!confirm(tr("OTA_OFFICIAL_WARN"), tr("Instalar el oficial"))) return;
     } else if (!confirm(tr("¿Instalar este firmware? El HiBy se reiniciará y tardará un minuto."), tr("Instalar"))) return;
-    /* el recovery instala el r3ii_2025.upt de la raiz: copiarlo alli si hace falta */
-    if (strcmp(f->path, SD_ROOT "/r3ii_2025.upt")) {
+    /* el recovery instala el FW_UPT de la raiz: copiarlo alli si hace falta */
+    if (strcmp(f->path, SD_ROOT "/" FW_UPT)) {
         progress_card(0, 0, -1); progress_card(tr("Preparando la actualización"), 0, 0.1);
-        int in = open(f->path, O_RDONLY), out = open(SD_ROOT "/r3ii_2025.upt.part", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        int in = open(f->path, O_RDONLY), out = open(SD_ROOT "/" FW_UPT ".part", O_WRONLY | O_CREAT | O_TRUNC, 0644);
         int ok = in >= 0 && out >= 0; long long done = 0; char *b = malloc(65536); ssize_t n;
         while (ok && b && (n = read(in, b, 65536)) > 0) {
             if (write(out, b, n) != n) ok = 0;
@@ -66,7 +91,7 @@ static void fw_install(int i)
         }
         free(b); if (in >= 0) close(in);
         if (out >= 0) { if (fsync(out)) ok = 0; close(out); }
-        if (!ok || rename(SD_ROOT "/r3ii_2025.upt.part", SD_ROOT "/r3ii_2025.upt")) { unlink(SD_ROOT "/r3ii_2025.upt.part"); toast(tr("No se pudo copiar el firmware")); return; }
+        if (!ok || rename(SD_ROOT "/" FW_UPT ".part", SD_ROOT "/" FW_UPT)) { unlink(SD_ROOT "/" FW_UPT ".part"); toast(tr("No se pudo copiar el firmware")); return; }
     }
     sync();
     progress_card(tr("Reiniciando para actualizar…"), 0, 1);
@@ -117,7 +142,7 @@ static const char *ota_err_text(int e)
     case OE_INSTALL: return otr("OTA_E_INSTALL");
     case OE_IO: return otr("OTA_E_IO");
     case OE_MINVER: snprintf(b, sizeof b, otr("OTA_MINVER"), ota_ui.min_version); return b;
-    case OE_FIRMWARE: return otr("OTA_NEEDS_FW");
+    case OE_FIRMWARE: return OTA_NEEDS_FW_TEXT();
     case OE_NOPREV: return otr("OTA_E_NOPREV");
     case OE_DOWNGRADE: case OE_FORMAT: default: return otr("OTA_E_FORMAT");
     }
@@ -210,7 +235,7 @@ static void page_ota(struct spage *p)
         else ota_pm = (int)(1000 * ota_st.frac);
         if (s == OS_AVAILABLE && ota_needs_fw()) {
             struct srow r = ROW(otr("Necesita el ByOS Patcher"), R_INFO, 0, 0, 0, 0, 0, 0); r.dis = 1; o->rows[o->n++] = r;
-            snprintf(ota_foot[0], sizeof ota_foot[0], "%s", otr("OTA_NEEDS_FW"));
+            snprintf(ota_foot[0], sizeof ota_foot[0], "%s", OTA_NEEDS_FW_TEXT());
         } else if (s == OS_AVAILABLE && ota_too_old()) {
             snprintf(ota_foot[0], sizeof ota_foot[0], otr("OTA_MINVER"), ota_ui.min_version);
         } else if (s == OS_AVAILABLE) {
@@ -268,7 +293,11 @@ static void page_ota(struct spage *p)
     if (ota_st.prev[0] && !busy && s != OS_DONE && s != OS_DOWNLOADING && s != OS_PAUSED)
         p->secs[n++] = (struct ssec){ 0, 0, { ROW(otr("Restaurar versión anterior"), R_ACTION, 0, 0, 0, act_ota_rollback, 0, 0) }, 1 };
     /* firmware completo desde la SD */
+#ifdef HM_MODEL_R1
+    p->secs[n] = (struct ssec){ "EN LA TARJETA SD", fw_upt_text(nfw ? "OTA_HELP" : "OTA_NONE"), { {0} }, 0 };
+#else
     p->secs[n] = (struct ssec){ "EN LA TARJETA SD", nfw ? "OTA_HELP" : "OTA_NONE", { {0} }, 0 };
+#endif
     for (int i = 0; i < nfw && i < 5; i++) p->secs[n].rows[p->secs[n].n++] = ROW(fws[i].label, R_ACTION, 0, 0, 0, fw_act[i], 0, 0);
     p->nsec = n + 1;
 }

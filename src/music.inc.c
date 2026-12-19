@@ -1300,7 +1300,13 @@ static const char *mu_back_label(void)
  * cobertura a de cada pixel y el color del icono, y se pinta sobre negro como en las apps de iOS:
  * los iconos blancos quedan en gris (a), los de color conservan su color (la bateria verde al
  * cargar, roja con poca carga). Antes todo salia en gris y la bateria cargando perdia el verde. */
+static void mu_statusbar_body(uint16_t *d);
 static void mu_statusbar(uint16_t *d)
+{
+    mu_statusbar_body(d);
+    sbl_note(mu_statusbar, d);              /* live bar (hibyshell.c sbl_*): redone here when HiBy's changes */
+}
+static void mu_statusbar_body(uint16_t *d)
 {
     if (!is_home(fr1)) { memcpy(d, fr1, HM_SB_H * W * 2); return; }
     for (int y = 0; y < HM_SB_H; y++) {

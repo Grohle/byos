@@ -88,9 +88,10 @@ k4) KIT_SEL="$BASE_KIT 0013"; FRAGS="$BASE_FRAGMENTS zram.fragment"
 k4-cpufreq) KIT_SEL="$BASE_KIT 0013"; FRAGS="$BASE_FRAGMENTS zram.fragment cpufreq.fragment"
 	LOCAL="0001-x1600-cpufreq-cpccr-divider.patch 0002-oom-recheck-watermark-before-kill.patch" ;;
 # the publishable image: k4-cpufreq with no device tree inside (appended-dtb.fragment, patches/0003-0005,
-# tools/dtb_slot.py); the Patcher puts the user's own DTB into its empty slot
-k4-cpufreq-nodtb) KIT_SEL="$BASE_KIT 0013"; FRAGS="$BASE_FRAGMENTS zram.fragment cpufreq.fragment appended-dtb.fragment"
-	LOCAL="0001-x1600-cpufreq-cpccr-divider.patch 0002-oom-recheck-watermark-before-kill.patch 0003-zcompressed-dtb-slot.patch 0004-x1600-builtin-dtb-optional.patch 0005-xburst-appended-dtb-keeps-cmdline.patch"
+# tools/dtb_slot.py); the Patcher puts the user's own DTB into its empty slot; with the boot guard
+# (patches/0006 + bootguard.fragment, docs/research_bootloader.md §10)
+k4-cpufreq-nodtb) KIT_SEL="$BASE_KIT 0013"; FRAGS="$BASE_FRAGMENTS zram.fragment cpufreq.fragment appended-dtb.fragment bootguard.fragment"
+	LOCAL="0001-x1600-cpufreq-cpccr-divider.patch 0002-oom-recheck-watermark-before-kill.patch 0003-zcompressed-dtb-slot.patch 0004-x1600-builtin-dtb-optional.patch 0005-xburst-appended-dtb-keeps-cmdline.patch 0006-byos-bootguard.patch"
 	NODTB=1 ;;
 *) echo "--profile baseline|k4|k4-cpufreq|k4-cpufreq-nodtb" >&2; exit 2 ;;
 esac
@@ -178,6 +179,7 @@ done
 "${MK[@]}" olddefconfig >/dev/null
 echo "=== requested options that did not stick ==="
 LOST=0
+declare -A WANT=() FROM=()   # the last fragment that names an option wins (as in merge_config.sh)
 for f in "${MERGE[@]}"; do
 	while IFS= read -r line; do
 		case "$line" in
@@ -185,9 +187,13 @@ for f in "${MERGE[@]}"; do
 		"# CONFIG_"*" is not set") opt=${line#\# }; opt=${opt%% *}; want="" ;;
 		*) continue ;;
 		esac
-		have=$(grep -E "^$opt=" .config || true)
-		if [ "$have" != "$want" ]; then echo "  $(basename "$f"): asked '${want:-$opt off}', got '${have:-off}'"; LOST=1; fi
+		WANT[$opt]=$want; FROM[$opt]=$(basename "$f")
 	done < "$f"
+done
+for opt in "${!WANT[@]}"; do
+	want=${WANT[$opt]}
+	have=$(grep -E "^$opt=" .config || true)
+	if [ "$have" != "$want" ]; then echo "  ${FROM[$opt]}: asked '${want:-$opt off}', got '${have:-off}'"; LOST=1; fi
 done
 [ "$LOST" = 0 ] && echo "  none" || { echo "ABORT: fragment options lost" >&2; exit 1; }
 echo "=== vermagic options ==="

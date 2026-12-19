@@ -235,6 +235,57 @@ static const char BLUEZ[] =
     "      )\n"
     "   ]\n";
 
+/* org.bluealsa GetManagedObjects (bluealsa 4.x layout): one LDAC stream to 00:1B:66:AA:BB:CC and
+ * an SBC one to another device; the first PCM also lists its available codecs (strings inside
+ * an array, not the "Codec" property) */
+static const char BLUEALSA[] =
+    "method return time=1734600000.1 sender=:1.4 -> destination=:1.31 serial=40 reply_serial=2\n"
+    "   array [\n"
+    "      dict entry(\n"
+    "         object path \"/org/bluealsa/hci0/dev_00_1B_66_AA_BB_CC/a2dpsrc/sink\"\n"
+    "         array [\n"
+    "            dict entry(\n"
+    "               string \"org.bluealsa.PCM1\"\n"
+    "               array [\n"
+    "                  dict entry(\n"
+    "                     string \"Device\"\n"
+    "                     variant                         object path \"/org/bluez/hci0/dev_00_1B_66_AA_BB_CC\"\n"
+    "                  )\n"
+    "                  dict entry(\n"
+    "                     string \"Transport\"\n"
+    "                     variant                         string \"A2DP-source\"\n"
+    "                  )\n"
+    "                  dict entry(\n"
+    "                     string \"Codecs\"\n"
+    "                     variant                         array [\n"
+    "                           string \"SBC\"\n"
+    "                           string \"Codec\"\n"
+    "                        ]\n"
+    "                  )\n"
+    "                  dict entry(\n"
+    "                     string \"Codec\"\n"
+    "                     variant                         string \"LDAC\"\n"
+    "                  )\n"
+    "               ]\n"
+    "            )\n"
+    "         ]\n"
+    "      )\n"
+    "      dict entry(\n"
+    "         object path \"/org/bluealsa/hci0/dev_A0_B1_C2_D3_E4_F5/a2dpsrc/sink\"\n"
+    "         array [\n"
+    "            dict entry(\n"
+    "               string \"org.bluealsa.PCM1\"\n"
+    "               array [\n"
+    "                  dict entry(\n"
+    "                     string \"Codec\"\n"
+    "                     variant                         string \"SBC\"\n"
+    "                  )\n"
+    "               ]\n"
+    "            )\n"
+    "         ]\n"
+    "      )\n"
+    "   ]\n";
+
 int main(void)
 {
     /* SCAN_RESULTS */
@@ -333,6 +384,14 @@ int main(void)
     CHECK(dv[2].audio && dv[2].rssi == -61 && !dv[2].connected);
     CHECK(wlp_bluez_objects("", &ad, dv, 8) == 0 && !ad.found);
     CHECK(wlp_bluez_objects(BLUEZ, &ad, dv, 1) == 1);   /* bounded */
+
+    /* bluealsa: codec in use per device */
+    char cd[16];
+    CHECK(wlp_bluealsa_codec(BLUEALSA, "00:1B:66:AA:BB:CC", cd, sizeof cd)); CHECKS(cd, "LDAC");
+    CHECK(wlp_bluealsa_codec(BLUEALSA, "A0:B1:C2:D3:E4:F5", cd, sizeof cd)); CHECKS(cd, "SBC");
+    CHECK(!wlp_bluealsa_codec(BLUEALSA, "11:22:33:44:55:66", cd, sizeof cd) && !cd[0]);
+    CHECK(!wlp_bluealsa_codec("", "00:1B:66:AA:BB:CC", cd, sizeof cd));
+    CHECK(!wlp_bluealsa_codec("Error org.freedesktop.DBus.Error.ServiceUnknown: The name org.bluealsa was not provided\n", "00:1B:66:AA:BB:CC", cd, sizeof cd));
 
     /* dbus-send errors */
     char en[64];

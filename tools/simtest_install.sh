@@ -29,7 +29,7 @@ SRC_SD=${SRC_SD:-$R/out/sd/ByOS}
 STOCKRES=${STOCKRES:-$HOME/hiby/rootfs/usr/resource}
 STOCKROOT=$(cd "$STOCKRES/../.." && pwd)
 EXPECT=${EXPECT:-$R/out/sd_expect}
-T=${HISIM_DIR:-/tmp/hisim}          # HISIM_DIR: another work folder, so that two runs can not meet
+T=${HISIM_DIR:-${HISIM_T:-/tmp/hisim}}   # HISIM_DIR (or HISIM_T): another work folder, so that two runs at once never share one
 VEND=${T}_vendor
 SH=dash
 [ -z "$SIM_BB" ] || SH="$SIM_BB sh"
@@ -359,12 +359,12 @@ for p in $(derived); do
     mkdir -p $(dirname $P5/payload/$p); cp $H/$(echo $p | sed 's#^mirror/#payload_mirror/#') $P5/payload/$p
 done
 rm -rf $P5/payload/derive; remanifest $P5/payload
-cp -a $P5 $T/../hisim_p5; reset_dev; mv $T/../hisim_p5 $P5; sd_in; put_payload $P5; run boot
+cp -a $P5 ${T}_p5; reset_dev; mv ${T}_p5 $P5; sd_in; put_payload $P5; run boot
 chk "installed" "[ \"\$(cat $H/payload_version 2>/dev/null)\" = 9.9.12 ]"
 chk "same files as with derive/" "all_derived_ok"
 
 # the installer of the firmware builds made before derive/ existed (revision 1)
-OLDINST=$T/../hisim_old_install.sh
+OLDINST=${T}_old_install.sh
 if git -c safe.directory='*' -C $R show a7b945c:overlay/usr/bin/hibyos_install.sh > $OLDINST 2>/dev/null && grep -q '^# HIBYOS_SYS_REV=1$' $OLDINST; then
     echo; echo "=== 16. firmware with the revision 1 installer + this payload: installs on the second start"
     reset_dev "" $OLDINST; sd_in; put_payload
@@ -380,10 +380,85 @@ rm -f $OLDINST
 
 fi
 
+# ---------------------------------------------------------------- HiBy's settings (user.ini)
+# a user.ini of hiby_player v1.3: 0xad0 bytes, header 0xff, version 0x0134fe6e, theme at 0x1c,
+# region at 0x814 ("" = defaults: the first-run wizard not done)
+mkini() # FILE THEME REGION [VERSION_HEX_LE]
+{
+    python3 - "$@" <<'PY'
+import sys, struct
+f, th, reg = sys.argv[1], int(sys.argv[2]), sys.argv[3].encode()
+ver = bytes.fromhex(sys.argv[4]) if len(sys.argv) > 4 else bytes.fromhex("6efe3401")
+b = bytearray(0xad0); b[0:4] = struct.pack("<I", 0xff); b[4:8] = ver
+b[0x1c:0x20] = struct.pack("<I", th); b[0x814:0x814 + len(reg)] = reg; b[0x100:0x108] = b"USERDATA"
+open(f, "wb").write(bytes(b))
+PY
+}
+echo; echo "=== 17. user.ini: the last-known-good copy is put back before the player starts"
+reset_dev; sd_in; put_payload; run boot
+U=$T/data/user.ini; G=$H/state/user.ini.good; mkdir -p $H/state
+mkini $G 2 US; cp $G $T/good.ini
+: > $U; run boot
+chk "emptied by a power cut: restored" "cmp -s $T/good.ini $U && [ -f $T/tmp/userini_checked ] && grep -q 'user.ini short -> copia buena restaurada' $T/sd/ByOS/install.log"
+head -c 1000 $T/good.ini > $U; run boot
+chk "truncated (1000 bytes): restored" "cmp -s $T/good.ini $U"
+head -c 2768 /dev/zero > $U; run boot
+chk "right size but no header (zeros): restored" "cmp -s $T/good.ini $U"
+rm -f $U; run boot
+chk "missing: restored" "cmp -s $T/good.ini $U"
+mkini $U 1 "" 00000000; run boot
+chk "the player's own defaults (version 0): restored" "cmp -s $T/good.ini $U"
+mkini $U 1 ""; run boot
+chk "defaults saved again (region empty, wizard pending): restored" "cmp -s $T/good.ini $U"
+mkini $U 2 ES; cp $U $T/other.ini; touch $T/stamp; sleep 1; run boot
+chk "a valid configured file is never touched (and nothing is written)" "cmp -s $T/other.ini $U && [ -z \"\$(snap)\" ]"
+mkini $U 2 ES 01020304; cp $U $T/other.ini; run boot
+chk "another firmware's format: left alone" "cmp -s $T/other.ini $U"
+mkini $G 2 ""; : > $U; run boot
+chk "a copy that is not configured is never used" "[ ! -s $U ]"
+mkini $G 2 US 01020304; : > $U; run boot
+chk "a copy of another format is never used" "[ ! -s $U ]"
+rm -rf $H/state; rm -f $U; touch $T/stamp; sleep 1; run boot
+chk "factory reset (state/ deleted with /data/*, no user.ini): nothing done" "[ ! -f $U ] && [ -z \"\$(snap)\" ]"
+mkdir -p $H/state; mkini $G 2 US; mkini $U 2 US; printf 'lang=en' > $H/state/region.good
+printf '%s' $T/zone > $H/state/localtime.good; : > $T/zone; rm -f $T/data/region $T/data/localtime
+run boot
+chk "region and time zone put back when missing" "[ \"\$(cat $T/data/region)\" = lang=en ] && [ \"\$(readlink $T/data/localtime)\" = $T/zone ]"
+printf 'lang=es' > $T/data/region; run boot
+chk "an existing region is never touched" "[ \"\$(cat $T/data/region)\" = lang=es ]"
+
+echo; echo "=== 18. the theme: dark at every start unless the user picked the light one in HiBy"
+mkini $U 1 US; run boot
+chk "light theme, no choice recorded: dark (2)" "[ \"\$(od -An -tu1 -j 28 -N 1 $U | tr -d ' ')\" = 2 ]"
+mkini $U 1 US; touch $H/state/theme_light; run boot
+chk "light theme picked by the user (state/theme_light): kept (1)" "[ \"\$(od -An -tu1 -j 28 -N 1 $U | tr -d ' ')\" = 1 ] && [ -f $H/state/theme_light ]"
+mkini $U 2 US; run boot
+chk "back to dark in HiBy: the choice is forgotten" "[ ! -f $H/state/theme_light ]"
+
+echo; echo "=== 19. HiBy's light theme ('stock mode'): bind mounts before the player"
+TV=$T/res/layout/theme2/topbar/topbar.view
+reset_dev; sd_in; : > $T/mount.log; put_payload; run boot
+chk "installing start (ByOS not installed before): no bind mount of theme2" "! grep -q 'theme2' $T/mount.log"
+: > $T/mount.log; run boot
+chk "status bar of theme2 rebuilt with a black background and mounted" "grep -q 'tmp/stock/topbar2.view $TV' $T/mount.log && grep -q '\"color\":\"0x000000\"' $T/tmp/stock/topbar2.view && ! grep -q '0xe4f5fe' $T/tmp/stock/topbar2.view"
+chk "the rest of the status bar layout unchanged" "[ \$(diff $T/proot$TV $T/tmp/stock/topbar2.view | grep -c '^[<>]') = 2 ]"
+chk "no mirror yet: home and dialogs of theme2 left alone" "! grep -q 'theme2/launcher\|theme2/dialog' $T/mount.log"
+printf 'PNG' > $H/theme/litegui/theme3/launcher/mirror.png; : > $T/mount.log; run boot
+chk "mirror home on: theme2 home and dialogs = ByOS's theme3 ones" "grep -q '$H/theme/layout/theme3/launcher $T/res/layout/theme2/launcher' $T/mount.log && grep -q '$H/theme/litegui/theme3/launcher $T/res/litegui/theme2/launcher' $T/mount.log && grep -q '$H/theme/layout/theme3/dialog $T/res/layout/theme2/dialog' $T/mount.log"
+reset_dev; sd_in; put_payload; run boot; printf 'PNG' > $H/theme/litegui/theme3/launcher/mirror.png
+touch $H/no_shell; : > $T/mount.log; run boot
+chk "launcher off (no_shell): theme2 home stays HiBy's (the mirror would be empty)" "[ -f $H/mirror_on ] && ! grep -q 'theme2/launcher' $T/mount.log && grep -q 'topbar2.view' $T/mount.log"
+
+echo; echo "=== 20. a restart the installer asks for does not count as a failed start"
+echo 2 > $T/data/.hibymod_bootfail; rm -f $T/tmp/boot_ok
+{ echo "TMPD=$T/tmp; FLAGS=$T/data; log() { :; }"; sed -n '/^boot_uncount()/,/^}/p' $INST; echo "boot_uncount; boot_uncount"; } > $T/bu.sh
+PATH=$T/bin:$PCPATH $SH $T/bu.sh
+chk "counter 2 -> 1, once (boot_ok keeps 2)" "[ \"\$(cat $T/data/.hibymod_bootfail)\" = 1 ] && [ \"\$(cat $T/tmp/boot_ok)\" = 2 ]"
+
 # ---------------------------------------------------------------- players (HiBy R1)
 # The R1 reads its own folder ByOS/payload-r1 and refuses a payload of another player; an R3 II
 # never takes an R1 payload. dark_theme: 2 on the R3 II, 1 on the R1 (theme2 is its dark theme).
-echo; echo "=== 17. R3 II: dark_theme sets 2, theme colour off"
+echo; echo "=== 21. R3 II: dark_theme sets 2, theme colour off"
 reset_dev; sd_in; put_payload
 head -c 1024 /dev/zero > $T/data/user.ini; printf '\001' | dd of=$T/data/user.ini bs=1 seek=992 conv=notrunc 2>/dev/null
 run boot
@@ -399,7 +474,7 @@ V1=$(cat $PR1/VERSION)
 same1() { _pl=$PL; _ex=$EXPECT; PL=$PR1; EXPECT=$EXPECT_R1; same "$@"; _r=$?; PL=$_pl; EXPECT=$_ex; return $_r; }
 put_both() { rm -rf $T/sd/ByOS; mkdir -p $T/sd/ByOS; cp -a $PL $T/sd/ByOS/payload; cp -a ${1:-$PR1} $T/sd/ByOS/payload-r1; }
 
-echo; echo "=== 18. R1: fresh install from ByOS/payload-r1 (the R3 II payload next to it is ignored)"
+echo; echo "=== 22. R1: fresh install from ByOS/payload-r1 (the R3 II payload next to it is ignored)"
 SIM_MODEL=r1; reset_dev; sd_in; put_both
 head -c 1024 /dev/zero > $T/data/user.ini
 run boot; rc=$?
@@ -422,7 +497,7 @@ chk "verify: 0 and writes nothing" "[ $rc = 0 ] && [ -z \"\$(snap)\" ]"
 run boot; chk "second boot: nothing to do, no writes" "[ -z \"\$(snap)\" ]"
 grep instalado $T/sd/ByOS/install.log | tail -1 | sed 's/^/       /'
 
-echo; echo "=== 18b. R1: the shell writes theme2 mirror.png -> the next boot turns the mirror home on"
+echo; echo "=== 22b. R1: the shell writes theme2 mirror.png -> the next boot turns the mirror home on"
 printf 'PNG' > $H/theme/litegui/theme2/launcher/mirror.png
 run boot
 chk "mirror_on, mirror view in theme2" "[ -f $H/mirror_on ] && same1 mirror/layout/theme2/launcher/hiby_launcher_apps.view $H/theme/layout/theme2/launcher/hiby_launcher_apps.view"
@@ -446,21 +521,21 @@ if [ -f $VEND_R1/usr/bin/hiby_player.sh ]; then
     chk "R1 supervisor, launcher off: binds mirror_bak over litegui/theme2 and launcher_view.bak over the theme2 view" "grep -q \"mirror_bak/music.png $T/res/litegui/theme2/launcher/music.png\" $T/mount.log && grep -q \"mirror_bak/games.png $T/res/litegui/theme2/launcher/games.png\" $T/mount.log && grep -q \"launcher_view.bak $T/res/layout/theme2/launcher/hiby_launcher_apps.view\" $T/mount.log && ! grep -q theme3 $T/mount.log"
 fi
 
-echo; echo "=== 18c. R1 whose stock home view is not the known V2.0 one: the install is refused (req)"
+echo; echo "=== 22c. R1 whose stock home view is not the known V2.0 one: the install is refused (req)"
 SIM_MODEL=r1; reset_dev; sd_in; put_both
 printf ' ' >> $T/res/layout/theme2/launcher/hiby_launcher_apps.view; cp $T/res/layout/theme2/launcher/hiby_launcher_apps.view $T/proot$T/res/layout/theme2/launcher/
 touch $T/stamp; sleep 1
 run boot; rc=$?
 chk "refused before anything changed (only install_failed), logged" "[ $rc = 0 ] && [ ! -f $H/payload_version ] && [ \"\$(snap)\" = './hibymod/install_failed' ] && grep -q 'derive: theme/layout/theme2/launcher/hiby_launcher_apps.view cannot be built' $T/sd/ByOS/install.log"
 
-echo; echo "=== 19. R1 with only an R3 II payload on the card: nothing installed"
+echo; echo "=== 23. R1 with only an R3 II payload on the card: nothing installed"
 SIM_MODEL=r1; reset_dev; sd_in; rm -rf $T/sd/ByOS; mkdir -p $T/sd/ByOS; cp -a $PL $T/sd/ByOS/payload
 touch $T/stamp; sleep 1
 run boot; rc=$?
 chk "boot 0, not installed, R3 II binaries not copied" "[ $rc = 0 ] && [ ! -f $H/payload_version ] && [ ! -f $H/shell/hibyshell ]"
 run late; chk "late 1 (nothing to do)" "[ \$? = 1 ]"
 
-echo; echo "=== 20. a payload of the other player in a player's folder: refused, nothing changed"
+echo; echo "=== 24. a payload of the other player in a player's folder: refused, nothing changed"
 P6=$T/../hisim_p6; rm -rf $P6; mkdir -p $P6; cp -a $PR1 $P6/payload-r1
 echo r3ii_2025 > $P6/payload-r1/MODEL; remanifest $P6/payload-r1
 SIM_MODEL=r1; reset_dev; sd_in; rm -rf $T/sd/ByOS; mkdir -p $T/sd/ByOS; cp -a $P6/payload-r1 $T/sd/ByOS/
@@ -475,7 +550,7 @@ reset_dev; sd_in; rm -rf $T/sd/ByOS; mkdir -p $T/sd/ByOS; cp -a $PR1 $T/sd/ByOS/
 run boot; chk "R3 II with only ByOS/payload-r1: nothing installed" "[ ! -f $H/payload_version ] && [ ! -f $H/shell/hibyshell ]"
 rm -rf $P6
 
-echo; echo "=== 21. R1: update keeps the user's state; HIBYOS_MODEL overrides the hostname"
+echo; echo "=== 25. R1: update keeps the user's state; HIBYOS_MODEL overrides the hostname"
 SIM_MODEL=r1; reset_dev; sd_in; put_both; run boot
 printf 'wall x\n' > $H/shell/launcher.conf
 P7=$T/../hisim_p7; rm -rf $P7; cp -a $PR1 $P7; echo 9.9.13 > $P7/VERSION; printf 'NUEVO' > $P7/shell/home_bar.ov; remanifest $P7
@@ -487,9 +562,22 @@ SIM_MODEL=r1; reset_dev; echo R3II_2025 > $T/webhost; sd_in; put_both
 HIBYOS_MODEL=r1 run boot
 chk "HIBYOS_MODEL=r1 on a player that says R3II_2025: the R1 payload" "[ \"\$(cat $H/payload_version 2>/dev/null)\" = $V1 ] && cmp -s $PR1/bin/hibyshell $H/shell/hibyshell"
 HIBYOS_MODEL=r9 run status >/dev/null 2>&1; chk "an unknown HIBYOS_MODEL stops (1)" "[ \$? = 1 ]"
+echo; echo "=== 26. R1: boot health per player (no user.ini guard, no stock mode, dark theme forced)"
+SIM_MODEL=r1; reset_dev; sd_in; put_both; run boot
+U=$T/data/user.ini; mkdir -p $H/state
+head -c 2768 /dev/zero > $U; touch $H/state/theme_light; cp $U $T/r1ini.bak; printf '\001' | dd of=$T/r1ini.bak bs=1 seek=28 conv=notrunc 2>/dev/null
+: > $T/mount.log; rm -f $T/tmp/userini_checked; printf 'PNG' > $H/theme/litegui/theme2/launcher/mirror.png; run boot
+chk "R1: user.ini guard off (no userini_checked, the file is not replaced by a copy)" "[ ! -f $T/tmp/userini_checked ] && ! grep -q 'ajustes de HiBy' $T/sd/ByOS/install.log"
+chk "R1: dark theme (1) forced even with state/theme_light (stock mode is R3 II only)" "cmp -s $T/r1ini.bak $U"
+chk "R1: no stock-mode bind mounts (theme2 is the R1's own dark theme)" "! grep -q 'topbar2.view' $T/mount.log && ! grep -q 'theme3' $T/mount.log"
+echo 2 > $T/data/.hibymod_bootfail; rm -f $T/tmp/boot_ok
+{ echo "TMPD=$T/tmp; FLAGS=$T/data; log() { :; }"; sed -n '/^boot_uncount()/,/^}/p' $INST; echo "boot_uncount; boot_uncount"; } > $T/bu.sh
+PATH=$T/bin:$PCPATH $SH $T/bu.sh
+chk "R1: an installer restart does not count either (2 -> 1, once)" "[ \"\$(cat $T/data/.hibymod_bootfail)\" = 1 ] && [ \"\$(cat $T/tmp/boot_ok)\" = 2 ]"
+rm -f $T/r1ini.bak
 SIM_MODEL=
 else
-    echo; echo "=== 18-21. (skipped: no payload-r1 in $SRC_SD_R1 or no R1 firmware in $STOCKRES_R1)"
+    echo; echo "=== 22-26. (skipped: no payload-r1 in $SRC_SD_R1 or no R1 firmware in $STOCKRES_R1)"
 fi
 
 echo

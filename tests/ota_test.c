@@ -100,7 +100,12 @@ static void t_json(const char *dir)
         if (!strcmp(name, "r1_good.json") && !pr) {
             CHECK(in.format == 2 && !strcmp(in.version, "0.9.1") && in.size == 123456 && in.restart == OTA_RS_SHELL, "r1_good.json fields: %d %s %lld", in.format, in.version, in.size);
             CHECK(!strcmp(in.name, "hibyos-payload-r1-0.9.1.tar") && strstr(in.url, "/hibyos-payload-r1-0.9.1.tar"), "r1_good.json payload: %s", in.name);
-        }        if (!strcmp(name, "upper_sha.json") && !pr) CHECK(!strcmp(in.sha256, "abababababababababababababababababababababababababababababababab"), "sha256 lower-cased");
+        }
+        if (!strcmp(name, "r1_alpha.json") && !pr)
+            CHECK(in.format == 2 && !strcmp(in.version, "0.1.0-alpha") && !strcmp(in.min_version, "0.1.0-alpha") && !strcmp(in.min_firmware, "0.1.0-alpha") &&
+                  !strcmp(in.name, "hibyos-payload-r1-0.1.0-alpha.tar") && strstr(in.url, "/releases/download/r1-v0.1.0-alpha/"),
+                  "r1_alpha.json fields: %s %s %s %s", in.version, in.min_version, in.min_firmware, in.url);
+        if (!strcmp(name, "upper_sha.json") && !pr) CHECK(!strcmp(in.sha256, "abababababababababababababababababababababababababababababababab"), "sha256 lower-cased");
         if (!strcmp(name, "restart_none.json") && !pr) CHECK(in.restart == OTA_RS_NONE, "restart none");
         if (lang[0]) {
             char out[800]; ota_changelog(b, lang, out, sizeof out);
@@ -125,12 +130,21 @@ static void t_versions(void)
         { "0.6.1", "0.6.0", 1 }, { "0.6.0", "0.6.1", -1 }, { "0.6.0", "0.6.0", 0 }, { "0.6.10", "0.6.9", 1 },
         { "1.0", "1.0.0", 0 }, { "1.0.0-beta", "1.0.0", -1 }, { "1.0.0", "1.0.0-rc.1", 1 }, { "1.0.0-beta.2", "1.0.0-beta.1", 1 },
         { "2.0.0", "10.0.0", -1 }, { "0.7.0", "0.6.99", 1 }, { "", "0.1", -1 },
+        /* the HiBy R1 alpha line (0.x-alpha, its own tags r1-vX; docs/OTA.md "Players"): a later alpha
+         * and the stable releases after it are newer; a stable release must be higher than every alpha
+         * already published (0.1.0 < 0.1.1-alpha). Pre-release labels compare as text: alpha < beta <
+         * rc, and "alpha.N" works for N < 10 only ("alpha.10" < "alpha.9"), so the alphas bump the patch. */
+        { "0.1.1-alpha", "0.1.0-alpha", 1 }, { "0.1.0-alpha", "0.1.1-alpha", -1 }, { "0.1.0-alpha", "0.1.0-alpha", 0 },
+        { "0.1.0", "0.1.0-alpha", 1 }, { "0.1.0-alpha", "0.1.0", -1 }, { "0.1.0", "0.1.1-alpha", -1 },
+        { "0.2.0", "0.1.1-alpha", 1 }, { "1.0.0", "0.1.9-alpha", 1 }, { "0.1.0-alpha.2", "0.1.0-alpha", 1 },
+        { "0.1.0-beta", "0.1.0-alpha", 1 }, { "0.1.0-alpha", "1.2.6", -1 }, { "0.1.0-alpha", "0.6.0", -1 },
     };
     for (unsigned i = 0; i < sizeof V / sizeof V[0]; i++) {
         int c = ota_vercmp(V[i].a, V[i].b);
         CHECK(c == V[i].c, "vercmp(%s, %s) = %d, want %d", V[i].a, V[i].b, c, V[i].c);
     }
     CHECK(ota_ver_ok("0.6.1") && ota_ver_ok("1.2.3-beta.1") && ota_ver_ok("10.0"), "ver_ok good");
+    CHECK(ota_ver_ok("0.1.0-alpha") && ota_ver_ok("0.1.1-alpha") && ota_ver_ok("0.1.0-alpha.2"), "ver_ok: the R1 alpha versions");
     CHECK(!ota_ver_ok("1") && !ota_ver_ok("1.") && !ota_ver_ok(".1") && !ota_ver_ok("1..2") && !ota_ver_ok("1.2-") && !ota_ver_ok("1.2 ") && !ota_ver_ok("v1.2"), "ver_ok bad");
 }
 

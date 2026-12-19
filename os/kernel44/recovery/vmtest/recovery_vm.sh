@@ -11,12 +11,22 @@
 #                recovery does on its own
 #   rec-sd       the same with the official .upt at the SD root: expect it to reflash
 #                kernel + rootfs and come back to the main slot
+# Patcher-built firmware (tools/hibyos_patcher.py --kernel byos; PUPT, PUPT_TEST):
+#   pk-healthy   ByOS kernel with its boot guard + overlay_kernel S00bootguard, plus a test-only
+#                hibyguard (vmtest/S99bgtest): start 1 healthy (counter 0, watchdog released,
+#                then armed by hibyguard, no reset for 60 s); reset; start 2 asks for an
+#                intentional restart before healthy (hibyguard reboot); start 3: the PC28 key
+#                after the logo -> kernel2
+#   pk-never     a userland that never becomes healthy: the kernel's deadline (300 s) twice,
+#                then kernel2 on the third start
+#   pk-hang      the TEST-ONLY kernel that hangs before init (60 s deadline): kernel2 on the
+#                third start
 #
 # Inputs (the owner's own files, never in git): UBOOT (mtd0 dump), UPT (.upt),
 # REC (a stock recovery rootfs TREE for rootfs2; the .upt has no recovery images),
 # KERNEL (our xImage). Env: QEMU, DEPS, KEEP=1 keeps the images.
 set -uo pipefail
-SCEN=${1:?usage: recovery_vm.sh counter|keyhealthy|rec-nosd|rec-sd}
+SCEN=${1:?usage: recovery_vm.sh counter|keyhealthy|rec-nosd|rec-sd|pk-healthy|pk-never|pk-hang}
 HERE=$(cd "$(dirname "$0")" && pwd); RDIR=$(dirname "$HERE"); REPO=$(cd "$RDIR/../../.." && pwd)
 W=${W:-$HOME/hiby/os-work/recovery}
 UBOOT=${UBOOT:-$HOME/hiby/bootloader/mtd0_uboot.bin}
@@ -27,6 +37,8 @@ NI=${NI:-$HOME/hiby/os-work/kernel44/vm/nand_image.py}      # copy with --overla
 QEMU=${QEMU:-$HOME/hiby/os-work/s1/bin/qemu-system-mipsel.s1} # wdt-clrz + keys + SD build
 DEPS=${DEPS:-$HOME/hiby/vm/qemu-deps}
 MTOOLS=${MTOOLS:-$HOME/hiby/os-work/s1/hosttools/usr/bin}
+PUPT=${PUPT:-$W/patcher/out-byos/r3ii_2025.upt}            # Patcher --kernel byos
+PUPT_TEST=${PUPT_TEST:-$W/patcher/out-test/r3ii_2025.upt}   # the same with the TEST-ONLY hang kernel
 PY=$HOME/hiby/venv/bin/python
 R=$W/runs/$SCEN; rm -rf "$R"; mkdir -p "$R" "$W/cache"
 LOG=$R/serial.log; MON=$R/mon.sock
@@ -64,7 +76,7 @@ ARGS=(--out "$R/nand.bin" --model r3ii_2025 --theme 2 --uboot "$C/mtd0_debug.bin
 case $SCEN in
 counter|keyhealthy)
     OV=$R/overlay; mkdir -p "$OV/etc/init.d" "$OV/usr/bin"
-    tr -d '\r' < "$RDIR/S00bootguard" > "$OV/etc/init.d/S00bootguard"; chmod 755 "$OV/etc/init.d/S00bootguard"
+    tr -d '\r' < "$REPO/overlay_kernel/etc/init.d/S00bootguard" > "$OV/etc/init.d/S00bootguard"; chmod 755 "$OV/etc/init.d/S00bootguard"
     cp "$C/bgwd" "$OV/usr/bin/bgwd"; chmod 755 "$OV/usr/bin/bgwd"
     if [ $SCEN = counter ]; then
         printf 'HEALTH_PROC=__never__\nDEADLINE=50\nWD_TIMEOUT=20\nMAX_FAILS=2\n' > "$OV/etc/bootguard.conf"
@@ -72,6 +84,20 @@ counter|keyhealthy)
         printf 'KEY_WINDOW=40\n' > "$OV/etc/bootguard.conf"
     fi
     ARGS+=(--ota kernel --kernel "$KERNEL" --rootfs "$C/rootfs.stock" --overlay "$OV" --skip-cywdhd) ;;
+pk-healthy|pk-never|pk-hang)
+    # the Patcher's firmware as is (its kernel, its rootfs with S00bootguard), plus test files
+    OV=$R/overlay; mkdir -p "$OV/etc/init.d" "$OV/usr/bin"
+    if [ $SCEN = pk-healthy ]; then
+        "$PY" -m ziglang cc -target mipsel-linux-musleabihf -mcpu=mips32r2 -O2 -static -s -I "$REPO/src" \
+            -o "$OV/usr/bin/hibyguard_test" "$REPO/src/hibyguard.c" || exit 1
+        tr -d '\r' < "$HERE/S99bgtest" > "$OV/etc/init.d/S99bgtest"; chmod 755 "$OV/etc/init.d/S99bgtest"
+        printf 'KEY_WINDOW=40\n' > "$OV/etc/bootguard.conf"
+    elif [ $SCEN = pk-never ]; then
+        printf 'HEALTH_PROC=__never__\n' > "$OV/etc/bootguard.conf"
+    fi
+    U=$PUPT; [ $SCEN = pk-hang ] && U=$PUPT_TEST
+    [ -f "$U" ] || { echo "missing Patcher output $U"; exit 1; }
+    ARGS+=(--ota kernel --upt "$U" --overlay "$OV" --skip-cywdhd) ;;
 rec-nosd|rec-sd)
     # primary kernel left erased (a dead primary kernel), stock rootfs, flag kernel2
     ARGS+=(--ota kernel2 --rootfs "$C/rootfs.stock") ;;
@@ -133,6 +159,30 @@ keyhealthy)
         fi
     fi
     sleep 60; shot recovery ;;
+pk-never|pk-hang)
+    if waitfor "command line:.*mtdblock_bbt_ro4" 1500; then say "kernel2 booted after $(spl) SPL runs ($(el) s)"; RES=PASS
+    else say "kernel2 never booted ($(spl) SPL runs)"; RES=FAIL; fi
+    sleep 60; shot recovery ;;
+pk-healthy)
+    RES=FAIL
+    if waitfor "bootguard: healthy after" 400; then
+        s=$(spl); say "start 1: kernel guard released at $(el) s"
+        waitfor "hibyguard: .*watchdog: armed" $(( $(el) + 30 )) && say "hibyguard armed the watchdog after the release"
+        sleep 60
+        if [ "$(spl)" = "$s" ]; then say "no reset in the 60 s after healthy"; RES=STEP1
+        else say "UNEXPECTED reset after healthy"; fi
+        hmp system_reset >/dev/null; say "system_reset (start 2)"
+        if waitfor "adc key:" $(( $(el) + 300 )) 3; then
+            say "start 2 restarted itself (SPL run 3 at $(el) s)"
+            grep -aq "released the watchdog for the restart" "$LOG" && [ $RES = STEP1 ] && RES=STEP2
+        fi
+        if waitfor "recovery key window open" $(( $(el) + 300 )) 3; then
+            hmp "qom-set /machine key-prev 1" >/dev/null; say "start 3: key-prev held"
+            waitfor "-> stock recovery" $(( $(el) + 30 )); hmp "qom-set /machine key-prev 0" >/dev/null
+            if waitfor "command line:.*mtdblock_bbt_ro4" $(( $(el) + 200 )); then say "kernel2 booted after the key"; [ $RES = STEP2 ] && RES=PASS; fi
+        fi
+    fi
+    sleep 45; shot recovery ;;
 rec-nosd)
     waitfor "mtdblock_bbt_ro4" 200 && say "kernel2 booted"
     sleep 120; shot t120; sleep 180; shot t300
@@ -167,6 +217,6 @@ for i in range(0x5808,0x5c00,0x30):
 KL=$(stat -c %s "$C/xImage.stock")
 [ "$(dd if="$R/nand.bin" bs=4096 skip=$((KOFF / 4096)) count=$(( (KL + 4095) / 4096 )) 2>/dev/null | head -c $KL | md5sum | cut -c1-32)" = "$(md5sum < "$C/xImage.stock" | cut -c1-32)" ] \
     && say "kernel partition = stock xImage" || say "kernel partition != stock xImage"
-grep -a -E "bootguard|adc key:|Kernel command line|recovery|Upgrade|upgrade|storage medium|autoupdate|ota:" "$LOG" | tr -d '\r' | cut -c1-200 > "$R/summary.txt"
+grep -a -E "bootguard|bgtest|hibyguard|adc key:|Kernel command line|recovery|Upgrade|upgrade|storage medium|autoupdate|ota:" "$LOG" | tr -d '\r' | cut -c1-200 > "$R/summary.txt"
 say "RESULT $SCEN: $RES (log $LOG, summary $R/summary.txt)"
 [ "${KEEP:-0}" = 1 ] || rm -f "$R/nand.bin" "$R/sd.img" "$R"/*.ppm

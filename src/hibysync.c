@@ -49,7 +49,11 @@ static void lg(const char *fmt, ...)
 #include <net/if.h>
 
 #define SYNC_SOFTWARE "hibysync 0.1.0"
+#ifdef HM_MODEL_R1
+#define SYNC_MODEL "R1"                    /* HELLO's MODEL: the companion apps name the update after it */
+#else
 #define SYNC_MODEL "R3II-2025"
+#endif
 #define MAX_SESS 2
 #define MAX_PEERS 8
 #define T_HELLO_S 5
@@ -492,7 +496,14 @@ static int ns_resolve(int ns, int op, const uint8_t *p, size_t n, struct target 
     if (btp_path_check(p, n, 0) || memchr(p, '/', n)) return E_BAD_PATH;
     char name[BTP_COMP_MAX + 1]; memcpy(name, p, n); name[n] = 0;
     if (ns == NS_UPDATE) {
+#ifdef HM_MODEL_R1
+        /* the R1's release document is hibyos-update-r1.json; a client that does not know the model
+         * still sends hibyos-update.json. Either is staged; ota_parse() (after the signature) takes
+         * only a document for this player (format 2, model r1) */
+        if (!strcmp(name, "hibyos-update.json") || !strcmp(name, "hibyos-update-r1.json")) { snprintf(t->rel, sizeof t->rel, "sync-update.json"); t->limit = BTP_NS_UPDATE_JSON_MAX; }
+#else
         if (!strcmp(name, "hibyos-update.json")) { snprintf(t->rel, sizeof t->rel, "sync-update.json"); t->limit = BTP_NS_UPDATE_JSON_MAX; }
+#endif
         else if (!strncmp(name, "hibyos-payload-", 15) && ota_name_ok(name)) { snprintf(t->rel, sizeof t->rel, "%s", name); t->limit = BTP_NS_UPDATE_TAR_MAX; }
         else return E_BAD_PATH;
         if (sd_state(&t->fs) != SD_MOUNTED) return E_SD_UNAVAILABLE;

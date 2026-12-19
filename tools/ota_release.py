@@ -16,13 +16,16 @@ hibyos-update.json and the release notes, and prints the `gh release create` com
   --prev-payload DIR    payload of the previous release: computes "restart" (shell/reboot) like
                         the device does; without it "reboot" is announced (the device still
                         computes the real need from the manifests)
-  --min-version V       oldest installed ByOS that may take this update (default 0.6.0)
+  --min-version V       oldest installed ByOS that may take this update (default 0.6.0;
+                        R1: 0.1.0-alpha, the first R1 release)
   --min-firmware V      oldest firmware (rootfs) it works on (default: the current firmware
-                        version, i.e. --version, if --needs-firmware; else 0.6.0)
+                        version, i.e. --version, if --needs-firmware; else 0.6.0; R1: 0.1.0-alpha)
   --needs-firmware      this release changes the rootfs: devices are told to use the Patcher
   --repo OWNER/NAME     default Grohle/hibyos
   --url-base URL        where the tar will be (default the GitHub release download URL)
-  --out DIR             default out/release/vX.Y.Z
+  --tag TAG             the GitHub release tag the URLs point at (default vX.Y.Z; R1: r1-vX.Y.Z,
+                        so that the R1 line never takes a tag of the R3 II line)
+  --out DIR             default out/release/TAG
   --date YYYY-MM-DD     default today (UTC)
   --allow-key-mismatch  sign even if the key is not the one compiled into src/ota_net.inc.c
                         (tests only: devices would refuse the release)
@@ -47,6 +50,10 @@ Players. A release of one player can never be installed by another (docs/OTA.md,
   - the payload given must be that player's: its MODEL file (none = r3ii_2025) must be --model.
   - a GitHub release that is "latest" must carry the JSON of every player that has releases,
     or the players whose JSON is missing see no update until the next one.
+  - R1 pre-releases (a version with "-", e.g. 0.1.0-alpha) are never "latest": the R1 reads them
+    on its beta channel, .../releases/download/ota-beta/hibyos-update-r1.json, and the command
+    printed uploads the document there too (the R3 II's hibyos-update.json in ota-beta is another
+    file and stays as it is).
 """
 import argparse
 import datetime
@@ -74,7 +81,7 @@ MODELS = {
     "r3ii_2025": {"folder": "payload", "json": "hibyos-update.json", "tar": "hibyos-payload-{v}.tar",
                   "format": 1, "fw": "r3ii_2025.upt"},
     "r1": {"folder": "payload-r1", "json": "hibyos-update-r1.json", "tar": "hibyos-payload-r1-{v}.tar",
-           "format": 2, "fw": "r1.upt"},
+           "format": 2, "fw": "r1.upt", "tag": "r1-v{v}", "min": "0.1.0-alpha", "title": "ByOS for the HiBy R1 {v}"},
 }
 
 
@@ -239,11 +246,12 @@ def main():
     ap.add_argument("--build", action="store_true")
     ap.add_argument("--payload", help="payload folder (default out/sd/ByOS/<the player's folder>)")
     ap.add_argument("--prev-payload")
-    ap.add_argument("--min-version", default="0.6.0")
+    ap.add_argument("--min-version")
     ap.add_argument("--min-firmware")
     ap.add_argument("--needs-firmware", action="store_true")
     ap.add_argument("--repo", default="Grohle/hibyos")
     ap.add_argument("--url-base")
+    ap.add_argument("--tag")
     ap.add_argument("--out")
     ap.add_argument("--date", default=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"))
     ap.add_argument("--allow-key-mismatch", action="store_true")
@@ -254,10 +262,15 @@ def main():
         a.payload = os.path.join(ROOT, "out", "sd", "ByOS", mo["folder"])
 
     v = a.version
+    if a.min_version is None:
+        a.min_version = mo.get("min", "0.6.0")
+    tag = a.tag or mo.get("tag", "v{v}").format(v=v)
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", tag):
+        sys.exit(f"ERROR: --tag {tag!r} is not a release tag")
     for name, x in (("--version", v), ("--min-version", a.min_version), ("--min-firmware", a.min_firmware)):
         if x is not None and not ver_ok(x):
             sys.exit(f"ERROR: {name} {x!r} is not a version like 1.2.3 or 1.2.3-beta.1")
-    min_fw = a.min_firmware or (v if a.needs_firmware else "0.6.0")
+    min_fw = a.min_firmware or (v if a.needs_firmware else mo.get("min", "0.6.0"))
     if ota_sign.inside_repo(a.key):
         sys.exit("ERROR: the signing key is inside the repository: move it out and never commit it")
     seed = ota_sign.load_seed(a.key)
@@ -281,7 +294,7 @@ def main():
         k = restart_kind(read_manifest(a.prev_payload), man)
         restart = ("none", "shell", "reboot")[k]
 
-    out = os.path.abspath(a.out or os.path.join(ROOT, "out", "release", "v" + v))
+    out = os.path.abspath(a.out or os.path.join(ROOT, "out", "release", tag))
     os.makedirs(out, exist_ok=True)
     tname = mo["tar"].format(v=v)
     tpath = os.path.join(out, tname)
@@ -289,7 +302,6 @@ def main():
     size = os.path.getsize(tpath)
     if size > MAX_PAYLOAD:
         sys.exit(f"ERROR: the payload tar is {size} bytes (the device accepts {MAX_PAYLOAD})")
-    tag = "v" + v
     base = a.url_base or f"https://github.com/{a.repo}/releases/download/{tag}/"
     if not base.endswith("/"):
         base += "/"
@@ -324,7 +336,7 @@ def main():
     notes = os.path.join(out, "notes.md")
     with open(notes, "w", encoding="utf-8", newline="\n") as f:
         en = changelog["en"]
-        f.write(f"# ByOS {v}\n\n")
+        f.write("# " + mo.get("title", "ByOS {v}").format(v=v) + "\n\n")
         f.write(("\n".join(f"- {x}" for x in en) if isinstance(en, list) else en) + "\n\n")
         if a.needs_firmware:
             f.write("**This release changes the firmware: run the ByOS Patcher on your official "
@@ -336,11 +348,22 @@ def main():
     print(f"  {tname}  {size} bytes  sha256 {doc['payload']['sha256']}")
     print(f"  {mo['json']}  restart={restart}  needs_firmware={doc['needs_firmware']}  key {pub[:16]}...")
     print()
+    if a.model != DEFAULT_MODEL and "-" in v:     # a pre-release of another player: never "latest"
+        print("Publish (not run here). A pre-release is never *latest*: the player reads it on its beta channel,")
+        print(f"https://github.com/{a.repo}/releases/download/ota-beta/{mo['json']} :")
+        print()
+        print(f'  gh release create {tag} "{tpath}" "{jpath}" --repo {a.repo} --title "{mo["title"].format(v=v)}" '
+              f'--notes-file "{notes}" --prerelease --latest=false')
+        print(f'  gh release upload ota-beta "{jpath}" --clobber --repo {a.repo}')
+        return
     print("Publish (not run here). The release must be the repository's *latest* one, because devices read")
     print(f"https://github.com/{a.repo}/releases/latest/download/{mo['json']} :")
     print()
     print(f'  gh release create {tag} "{tpath}" "{jpath}" --repo {a.repo} --title "ByOS {v}" '
           f'--notes-file "{notes}" --latest')
+    if a.model != DEFAULT_MODEL:                  # "latest" is one release for every player
+        print("  (attach the R3 II's current hibyos-update.json and its tar to it too, and upload this document")
+        print(f'   to ota-beta as well: gh release upload ota-beta "{jpath}" --clobber --repo {a.repo})')
 
 
 if __name__ == "__main__":

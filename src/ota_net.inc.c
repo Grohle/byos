@@ -1232,17 +1232,20 @@ static void op_install(void)
     /* 4. the new payload becomes SD/ByOS/payload (the old one -> ota/previous) and the
      *    usual installer (MANIFEST check, .new + rename, user state untouched) installs it */
     ota_set(OS_INSTALLING, OE_NONE);
-    char keep[320]; snprintf(keep, sizeof keep, "%s.old", prevdir);   /* the "previous" one, until it works */
+    /* this player's "previous" one (ota/previous/<OTA_PL>), kept as <OTA_PL>.old until the new one
+     * works. Only this player's folder: on a card used by both players the other one's rollback
+     * copy (ota/previous/payload or payload-r1) stays where it is */
+    char prev_pl[320], keep[330]; snprintf(prev_pl, sizeof prev_pl, "%s/" OTA_PL, prevdir); snprintf(keep, sizeof keep, "%s.old", prev_pl);
     ota_rm_rf(keep);
-    if (ota_exists(prevdir) && rename(prevdir, keep)) { ota_rm_rf(stage); ota_set(OS_ERROR, OE_IO); return; }
-    if (ota_swap_in(stage_pl, pl, prevdir)) { ota_rm_rf(stage); ota_rm_rf(prevdir); rename(keep, prevdir); ota_set(OS_ERROR, OE_IO); return; }
+    if (ota_exists(prev_pl) && rename(prev_pl, keep)) { ota_rm_rf(stage); ota_set(OS_ERROR, OE_IO); return; }
+    if (ota_swap_in(stage_pl, pl, prevdir)) { ota_rm_rf(stage); ota_rm_rf(prev_pl); rename(keep, prev_pl); ota_set(OS_ERROR, OE_IO); return; }
     int ir = ota_run_installer();
     if (ir != 0) {
         int space = ota_install_log_says_space();
         lg("ota: install failed (rc=%d), restoring the previous payload", ir);
         if (!ota_swap_back(pl, prevdir, stage)) {
             ota_run_installer();
-            ota_rm_rf(prevdir); rename(keep, prevdir);                /* the failed one is not kept */
+            ota_rm_rf(prev_pl); rename(keep, prev_pl);                /* the failed one is not kept */
         }   /* else: SD untouched beyond this point; the next boot reinstalls SD/ByOS/payload */
         sync();
         ota_versions_refresh();

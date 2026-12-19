@@ -1,0 +1,387 @@
+ByOS: boot guard for our kernel on the HiBy R3 II (2025) / R1 (drivers/misc/byos_bootguard.c).
+The HiBy SPL never falls back from a kernel that does not come up. This arms the X1600
+watchdog at core_initcall, counts starts in "ota" erase block 2 from the kernel itself, and
+after CONFIG_BYOS_BOOTGUARD_MAX_FAILS starts in a row that never reported
+/tmp/bootguard.healthy (or one that misses CONFIG_BYOS_BOOTGUARD_DEADLINE) writes
+"ota:kernel2" to "ota" block 0 like the stock bootmode.sh and resets, so the SPL boots the
+stock recovery. /proc/bootguard reports the state; userland (ByOS hibyguard) takes the
+watchdog over only after "released". New code only: no existing structure changes.
+See docs/research_bootloader.md (sections 10-11).
+
+--- a/drivers/misc/Kconfig
++++ b/drivers/misc/Kconfig
+@@ -535,6 +535,38 @@
+ 	bool "sy7734 driver"
+ 	default n
+ 
++config BYOS_BOOTGUARD
++	bool "ByOS boot guard: back to the stock recovery after failed starts (HiBy X1600)"
++	depends on MTD && MACH_XBURST
++	default n
++	help
++	  Arms the X1600 watchdog at core_initcall, counts starts in the
++	  "ota" MTD partition (erase block 2) and, after
++	  BYOS_BOOTGUARD_MAX_FAILS starts in a row that never reported
++	  /tmp/bootguard.healthy, writes "ota:kernel2" to the partition's
++	  first block so that the HiBy SPL boots the stock recovery.
++
++config BYOS_BOOTGUARD_MAX_FAILS
++	int "Starts in a row that never become healthy before the stock recovery"
++	depends on BYOS_BOOTGUARD
++	default 2
++
++config BYOS_BOOTGUARD_DEADLINE
++	int "Seconds until userland must report healthy"
++	depends on BYOS_BOOTGUARD
++	default 300
++
++config BYOS_BOOTGUARD_WDT_TIMEOUT
++	int "Hardware watchdog timeout while the guard holds it (seconds)"
++	depends on BYOS_BOOTGUARD
++	range 2 2047
++	default 60
++
++config BYOS_BOOTGUARD_TEST_HANG
++	bool "TEST ONLY: hang before init after the guard armed"
++	depends on BYOS_BOOTGUARD
++	default n
++
+ source "drivers/misc/c2port/Kconfig"
+ source "drivers/misc/eeprom/Kconfig"
+ source "drivers/misc/cb710/Kconfig"
+--- a/drivers/misc/Makefile
++++ b/drivers/misc/Makefile
+@@ -58,3 +58,4 @@
+ obj-$(CONFIG_CXL_BASE)		+= cxl/
+ obj-$(CONFIG_SY7734)	+= sy7734.o
+ obj-$(CONFIG_INGENIC_AK5811)	+= ak5811.o
++obj-$(CONFIG_BYOS_BOOTGUARD)	+= byos_bootguard.o
+--- a/drivers/misc/byos_bootguard.c
++++ b/drivers/misc/byos_bootguard.c
+@@ -0,0 +1,326 @@
++/*
++ * ByOS boot guard (HiBy R3 II 2025 / R1, Ingenic X1600, our 4.4.94 build).
++ *
++ * The stock SPL has no fallback: it boots "kernel" unless the "ota" partition starts with
++ * "ota:kernel2" (or the key-ladder level asks for recovery, which no R3 II key produces).
++ * This guard is the earliest place a kernel of ours can protect the player:
++ *
++ *  - core_initcall: the X1600 TCU watchdog is armed (RTC clock / 1024, WDT_TIMEOUT s) before
++ *    any device driver probes, and a kernel thread feeds it once a second. A kernel that
++ *    stops scheduling (deadlock, interrupts off) is reset by the hardware.
++ *  - when the "ota" MTD partition appears (SFC NAND probe, still before the root filesystem
++ *    and init), the boot counter "byos-boot:N" in its erase block 2 (offset 0x40000; the
++ *    stock firmware uses block 0 for "ota:kernel|kernel2" and block 1 for "theme:N") is
++ *    incremented. If N > MAX_FAILS, the previous starts never became healthy: "ota:kernel2"
++ *    is written to block 0 (erase + one page, like the stock bootmode.sh; a power cut leaves
++ *    an erased block, which the SPL reads as "kernel"), the counter is reset to 0 and the
++ *    SoC is reset, so the SPL boots the stock recovery.
++ *  - userland reports "healthy" by creating /tmp/bootguard.healthy (S00bootguard does when
++ *    the player has run for 20 s; ByOS hibyguard does before an intentional restart). Then
++ *    the counter goes back to 0, the watchdog is stopped and released to userland (ByOS
++ *    hibyguard arms it again through /dev/watchdog), and the thread exits.
++ *  - no healthy marker after DEADLINE s (a driver probe that hangs in its own thread, a root
++ *    filesystem that does not mount, init dying, a userland that never comes up): with
++ *    N >= MAX_FAILS the flag goes to recovery as above, else the SoC is reset.
++ *
++ * It cannot help a kernel that never runs this code (wrong image, crash in the decompressor or
++ * in early setup): nothing but the SPL runs before it, and the SPL does not fall back.
++ *
++ * /proc/bootguard: "<state> boot=<N> max=<M> deadline=<s> up=<s>", state armed|released|off.
++ * bootguard=off on the command line disables it.
++ */
++#include <linux/init.h>
++#include <linux/kernel.h>
++#include <linux/module.h>
++#include <linux/io.h>
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/kthread.h>
++#include <linux/mtd/mtd.h>
++#include <linux/namei.h>
++#include <linux/proc_fs.h>
++#include <linux/seq_file.h>
++#include <linux/slab.h>
++#include <linux/string.h>
++#include <linux/wait.h>
++#include <linux/sched.h>
++#include <linux/reboot.h>
++
++#define BG_WDT_PHYS	0x10002000	/* TCU: watchdog registers + TCU stop/flag/mask */
++#define WDT_TDR		0x00		/* data: full (bits 0..15) */
++#define WDT_TCER	0x04		/* counter enable */
++#define WDT_TCSR	0x0c		/* control: clock, prescaler, CLRZ */
++#define TCU_STOP_CLR	0x3c		/* bit 16: WDT clock running */
++#define TCU_FLAG_CLR	0x28		/* bit 24: WDT flag */
++#define TCU_MASK_SET	0x34		/* bit 24: WDT interrupt masked */
++#define TCSR_RTC	BIT(1)
++#define TCSR_DIV1024	(5 << 3)
++#define TCSR_CLRZ	BIT(10)
++#define WDT_HZ		32		/* RTC 32768 Hz / 1024 */
++
++#define CNT_OFF		0x40000		/* ota erase block 2 */
++#define FLAG_OFF	0x0		/* ota erase block 0 */
++#define MARKER		"/tmp/bootguard.healthy"
++
++enum { BG_ARMED, BG_RELEASED, BG_OFF };
++static const char *const bg_state_name[] = { "armed", "released", "off" };
++
++static void __iomem *bg_wdt;
++static struct mtd_info *bg_mtd;
++static DECLARE_WAIT_QUEUE_HEAD(bg_wq);
++static int bg_state = BG_OFF;
++static int bg_boot = -1;		/* this start's number, -1 until the counter was read */
++static unsigned long bg_t0;
++static bool bg_disabled;
++
++static int __init bg_setup(char *s)
++{
++	bg_disabled = s && !strcmp(s, "off");
++	return 1;
++}
++__setup("bootguard=", bg_setup);
++
++/* ---------------------------------------------------------------- watchdog */
++static void bg_wdt_program(unsigned int ticks)
++{
++	writel(0, bg_wdt + WDT_TCER);
++	writel(BIT(24), bg_wdt + TCU_FLAG_CLR);
++	writel(BIT(24), bg_wdt + TCU_MASK_SET);
++	writel(BIT(16), bg_wdt + TCU_STOP_CLR);
++	writel(min(ticks, 0xffffu), bg_wdt + WDT_TDR);
++	writel(TCSR_DIV1024 | TCSR_RTC | TCSR_CLRZ, bg_wdt + WDT_TCSR);
++	writel(1, bg_wdt + WDT_TCER);
++}
++
++static void bg_wdt_feed(void)
++{
++	writel(readl(bg_wdt + WDT_TCSR) | TCSR_CLRZ, bg_wdt + WDT_TCSR);
++}
++
++static void bg_reset(const char *why)
++{
++	pr_emerg("bootguard: reset (%s)\n", why);
++	mdelay(300);				/* let the console drain */
++	bg_wdt_program(4);			/* ~125 ms */
++	mdelay(2000);
++	emergency_restart();
++}
++
++/* ---------------------------------------------------------------- ota partition */
++static void bg_erase_done(struct erase_info *ei)
++{
++	wake_up(&bg_wq);
++}
++
++/* one erase block at ofs, then a 256-byte space-padded string in its first page (0xff after) */
++static int bg_put(loff_t ofs, const char *s)
++{
++	struct erase_info ei;
++	size_t n, len = bg_mtd->writesize;
++	u8 *buf;
++	int ret;
++
++	if (mtd_block_isbad(bg_mtd, ofs) > 0)
++		return -EIO;
++	buf = kmalloc(len, GFP_KERNEL);
++	if (!buf)
++		return -ENOMEM;
++	memset(&ei, 0, sizeof(ei));
++	ei.mtd = bg_mtd;
++	ei.addr = ofs;
++	ei.len = bg_mtd->erasesize;
++	ei.callback = bg_erase_done;
++	ret = mtd_erase(bg_mtd, &ei);
++	if (!ret && ei.state != MTD_ERASE_DONE)
++		wait_event_timeout(bg_wq, ei.state == MTD_ERASE_DONE || ei.state == MTD_ERASE_FAILED, 5 * HZ);
++	if (!ret && ei.state != MTD_ERASE_DONE)
++		ret = -EIO;
++	if (!ret) {
++		memset(buf, 0xff, len);
++		memset(buf, ' ', 256);
++		memcpy(buf, s, min(strlen(s), (size_t)256));
++		ret = mtd_write(bg_mtd, ofs, len, &n, buf);
++		if (!ret && n != len)
++			ret = -EIO;
++	}
++	if (!ret) {				/* read back */
++		ret = mtd_read(bg_mtd, ofs, 256, &n, buf);
++		if (ret == -EUCLEAN)
++			ret = 0;
++		if (!ret && (n != 256 || memcmp(buf, s, strlen(s)) || buf[strlen(s)] != ' '))
++			ret = -EIO;
++	}
++	kfree(buf);
++	return ret;
++}
++
++static int bg_get_count(void)
++{
++	char b[24];
++	size_t n;
++	int ret, v = 0;
++
++	ret = mtd_read(bg_mtd, CNT_OFF, sizeof(b) - 1, &n, b);
++	if ((ret && ret != -EUCLEAN) || n != sizeof(b) - 1)
++		return 0;
++	b[n] = 0;
++	if (strncmp(b, "byos-boot:", 10) || sscanf(b + 10, "%d", &v) != 1 || v < 0)
++		return 0;			/* erased or foreign: start from 0 */
++	return v;
++}
++
++static void bg_count(int v)
++{
++	char s[24];
++
++	snprintf(s, sizeof(s), "byos-boot:%d", v);
++	if (bg_put(CNT_OFF, s))
++		pr_err("bootguard: cannot write the boot counter\n");
++}
++
++static void bg_to_recovery(const char *why)
++{
++	int ret;
++
++	pr_emerg("bootguard: -> stock recovery (%s)\n", why);
++	ret = bg_put(FLAG_OFF, "ota:kernel2");
++	if (ret)
++		ret = bg_put(FLAG_OFF, "ota:kernel2");
++	pr_emerg("bootguard: ota:kernel2 %s\n", ret ? "NOT written" : "written");
++	if (!ret)
++		bg_count(0);			/* the next start of this kernel gets MAX_FAILS new tries */
++	bg_reset("recovery");
++}
++
++static void bg_mtd_add(struct mtd_info *mtd)
++{
++	if (bg_mtd || strcmp(mtd->name, "ota") || mtd->erasesize > CNT_OFF || mtd->size < 3 * CNT_OFF / 2)
++		return;
++	if (__get_mtd_device(mtd))		/* called with mtd_table_mutex held */
++		return;
++	bg_mtd = mtd;
++	wake_up(&bg_wq);
++}
++
++static void bg_mtd_remove(struct mtd_info *mtd)
++{
++}
++
++static struct mtd_notifier bg_notifier = {
++	.add = bg_mtd_add,
++	.remove = bg_mtd_remove,
++};
++
++/* ---------------------------------------------------------------- thread */
++static bool bg_healthy(void)
++{
++	struct path p;
++
++	if (kern_path(MARKER, LOOKUP_FOLLOW, &p))
++		return false;
++	path_put(&p);
++	return true;
++}
++
++static int bg_thread(void *unused)
++{
++	const unsigned long deadline = bg_t0 + CONFIG_BYOS_BOOTGUARD_DEADLINE * HZ;
++
++	while (!kthread_should_stop()) {
++		bg_wdt_feed();
++		if (bg_mtd && bg_boot < 0) {
++			bg_boot = bg_get_count() + 1;
++			bg_count(bg_boot);
++			pr_notice("bootguard: start %d (recovery after %d starts that never become healthy)\n",
++				  bg_boot, CONFIG_BYOS_BOOTGUARD_MAX_FAILS);
++			if (bg_boot > CONFIG_BYOS_BOOTGUARD_MAX_FAILS)
++				bg_to_recovery("the previous starts never became healthy");
++		}
++		if (bg_healthy()) {
++			if (bg_mtd)
++				bg_count(0);
++			writel(0, bg_wdt + WDT_TCER);	/* stopped: /dev/watchdog may take it */
++			bg_state = BG_RELEASED;
++			pr_notice("bootguard: healthy after %lu s: counter 0, watchdog released\n",
++				  (jiffies - bg_t0) / HZ);
++			return 0;
++		}
++		if (time_after(jiffies, deadline)) {
++			if (bg_mtd && bg_boot >= CONFIG_BYOS_BOOTGUARD_MAX_FAILS)
++				bg_to_recovery("not healthy before the deadline");
++			bg_reset("not healthy before the deadline");
++		}
++		wait_event_timeout(bg_wq, bg_mtd && bg_boot < 0, HZ);
++	}
++	return 0;
++}
++
++/* ---------------------------------------------------------------- /proc/bootguard */
++static int bg_show(struct seq_file *m, void *v)
++{
++	seq_printf(m, "%s boot=%d max=%d deadline=%d up=%lu\n", bg_state_name[bg_state], bg_boot,
++		   CONFIG_BYOS_BOOTGUARD_MAX_FAILS, CONFIG_BYOS_BOOTGUARD_DEADLINE, (jiffies - bg_t0) / HZ);
++	return 0;
++}
++
++static int bg_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, bg_show, NULL);
++}
++
++static const struct file_operations bg_fops = {
++	.open = bg_open,
++	.read = seq_read,
++	.llseek = seq_lseek,
++	.release = single_release,
++};
++
++static int __init bg_proc_init(void)
++{
++	proc_create("bootguard", 0444, NULL, &bg_fops);
++	return 0;
++}
++fs_initcall(bg_proc_init);
++
++/* ---------------------------------------------------------------- start */
++static int __init bg_init(void)
++{
++	struct clk *c;
++	const char *const clks[] = { "gate_tcu", "mux_wdt" };
++	int i;
++
++	bg_t0 = jiffies;
++	if (bg_disabled) {
++		pr_notice("bootguard: off (command line)\n");
++		return 0;
++	}
++	bg_wdt = ioremap(BG_WDT_PHYS, 0x40);
++	if (!bg_wdt)
++		return -ENOMEM;
++	for (i = 0; i < ARRAY_SIZE(clks); i++) {	/* kept enabled for as long as we run */
++		c = clk_get(NULL, clks[i]);
++		if (IS_ERR(c) || clk_prepare_enable(c))
++			pr_warn("bootguard: clock %s not enabled\n", clks[i]);
++	}
++	bg_wdt_program(CONFIG_BYOS_BOOTGUARD_WDT_TIMEOUT * WDT_HZ);
++	bg_state = BG_ARMED;
++	register_mtd_user(&bg_notifier);
++	kthread_run(bg_thread, NULL, "bootguard");
++	pr_notice("bootguard: watchdog armed (%d s), deadline %d s, recovery after %d failed starts\n",
++		  CONFIG_BYOS_BOOTGUARD_WDT_TIMEOUT, CONFIG_BYOS_BOOTGUARD_DEADLINE,
++		  CONFIG_BYOS_BOOTGUARD_MAX_FAILS);
++	return 0;
++}
++core_initcall(bg_init);
++
++#ifdef CONFIG_BYOS_BOOTGUARD_TEST_HANG
++/* TEST ONLY: a start that hangs after the guard armed and before init (never in a release) */
++static int __init bg_test_hang(void)
++{
++	pr_emerg("bootguard: TEST build: hanging before init on purpose\n");
++	for (;;)
++		msleep(1000);
++	return 0;
++}
++late_initcall(bg_test_hang);
++#endif

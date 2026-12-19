@@ -169,6 +169,12 @@ for name, kw in BAD + (("format3", dict(format=3)), ("format_str", dict(format="
                        ("nomodel", dict(model=None)), ("model_empty", dict(model="")), ("model_num", dict(model=1)),
                        ("model_long", dict(model="r1" + "x" * 40)), ("model_list", dict(model=["r1"]))):
     put("r1_" + name + ".json", S(r1doc(**kw)), 0, -1, r1=-1)
+# the R1 alpha line (tools/ota_release.py --model r1 --version 0.1.0-alpha: tag r1-v0.1.0-alpha,
+# min_version/min_firmware 0.1.0-alpha): the R1 takes it, the R3 II refuses it (format 2)
+A1 = "hibyos-payload-r1-0.1.0-alpha.tar"
+put("r1_alpha.json", S(r1doc(version="0.1.0-alpha", min_version="0.1.0-alpha", min_firmware="0.1.0-alpha",
+                             firmware_url="https://github.com/Grohle/hibyos/releases/tag/r1-v0.1.0-alpha", pl_name=A1,
+                             pl_url="https://github.com/Grohle/hibyos/releases/download/r1-v0.1.0-alpha/" + A1)), 0, -1, r1=0)
 put("r1_model_r3.json", S(r1doc(model="r3ii_2025")), 0, -1, r1=-2)       # format 2 for the R3 II: not this player
 put("r1_model_other.json", S(r1doc(model="r9")), 0, -1, r1=-2)
 put("r1_model_case.json", S(r1doc(model="R1")), 0, -1, r1=-2)            # exact id only

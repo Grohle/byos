@@ -13,10 +13,13 @@
  *   - under pressure it escalates, each step with its own cool-down:
  *       1. cut ByOS's helpers (covers, tags, mixes, network unless the radio is playing) and free
  *          the reclaimable kernel objects (never the page cache: that is the code everyone needs);
- *       2. ask the shell to restart itself in place (it does so at the home screen) and cut the
- *          headphone helpers;
- *       3. kill the shell if it is still big (its supervisor restarts it; the screen keeps its
- *          last image meanwhile);
+ *          low free memory alone gets only this step, less often while it frees nothing;
+ *       2. only while code is being re-read from flash (thrash) and only for a shell big enough to
+ *          gain from it: ask the shell to restart itself in place (it does so at its idle home
+ *          screen), at most once every 10 min and less often each time (SHELL_REJUV_KB, L2_GAP_*);
+ *          under severe thrash the headphone helpers go too;
+ *       3. kill the shell if it is still big and no longer beats, or near OOM (its supervisor
+ *          restarts it; the screen keeps its last image meanwhile), at most every 10 min;
  *       4. only if the device is truly frozen (severe pressure AND the shell, which beats at
  *          least every 300 ms, has not beaten for a minute although it runs), let the hardware
  *          watchdog restart it: a restart in ~30 s beats a frozen player. Heavy but working use
@@ -27,7 +30,9 @@
  * Hardware watchdog: fed every second while this runs. Disable it with the file
  * /usr/data/hibymod/guard_nowd. Two watchdog restarts within 30 minutes disable it by themselves
  * (guard_reboots), so a bug can never cause a restart loop. Any signal that stops the guard
- * disarms the watchdog first (magic close).
+ * disarms the watchdog first (magic close). With the ByOS kernel its boot guard holds the
+ * watchdog until the system is healthy (/proc/bootguard "armed"); the guard arms it only after
+ * that, and an intentional restart first reports healthy so it does not count as a failed start.
  *
  *   hibyguard            run (one instance; a second one exits)
  *   hibyguard reboot     restart the device through the watchdog (instead of "reboot", which
@@ -76,10 +81,37 @@
 #define PRESS_RR    900     /* was 600: ordinary code re-reads hovered around it */
 #define SEV_RR      2000    /* was 1500; the measured stall was ~5000/s */
 #define L1_AFTER    3       /* s of pressure */
-#define L2_AFTER    10
+#define L2_AFTER    10      /* (the old step 2: s of pressure; now L2_THRASH_S of heavy thrash) */
 #define L3_AFTER    40      /* s of severe pressure */
 #define L4_STALL    60      /* s without a shell heartbeat (while it runs) under severe pressure */
 #define SHELL_BIG_KB 6000
+/* 19-12 (owner, 1.2.5, music + Bluetooth): 10:58-11:02 MemAvailable sat at 3.0-3.2 MB with only
+ * 3-174 refaults/s: little free memory, but no thrash (the working set fits, nothing is re-read
+ * from flash). Every second under PRESS_KB counted as pressure, so step 2 asked the shell to
+ * restart once a minute for five minutes (and cut the headphone daemon, which the shell starts
+ * again: churn); the owner saw ByOS freeze and restart each time he went home. Restarting a ~6 MB
+ * shell gains ~1-1.5 MB for a few minutes (fresh it is ~4.5 MB and it reloads fonts, icons and the
+ * wallpaper from flash, which under real pressure means more refaults). So:
+ *   - thrash (refaults) is what escalates; a low MemAvailable alone only runs step 1 (helpers,
+ *     kernel objects), whose interval doubles while it frees nothing;
+ *   - step 2 needs L2_THRASH_S s of heavy thrash (above SEV_RR: the 10:55 start of the episode,
+ *     ~2200 then ~1600 refaults/s for a minute, is not that) AND a shell big enough for a restart
+ *     to gain something (SHELL_REJUV_KB), then backs off: 10 min, 20, 40, 60 between requests
+ *     (back to 10 after 30 min calm); its helper cuts at most once a minute. The shell restarts only on its home screen with nobody touching it for 20 s
+ *     (hibyshell.c maybe_rejuvenate): never inside an app, never under the user's finger;
+ *   - the headphone helpers (hibybudsd, dbus-monitor) are cut only under severe thrash;
+ *   - step 3 (kill a shell that is big and no longer beats, or near OOM) at most every 10 min; a
+ *     shell that still beats is killed after L3_HARD s of severe thrash only once until the memory
+ *     is calm again (guard_test: 5 kills in 50 min of continuous thrash before, 1 now). */
+#define L2_THRASH_S     30   /* s of heavy thrash (refaults above SEV_RR) before step 2 */
+#define SHELL_REJUV_KB  5600 /* below this a restart frees < ~1 MB: not worth a visible restart */
+#define L1_GAP_MIN      20   /* s between step 1 runs while they free something */
+#define L1_GAP_MAX      300  /* ... and at most this when they free nothing */
+#define L1_USEFUL_KB    256  /* step 1 "freed something": a helper cut or this much more available */
+#define L2_GAP_FIRST    600  /* s after a step 2 request before the next one; doubles each time */
+#define L2_GAP_MAX      3600
+#define L3_GAP          600  /* s between two step 3 kills */
+#define CALM_RESET_S    1800 /* s of calm after which the back-offs start again from the beginning */
 
 static int wd = -1;
 static volatile sig_atomic_t stopping;
@@ -250,8 +282,26 @@ static int recent_reboots(time_t now)
     int n = 0; for (char *s = strtok(b, "\n"); s; s = strtok(0, "\n")) { long t = atol(s); if (t > 0 && now - t < 1800) n++; }
     return n;
 }
+/* The ByOS kernel's boot guard (os/kernel44/patches/0006) owns the hardware watchdog from its
+ * first second until userland reports healthy (/tmp/bootguard.healthy); /proc/bootguard then
+ * says "released". One owner at a time: the guard is not armed here before that. HiBy's own
+ * kernel has no /proc/bootguard, so nothing changes there. */
+#define BG_PROC    "/proc/bootguard"
+#define BG_HEALTHY "/tmp/bootguard.healthy"
+static int wd_wait_bg;                        /* arming deferred until the boot guard lets go */
+static int bg_holds(void)
+{
+    char b[64];
+    return read_file(BG_PROC, b, sizeof b) > 0 && !strncmp(b, "armed", 5);
+}
 static void wd_open(void)
 {
+    if (bg_holds()) {
+        if (!wd_wait_bg) logl(0, "watchdog: held by the kernel's boot guard until the system is healthy");
+        wd_wait_bg = 1;
+        return;
+    }
+    wd_wait_bg = 0;
     if (!access(NOWD, F_OK)) { logl(0, "watchdog: off (%s)", NOWD); return; }
     time_t now = time(0);
     if (recent_reboots(now) >= 2) {
@@ -266,14 +316,85 @@ static void wd_open(void)
     logl(0, "watchdog: armed, timeout %d s", to);
 }
 static void wd_feed(void) { if (wd >= 0) { if (ioctl(wd, WDIOC_KEEPALIVE, 0) < 0 && write(wd, "1", 1) != 1) {} } }
+/* ---- safe-mode counter (/data/.hibymod_bootfail; the firmware's hiby_player.sh adds 1 at every
+ * start, 3 -> safe mode). The shell takes the start back as soon as ByOS is really up and keeps
+ * the value the counter had in BOOT_OK (src/health.inc.c). Here:
+ *   - a restart someone asked for (installer, first setup, Settings) does not count either;
+ *   - a player that still dies in its first 120 s (crash: hiby_player.sh leaves crash_reboot
+ *     before restarting) counts again, so player crash loops still lead to safe mode, as with the
+ *     firmware's own 120 s rule. A clean power-off never leaves crash_reboot (S95hibymod stop). */
+#define BOOTFAIL    "/data/.hibymod_bootfail"
+#define BOOT_OK     DIR_TMP "/boot_ok"
+#define CRASH_MARK  DIR_TMP "/crash_reboot"
+static void put_small(const char *path, const char *s)
+{
+    char tmp[96]; snprintf(tmp, sizeof tmp, "%s.new", path);
+    int f = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644); if (f < 0) return;
+    int ok = write(f, s, strlen(s)) == (ssize_t)strlen(s) && !fsync(f);
+    close(f);
+    if (!ok || rename(tmp, path)) { unlink(tmp); return; }
+    int d = open(strstr(path, "/data/") == path ? "/data" : DIR_TMP, O_RDONLY | O_CLOEXEC); if (d >= 0) { fsync(d); close(d); }
+}
+static void boot_uncount(void)
+{
+    char b[16];
+    if (!access(BOOT_OK, F_OK)) return;            /* already taken back (good start) */
+    int n = read_file(BOOTFAIL, b, sizeof b) > 0 && b[0] >= '0' && b[0] <= '9' ? atoi(b) : 0;
+    snprintf(b, sizeof b, "%d\n", n); put_small(BOOT_OK, b);
+    if (n > 0) { snprintf(b, sizeof b, "%d\n", n - 1); put_small(BOOTFAIL, b); }
+    logl(0, "restart asked for: this start does not count (counter %d -> %d)", n, n > 0 ? n - 1 : 0);
+}
+static int pl_pid; static double pl_t0, pl_gone_t;
+/* the clock of /proc/<pid>/stat's start time (it includes suspend) */
+static double boottime(void) { struct timespec t; clock_gettime(CLOCK_BOOTTIME, &t); return t.tv_sec + t.tv_nsec / 1e9; }
+static void crash_watch(void)
+{
+    double t = boottime();
+    if (pl_gone_t > 0) {                           /* the player is gone: crash or shutdown? */
+        if (!access(CRASH_MARK, F_OK)) {
+            double age = pl_gone_t - pl_t0;
+            char b[16];
+            if (age < 120 && read_file(BOOT_OK, b, sizeof b) > 0 && b[0] >= '0' && b[0] <= '9') {
+                put_small(BOOTFAIL, b); unlink(BOOT_OK);
+                logl(1, "player crashed %.0f s after it started: this start counts again (failed starts: %d)", age, atoi(b));
+            }
+            pl_gone_t = -1;                        /* once */
+        } else if (t - pl_gone_t > 30) pl_gone_t = -1;   /* its crash report takes a few s first */
+        return;
+    }
+    if (pl_gone_t < 0) return;
+    if (pl_pid > 0) {
+        if (kill(pl_pid, 0) && errno == ESRCH) { pl_gone_t = t; pl_pid = 0; }
+        return;
+    }
+    static double next; if (t < next) return; next = t + 5;
+    int p = 0; for_procs(find_player, &p); if (!p) return;
+    /* its age from /proc/<pid>/stat: field 22 = start time in clock ticks since boot */
+    char path[48], b[512]; snprintf(path, sizeof path, "/proc/%d/stat", p);
+    if (read_file(path, b, sizeof b) <= 0) return;
+    char *s = strrchr(b, ')'); if (!s) return;
+    unsigned long long start = 0; int fld = 2;
+    for (char *q = s + 1; *q && fld < 22; q++) if (*q == ' ') { fld++; if (fld == 22) start = strtoull(q + 1, 0, 10); }
+    long hz = sysconf(_SC_CLK_TCK); if (hz <= 0) hz = 100;
+    double age = t - (double)start / hz; if (age < 0) age = 0;
+    pl_pid = p; pl_t0 = t - age;
+}
+
 static void wd_reboot(const char *why)
 {
     logl(1, "RESTART through the watchdog: %s", why);
+    if (strstr(why, "requested")) boot_uncount();
     if (strstr(why, "requested") == 0) {
         int f = open(REBOOTS, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
         if (f >= 0) { char b[32]; int n = snprintf(b, sizeof b, "%ld\n", (long)time(0)); if (write(f, b, n) != n) {} fsync(f); close(f); }
     }
     sync();
+    if (bg_holds()) {                         /* an intentional restart: the system did come up */
+        int f = open(BG_HEALTHY, O_WRONLY | O_CREAT | O_CLOEXEC, 0644); if (f >= 0) close(f);
+        for (int i = 0; i < 50 && bg_holds(); i++) { struct timespec ts = { 0, 100000000 }; nanosleep(&ts, 0); }
+        if (bg_holds()) { logl(1, "boot guard did not release the watchdog: SoC reset"); write_str("/proc/jz/reset/reset", "wdt"); }
+        logl(0, "boot guard released the watchdog for the restart");
+    }
     if (wd < 0) { wd = open("/dev/watchdog", O_WRONLY | O_CLOEXEC); if (wd < 0) { logl(1, "watchdog unavailable: no restart"); return; } }
     int to = 5; ioctl(wd, WDIOC_SETTIMEOUT, &to);
     for (;;) pause();                         /* not fed any more: the hardware restarts the device */
@@ -325,24 +446,40 @@ static int run(void)
     wd_open();
 
     struct sample prev; while (sample(&prev)) sleep(1);
-    double t_prev = mono(), last_l1 = -1e9, last_l2 = -1e9, last_l3 = -1e9, last_status = 0, last_protect = -1e9;
-    int press_s = 0, sev_s = 0, stall_s = 0;
+    double t_prev = mono(), last_l1 = -1e9, last_l2 = -1e9, last_l3 = -1e9, last_kill = -1e9, last_status = 0, last_protect = -1e9;
+    int press_s = 0, sev_s = 0, stall_s = 0, calm_s = 0;
+    int l1_gap = L1_GAP_MIN, l2_gap = L2_GAP_FIRST;
+    double last_l2_skip_log = -1e9, last_l2_try = -1e9;
+    int hthr_s = 0, hard_done = 0;              /* s of heavy thrash; a busy shell was killed (step 3) */
     uint32_t beat = 0; double beat_t = mono();
     long rr_acc = 0; int rr_n = 0, avail_min = 1 << 30;
     for (;;) {
         struct timespec ts = { 1, 0 }; nanosleep(&ts, 0);
+        if (wd_wait_bg && !bg_holds()) wd_open();   /* the boot guard let it go: ours now */
         wd_feed();
         if (!access(REBOOT_REQ, F_OK)) { unlink(REBOOT_REQ); wd_reboot("requested (hibyguard reboot)"); }
+        crash_watch();                        /* safe-mode counter: early player crashes count */
         struct sample s; if (sample(&s)) continue;
         double t = mono(), dt = t - t_prev; if (dt <= 0) dt = 1;
         long rr = s.refault >= prev.refault ? (long)((s.refault - prev.refault) / dt) : 0;
         prev = s; t_prev = t;
         rr_acc += rr; rr_n++; if (s.avail < avail_min) avail_min = (int)s.avail;
 
-        int press = s.avail < PRESS_KB || rr > PRESS_RR;
-        int sev = s.avail < SEV_KB || rr > SEV_RR;
-        if (s.avail >= CALM_KB && rr < PRESS_RR / 2) { press_s = 0; sev_s = 0; }
-        else { if (press) press_s++; else if (press_s > 0) press_s--; if (sev) sev_s++; else if (sev_s > 0) sev_s--; }
+        int press = s.avail < PRESS_KB || rr > PRESS_RR;           /* step 1: cheap, invisible */
+        int thr = rr > PRESS_RR;                                   /* thrash: code re-read from flash */
+        /* severe: heavy thrash, thrash with little left, or near the kernel's OOM killer */
+        int sev3 = rr > SEV_RR || (thr && s.avail < SEV_KB) || s.avail < CRIT_KB;
+        int sev = s.avail < SEV_KB || rr > SEV_RR;                 /* step 4 (frozen + watchdog): as before */
+        if (s.avail >= CALM_KB && rr < PRESS_RR / 2) {
+            press_s = 0; sev_s = 0; hthr_s = 0; hard_done = 0;
+            if (++calm_s >= CALM_RESET_S) { l1_gap = L1_GAP_MIN; l2_gap = L2_GAP_FIRST; }
+        }
+        else {
+            calm_s = 0;
+            if (press) press_s++; else if (press_s > 0) press_s--;
+            if (sev3) sev_s++; else if (sev_s > 0) sev_s--;
+            if (rr > SEV_RR) hthr_s++; else if (hthr_s > 0) hthr_s--;
+        }
 
         /* frozen? the shell's heartbeat (shared with the display library). Mapped before the
          * protect pass below: protect() needs it to tell "sounding" from "paused". */
@@ -355,19 +492,37 @@ static int run(void)
         /* boot: everything is loading (many normal re-reads); no action in the first 90 s */
         { struct timespec up; clock_gettime(CLOCK_MONOTONIC, &up); if (up.tv_sec < 90) { press_s = sev_s = 0; continue; } }
 
-        if (press_s >= L1_AFTER && t - last_l1 > 20) {
-            last_l1 = t; struct cut c = { 1, sev };
+        if (press_s >= L1_AFTER && t - last_l1 > l1_gap) {
+            last_l1 = t; struct cut c = { 1, sev3 };
             int k = for_procs(kill_helpers, &c);
             write_str("/proc/sys/vm/drop_caches", "2");
-            logl(0, "pressure: %ld KB free, %ld refaults/s -> step 1: %d helpers cut, kernel objects freed", s.avail, rr, k);
+            struct sample a; long gain = sample(&a) ? 0 : a.avail - s.avail;
+            /* nothing to cut and nothing freed: the memory is simply in use. Run it less often
+             * (dropping the kernel's file objects every 20 s only makes it read them back) */
+            int was = l1_gap;
+            l1_gap = k || gain >= L1_USEFUL_KB ? L1_GAP_MIN : l1_gap * 2 > L1_GAP_MAX ? L1_GAP_MAX : l1_gap * 2;
+            logl(0, "pressure: %ld KB free, %ld refaults/s -> step 1: %d helpers cut, kernel objects freed (+%ld KB)%s", s.avail, rr, k, gain,
+                 l1_gap != was ? (l1_gap > was ? ", next step 1 later" : ", next step 1 sooner") : "");
         }
-        if (press_s >= L2_AFTER && t - last_l2 > 60) {
-            last_l2 = t; struct cut c = { 2, sev };
+        if (hthr_s >= L2_THRASH_S && t - last_l2 > l2_gap && t - last_l2_try >= 60) {
+            last_l2_try = t;                                       /* the helpers at most once a minute here */
+            int sh = 0; for_procs(find_shell, &sh);
+            int rss = sh ? rss_kb_of(sh) : -1;
+            struct cut c = { sev3 ? 2 : 1, sev3 };                 /* headphone helpers: only when severe */
             int k = for_procs(kill_helpers, &c);
-            int f = open(REJUV_REQ, O_WRONLY | O_CREAT | O_CLOEXEC, 0644); if (f >= 0) close(f);
-            logl(1, "pressure for %d s: %ld KB free, %ld refaults/s -> step 2: shell asked to restart itself, %d helpers cut", press_s, s.avail, rr, k);
+            if (sh && rss >= SHELL_REJUV_KB) {
+                last_l2 = t;
+                int f = open(REJUV_REQ, O_WRONLY | O_CREAT | O_CLOEXEC, 0644); if (f >= 0) close(f);
+                logl(1, "thrash for %d s: %ld KB free, %ld refaults/s -> step 2: shell (%d KB) asked to restart itself at its idle home screen, %d helpers cut; next request not before %d min",
+                     hthr_s, s.avail, rr, rss, k, l2_gap / 60);
+                l2_gap = l2_gap * 2 > L2_GAP_MAX ? L2_GAP_MAX : l2_gap * 2;
+            } else if (t - last_l2_skip_log > 300) {
+                last_l2_skip_log = t;
+                logl(1, "thrash for %d s: %ld KB free, %ld refaults/s -> step 2 skipped: the shell holds %d KB, a restart would not help; %d helpers cut",
+                     hthr_s, s.avail, rr, rss, k);
+            }
         }
-        if (sev_s >= L3_AFTER && t - last_l3 > 120) {
+        if (sev_s >= L3_AFTER && t - last_l3 > 120 && t - last_kill > L3_GAP) {
             int sh = 0; for_procs(find_shell, &sh);
             int rss = sh ? rss_kb_of(sh) : -1;
             /* A shell that still beats is in use (the user may be inside an app): killing it was a
@@ -378,11 +533,12 @@ static int run(void)
             /* ...but not forever: with Bluetooth on (player +3 MB) and the BT page open the device
              * thrashed for 10+ min (3.5 MB free, ~5000 refaults/s, adb could not even fork) while
              * the shell kept beating inside the app and never reached its safe restart point. */
-            if (sh && rss > SHELL_BIG_KB && beating && s.avail >= CRIT_KB && sev_s < L3_HARD) {
-                if (t - last_l3 > 60) { last_l3 = t - 60; logl(0, "severe for %d s: %ld KB free, %ld refaults/s -> shell in use, not restarted (asked to restart itself)", sev_s, s.avail, rr); }
-                int f = open(REJUV_REQ, O_WRONLY | O_CREAT | O_CLOEXEC, 0644); if (f >= 0) close(f);
+            if (sh && rss > SHELL_BIG_KB && beating && s.avail >= CRIT_KB && (sev_s < L3_HARD || hard_done)) {
+                /* the restart request is step 2's (with its back-off), not one every second here */
+                if (t - last_l3 > 60) { last_l3 = t - 60; logl(0, "severe for %d s: %ld KB free, %ld refaults/s -> shell in use, not restarted", sev_s, s.avail, rr); }
             } else if (sh && rss > SHELL_BIG_KB) {
-                last_l3 = t;
+                last_l3 = t; last_kill = t;
+                if (beating && s.avail >= CRIT_KB) hard_done = 1;     /* killing it again would not help */
                 kill(sh, SIGKILL);
                 logl(1, "severe for %d s: %ld KB free, %ld refaults/s -> step 3: shell (%d KB) restarted", sev_s, s.avail, rr, rss);
             }

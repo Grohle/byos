@@ -156,6 +156,7 @@ static int syspop_touch(const struct pkt *p)
     struct input_event e;
     while (cur_down) {                /* consumir el gesto hasta levantar el dedo */
         struct pollfd pf = { ts, POLLIN, 0 };
+        user_activity("touch on a system card");      /* read here, not by read_pkt: still the user's (Auto-Lock) */
         if (poll(&pf, 1, 30) <= 0) { syspop_tick(); continue; }
         if (read(ts, &e, sizeof e) != sizeof e) break;
         if (e.type == EV_KEY && e.code == BTN_TOUCH) cur_down = e.value;

@@ -15,6 +15,7 @@
 
 static int air_on = -1, air_prev_wifi, air_prev_bt;
 static volatile int air_busy;
+static volatile int air_wifi_want = -1;   /* Wi-Fi button: what was asked, until its thread is done */
 
 static void air_load(void)
 {
@@ -44,11 +45,13 @@ static void *air_thread(void *a)
     }
     if (v & 1) wl_hs_set("wifi", v >> 1 & 1);
     if (wl_started) { wl_push(&wl_qw, J_HSREAD, 0, 0, 0); wl_push(&wl_qw, J_REFRESH, 0, 0, 0); wl_push(&wl_qb, J_REFRESH, 0, 0, 0); }
+    air_wifi_want = -1;
     air_busy = 0;
     return 0;
 }
 static int air_wifi_now(void)
 {
+    if (air_busy && air_wifi_want >= 0) return air_wifi_want;   /* optimista, como iOS */
     int w = 0;
     if (hs_ini_get("wifi", &w)) w = 0;
     if (wl_started) { pthread_mutex_lock(&wl_mu); if (WS.wpend) w = WS.wpend - 1; else if (WS.wset >= 0) w = WS.wset; pthread_mutex_unlock(&wl_mu); }
@@ -83,6 +86,28 @@ static int cc_air_toggle(const char **why)
         }
         pthread_detach(t);
     }
+    return on;
+}
+
+/* Wi-Fi button of the Control Centre (19-12, owner): a tap switches Wi-Fi, like iOS (it opened
+ * Wireless and, inside an app, closed the app); holding it opens Wireless. The same thread and
+ * the same ADB-over-Wi-Fi confirmation as Airplane Mode; switching it on ends Airplane Mode. */
+static int cc_wifi_toggle(const char **why)
+{
+    if (why) *why = 0;
+    if (air_busy || ccbt_busy) { if (why) *why = tr("Espera a que termine la operación"); return -1; }
+    int on = !air_wifi_now();
+    if (!on && wl_adb_wifi() && !confirm(tr("WL_ADB_WARN"), tr("Desactivar Wi-Fi"))) return -1;
+    if (on) cc_air_radio_on();
+    air_wifi_want = on; air_busy = 1;
+    pthread_t t;
+    if (pthread_create(&t, 0, air_thread, (void *)(intptr_t)(1 | (on ? 2 : 0)))) {
+        air_busy = 0; air_wifi_want = -1;
+        if (why) *why = tr("No se pudo cambiar el ajuste");
+        return -1;
+    }
+    pthread_detach(t);
+    lg("cc: Wi-Fi %s", on ? "on" : "off");
     return on;
 }
 

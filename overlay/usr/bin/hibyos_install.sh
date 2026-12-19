@@ -1,5 +1,5 @@
 #!/bin/sh
-# HIBYOS_SYS_REV=5
+# HIBYOS_SYS_REV=6
 # ByOS: instala/actualiza en /usr/data/hibymod el payload de la SD (ByOS/payload).
 # El rootfs no tiene sitio: shell, binarios, libreria de pantalla y tema viven en la
 # particion de datos (UBIFS, sobrevive al flasheo). Ver docs/INSTALLER.md.
@@ -28,7 +28,8 @@
 # in the player's own firmware, then checked against its SHA-256 (see "derived files" below
 # and docs/INSTALLER.md).
 #
-# Players (rev 5): the HiBy R3 II (2025) and the HiBy R1. The player is read from
+# Players (rev 5; rev 6 adds boot health, the user.ini guard and stock mode, the last two R3 II
+# only: UI_GUARD, STOCK_MODE): the HiBy R3 II (2025) and the HiBy R1. The player is read from
 # /usr/share/web/hostname ("R1" = HiBy R1; anything else, or no file = R3 II (2025), the only player
 # before the R1 port); HIBYOS_MODEL (r3ii_2025 | r1) overrides it for the PC tests. Each player has
 # its own payload folder on the card: ByOS/payload (R3 II) and ByOS/payload-r1 (R1), so that an
@@ -56,8 +57,17 @@ if [ -z "$MODEL" ]; then
     case "$(cat $WEBHOST 2>/dev/null | tr -d '\r\n\t ')" in R1) MODEL=r1 ;; *) MODEL=r3ii_2025 ;; esac
 fi
 # per player: payload folder, theme folders of /usr/resource, the one that must exist, the theme
-# folder of the home screen and its mirror picture, and the value of the dark theme in user.ini
-# (see dark_theme)
+# folder of the home screen and its mirror picture, the value of the dark theme in user.ini
+# (see dark_theme), and two R3 II-only parts:
+#   UI_GUARD    the user.ini guard (userini_guard): it knows the R3 II's settings format only
+#               (hiby_player v1.3: 0xad0 bytes, version 0x0134fe6e). The R1 V2.0 player has
+#               another struct (fields past 0x111c), the shell never keeps a copy of it
+#               (src/health.inc.c), so there is nothing to put back: off.
+#   STOCK_MODE  HiBy's light theme kept when the user picks it (state/theme_light) and the
+#               theme2 bind mounts that make it usable under ByOS (stock_binds). On the R3 II
+#               theme2 is the light theme; on the R1 theme2 is the DARK theme ByOS lives in
+#               (theme1 is its light one), so those mounts would hit ByOS's own theme: off,
+#               the R1 keeps the dark theme forced at every start (dark_theme), as before.
 case "$MODEL" in
   r3ii_2025)
     PL=$SDM/ByOS/payload
@@ -65,14 +75,18 @@ case "$MODEL" in
     STOCK_REQ=layout/theme3
     HOMETH=theme3
     MIRROR_PNG=litegui/theme3/launcher/mirror.png
-    DARK=2 ;;
+    DARK=2
+    UI_GUARD=1
+    STOCK_MODE=1 ;;
   r1)
     PL=$SDM/ByOS/payload-r1
     ALLSUBS="layout/theme2 litegui/theme2"
     STOCK_REQ=layout/theme2
     HOMETH=theme2
     MIRROR_PNG=litegui/theme2/launcher/mirror.png
-    DARK=1 ;;
+    DARK=1
+    UI_GUARD=0
+    STOCK_MODE=0 ;;
   *) echo "hibyos_install.sh: unknown player '$MODEL' (r3ii_2025 or r1)" >&2; exit 1 ;;
 esac
 LOG=$SDM/ByOS/install.log
@@ -613,17 +627,86 @@ pending()
     return 0
 }
 
+# ------------------------------------------------------------------ HiBy's settings (user.ini)
+# hiby_player keeps its settings struct as is in /usr/data/user.ini (0xad0 bytes,
+# docs/research_settings_api.md) and rewrites it in place on every change (fopen "wb" + fwrite
+# + fclose, no fsync: settings_save 0x42a2a0). /usr/data is mounted without -o sync, so a power
+# cut in the seconds after a save can leave it empty; at its next start the player finds no
+# 0xff header (settings_load 0x42ae40), loads its defaults and saves them: light theme, first-run
+# wizard, region and time zone gone. The shell keeps a last-known-good copy (state/user.ini.good,
+# src/health.inc.c); here, before the player starts, it is put back when user.ini is
+#   damaged            missing, shorter than 0xad0 bytes, or without the 0xff header: what makes
+#                      the player load its defaults;
+#   reset to defaults  0xad0 bytes with the header, but version word 0 (the player's fallback
+#                      writes its defaults with version 0 and stamps the version only at its next
+#                      save, 0x42b110) or no region (0x814: set by the first-run wizard, empty
+#                      only in the defaults).
+# The copy is used only if it is complete, of this firmware's format (0xad0 bytes, header 0xff,
+# version 0x0134fe6e: hiby_player v1.3; with any other format all this does nothing) and
+# configured (region set). HiBy's own "Restore factory settings" deletes every entry of /data
+# that is not a dot file (recovery_all.sh), state/ included: a deliberate reset is never undone.
+# Region and time zone (their own files) are put back the same way when missing.
+UI_SIZE=2768
+UI_VER="6e fe 34 01"
+ui_state()   # FILE -> ok | missing | short | header | defaults | other
+{
+    [ -f "$1" ] || { echo missing; return; }
+    s=$(wc -c < "$1" 2>/dev/null | tr -d ' ')
+    [ "${s:-0}" -ge $UI_SIZE ] 2>/dev/null || { echo short; return; }
+    h=$(od -An -tx1 -N 8 "$1" 2>/dev/null | tr '\n' ' ' | tr -s ' ')
+    case "$h" in " ff 00 00 00 "*) ;; *) echo header; return ;; esac
+    v=${h# ff 00 00 00 }; v=${v% }
+    r=$(od -An -tx1 -j 2068 -N 4 "$1" 2>/dev/null | tr -d ' \n')
+    if [ "$v" = "00 00 00 00" ] || [ "$r" = 00000000 ]; then echo defaults; return; fi
+    if [ "$v" = "$UI_VER" ] && [ "$s" = $UI_SIZE ]; then echo ok; return; fi
+    echo other
+}
+userini_guard()
+{
+    [ $UI_GUARD = 1 ] || return 0                # R3 II's v1.3 format only (UI_GUARD above)
+    U=${HIBYOS_USERINI:-$DATA/user.ini}
+    G=$HM/state/user.ini.good
+    mkdir -p $TMPD 2>/dev/null; : > $TMPD/userini_checked     # the shell may keep a new copy this start
+    s=$(ui_state $U)
+    case $s in
+      missing|short|header|defaults)
+        if [ "$(ui_state $G)" != ok ]; then
+            [ $s = defaults ] || [ $s = missing ] || log "ajustes de HiBy: user.ini $s y sin copia buena"
+        elif cp $G $U.byos && [ "$(ui_state $U.byos)" = ok ] && sync && mv -f $U.byos $U; then
+            sync; echo $s > $TMPD/userini_restored
+            log "ajustes de HiBy: user.ini $s -> copia buena restaurada"
+        else
+            rm -f $U.byos; log "ajustes de HiBy: user.ini $s, no se pudo restaurar la copia"
+        fi ;;
+    esac
+    D=$(dirname $U)
+    if [ ! -s $D/region ] && [ -s $HM/state/region.good ]; then
+        cp $HM/state/region.good $D/region.byos && sync && mv -f $D/region.byos $D/region && sync && log "ajustes de HiBy: region restaurada"
+    fi
+    z=$(cat $HM/state/localtime.good 2>/dev/null)
+    if [ ! -e $D/localtime ] && [ -n "$z" ] && [ -f "$z" ]; then
+        ln -sfn "$z" $D/localtime && sync && log "ajustes de HiBy: zona horaria restaurada ($z)"
+    fi
+    return 0
+}
+
 # ByOS is drawn for the player's dark theme (theme3; R1 theme2). After a factory reset the player starts
 # with the light one and its menus show over ByOS. user.ini is the player's settings struct as
 # is (docs/research_settings_api.md); the UI theme is the 32-bit value at 0x1c (2 = dark,
 # found by comparing the file before and after changing it in the stock settings). On the R1 the
 # dark theme is theme2 and its value is 1 (DARK, set per player above; same offsets).
+# A light theme the user picked in HiBy's own settings while ByOS ran (state/theme_light, kept by
+# the shell, src/health.inc.c) is respected: the player then runs in "stock mode" (stock_binds).
+# R3 II only (STOCK_MODE): on the R1 the dark theme is forced at every start, as before (see
+# STOCK_MODE above).
 dark_theme() {
-    U=${HIBYOS_USERINI:-/usr/data/user.ini}
+    U=${HIBYOS_USERINI:-$DATA/user.ini}
     [ -f $U ] || return 0
     [ "$(wc -c < $U)" -ge 32 ] || return 0
     v=$(dd if=$U bs=1 skip=28 count=1 2>/dev/null | od -An -tu1 | tr -d ' ')
-    if [ "$v" != $DARK ]; then
+    if [ $STOCK_MODE = 1 ] && [ -f $HM/state/theme_light ]; then
+        [ "$v" = 1 ] || rm -f $HM/state/theme_light   # back to dark in HiBy: no choice to keep
+    elif [ "$v" != $DARK ]; then
         printf "\\00$DARK" | dd of=$U bs=1 seek=28 count=1 conv=notrunc 2>/dev/null && sync
         log "tema de la interfaz: $v -> $DARK (oscuro)"
     fi
@@ -654,13 +737,65 @@ mem_settle()
 # not fed (it resets in about 30 s). "reboot" only as the last resort.
 restart_player()
 {
+    # the PC simulation (tools/simtest_install.sh sets HIBYOS_HM) must never restart the PC
+    if [ -n "$HIBYOS_HM" ]; then log "simulacion: reinicio omitido"; return 0; fi
     sync
     if pidof hibyguard >/dev/null 2>&1; then
-        mkdir -p $TMPD 2>/dev/null; : > $TMPD/guard_reboot; sleep 45
+        mkdir -p $TMPD 2>/dev/null; : > $TMPD/guard_reboot; sleep 45   # the guard takes this start back (wd_reboot)
     fi
+    boot_uncount
     # an unexpected close (no 'V') leaves the watchdog running unfed
     if echo 1 > /dev/watchdog 2>/dev/null; then sleep 45; fi
     reboot; sleep 30
+}
+# A restart that ByOS asks for is not a failed start: the safe-mode counter that the firmware's
+# hiby_player.sh raised for this start goes back (once; boot_ok as in src/health.inc.c).
+boot_uncount()
+{
+    [ -f $TMPD/boot_ok ] && return 0
+    n=$(cat $FLAGS/.hibymod_bootfail 2>/dev/null); case "$n" in ''|*[!0-9]*) n=0 ;; esac
+    mkdir -p $TMPD 2>/dev/null; echo $n > $TMPD/boot_ok
+    [ $n -gt 0 ] || return 0
+    echo $((n - 1)) > $FLAGS/.hibymod_bootfail.new && mv -f $FLAGS/.hibymod_bootfail.new $FLAGS/.hibymod_bootfail && sync
+    log "reinicio del instalador: este arranque no cuenta (fallos $n -> $((n - 1)))"
+}
+
+# ------------------------------------------------------------------ HiBy's light theme ("stock mode")
+# ByOS is made for the player's dark theme (theme3). In its light theme (user.ini 0x1c = 1,
+# resources theme2), which it gets after a reset to defaults or by the user's choice (dark_theme),
+# the player
+#   - paints its status bar light blue (layout/theme2/topbar/topbar.view, "color":"0xe4f5fe")
+#     under ByOS's white status glyphs (theme/topbar.py makes them for both themes): clock,
+#     volume and battery were invisible, and every ByOS screen that takes HiBy's bar (home, apps,
+#     Music, Now Playing) got a light strip instead of the black bar it recolours;
+#   - shows its own light home instead of the mirror of the ByOS launcher (theme3 only): the
+#     shell never recognised the home (is_home) and the ByOS launcher did not come up;
+#   - draws its dialogs light, so the shell did not recognise them (ByOS sheets).
+# Before the player starts, those theme2 paths get bind mounts: the status bar layout with a black
+# background (rebuilt here from the firmware's own file: no HiBy text in the payload), and the
+# home and dialog layouts of ByOS's theme3. HiBy's own pages keep its light theme; what ByOS reads
+# from the player's frames is the same in both themes. Home and dialogs only while the ByOS
+# launcher will run (the same test as hiby_player.sh: without it the mirror home would be empty).
+stock_binds()
+{
+    [ $STOCK_MODE = 1 ] || return 0              # R3 II only (STOCK_MODE above)
+    [ -n "$(installed_ver)" ] || return 0          # ByOS not installed (yet): nothing of ours in /usr/data
+    tv=$RES/layout/theme2/topbar/topbar.view
+    # in RAM (/tmp), made again at every start: nothing written to flash
+    if [ -f $tv ] && ! mounted $tv && [ "$(grep -c '"color":"0xe4f5fe"' $tv)" = 1 ]; then
+        mkdir -p $TMPD/stock && sed 's/"color":"0xe4f5fe"/"color":"0x000000"/' $tv > $TMPD/stock/topbar2.view &&
+            grep -q '"color":"0x000000"' $TMPD/stock/topbar2.view &&
+            mount -o bind $TMPD/stock/topbar2.view $tv || log "modo claro: no se pudo preparar la barra de estado"
+    fi
+    [ -f $HM/mirror_on ] || return 0
+    if [ -f $HM/preload_ok ] || [ -f $HM/preload_once ]; then :; else return 0; fi
+    [ ! -f $FLAGS/.hibymod_nopreload ] && [ -f $HM/preload/hibymod_disp.so ] && [ -x $HM/shell/hibyshell ] &&
+        [ ! -f $HM/no_shell ] && [ ! -f $HM/no_launcher ] || return 0
+    for s in layout/theme3/launcher litegui/theme3/launcher layout/theme3/dialog; do
+        d=$RES/$(echo $s | sed 's#/theme3/#/theme2/#')
+        [ -d $TH/$s ] && [ -d $d ] && ! mounted $d || continue
+        mount -o bind $TH/$s $d || log "modo claro: no se pudo montar $s"
+    done
 }
 # free blocks of order >= 11 (the HGL buffer's size) in /proc/buddyinfo ("Node 0, zone Normal" then
 # one count per order from 0): a kernel without compaction (HiBy R1 V2.0: no compact_memory) cannot
@@ -677,8 +812,10 @@ case "$1" in
     ;;
   boot)
     clean_partial
+    userini_guard
     dark_theme
     [ -n "$MIRROR_PNG" ] && [ -f $TH/$MIRROR_PNG ] && [ ! -f $HM/mirror_on ] && mirror_apply
+    stock_binds
     if ! sd_ok; then
         # instalado (o sin payload la ultima vez): no se espera a la SD; si hay una version
         # nueva, la instala S95hibymod en cuanto se monte la SD (y reinicia)

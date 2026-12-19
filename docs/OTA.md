@@ -42,7 +42,13 @@ A rootfs script that knows how to delegate checks `/usr/data/hibymod/sys/<name>`
    `HIBYOS_NO_OVERRIDE` is not set;
 2. fewer than 2 failed boots in a row (`/data/.hibymod_bootfail`, counted by the rootfs
    `hiby_player.sh` *before* anything else). A bad override costs at most one failed boot,
-   then the built-in script is used; 3 failed boots still give the existing safe mode;
+   then the built-in script is used; 3 failed boots still give the existing safe mode.
+   Since 1.2.6 a start stops counting as soon as ByOS is really up (the shell runs with the
+   display library, the player has drawn, and the ByOS launcher was shown or 20 s passed;
+   `src/health.inc.c`), restarts ByOS asks for never count, and a player that still crashes in
+   its first 120 s counts again (`src/hibyguard.c`). All of it is in the payload: no firmware
+   change. The firmware's own rules stay (player alive after 120 s → 0; clean power-off,
+   `S95hibymod stop` → 0);
 3. its sha256 equals the line for it in `sys/MANIFEST.sha256`. Both files come from the same
    payload, whose tar is verified (signature + sha256) before installing, and are written with
    the installer's copy-to-`.new`-then-rename. A half-written, damaged or mismatched pair
@@ -187,9 +193,13 @@ build is still byte for byte the client of before the R1 port: format 1 only, `m
   format 2 (a `model` field is required); refuse a document whose model is not the build's
   (a new error, or `OE_FORMAT`). The check runs after the signature, on the signed text;
 - the SD folder and the tar prefix of its model: `payload-r1` / `"payload-r1/"` on the R1
-  (`ota_path(..., "payload-r1")`, `ota/stage/payload-r1`, `ota/previous/payload-r1`), the
+  (`ota_path(..., "payload-r1")`, `ota/stage/payload-r1`, `ota/previous/payload-r1`; the
+  install keeps the other player's `ota/previous/` folder), the
   rest of the flow unchanged (the verified document is still kept as `ota/hibyos-update.json`,
   the name `hibysync` stages); `MODEL` restarts nothing (`ota_path_restart()`: like `VERSION`);
+- `hibysync` (R1 build) announces `MODEL` `R1` in its HELLO and takes the document in
+  `NS_UPDATE` as `hibyos-update.json` or `hibyos-update-r1.json` (the companion apps send the
+  R1's name when the HELLO says `R1`); either is checked by `ota_parse()` after the signature;
 - before installing, compare the extracted `MODEL` (none = r3ii_2025) with the build's (a
   mismatch is `OE_TAR`: nothing is swapped in); a signed document of another player is
   `OE_FORMAT` ("isn't valid") and logged as such;
@@ -200,6 +210,35 @@ A "latest" GitHub release must carry the JSON (and tar) of every player that has
 GitHub serves `latest/download/NAME` only from the latest release, so a release without
 `hibyos-update-r1.json` leaves the R1 without updates until the next one (re-attach the
 previous R1 assets when only one player changed).
+
+### The R1 alpha line (0.x-alpha) next to the R3 II line (1.2.x)
+
+The R1 ships as separate, optional pre-releases (first: `0.1.0-alpha`, never tested on a real
+R1) while the stable apps keep it "coming soon" (`tools/models.json` `"supported": false`).
+
+- **Tags**: the R1 releases are `r1-vX.Y.Z[-alpha]` (`ota_release.py --model r1` default;
+  `--tag` overrides), the R3 II keeps `vX.Y.Z`. Their URLs never share a release.
+- **Channel**: a pre-release is never *latest*, so the alpha payload is built with
+  `make_payload.py --model r1 --channel beta` (`shell/channel` = `beta`): the R1 reads
+  `releases/download/ota-beta/hibyos-update-r1.json`. Each R1 release (alpha or stable) is
+  copied there (`gh release upload ota-beta …/hibyos-update-r1.json --clobber`, printed by the
+  tool); the R3 II's `hibyos-update.json` in `ota-beta` is another file and is not touched. An
+  R1 user who turns *Beta Updates* off reads `latest/download/hibyos-update-r1.json`, which
+  exists only once a stable R1 release is the latest one (until then: "can't check").
+- **Versions** (`ota_vercmp()`; tests: `t_versions` and section 5 of `tests/ota_test.sh`):
+  `0.1.0-alpha < 0.1.1-alpha < 0.2.0 < 1.0.0`, and `0.1.0-alpha < 0.1.0`. A stable R1 release
+  must be higher than every alpha already published (`0.1.0` after `0.1.1-alpha` is a
+  downgrade and is not offered). Pre-release labels compare as text (`alpha < beta < rc`;
+  `alpha.10 < alpha.9`), so alphas bump the patch number. `min_version` and `min_firmware`
+  default to `0.1.0-alpha` for the R1 (the R3 II keeps `0.6.0`). The SD card installer and the
+  shell's card update compare versions for equality only: any other version on the card is
+  installed (the card is the user's explicit choice).
+- **Firmware version**: the R1 firmware made by the Patcher carries the shared rootfs scripts,
+  so its `/usr/bin/hibymod` says "ByOS 1.2.x" (the R3 II line); the R1 payload line is 0.x.
+  `min_firmware` 0.1.0-alpha is below both.
+- **Never on an R3 II**: other file name, format 2 (refused by every R3 II client), tar under
+  `payload-r1/`, payload `MODEL` r1 (installer), and the apps' `models.json` entry
+  (`supported: false`).
 
 ## 3. Security model
 
@@ -263,7 +302,10 @@ Settings › General › Software Update (`src/ota.inc.c`):
      **Restart Now** (reboot), as computed from the manifests.
 - **Restore Previous Version**: swaps `payload` and `ota/previous/payload` and reinstalls
   (always one step; tapping it again goes forward again). The previous copy is kept until an
-  update succeeds, so a failed update keeps the old rollback target.
+  update succeeds, so a failed update keeps the old rollback target. Each player only ever
+  touches its own folder of `ota/previous/` (`payload` or `payload-r1`, kept as
+  `<folder>.old` while an install runs): on a card used by an R3 II and an R1, an update on one
+  keeps the other's rollback copy.
 - **Check Automatically** (weekly, only on Wi-Fi while charging, never installs): implemented
   (`ota_auto_tick()`), shown only when the shell's main loop calls it: add
   `ota_auto_tick();` to the main loop and build with `-DOTA_AUTO_TICK_WIRED`. The result is

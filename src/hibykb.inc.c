@@ -206,7 +206,14 @@ static void hk_redraw(uint16_t *dst, int pressed)
     int top = KB_Y; if (top > H) top = H; if (top < 0) top = 0;
     int keep = top < HK_TOP ? top : HK_TOP;
     fr1_copy(dst, 0, keep);
+#ifdef HM_MODEL_R1
+    /* R1: HiBy's T9 starts at HK_TOP (277), above the ByOS keyboard (KB_Y 299 with the default key
+     * height): that strip is drawn as part of the keyboard and its taps go to the keyboard
+     * (hk_session), not to HiBy's hidden top row ("123" layer: digits drawn below, typed into HiBy) */
+    for (int i = keep * W; i < top * W; i++) dst[i] = KB_C_BG;
+#else
     for (int i = keep * W; i < top * W; i++) dst[i] = 0;
+#endif
     kb_draw(dst, pressed);
 }
 static int hk_session(void)
@@ -238,6 +245,11 @@ static int hk_session(void)
         }
         if (!p.down) continue;
         kb_map(&p);
+#ifdef HM_MODEL_R1
+        /* the strip between HiBy's T9 top and the ByOS keyboard (hk_redraw paints it as keyboard): a
+         * tap there is a tap on the keyboard's top row, never one on HiBy's hidden keys */
+        if (p.y >= HK_TOP && p.y < KB_Y && KB_Y < H) { p.y = KB_Y; cur_y = KB_Y; }
+#endif
         if (p.y >= KB_Y) {
             int k = kb_hit(p.x, p.y);
             int back_empty = k >= 0 && kbk[k].code == K_BACK && e.len == 0;

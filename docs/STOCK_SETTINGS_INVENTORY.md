@@ -196,13 +196,13 @@ config). Ids come from the system on/off table `0x81c020` and the click handler 
 |---|---|---|---|---|---|
 | Bluetooth on/off | on/off | `0x23` (key `bt`) | Settings › Bluetooth | done | — |
 | Search devices / Paired / Available / Unpair / Disconnect | lists | sys_server + bluez | Bluetooth page (bluez via dbus) | done | — |
-| Device name (`bt_name`) | text | `/usr/resource/bt_name` [I] | **MISSING** | ByOS-side: `bluetoothctl system-alias` or the stock file [I] | P3 |
-| **Codec** | SBC, AAC, aptX, LDAC; UAT 1.2M/900K/600K, UAT TWS (other models) | aptX on/off `0x2e` · `0x3b0` · `0x42a87c` / `0x42c384` (`bt_aptx on/off`) | **MISSING** | **(b)** `aptx` | P2 |
-| **LDAC** | LDAC (audio quality) / LDAC Standard (connection) / Prefer LDAC connection (Auto) | `0x43` · `0x454` · `0x42a760` / `0x42bdac` (→ `0x47e8c0`, writes `codec LDAC…` to `/usr/data/alsa.conf`) | **MISSING** | **(b)** `ldac` 0..2 [I mapping] → Bluetooth › device page "Codec" | **P1** (LDAC users) |
-| Bluetooth volume adjust | Increase / Decrease (`bt_vol_adjust.dlg`) | AVRCP via sys_server [I] | **MISSING** | **(c1)** two buttons; or rely on the volume keys | P3 |
-| Bluetooth absolute volume | on/off | not traced (candidate `0x61`, set from `vg_listview_wireless`) [I] | **MISSING** | **(b)** once the id is confirmed | P2 |
-| Bluetooth Volume Sync | on/off | not traced | **MISSING** | **(b)** after tracing | P3 |
-| Bluetooth audio input (receiver/sink mode, `hiby_bt_input.view`) | on/off + "waiting for connection" page | `0x25` · `0x39c` (same busy guard as `bt`); `0x24` · `0x398` related | **MISSING** | **(b)** `btsink` + a simple "receiving" page | P3 |
+| Device name (`bt_name`) | read only | `/usr/resource/bt_name`, shown as the subtitle of HiBy's Bluetooth row; no editor on this firmware [V] (`research_settings_api.md` §12) | footer "Now discoverable as «…»" | done | — |
+| **Codec** (one list, 10 entries) | LDAC (audio quality) / LDAC Standard / Prefer LDAC connection (Auto, default) / UAT 1.2M / UAT 900K / UAT 600K / UAT TWS / aptX / AAC / SBC | `0x43` · `0x454` · `0x42a760` / `0x42bdac`, value = list index 0..9 → `0x47e8c0` rewrites `/usr/data/alsa.conf` (`codec`, `ldac_eqmid`/`uat_eqmid`) and sends `BT:CODEC` for a connected headphone [V] | Bluetooth › AUDIO › Codec; headphones page › Preferred Codec + Codec in Use | **done** (library v12 `btcodec`) | — |
+| aptX on/off | on/off | `0x2e` · `0x3b0` (`bt_aptx on/off`): no caller in this firmware's UI; aptX is Codec value 7 [V] | — | not needed | — |
+| Bluetooth volume adjust | Increase / Decrease (`bt_vol_adjust`) | `BT:CONTROL:<mac> VolumeUp\|VolumeDown` to sys_server → BlueZ `MediaControl1` [V/I] | headphones page › HEADPHONE VOLUME | **done** (ByOS calls `MediaControl1`) | — |
+| Bluetooth absolute volume | — | label unused by the player; the behaviour is Volume Sync. `0x61` is HiBy Link's connection method [V] | — | = Volume Sync | — |
+| Bluetooth Volume Sync | on/off (default on) | `0x88` · `0x8b0` · `0x42a570` / `0x42c68c`: AVRCP absolute volume (`BT:ABSVOL`) instead of software attenuation on Bluetooth output [V] | Bluetooth › AUDIO › Volume Sync | **done** (library v12 `btvolsync`) | — |
+| Bluetooth audio input (receiver/sink mode, `hiby_bt_input.view`) | on/off + "waiting for connection" page | `0x25` · `0x39c` (same busy guard as `bt`): bluealsa restarted as `a2dp-sink` (VM); the mode is owned by the stock view (keep-awake, 250 ms poll, cleanup) [V]; `0x24` · `0x398` is the player's own "BT output active" state | **MISSING** | needs a phone to find who starts playback; then `btsink` + a ByOS page, or HiBy's page (§12) | P3 |
 | Wi-Fi on/off, networks, hidden SSID, forget, info | — | `0x33` + wpa_supplicant | Settings › Wi-Fi (complete) | done | — |
 | DNS settings (`hiby_dns_set.view`) | manual DNS | sys_server [I] | read-only DNS shown | ByOS-side (`resolv.conf` / udhcpc hook) | P3 |
 | Airkiss | — | — | — | **(d)** | — |
@@ -268,15 +268,15 @@ Ranges marked * must be enforced by the library because `setting_set` does not c
     { "carplay",     0x73, 0,   1, 0,       0, 0, 0x42a628, 0x42bf80 },
     { "dtwake",      0x6f, 0,   1, 0,       0, 0, 0x42a648, 0x42bfc0 },
     { "vollock",     0x7a, 0,   1, 0,       0, 0, 0x42a5e0, 0x42bc0c },
-    /* Bluetooth */
-    { "aptx",        0x2e, 0,   1, 0,       0, 0, 0x42a87c, 0x42c384 },
-    { "ldac",        0x43, 0,   2, 0,       0, 0, 0x42a760, 0x42bdac },   /* mapping [I] */
+    /* Bluetooth: done in library v12 as btcodec (0x43, 0..9 = the whole Codec list, not only
+     * LDAC) and btvolsync (0x88); aptx (0x2e) is unused by this firmware's UI.
+     * See research_settings_api.md §12. */
 ```
 
 Before enabling each row:
 - Verify the apply function only touches sysfs, ALSA, sockets or files, as was done for v7.
-  Not yet reviewed: `0x480a00` (DSD), `0x4825a0` (USB role), `0x47e8c0` (LDAC), `0x503620` (EQ),
-  `0x493700` (sort).
+  Not yet reviewed: `0x480a00` (DSD), `0x4825a0` (USB role), `0x503620` (EQ), `0x493700` (sort).
+  (`0x47e8c0`, the codec one, was reviewed for v12: `alsa.conf` and a sys_server datagram.)
 - Check that the value round-trips through `setting_get`.
 - Keys whose set case takes a **pointer** (`0x3a` EQ bands, `0x4e`/`0x50` MSEB values, `0x85`,
   `0x8e` PEQ name) cannot go through the integer `'S'` request. They need a new request form
@@ -383,11 +383,13 @@ Before enabling each row:
 - Buttons work with the screen off `lockkeys` P1.
 - Volume keys work with the screen off `lockvol` (inverted) P1.
 
-**Settings › Bluetooth** (device page "Codec")
-- LDAC quality/standard/auto `ldac` P1.
-- aptX `aptx` P2.
-- Absolute volume P2 (id to trace).
-- Volume sync P3, device name P3, receiver mode `btsink` P3.
+**Settings › Bluetooth** (done 2026-12-19, library v12, `research_settings_api.md` §12)
+- Codec (LDAC quality/standard/auto, UAT ×4, aptX, AAC, SBC) `btcodec`: AUDIO section and the
+  headphones page (Preferred Codec, Codec in Use).
+- Volume Sync = absolute volume `btvolsync`: AUDIO section.
+- Headphone volume up/down (HiBy's "Bluetooth volume adjust"): headphones page.
+- Device name: read only in HiBy too (already shown). aptX switch: unused by this firmware.
+- Still missing: receiver mode (`0x25`), P3, needs a phone to test.
 
 **Settings › USB**
 - USB role Device/Host `usbrole` P2 (confirmation).

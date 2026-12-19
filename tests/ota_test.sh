@@ -191,12 +191,14 @@ rm -f $SRV/.slow
 chk "user pause: PAUSED, more bytes kept" "[ \"$(field "$r" state)\" = PAUSED ] && [ \$(stat -c %s $PART) -gt $((SIZE / 3)) ]"
 chk "the pause resumed with Range" "grep -q '^GET /dl/hibyos-payload-0.9.1.tar bytes=$((SIZE / 3))- 206' $T/http.log"
 GOT=$(stat -c %s $PART)
+mkdir -p $SIM/sd/ByOS/ota/previous/payload-r1 && echo 7.7.7 > $SIM/sd/ByOS/ota/previous/payload-r1/VERSION   # an R1 shares the card
 r=$(op install); echo "     $r"
 chk "resumed again with Range from the kept bytes" "grep -q \"^GET /dl/hibyos-payload-0.9.1.tar bytes=$GOT- 206\" $T/http.log"
 chk "installed 0.9.1, interface restart only" "[ \"$(field "$r" state)\" = DONE ] && [ \"$(field "$r" restart)\" = 1 ] && [ \"\$(cat $H/payload_version)\" = 0.9.1 ]"
 chk "new shell binary in place" "cmp -s $P/0.9.1/bin/hibyshell $H/shell/hibyshell"
 chk "SD payload = 0.9.1, ota/previous = 0.9.0 (boot will not reinstall the old one)" "[ \"\$(sdver)\" = 0.9.1 ] && [ \"\$(prevver)\" = 0.9.0 ]"
 chk "download and staging removed" "[ ! -e $PART ] && [ ! -e $SIM/sd/ByOS/ota/hibyos-payload-0.9.1.tar ] && [ ! -e $SIM/sd/ByOS/ota/stage ]"
+chk "shared card: the R1's rollback copy (ota/previous/payload-r1) survives the R3 II's install" "[ \"\$(cat $SIM/sd/ByOS/ota/previous/payload-r1/VERSION)\" = 7.7.7 ]"
 chk "user state untouched" "userstate"
 touch $T/stamp; sleep 1
 dash $R/overlay/usr/bin/hibyos_install.sh boot; dash $R/overlay/usr/bin/hibyos_install.sh late
@@ -291,7 +293,8 @@ r=$(op check); echo "     $r"
 r=$(op install); echo "     $r"
 chk "INSTALL error" "[ \"$(field "$r" state)\" = ERROR ] && [ \"$(field "$r" err)\" = INSTALL ]"
 chk "0.9.1 installed again (files, payload_version, SD payload)" "[ \"\$(cat $H/payload_version)\" = 0.9.1 ] && cmp -s $P/0.9.1/bin/hibyshell $H/shell/hibyshell && [ \"\$(sdver)\" = 0.9.1 ]"
-chk "the previous version (0.9.2) is still the rollback target" "[ \"\$(prevver)\" = 0.9.2 ] && [ ! -e $SIM/sd/ByOS/ota/previous.old ]"
+chk "the previous version (0.9.2) is still the rollback target" "[ \"\$(prevver)\" = 0.9.2 ] && [ ! -e $SIM/sd/ByOS/ota/previous.old ] && [ ! -e $SIM/sd/ByOS/ota/previous/payload.old ]"
+chk "shared card: the R1's rollback copy survives a failed R3 II install" "[ \"\$(cat $SIM/sd/ByOS/ota/previous/payload-r1/VERSION)\" = 7.7.7 ]"
 chk "built-in installer retried after the override failed" "grep -q 'again with the built-in one' $T/worker.log"
 chk "user state untouched" "userstate"
 
@@ -356,10 +359,12 @@ cp -a $P/0.9.1 $S1/sd/ByOS/payload                                     # an R3 I
 dash $R/overlay/usr/bin/hibyos_install.sh install >/dev/null
 chk "R1: 0.9.0 installed by the installer from ByOS/payload-r1" "[ \"\$(cat $H1/payload_version)\" = 0.9.0 ] && cmp -s $P1/0.9.0/bin/hibyshell $H1/shell/hibyshell"
 printf 'lang en\n' > $H1/shell/launcher.conf; printf 'mine' > $H1/power.conf
-r3card() { [ "$(head -1 $S1/sd/ByOS/payload/VERSION)" = 0.9.1 ] && cmp -s $P/0.9.1/bin/hibyshell $S1/sd/ByOS/payload/bin/hibyshell && [ ! -e $S1/sd/ByOS/ota/previous/payload ]; }
+# the R3 II's payload and its rollback copy (6.6.6, planted below) untouched, nothing else of it created
+r3card() { [ "$(head -1 $S1/sd/ByOS/payload/VERSION)" = 0.9.1 ] && cmp -s $P/0.9.1/bin/hibyshell $S1/sd/ByOS/payload/bin/hibyshell && [ "$(cat $S1/sd/ByOS/ota/previous/payload/VERSION)" = 6.6.6 ] && [ "$(ls $S1/sd/ByOS/ota/previous/payload)" = VERSION ]; }
 userstate1() { grep -q 'lang en' $H1/shell/launcher.conf && [ "$(cat $H1/power.conf)" = mine ]; }
 
 release1 0.9.1 $P1/0.9.1 $P1/0.9.0 || bad "ota_release --model r1 0.9.1"
+mkdir -p $S1/sd/ByOS/ota/previous/payload && echo 6.6.6 > $S1/sd/ByOS/ota/previous/payload/VERSION   # the R3 II's rollback copy (shared card)
 r=$(op1 check); echo "     $r"
 chk "R1 check: 0.9.1 available from hibyos-update-r1.json" "[ \"$(field "$r" state)\" = AVAILABLE ] && [ \"$(field "$r" installed)\" = 0.9.0 ]"
 chk "R1 check went through /latest/download/hibyos-update-r1.json" "grep -q '^GET /latest/download/hibyos-update-r1.json - 302' $T/http.log && grep -q '^GET /dl/hibyos-update-r1.json - 200' $T/http.log"
@@ -372,7 +377,7 @@ r=$(op1 install); echo "     $r"
 chk "R1: resumed with Range" "grep -q \"^GET /dl/hibyos-payload-r1-0.9.1.tar bytes=$((SIZE1 / 2))- 206\" $T/http.log"
 chk "R1: 0.9.1 installed, interface restart only (MODEL restarts nothing)" "[ \"$(field "$r" state)\" = DONE ] && [ \"$(field "$r" restart)\" = 1 ] && [ \"\$(cat $H1/payload_version)\" = 0.9.1 ] && cmp -s $P1/0.9.1/bin/hibyshell $H1/shell/hibyshell"
 chk "R1: SD payload-r1 = 0.9.1, ota/previous/payload-r1 = 0.9.0, stage and download removed" "[ \"\$(sdver1)\" = 0.9.1 ] && [ \"\$(prevver1)\" = 0.9.0 ] && [ \"$(field "$r" prev)\" = 0.9.0 ] && [ ! -e $S1/sd/ByOS/ota/stage ] && [ ! -e $S1/sd/ByOS/ota/hibyos-payload-r1-0.9.1.tar ]"
-chk "R1: the R3 II payload on the card untouched, no ota/previous/payload" "r3card"
+chk "R1: the R3 II payload and its rollback copy (ota/previous/payload) on the card untouched" "r3card"
 chk "R1: user state untouched" "userstate1"
 r=$(op1 check); echo "     $r"
 chk "R1: check again: up to date" "[ \"$(field "$r" state)\" = UPTODATE ]"
@@ -413,6 +418,47 @@ release1 0.9.3 $P1/0.9.3 $P1/0.9.1
 r=$(op1 check); r=$(op1 install); echo "     $r"
 chk "the genuine R1 0.9.3: installed" "[ \"$(field "$r" state)\" = DONE ] && [ \"\$(cat $H1/payload_version)\" = 0.9.3 ] && [ \"\$(prevver1)\" = 0.9.1 ] && r3card && userstate1"
 release1 0.9.4 $P1/0.9.2 2>/dev/null; chk "ota_release --model r1 refuses a payload of another version" "[ ! -e $T/rel1/0.9.4/hibyos-update-r1.json ]"
+
+echo; echo "=== 5. HiBy R1 alpha line (0.1.0-alpha -> 0.1.1-alpha -> a stable release; tags r1-vX, beta channel)"
+$PY $R/tests/ota_mkpayload.py $P1/a010 0.1.0-alpha --model r1 --shell 4 --override
+$PY $R/tests/ota_mkpayload.py $P1/a011 0.1.1-alpha --model r1 --shell 5 --override
+$PY $R/tests/ota_mkpayload.py $P1/s010 0.1.0 --model r1 --shell 6 --override
+$PY $R/tests/ota_mkpayload.py $P1/s020 0.2.0 --model r1 --shell 7 --override
+# the tool's R1 defaults (no --url-base: the GitHub URLs) and the R3 II's, unchanged
+$PY $R/tools/ota_release.py --model r1 --key $FIX/test1.key --changelog $T/cl.json --version 0.1.0-alpha --payload $P1/a010 \
+    --out $T/rela/def --allow-key-mismatch > $T/rela_def.txt 2>&1
+J=$T/rela/def/hibyos-update-r1.json
+chk "ota_release --model r1 0.1.0-alpha: URLs under the tag r1-v0.1.0-alpha" "grep -q '\"url\": \"https://github.com/Grohle/hibyos/releases/download/r1-v0.1.0-alpha/hibyos-payload-r1-0.1.0-alpha.tar\"' $J && grep -q '\"firmware_url\": \"https://github.com/Grohle/hibyos/releases/tag/r1-v0.1.0-alpha\"' $J"
+chk "... min_version and min_firmware 0.1.0-alpha (the first release of the R1 line)" "grep -q '\"min_version\": \"0.1.0-alpha\"' $J && grep -q '\"min_firmware\": \"0.1.0-alpha\"' $J"
+chk "... printed: a pre-release, never latest, and its copy to ota-beta (the R1's beta channel)" "grep -q 'gh release create r1-v0.1.0-alpha .*--prerelease --latest=false\$' $T/rela_def.txt && grep -q 'gh release upload ota-beta .*hibyos-update-r1.json\" --clobber' $T/rela_def.txt && ! grep -q -- '--latest\$' $T/rela_def.txt"
+chk "... notes titled for the R1" "[ \"\$(head -1 $T/rela/def/notes.md)\" = '# ByOS for the HiBy R1 0.1.0-alpha' ]"
+$PY $R/tools/ota_release.py --key $FIX/test1.key --changelog $T/cl.json --version 0.9.1 --payload $P/0.9.1 --out $T/rela/r3 --allow-key-mismatch > $T/rela_r3.txt 2>&1
+chk "the R3 II defaults are unchanged (tag v0.9.1, min 0.6.0, --latest, title ByOS 0.9.1)" "grep -q '\"url\": \"https://github.com/Grohle/hibyos/releases/download/v0.9.1/hibyos-payload-0.9.1.tar\"' $T/rela/r3/hibyos-update.json && grep -q '\"min_version\": \"0.6.0\"' $T/rela/r3/hibyos-update.json && grep -q '\"min_firmware\": \"0.6.0\"' $T/rela/r3/hibyos-update.json && grep -q 'gh release create v0.9.1 .*--title \"ByOS 0.9.1\" .*--latest\$' $T/rela_r3.txt && ! grep -q ota-beta $T/rela_r3.txt && [ \"\$(head -1 $T/rela/r3/notes.md)\" = '# ByOS 0.9.1' ]"
+$PY $R/tools/ota_release.py --model r1 --key $FIX/test1.key --changelog $T/cl.json --version 0.2.0 --payload $P1/s020 --out $T/rela/st --allow-key-mismatch > $T/rela_st.txt 2>&1
+chk "a stable R1 release: tag r1-v0.2.0, latest, with the reminder to attach the R3 II's document" "grep -q 'gh release create r1-v0.2.0 .*--latest\$' $T/rela_st.txt && grep -q \"attach the R3 II's current hibyos-update.json\" $T/rela_st.txt"
+# the device: the card installs 0.1.0-alpha (any version other than the installed one), then the online updates
+rm -rf $S1/sd/ByOS/payload-r1; cp -a $P1/a010 $S1/sd/ByOS/payload-r1
+dash $R/overlay/usr/bin/hibyos_install.sh install >/dev/null
+chk "R1: 0.1.0-alpha installed from ByOS/payload-r1 (the R3 II's ByOS/payload on the card untouched)" "[ \"\$(cat $H1/payload_version)\" = 0.1.0-alpha ] && cmp -s $P1/a010/bin/hibyshell $H1/shell/hibyshell && r3card"
+chk "installer status names it" "dash $R/overlay/usr/bin/hibyos_install.sh status | grep -q '0.1.0-alpha'"
+release1 0.1.0-alpha $P1/a010 || bad "ota_release --model r1 0.1.0-alpha"
+r=$(op1 check); echo "     $r"
+chk "R1 0.1.0-alpha: its own release document: up to date" "[ \"$(field "$r" state)\" = UPTODATE ] && [ \"$(field "$r" installed)\" = 0.1.0-alpha ]"
+release1 0.1.1-alpha $P1/a011 $P1/a010 || bad "ota_release --model r1 0.1.1-alpha"
+r=$(op1 check); echo "     $r"
+chk "R1 check: 0.1.1-alpha available over 0.1.0-alpha" "[ \"$(field "$r" state)\" = AVAILABLE ]"
+r=$(op1 install); echo "     $r"
+chk "R1: 0.1.1-alpha installed (interface restart), previous = 0.1.0-alpha" "[ \"$(field "$r" state)\" = DONE ] && [ \"\$(cat $H1/payload_version)\" = 0.1.1-alpha ] && [ \"\$(prevver1)\" = 0.1.0-alpha ] && cmp -s $P1/a011/bin/hibyshell $H1/shell/hibyshell && r3card && userstate1"
+release1 0.1.0 $P1/s010 $P1/a011 || bad "ota_release --model r1 0.1.0"
+r=$(op1 check); echo "     $r"
+chk "a stable 0.1.0 after 0.1.1-alpha is OLDER (NEWER installed): a stable release must be above every alpha" "[ \"$(field "$r" state)\" = NEWER ]"
+r=$(op1 install); echo "     $r"
+chk "... and is not installed without Install Anyway (DOWNGRADE)" "[ \"$(field "$r" err)\" = DOWNGRADE ] && [ \"\$(cat $H1/payload_version)\" = 0.1.1-alpha ]"
+release1 0.2.0 $P1/s020 $P1/a011 || bad "ota_release --model r1 0.2.0"
+r=$(op1 check); echo "     $r"
+chk "R1 check: the stable 0.2.0 available over 0.1.1-alpha" "[ \"$(field "$r" state)\" = AVAILABLE ]"
+r=$(op1 install); echo "     $r"
+chk "R1: 0.2.0 installed over the alpha" "[ \"$(field "$r" state)\" = DONE ] && [ \"\$(cat $H1/payload_version)\" = 0.2.0 ] && [ \"\$(prevver1)\" = 0.1.1-alpha ] && r3card && userstate1"
 
 echo; echo "worker log: $T/worker.log ($T/worker_r1.log), server log: $T/http.log"
 [ $fails = 0 ] && echo "ALL OK" || echo "$fails FAILURES"

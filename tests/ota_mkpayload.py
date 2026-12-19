@@ -12,8 +12,8 @@ fake files; the real installer accepts them).
   --bad-manifest one md5 in MANIFEST.md5 is wrong (the installer must refuse the payload)
   --no-launcher-view  consistent payload that the installer gives up on half-way (after
                  copying files): tests the recovery of the previous version
-  --model r1     a HiBy R1 payload (SD folder ByOS/payload-r1): MODEL file "r1", no theme/ or
-                 mirror/ (the R1 payload carries none yet, like make_payload.py --model r1)
+  --model r1     a HiBy R1 payload (SD folder ByOS/payload-r1): MODEL file "r1", its theme/ and
+                 mirror/ in theme2 (its dark theme, as make_payload.py --model r1), no topbar
   --model-file S write S into MODEL whatever --model says ("" = no MODEL file): payloads that
                  name another player, for the refusal tests
 """
@@ -55,14 +55,15 @@ F = {
     "Pictures/Aurora.png": b"PNG aurora",
 }
 if a.model == "r1":
-    F = {k: v for k, v in F.items() if not k.startswith(("theme/", "mirror/"))}
+    F = {k.replace("/theme3/", "/theme2/"): v for k, v in F.items() if not k.endswith("/topbar.view")}
     F["MODEL"] = b"r1\n"
 if a.model_file is not None:
     F.pop("MODEL", None)
     if a.model_file:
         F["MODEL"] = a.model_file.encode() + b"\n"
 if a.no_launcher_view:
-    del F["theme/layout/theme3/launcher/hiby_launcher_apps.view"]
+    for k in [k for k in F if k.startswith("theme/layout/") and k.endswith("/launcher/hiby_launcher_apps.view")]:
+        del F[k]
 if a.override:
     with open(INST, "rb") as f:
         s = f.read().replace(b"\r\n", b"\n")

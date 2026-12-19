@@ -276,6 +276,11 @@ def main():
                         # built from (a kernel added to an earlier ByOS version), else the release tag
                         "source": a.kernel_source or "https://github.com/Grohle/hibyos/tree/v" + version + "/os/kernel44"})
         kernel_entries.append((kpath, kdata))
+        # the boot guard's userland half: added to the firmware only with the ByOS kernel
+        # (find_kernel_overlay() and patch() in tools/hibyos_patcher.py)
+        kov = overlay_files(build, patcher.find_kernel_overlay(overlay))
+        kernel_overlay = [{"path": p, "mode": mode, "size": len(d), "sha256": sha256(d)} for p, d, mode in kov]
+        kernel_entries += [("kernel_overlay/" + p, d) for p, d, _m in kov]
 
     ov = overlay_files(build, overlay)
     steps = steps_from(build, vendor_edits)
@@ -324,6 +329,7 @@ def main():
     }
     if kernels:
         meta["kernels"] = kernels
+        meta["kernel_overlay"] = kernel_overlay
 
     entries = [("bundle.json", (json.dumps(meta, indent=1, ensure_ascii=False) + "\n").encode())]
     entries += [("overlay/" + p, d) for p, d, _m in ov]

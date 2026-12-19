@@ -49,8 +49,17 @@ What each player gets (`--model`, default `r3ii_2025`; `tools/build.py` has the 
 | `BIN_PATCHES` | all, as before | only where the file exists (the ES9219 module is R3 II only) |
 | rootfs limit | 0x2D00000 × 0.95 | the same (same partition) |
 
-The R1 is refused while `"supported"` is `false`; developers of the port build it with the
-hidden `--allow-unsupported` flag (`hibyos_patcher.py --model r1 --allow-unsupported r1.upt`).
+The R1 is refused while `"supported"` is `false`. The R1 alpha (a separate, optional pre-release,
+never tested on a real R1) is built with the hidden `--allow-unsupported` flag
+(`hibyos_patcher.py --model r1 --allow-unsupported r1.upt`) **and** a typed confirmation: once
+the file is recognised as the official R1 V2.0, the Patcher shows the alpha warning and writes
+nothing unless the user types `R1 ALPHA AT MY OWN RISK` (case and extra spaces ignored) at the
+keyboard. Without a terminal (stdin is not a TTY), an empty answer or any other text it stops
+("Nothing was changed"). The hidden `--accept-alpha-risk` skips the typing for automated tests
+only. The R3 II path never reaches this code (its output is byte for byte the same).
+`python tools/build_patcher.py --alpha-model r1 --alpha-version 0.1.0-alpha` packages the same
+Patcher as `ByOS-R1-Patcher-0.1.0-alpha-python.zip` (and `-windows.zip` on Windows) with an R1
+README (the warnings, the exact command and the phrase).
 
 Before anything is read the Patcher prints which file it starts from ("HiBy R3 II (2025),
 official firmware v1.3 of 2 March 2026 (r3ii_2025.upt, 46,759,936 bytes, md5 …)") and HiBy's
@@ -86,6 +95,12 @@ against the intended kernel, and `/etc/hibymod_build` gets a second line:
 `kernel=byos 4.4.94+ (byos@k4) #1 PREEMPT … sha256=<published image> dtb_md5=<device tree>`.
 Without `--kernel` the output is byte for byte what it was before this option existed. The
 kernel is GPL-2.0: its source offer is in `THIRD_PARTY_NOTICES.md`, section 9.
+
+With the ByOS kernel the Patcher also adds the files of `overlay_kernel/`, right after
+`overlay/`. Today that is only `etc/init.d/S00bootguard`, the userland half of the kernel's boot
+guard: it reports healthy and offers the recovery key. Builds with HiBy's kernel never get it.
+In the app bundle these files are `kernel_overlay` (`export_bundle.py`, `Bundle.kt`) and are
+applied the same way. Design and VM evidence: `docs/research_bootloader.md` §10–§11.
 
 ## How it works
 
