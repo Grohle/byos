@@ -90,6 +90,12 @@ function localDir(p, what) {
   return p;
 }
 
+// A player of the table (tools/models.json ids: lower case, digits, "_").
+function modelId(m) {
+  if (typeof m !== 'string' || !/^[a-z0-9_]{1,32}$/.test(m)) throw new UsageError('model: a player id');
+  return m;
+}
+
 // A file the runner made in its cache (catalogue, selection, plan).
 function localFile(p, what) {
   if (typeof p !== 'string' || !path.isAbsolute(p)) throw new UsageError(`${what}: the runner's file must be an absolute path`);
@@ -399,10 +405,24 @@ export function buildArgs(command, params = {}, globals = {}) {
         }
         a.push('--from', params.from);
       }
+      if (params.model !== undefined) a.push('--model', modelId(params.model));
       break;
     case 'build':
       a.push('build');
       if (params.force) a.push('--force');
+      if (params.model !== undefined) a.push('--model', modelId(params.model));
+      // the optional ByOS kernel (experimental, not recommended): only with the acknowledgement
+      if (params.kernel !== undefined) {
+        if (params.kernel !== 'byos' && params.kernel !== 'stock') throw new UsageError('kernel: stock or byos');
+        if (params.kernel === 'byos') {
+          if (params.acceptKernelRisk !== true) throw new UsageError('kernel: the ByOS kernel needs the acknowledgement of its warning');
+          a.push('--kernel', 'byos', '--accept-kernel-risk');
+        }
+      }
+      break;
+    // which player is on the cable (its own files over adb)
+    case 'model-detect':
+      a.push('model-detect');
       break;
     // "Start Over": the build steps go, the checked official firmware stays
     case 'build-clean':

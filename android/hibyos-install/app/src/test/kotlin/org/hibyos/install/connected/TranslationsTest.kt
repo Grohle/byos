@@ -61,6 +61,12 @@ class TranslationsTest {
         check("strings_backup.xml", 40)
     }
 
+    /** The player (chosen or detected), the exact official firmware, and the optional ByOS kernel. */
+    @Test
+    fun frenchAndSpanishHaveEveryModelAndKernelText() {
+        check("strings_models.xml", 50)
+    }
+
     private fun check(file: String, atLeast: Int) {
         val dir = res()
         val en = read(File(dir, "values/$file"))

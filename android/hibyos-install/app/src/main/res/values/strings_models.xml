@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Which player, the exact official firmware a clean install starts from, the optional ByOS kernel. -->
+<resources>
+    <!-- the player -->
+    <string name="model_title">Your Player</string>
+    <string name="model_h">Which HiBy do you have?</string>
+    <string name="model_row">Player</string>
+    <string name="model_choose">Choose your player</string>
+    <string name="model_choose_button">Choose Your Player</string>
+    <string name="model_none_sub">ByOS asks, so it never builds for the wrong player.</string>
+    <string name="model_by_you">Chosen by you</string>
+    <string name="model_from_file">Found in the firmware file</string>
+    <string name="model_from_wifi">Found on the player over Wi-Fi</string>
+    <string name="model_soon">Coming soon</string>
+    <string name="model_soon_sub">ByOS for this player is not ready yet.</string>
+    <string name="model_footer">You can change this at any time. If ByOS finds another player than the one you chose, it stops and asks.</string>
+    <string name="model_conflict">ByOS found the %1$s, not the %2$s. Check which player you have and choose it here.</string>
+    <string name="model_conflict_none">The firmware file and the player do not agree. Check which player you have and choose it here.</string>
+
+    <!-- the official firmware a clean install starts from -->
+    <string name="fw_from_h">ByOS starts from</string>
+    <string name="fw_from_footer">Only this exact file is accepted. If you do not have it, download it from HiBy\'s page.</string>
+    <string name="fw_md5">MD5</string>
+
+    <!-- a file that is not that firmware, by what it is -->
+    <string name="fw_wrong_model_title">This file is for the %1$s</string>
+    <string name="fw_wrong_model_text">You need the official firmware of your player: **%1$s**.</string>
+    <string name="fw_soon_title">This file is for the %1$s</string>
+    <string name="fw_soon_text">ByOS for the %1$s is coming soon. It cannot be installed yet.</string>
+    <string name="fw_version_title">This is firmware v%1$s</string>
+    <string name="fw_version_text">ByOS starts only from **%1$s**. Download that exact file from HiBy.</string>
+    <string name="fw_byos_title">This is a ByOS firmware</string>
+    <string name="fw_byos_text">It was made by ByOS, not by HiBy. ByOS starts from HiBy\'s own file: **%1$s**.</string>
+    <string name="fw_modified_title">This file was changed</string>
+    <string name="fw_modified_text">It looks like the right firmware, but it is not HiBy\'s original file. Download it again from HiBy: **%1$s**.</string>
+    <string name="fw_damaged_title">This file is damaged</string>
+    <string name="fw_damaged_text">Part of it is broken. Download it again from HiBy: **%1$s**.</string>
+    <string name="fw_notfw_title">This is not a HiBy firmware file</string>
+    <string name="fw_notfw_text">ByOS needs **%1$s**, the update file HiBy publishes.</string>
+    <string name="fw_unknown_title">ByOS does not know this player</string>
+    <string name="fw_unknown_text">This firmware is for a player ByOS does not support. ByOS needs **%1$s**.</string>
+
+    <!-- the optional ByOS kernel -->
+    <string name="kernel_h">Experimental</string>
+    <string name="kernel_row">ByOS kernel</string>
+    <string name="kernel_row_sub">Not recommended. Off unless you turn it on.</string>
+    <string name="kernel_row_none">Not included in these ByOS files.</string>
+    <string name="kernel_title">ByOS Kernel</string>
+    <string name="kernel_hero_title">Not recommended</string>
+    <string name="kernel_hero_text">This is an experiment. Most people should keep HiBy\'s kernel.</string>
+    <string name="kernel_risk_h">Before you turn it on</string>
+    <string name="kernel_risk_1">It replaces your player\'s system kernel, the core of its software.</string>
+    <string name="kernel_risk_2">It was tested only in an emulator, never on a real player.</string>
+    <string name="kernel_risk_r3">If it does not start, there is no button combination to recover the HiBy R3 II (2025) today. **Your player may become unusable.**</string>
+    <string name="kernel_risk_r1">If it does not start on the HiBy R1, hold Vol+ while you switch it on: that starts HiBy\'s recovery.</string>
+    <string name="kernel_ack">I understand that my player may stop working.</string>
+    <string name="kernel_use">Use the ByOS Kernel</string>
+    <string name="kernel_keep">Keep HiBy\'s Kernel</string>
+    <string name="kernel_source_h">Source code</string>
+    <string name="kernel_source">The ByOS kernel is free software under the GNU General Public License, version 2. Its complete source code is the Ingenic X1600 kernel, the compas-kernel patches, and the ByOS patches, settings and build script in os/kernel44 of the ByOS project. You can get it there, or ask the ByOS project for a copy. The device tree (the description of your player\'s hardware) is not part of it: the app takes it from your own firmware, on this phone.</string>
+    <string name="kernel_source_open">Open the Source Code</string>
+    <string name="kernel_version">Version</string>
+    <string name="kernel_size">Size</string>
+    <string name="patch_kernel_row">Kernel</string>
+    <string name="patch_kernel_byos">ByOS (experimental)</string>
+    <string name="patch_kernel_stock">HiBy\'s own</string>
+
+    <!-- a player on Wi-Fi that is another model than the build -->
+    <string name="wifi_model_conflict">This player says it is the %1$s. ByOS was built for the %2$s, so nothing is sent.</string>
+</resources>

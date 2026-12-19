@@ -1,0 +1,26 @@
+ByOS: the X1600 no longer forces CONFIG_BUILTIN_DTB (MACH_INGENIC and SOC_X1600 selected it).
+With it off (config/appended-dtb.fragment) no device tree is built into the kernel; the DTB
+comes from the user's own firmware at patch time and is found as a raw appended DTB.
+BUILTIN_DTB has no prompt, so without these selects it is off: build.sh applies this patch only
+in profile k4-cpufreq-nodtb; the other profiles are unchanged.
+
+--- a/arch/mips/Kconfig	2026-12-18 19:02:43.614332012 +0100
++++ b/arch/mips/Kconfig	2026-12-18 19:02:43.633956265 +0100
+@@ -308,7 +308,6 @@
+ 	select ARCH_REQUIRE_GPIOLIB
+ 	select COMMON_CLK
+ 	select GENERIC_IRQ_CHIP
+-	select BUILTIN_DTB
+ 	select USE_OF
+ 	select LIBFDT
+ 
+--- a/arch/mips/xburst/Kconfig	2026-12-18 19:02:43.618256863 +0100
++++ b/arch/mips/xburst/Kconfig	2026-12-18 19:02:43.633956265 +0100
+@@ -78,7 +78,6 @@
+ 	select CLK_X1600
+ 	select CLKSRC_OF
+ 	select PINCTRL
+-	select BUILTIN_DTB
+ 	select CLKDEV_LOOKUP
+ 	select PINCTRL_INGENIC
+ 	select PINCTRL_INGENIC_LEGACY_GPIO

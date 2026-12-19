@@ -60,7 +60,7 @@ BASE_FRAGMENTS="stock-required.fragment stock-parity.fragment"
 
 SDK_TARBALL=""; SDK_DIR=""; STOCK_XIMAGE=""; STOCK_ROOTFS=""; PROFILE=baseline
 MODEL=r3ii_2025; NAME=""; WORK=${WORK:-$HOME/hiby/os-work/kernel44/build}; JOBS=$(nproc)
-EXTRA_FRAGMENTS=(); EXTRA_PATCHES=(); KEEP_TREE=0
+EXTRA_FRAGMENTS=(); EXTRA_PATCHES=(); KEEP_TREE=0; NODTB=0
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--sdk-tarball) SDK_TARBALL=$2; shift ;;
@@ -87,7 +87,12 @@ k4) KIT_SEL="$BASE_KIT 0013"; FRAGS="$BASE_FRAGMENTS zram.fragment"
 	LOCAL="0002-oom-recheck-watermark-before-kill.patch" ;;
 k4-cpufreq) KIT_SEL="$BASE_KIT 0013"; FRAGS="$BASE_FRAGMENTS zram.fragment cpufreq.fragment"
 	LOCAL="0001-x1600-cpufreq-cpccr-divider.patch 0002-oom-recheck-watermark-before-kill.patch" ;;
-*) echo "--profile baseline|k4|k4-cpufreq" >&2; exit 2 ;;
+# the publishable image: k4-cpufreq with no device tree inside (appended-dtb.fragment, patches/0003-0005,
+# tools/dtb_slot.py); the Patcher puts the user's own DTB into its empty slot
+k4-cpufreq-nodtb) KIT_SEL="$BASE_KIT 0013"; FRAGS="$BASE_FRAGMENTS zram.fragment cpufreq.fragment appended-dtb.fragment"
+	LOCAL="0001-x1600-cpufreq-cpccr-divider.patch 0002-oom-recheck-watermark-before-kill.patch 0003-zcompressed-dtb-slot.patch 0004-x1600-builtin-dtb-optional.patch 0005-xburst-appended-dtb-keeps-cmdline.patch"
+	NODTB=1 ;;
+*) echo "--profile baseline|k4|k4-cpufreq|k4-cpufreq-nodtb" >&2; exit 2 ;;
 esac
 NAME=${NAME:-$MODEL-$PROFILE}
 [ -f "$STOCK_XIMAGE" ] || { echo "--stock-ximage: the stock kernel image of YOUR firmware (from the .upt or mtd1)" >&2; exit 2; }
@@ -197,7 +202,11 @@ echo "=== building xImage with $JOBS jobs ==="
 # reproducible: fixed build stamp (uname -v) and uImage header time (mkimage)
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-1767225600}
 export KBUILD_BUILD_USER=byos KBUILD_BUILD_HOST=k4 KBUILD_BUILD_TIMESTAMP="${KBUILD_BUILD_TIMESTAMP:-Thu Jan  1 00:00:00 UTC 2026}"
-time "${MK[@]}" -j"$JOBS" xImage
+if [ "$NODTB" = 1 ]; then
+	time "${MK[@]}" -j"$JOBS" "BYOS_DTB_SLOT=python3 $HERE/tools/dtb_slot.py" xImage
+else
+	time "${MK[@]}" -j"$JOBS" xImage
+fi
 IMG=arch/mips/boot/zcompressed/xImage
 [ -f "$IMG" ] || IMG=arch/mips/boot/compressed/xImage
 cp "$IMG" "$OUT/xImage-$NAME"
@@ -210,7 +219,17 @@ VERMAGIC=$(strings vmlinux | grep -m1 -E '^4\.4\.94\+ ' || true)
 echo "  vermagic: $VERMAGIC"
 [ "$VERMAGIC" = "4.4.94+ preempt mod_unload MIPS32_R2 32BIT " ] || [ "$VERMAGIC" = "4.4.94+ preempt mod_unload MIPS32_R2 32BIT" ] \
 	|| { echo "ABORT: vermagic differs from the stock modules'" >&2; exit 1; }
-python3 "$HERE/tools/stock_extract.py" --ximage "$OUT/xImage-$NAME" --dtb "$OUT/built-$NAME.dtb" --check-dtb "$OUT/stock-$NAME.dtb"
+if [ "$NODTB" = 1 ]; then
+	# no device tree in the image, an empty slot where the Patcher puts the user's own; then the
+	# Patcher's graft of the stock DTB must give back exactly the stock DTB
+	python3 "$HERE/tools/dtb_slot.py" check "$OUT/xImage-$NAME"
+	! grep -q '^CONFIG_BUILTIN_DTB=y' .config || { echo "ABORT: BUILTIN_DTB still set" >&2; exit 1; }
+	python3 "$HERE/../../tools/byos_kernel.py" graft --image "$OUT/xImage-$NAME" --dtb "$OUT/stock-$NAME.dtb" --out "$WORK/graft-test.img"
+	python3 "$HERE/tools/stock_extract.py" --ximage "$WORK/graft-test.img" --check-dtb "$OUT/stock-$NAME.dtb"
+	rm -f "$WORK/graft-test.img"
+else
+	python3 "$HERE/tools/stock_extract.py" --ximage "$OUT/xImage-$NAME" --dtb "$OUT/built-$NAME.dtb" --check-dtb "$OUT/stock-$NAME.dtb"
+fi
 SIZE=$(stat -c %s "$OUT/xImage-$NAME"); STOCK_SIZE=$(stat -c %s "$STOCK_XIMAGE")
 echo "  xImage: $SIZE bytes (stock $STOCK_SIZE, kernel partition 5242880)"
 [ "$SIZE" -le 5242880 ] || { echo "ABORT: xImage larger than the 5 MiB kernel partition" >&2; exit 1; }

@@ -463,7 +463,32 @@ makes are removed, and never the official firmware. The patch takes a few second
 Wrong firmware: `error verify`. No firmware yet: `error usage`.
 
 Result: `out`, `upt`, `size`, `md5`, `sha256`, `hibyos_version`, `build_id`, `files` (files
-in the ByOS folder), `sd_size`, `cached`.
+in the ByOS folder), `sd_size`, `cached`, `kernel` (`stock` or `byos`).
+
+### Players and the optional ByOS kernel
+
+- `build-info` also gives `model` (the player these ByOS files build for), `models` (every
+  player of `tools/models.json`: `id`, `name`, `supported`, `buildable`, `stock` with the exact
+  official firmware's `label`, `version`, `file`, `size`, `md5`, `sha256`, `page`, or null for a
+  player coming soon, `recovery`, `identify`) and `kernel` (the ByOS kernel these files carry:
+  `version`, `size`, `sha256`, `source`; null when they carry none).
+- `firmware-fetch --model ID` and `build --model ID`: the player the user named. A player
+  coming soon is `error verify` with `reason: "model_not_supported"`; another player than the
+  one these files build for, `reason: "wrong_model"`; an unknown id, `error usage`
+  `reason: "unknown_model"`.
+- A refused `firmware-fetch --from` file says what it is: `reason` is one of `not_firmware`,
+  `damaged`, `unknown_model`, `wrong_model`, `model_not_supported`, `byos_build`,
+  `wrong_version`, `modified`, with `file_model`, `file_version` and `expected` (the label).
+- `build --kernel byos --accept-kernel-risk [--kernel-image XIMAGE]`: the experimental,
+  not recommended ByOS kernel (docs/PATCHER.md). Without `--accept-kernel-risk`: `error usage`
+  `reason: "kernel_not_accepted"`; bundle without a kernel: `reason: "no_kernel"`. A build with
+  the ByOS kernel has its own `build.stamp` (it is never reused for a build without it, nor the
+  other way round).
+- `model-detect [--device usb:SERIAL]`: which player is on the cable, from its own files read
+  over adb (`/usr/share/web/hostname`, `/usr/resource/hostname`, the `device` of
+  `/usr/resource/config.json`). Result: `model` (null when the files disagree or cannot be
+  read: then `ask: true`), `conflict`, `supported`, `firmware_version`, `byos`, `byos_kernel`,
+  `signals`. It never guesses.
 
 ### build-clean
 

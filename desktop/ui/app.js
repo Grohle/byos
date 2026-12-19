@@ -5,6 +5,7 @@
 import { t, setLang, getLang, detectLang, LANGS, errorMessage } from '/i18n.js';
 import { checkPath } from '/btp-path.js';
 import { emptyFlow, applyInfo, startStep, applyEvent, finishStep, fraction, STEPS } from '/build-flow.js';
+import { adbSignals, buildParams, decideModel, modelById, modelsOf, usbSignals } from '/models.js';
 import {
   ageText, computerOpened, demoMedia, ICONS, icon, initMedia, libraryChanged, mediaDeviceChanged, mediaLocation, mediaTabOpened,
   messageCard, readMediaLocation, renderMedia, setDeviceView, toast,
@@ -53,6 +54,9 @@ const state = {
   scanning: false,
   // Updates page: "build-info", the build-and-install steps, the job that runs now.
   upd: { info: null, flow: emptyFlow(), running: false, job: null, demo: null },
+  // the player (chosen by hand, kept; or detected), and the optional ByOS kernel (off; on only after its warning)
+  player: { manual: null, signals: [] },
+  kernel: { on: false, acknowledged: false },
   // Updates page: the check for a newer ByOS (bundle-update)
   bc: { phase: 'idle' },
   // Updates page: the published ByOS versions (bundle-update --list / --pick) and the beta switch
@@ -557,6 +561,151 @@ async function loadBuildInfo() {
   // A finished install stays on screen; otherwise the steps start from what is already there.
   if (state.upd.flow.phase !== 'done') state.upd.flow = applyInfo(emptyFlow(), final);
   renderUpdates();
+  detectPlayer();
+}
+
+// ---- which player: chosen by hand (kept), or detected; never guessed -------------------------------
+// Windows' USB descriptors (DAC mode names the model; storage mode does not) and, for a HiBy on the
+// cable with ByOS, its own files over adb (byos-cli model-detect).
+
+function playerChoice() {
+  return decideModel(state.player.signals, state.player.manual);
+}
+
+async function detectPlayer() {
+  if (state.upd.demo) return;
+  const models = modelsOf(state.upd.info);
+  if (!models.length) return;
+  const signals = [];
+  try {
+    const r = await api('/api/usb-players');
+    signals.push(...usbSignals(r.devices ?? [], models));
+  } catch { /* no USB answer: nothing detected */ }
+  const d = selectedDevice();
+  if (isUsb(d) && !state.upd.running) {
+    const final = await runCli('model-detect', { device: deviceSpec(d) }, { quiet: true });
+    if (final.ok) signals.push(...adbSignals(final));
+  }
+  state.player.signals = signals;
+  renderUpdates();
+}
+
+function choosePlayer(id) {
+  state.player.manual = id || null;
+  try { if (id) localStorage.setItem('byos.model', id); else localStorage.removeItem('byos.model'); } catch { /* storage may be blocked */ }
+  renderUpdates();
+}
+
+// The sheet that asks which player, when nothing named it or what was found disagrees.
+async function askPlayer() {
+  const models = modelsOf(state.upd.info);
+  const c = playerChoice();
+  let picked = c.model && modelById(models, c.model)?.supported ? c.model : null;
+  const r = await sheet({
+    title: t('mdAskTitle'),
+    body: c.conflict ? conflictText(c, models) : t('mdAskBody'),
+    okText: t('mdUse'),
+    extra: (box) => {
+      for (const m of models) {
+        const id = `md-pick-${m.id}`;
+        const input = el('input', { type: 'radio', name: 'md-pick', id, value: m.id });
+        input.checked = m.id === picked;
+        input.disabled = !m.supported;
+        input.addEventListener('change', () => { picked = m.id; });
+        box.append(el('label', { class: `md-option${m.supported ? '' : ' soon'}`, for: id }, input,
+          el('span', { text: m.supported ? m.name : `${m.name} · ${t('mdSoon')}` })));
+      }
+    },
+    collect: () => picked,
+    validate: (v) => (v ? null : t('mdAskBody')),
+  });
+  if (r.ok && r.value) choosePlayer(r.value);
+  return r.ok && !!r.value;
+}
+
+function conflictText(c, models) {
+  const name = (id) => modelById(models, id)?.name ?? id;
+  return c.manual && c.detected ? t('mdConflict', { found: name(c.detected), chosen: name(c.model) }) : t('mdConflictNone');
+}
+
+// ---- the optional ByOS kernel: its warning and an explicit yes ------------------------------------
+async function kernelSheet() {
+  const info = state.upd.info;
+  const k = info?.kernel;
+  if (!k) return false;
+  let ack = false;
+  const r = await sheet({
+    title: t('kWarnTitle'),
+    body: t('kWarnLead'),
+    okText: t('kUse'),
+    danger: true,
+    extra: (box) => {
+      const ul = el('ul', { class: 'k-risks' });
+      for (const key of ['kRisk1', 'kRisk2', 'kRiskR3', 'kRiskR1']) ul.append(el('li', { text: t(key) }));
+      box.append(ul, el('p', { class: 'muted small-text', text: t('kSource', { url: k.source ?? 'https://github.com/Grohle/hibyos' }) }));
+      const input = el('input', { type: 'checkbox', id: 'k-ack' });
+      input.addEventListener('change', () => { ack = input.checked; });
+      box.append(el('label', { class: 'k-ack', for: 'k-ack' }, input, el('span', { text: t('kAck') })));
+    },
+    collect: () => ack,
+    validate: (v) => (v ? null : t('kAckNeeded')),
+  });
+  return r.ok && r.value === true;
+}
+
+async function setKernel(on) {
+  if (state.upd.running) return;
+  if (on) {
+    const yes = await kernelSheet();
+    state.kernel = yes ? { on: true, acknowledged: true } : { on: false, acknowledged: false };
+  } else state.kernel = { on: false, acknowledged: false };
+  // a build made with the other kernel no longer counts
+  const built = state.upd.info?.build;
+  if (built && (built.kernel === 'byos') !== state.kernel.on) Object.assign(state.upd.flow.steps.build, { status: 'todo', detail: null });
+  renderUpdates();
+}
+
+// The player, the exact official firmware it starts from, and the kernel switch (above the steps).
+function renderPlayer() {
+  const box = $('upd-model');
+  if (!box) return;
+  const info = state.upd.info;
+  const models = modelsOf(info);
+  box.replaceChildren();
+  box.hidden = !models.length;
+  if (!models.length) return;
+  const c = playerChoice();
+  const sel = el('select', { id: 'md-select', 'aria-label': t('mdPlayer') });
+  sel.append(el('option', { value: '', text: t('mdChoose') }));
+  for (const m of models) {
+    const o = el('option', { value: m.id, text: m.supported ? m.name : `${m.name} · ${t('mdSoon')}` });
+    o.disabled = !m.supported;
+    sel.append(o);
+  }
+  sel.value = c.model && modelById(models, c.model)?.supported ? c.model : '';
+  sel.disabled = !!state.upd.running;
+  sel.addEventListener('change', () => choosePlayer(sel.value));
+  const how = c.conflict ? conflictText(c, models)
+    : !c.model ? t('mdNone')
+      : c.manual ? t('mdByYou')
+        : c.sources.includes('adb') ? t('mdFromAdb') : t('mdFromUsb');
+  box.append(el('div', { class: `md-row${c.conflict ? ' warn' : ''}` },
+    el('label', { for: 'md-select', text: t('mdPlayer') }), sel, el('span', { class: 'muted small-text', text: how })));
+  const m = modelById(models, c.model) ?? models.find((x) => x.buildable);
+  const s = m?.stock;
+  if (s) {
+    box.append(el('div', { class: 'md-stock' },
+      el('strong', { text: t('mdStartsFrom') }), el('span', { text: s.label }),
+      el('span', { class: 'muted small-text', text: t('mdStockFile', { file: s.file, size: Number(s.size).toLocaleString(), md5: s.md5 }) }),
+      el('span', { class: 'muted small-text', text: t('mdStockPage', { page: s.page }) })));
+  }
+  const k = info?.kernel;
+  const cb = el('input', { type: 'checkbox', id: 'k-switch' });
+  cb.checked = !!state.kernel.on;
+  cb.disabled = !k || !!state.upd.running;
+  cb.addEventListener('change', () => setKernel(cb.checked));
+  box.append(el('label', { class: `k-row${k ? '' : ' off'}`, for: 'k-switch' }, cb,
+    el('span', {}, el('strong', { text: t('kRow') }), el('span', { class: 'muted small-text', text: k ? t('kRowSub') : t('kRowNone') }))));
 }
 
 // Runs one byos-cli job for one step and follows it into the flow.
@@ -592,6 +741,13 @@ function resetFailed() {
 async function buildAndInstall() {
   const u = state.upd;
   if (u.running || u.demo) return;
+  // the player is named first (never guessed): asked when nothing named it or what was found disagrees
+  let choice = playerChoice();
+  if (!choice.model || choice.ask || !modelById(modelsOf(u.info), choice.model)?.supported) {
+    if (!(await askPlayer())) return;
+    choice = playerChoice();
+    if (!choice.model || choice.ask) return;
+  }
   resetFailed();
   u.running = true;
   u.flow.phase = 'running';
@@ -599,10 +755,10 @@ async function buildAndInstall() {
   try {
     const f = u.flow;
     if (f.steps.firmware.status !== 'done') {
-      if (!(await runStep('firmware', 'firmware-fetch', {}, { title: t('updJobFirmware') })).ok) return;
+      if (!(await runStep('firmware', 'firmware-fetch', { model: choice.model }, { title: t('updJobFirmware') })).ok) return;
     }
     if (f.steps.build.status !== 'done') {
-      if (!(await runStep('build', 'build', {}, { title: t('updJobBuild') })).ok) return;
+      if (!(await runStep('build', 'build', buildParams(choice, state.kernel), { title: t('updJobBuild') })).ok) return;
     }
     const d = selectedDevice();
     if (!isUsb(d)) {
@@ -634,7 +790,9 @@ async function useFirmwareFile(file) {
   resetFailed();
   u.running = true;
   try {
-    await runStep('firmware', 'firmware-fetch', null, { title: t('updJobCheckFile'), upload: '/api/firmware', file });
+    const m = playerChoice().model;
+    await runStep('firmware', 'firmware-fetch', null, { title: t('updJobCheckFile'),
+      upload: m ? `/api/firmware?model=${encodeURIComponent(m)}` : '/api/firmware', file });
     if (u.flow.phase !== 'failed') u.flow.phase = 'idle';
   } finally {
     u.running = false;
@@ -657,10 +815,20 @@ function stepTitle(name, info) {
   }
 }
 
+const MD_REASONS = {
+  not_firmware: 'mdWhy_not_firmware', damaged: 'mdWhy_damaged', unknown_model: 'mdWhy_unknown_model',
+  wrong_model: 'mdWhy_wrong_model', model_not_supported: 'mdWhy_model_not_supported', byos_build: 'mdWhy_byos_build',
+  wrong_version: 'mdWhy_wrong_version', modified: 'mdWhy_modified', no_kernel: 'mdWhy_no_kernel',
+};
+
 function stepDetail(name, s, info, flow) {
   const d = selectedDevice();
   if (s.status === 'failed') {
     const e = flow.error;
+    // what the refused file is (another player, another version, a ByOS build...), from byos-cli
+    if (e?.reason && Object.hasOwn(MD_REASONS, e.reason)) {
+      return t(MD_REASONS[e.reason], { label: info?.firmware?.label ?? '', file: info?.firmware?.file ?? 'r3ii_2025.upt' });
+    }
     if (name === 'firmware' && e?.code === 'verify') return t('updFwWrong', { file: info?.firmware?.file ?? 'r3ii_2025.upt' });
     if (name === 'firmware' && e?.code === 'no_device') return t('updFwOffline');
     if (name === 'build') return `${t('updBuildFailed')} ${e?.message ?? ''}`.trim();
@@ -775,6 +943,7 @@ function renderUpdates() {
   $('btn-fw-file').textContent = t(f.steps.firmware.status === 'done' ? 'updPickOther' : 'updPickFile');
   // Start Over: when there is a build, or a step failed (never while something runs)
   $('btn-upd-clean').hidden = !!u.running || !info || !(f.steps.build.status === 'done' || f.phase === 'failed' || f.phase === 'done');
+  renderPlayer();
   renderByosCheck();
 }
 
@@ -803,6 +972,27 @@ function demoUpdates(name) {
     default: break;
   }
   if (['building', 'sending', 'installing', 'done', 'failed', 'wifi', 'ready', 'bc-available', 'bc-downloading'].includes(name)) info.firmware_ready = true;
+  // the players and the optional kernel (demo "player": nothing named it; "conflict": an R1 on the
+  // cable while the R3 II was chosen; "kernel": the ByOS kernel switched on after its warning)
+  info.model = 'r3ii_2025';
+  info.models = [
+    { id: 'r3ii_2025', name: 'HiBy R3 II (2025)', supported: true, buildable: true, recovery: 'none',
+      stock: { label: 'HiBy R3 II (2025), official firmware v1.3 of 2 March 2026', version: '1.3', file: 'r3ii_2025.upt', size: 46759936,
+        md5: '0d16d09c1458dd2f2cdaf38d0047917a', page: 'https://store.hiby.com/apps/help-center' },
+      identify: { usb_audio_product: 'R3II_2025' } },
+    { id: 'r1', name: 'HiBy R1', supported: false, buildable: false, recovery: 'vol_up', stock: null, identify: { usb_audio_product: 'R1' } },
+  ];
+  info.firmware.label = 'HiBy R3 II (2025), official firmware v1.3 of 2 March 2026';
+  state.player = { manual: name === 'player' ? null : 'r3ii_2025',
+    signals: name === 'player' ? [{ source: 'usb', model: null, detail: 'USB storage product=R1' }]
+      : name === 'conflict' ? [{ source: 'adb', model: 'r1', detail: 'usr/share/web/hostname=R1' }] : [] };
+  if (name === 'kernel' || name === 'kernel-off' || name === 'kernel-sheet') {
+    info.kernel = { model: 'r3ii_2025', version: 'Linux version 4.4.94+ (byos@k4)', size: 3776576, source: 'https://github.com/Grohle/hibyos/tree/v0.9.0/os/kernel44' };
+  }
+  state.kernel = name === 'kernel' ? { on: true, acknowledged: true } : { on: false, acknowledged: false };
+  // the two questions, open as they appear (for screenshots)
+  if (name === 'kernel-sheet') setTimeout(() => { kernelSheet(); }, 300);
+  if (name === 'player-sheet') { state.player = { manual: null, signals: [] }; setTimeout(() => { askPlayer(); }, 300); }
   // the ByOS check above the steps
   if (name === 'bc-available') { doneTo(2); state.bc = { phase: 'available', current: '0.9.0', latest: '0.9.1', size: 5514631 }; }
   if (name === 'bc-downloading') state.bc = { phase: 'downloading', current: '0.9.0', latest: '0.9.1', done: 2200000, total: 5514631 };
@@ -1722,6 +1912,8 @@ function wire() {
 async function main() {
   let saved = null;
   try { saved = localStorage.getItem('byos.lang'); } catch { /* storage may be blocked */ }
+  // the player chosen by hand earlier (a detection never overwrites it)
+  try { state.player.manual = localStorage.getItem('byos.model') || null; } catch { /* storage may be blocked */ }
   const forced = new URLSearchParams(location.search).get('lang');
   setLang(forced ?? saved ?? detectLang(navigator.languages));
   readLocation();
