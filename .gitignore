@@ -8,6 +8,7 @@ __pycache__/
 
 # Generados por las herramientas
 theme/out/
+theme/out_r1/
 theme/work/
 theme/bootanim/fr/
 theme/bootanim/full/
