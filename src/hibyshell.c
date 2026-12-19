@@ -1798,6 +1798,7 @@ static void mem_trim(const char *why);
 #include "sync.inc.c"                  /* ByOS Sync: demonio hibysync, pagina de Ajustes y avisos de emparejamiento */
 #include "cfgsync.inc.c"               /* Companion inbox: settings, audio content and the Spotify hand-off from the apps (docs/COMPANION_SYNC.md) */
 #include "backup.inc.c"                /* Ajustes > General > Copia de seguridad: ByOS backups on the card (backup_core.inc.c) */
+#include "health.inc.c"                /* a good start (safe-mode counter) and HiBy's settings kept safe (user.ini) */
 
 /* ------------------------------------------------------------------ volumen de la barra */
 /* Lee la cifra del volumen de la barra de estado del reproductor (fondo negro): cada
@@ -2084,6 +2085,7 @@ static void sys_restart(void)
         int r = open("/tmp/hibymod/guard_reboot", O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
         if (r >= 0) { close(r); lg("reinicio: watchdog en uso por hibyguard, reinicio pedido al guardian"); return; }
     }
+    health_uncount("shell");                 /* a restart asked for: not a failed start (health.inc.c) */
     if (f < 0) { lg("reinicio: sin watchdog (%s), se usa reboot", strerror(e)); if (system("reboot")) {} return; }
     if (write(f, "1", 1) != 1) lg("reinicio: watchdog sin escritura");
     lg("reinicio: watchdog armado (~30 s)");
@@ -2778,6 +2780,7 @@ int main(int argc, char **argv)
         st->home_sub_on = 1;
     }
     lg("hibyshell activo (firma inicio %d puntos, fuente %s, launcher %s)", home_sig_n, font_ok ? "ok" : "NO", launcher_enabled ? "si" : "no");
+    health_start();                             /* good start + HiBy's settings (health.inc.c) */
     hd_poll();                                  /* the dialogs ByOS draws itself, for the library (dlg_watch) */
     {   /* toques hechos durante el arranque (animacion, carga de iconos y fondo): fuera. Llegaban de
          * golpe al primer bucle y abrian la multitarea antes de que el inicio estuviera listo; el

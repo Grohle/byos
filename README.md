@@ -315,10 +315,11 @@ Centre, power mode, DAC filter and installed apps.
 | Problem | What to do |
 |---|---|
 | The build says *"This is not the supported official firmware"* | Your `.upt` is a different version or was changed. Download it again from HiBy. ByOS only patches the exact supported version, so that nothing unexpected is written to your player. |
-| HiBy's menus show over ByOS, the look is light or tinted, or the home screen does not appear | In HiBy's stock settings turn **Theme color off** and pick the **Dark** theme, then restart (see the note in Step 5). After a factory reset this is the usual cause. |
+| HiBy's menus show over ByOS, the look is light or tinted, or the home screen does not appear | In HiBy's stock settings turn **Theme color off** and pick the **Dark** theme, then restart (see the note in Step 5). After a factory reset this is the usual cause. Since 1.2.6 ByOS also works with HiBy's **Light** theme: if you pick Light in HiBy's own settings, ByOS keeps it and only HiBy's own pages are light. |
 | The screen turns off or the player switches off by itself | These are HiBy's **Auto-Lock** and **auto power-off when idle** (5 minutes by default after a reset). Change them in **Settings › Display & Brightness** and **Settings › General › Auto Power-Off**. |
 | The screen is frozen | Hold the power button for about 10 seconds until the player turns off, then turn it on again. |
-| The player keeps restarting | After three failed starts in a row ByOS starts in **safe mode**: HiBy's original look, without ByOS. To leave safe mode, use the `NORMAL` command below. |
+| The player keeps restarting | After three failed starts in a row ByOS starts in **safe mode**: HiBy's original look, without ByOS. A start fails when ByOS never got as far as its home screen, or when the player crashed in its first two minutes; switching the player off (even by holding the power button) once the ByOS home screen has appeared does not count. To leave safe mode, use the `NORMAL` command below. |
+| HiBy's settings were lost (light theme, language and region asked again) after the player was switched off by force | Since 1.2.6 ByOS keeps a copy of HiBy's settings and puts it back at the next start. HiBy's own **Restore factory settings** is respected. |
 | ByOS does not start at all | Use a command file (below). As a last resort, use `REINSTALL` with the official firmware at the root of the card. |
 | Something else went wrong | Look in the card's `hibymod/logs/` folder and in `ByOS/install.log`, and attach them to an [issue](https://github.com/Grohle/hibyos/issues). |
 

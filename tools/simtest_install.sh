@@ -21,8 +21,8 @@ SRC_SD=${SRC_SD:-$R/out/sd/ByOS}
 STOCKRES=${STOCKRES:-$HOME/hiby/rootfs/usr/resource}
 STOCKROOT=$(cd "$STOCKRES/../.." && pwd)
 EXPECT=${EXPECT:-$R/out/sd_expect}
-T=/tmp/hisim
-VEND=/tmp/hisim_vendor
+T=${HISIM_T:-/tmp/hisim}    # HISIM_T: another folder, so that two runs at once never share one
+VEND=${T}_vendor
 SH=dash
 [ -z "$SIM_BB" ] || SH="$SIM_BB sh"
 fails=0
@@ -329,12 +329,12 @@ for p in $(derived); do
     mkdir -p $(dirname $P5/payload/$p); cp $H/$(echo $p | sed 's#^mirror/#payload_mirror/#') $P5/payload/$p
 done
 rm -rf $P5/payload/derive; remanifest $P5/payload
-cp -a $P5 $T/../hisim_p5; reset_dev; mv $T/../hisim_p5 $P5; sd_in; put_payload $P5; run boot
+cp -a $P5 ${T}_p5; reset_dev; mv ${T}_p5 $P5; sd_in; put_payload $P5; run boot
 chk "installed" "[ \"\$(cat $H/payload_version 2>/dev/null)\" = 9.9.12 ]"
 chk "same files as with derive/" "all_derived_ok"
 
 # the installer of the firmware builds made before derive/ existed (revision 1)
-OLDINST=$T/../hisim_old_install.sh
+OLDINST=${T}_old_install.sh
 if git -c safe.directory='*' -C $R show a7b945c:overlay/usr/bin/hibyos_install.sh > $OLDINST 2>/dev/null && grep -q '^# HIBYOS_SYS_REV=1$' $OLDINST; then
     echo; echo "=== 16. firmware with the revision 1 installer + this payload: installs on the second start"
     reset_dev "" $OLDINST; sd_in; put_payload
@@ -349,6 +349,81 @@ fi
 rm -f $OLDINST
 
 fi
+
+# ---------------------------------------------------------------- HiBy's settings (user.ini)
+# a user.ini of hiby_player v1.3: 0xad0 bytes, header 0xff, version 0x0134fe6e, theme at 0x1c,
+# region at 0x814 ("" = defaults: the first-run wizard not done)
+mkini() # FILE THEME REGION [VERSION_HEX_LE]
+{
+    python3 - "$@" <<'PY'
+import sys, struct
+f, th, reg = sys.argv[1], int(sys.argv[2]), sys.argv[3].encode()
+ver = bytes.fromhex(sys.argv[4]) if len(sys.argv) > 4 else bytes.fromhex("6efe3401")
+b = bytearray(0xad0); b[0:4] = struct.pack("<I", 0xff); b[4:8] = ver
+b[0x1c:0x20] = struct.pack("<I", th); b[0x814:0x814 + len(reg)] = reg; b[0x100:0x108] = b"USERDATA"
+open(f, "wb").write(bytes(b))
+PY
+}
+echo; echo "=== 17. user.ini: the last-known-good copy is put back before the player starts"
+reset_dev; sd_in; put_payload; run boot
+U=$T/data/user.ini; G=$H/state/user.ini.good; mkdir -p $H/state
+mkini $G 2 US; cp $G $T/good.ini
+: > $U; run boot
+chk "emptied by a power cut: restored" "cmp -s $T/good.ini $U && [ -f $T/tmp/userini_checked ] && grep -q 'user.ini short -> copia buena restaurada' $T/sd/ByOS/install.log"
+head -c 1000 $T/good.ini > $U; run boot
+chk "truncated (1000 bytes): restored" "cmp -s $T/good.ini $U"
+head -c 2768 /dev/zero > $U; run boot
+chk "right size but no header (zeros): restored" "cmp -s $T/good.ini $U"
+rm -f $U; run boot
+chk "missing: restored" "cmp -s $T/good.ini $U"
+mkini $U 1 "" 00000000; run boot
+chk "the player's own defaults (version 0): restored" "cmp -s $T/good.ini $U"
+mkini $U 1 ""; run boot
+chk "defaults saved again (region empty, wizard pending): restored" "cmp -s $T/good.ini $U"
+mkini $U 2 ES; cp $U $T/other.ini; touch $T/stamp; sleep 1; run boot
+chk "a valid configured file is never touched (and nothing is written)" "cmp -s $T/other.ini $U && [ -z \"\$(snap)\" ]"
+mkini $U 2 ES 01020304; cp $U $T/other.ini; run boot
+chk "another firmware's format: left alone" "cmp -s $T/other.ini $U"
+mkini $G 2 ""; : > $U; run boot
+chk "a copy that is not configured is never used" "[ ! -s $U ]"
+mkini $G 2 US 01020304; : > $U; run boot
+chk "a copy of another format is never used" "[ ! -s $U ]"
+rm -rf $H/state; rm -f $U; touch $T/stamp; sleep 1; run boot
+chk "factory reset (state/ deleted with /data/*, no user.ini): nothing done" "[ ! -f $U ] && [ -z \"\$(snap)\" ]"
+mkdir -p $H/state; mkini $G 2 US; mkini $U 2 US; printf 'lang=en' > $H/state/region.good
+printf '%s' $T/zone > $H/state/localtime.good; : > $T/zone; rm -f $T/data/region $T/data/localtime
+run boot
+chk "region and time zone put back when missing" "[ \"\$(cat $T/data/region)\" = lang=en ] && [ \"\$(readlink $T/data/localtime)\" = $T/zone ]"
+printf 'lang=es' > $T/data/region; run boot
+chk "an existing region is never touched" "[ \"\$(cat $T/data/region)\" = lang=es ]"
+
+echo; echo "=== 18. the theme: dark at every start unless the user picked the light one in HiBy"
+mkini $U 1 US; run boot
+chk "light theme, no choice recorded: dark (2)" "[ \"\$(od -An -tu1 -j 28 -N 1 $U | tr -d ' ')\" = 2 ]"
+mkini $U 1 US; touch $H/state/theme_light; run boot
+chk "light theme picked by the user (state/theme_light): kept (1)" "[ \"\$(od -An -tu1 -j 28 -N 1 $U | tr -d ' ')\" = 1 ] && [ -f $H/state/theme_light ]"
+mkini $U 2 US; run boot
+chk "back to dark in HiBy: the choice is forgotten" "[ ! -f $H/state/theme_light ]"
+
+echo; echo "=== 19. HiBy's light theme ('stock mode'): bind mounts before the player"
+TV=$T/res/layout/theme2/topbar/topbar.view
+reset_dev; sd_in; : > $T/mount.log; put_payload; run boot
+chk "installing start (ByOS not installed before): no bind mount of theme2" "! grep -q 'theme2' $T/mount.log"
+: > $T/mount.log; run boot
+chk "status bar of theme2 rebuilt with a black background and mounted" "grep -q 'tmp/stock/topbar2.view $TV' $T/mount.log && grep -q '\"color\":\"0x000000\"' $T/tmp/stock/topbar2.view && ! grep -q '0xe4f5fe' $T/tmp/stock/topbar2.view"
+chk "the rest of the status bar layout unchanged" "[ \$(diff $T/proot$TV $T/tmp/stock/topbar2.view | grep -c '^[<>]') = 2 ]"
+chk "no mirror yet: home and dialogs of theme2 left alone" "! grep -q 'theme2/launcher\|theme2/dialog' $T/mount.log"
+printf 'PNG' > $H/theme/litegui/theme3/launcher/mirror.png; : > $T/mount.log; run boot
+chk "mirror home on: theme2 home and dialogs = ByOS's theme3 ones" "grep -q '$H/theme/layout/theme3/launcher $T/res/layout/theme2/launcher' $T/mount.log && grep -q '$H/theme/litegui/theme3/launcher $T/res/litegui/theme2/launcher' $T/mount.log && grep -q '$H/theme/layout/theme3/dialog $T/res/layout/theme2/dialog' $T/mount.log"
+reset_dev; sd_in; put_payload; run boot; printf 'PNG' > $H/theme/litegui/theme3/launcher/mirror.png
+touch $H/no_shell; : > $T/mount.log; run boot
+chk "launcher off (no_shell): theme2 home stays HiBy's (the mirror would be empty)" "[ -f $H/mirror_on ] && ! grep -q 'theme2/launcher' $T/mount.log && grep -q 'topbar2.view' $T/mount.log"
+
+echo; echo "=== 20. a restart the installer asks for does not count as a failed start"
+echo 2 > $T/data/.hibymod_bootfail; rm -f $T/tmp/boot_ok
+{ echo "TMPD=$T/tmp; FLAGS=$T/data; log() { :; }"; sed -n '/^boot_uncount()/,/^}/p' $INST; echo "boot_uncount; boot_uncount"; } > $T/bu.sh
+PATH=$T/bin:$PCPATH $SH $T/bu.sh
+chk "counter 2 -> 1, once (boot_ok keeps 2)" "[ \"\$(cat $T/data/.hibymod_bootfail)\" = 1 ] && [ \"\$(cat $T/tmp/boot_ok)\" = 2 ]"
 
 echo
 [ $fails = 0 ] && echo "TODO OK" || echo "$fails FALLOS"

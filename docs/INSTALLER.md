@@ -103,7 +103,7 @@ does it again byte by byte with `dd`. A payload in the old format (full files, n
 
 | When | Command | What it does |
 |---|---|---|
-| `hiby_player.sh`, before the theme and the player | `boot` | If the SD is already mounted and its version differs, installs. If ByOS is **not** installed, waits up to 15 s for the SD (the boot animation keeps running). Installed and no SD: exits immediately (0 ms wait). It also enables the home-screen mirror and removes a half-finished `theme2`. |
+| `hiby_player.sh`, before the theme and the player | `boot` | If the SD is already mounted and its version differs, installs. If ByOS is **not** installed, waits up to 15 s for the SD (the boot animation keeps running). Installed and no SD: exits immediately (0 ms wait). It also enables the home-screen mirror, removes a half-finished `theme2`, puts back HiBy's settings if they were lost (below), turns on HiBy's dark theme (unless the user picked the light one in HiBy) and prepares HiBy's light theme (below). |
 | `S95hibymod`, with the SD mounted (~8 s) | `late` | If the SD version differs, installs and S95 **reboots** (the SD is mounted ~4 s after the player starts, so an update costs one reboot). |
 | ADB | `install` / `status` | Force the installation / show versions and the tail of the log. |
 | hibyshell (1.2.4+), first start of a version with the same version on the card | `verify` | Changes nothing: compares every installed file with the card's payload (md5 against `MANIFEST.md5`; derived files: sha256 against `derive/INDEX`; theme files the mirror home replaced against the mirror's copy). Exit 0 all match (the shell writes `verified`), 1 some differ (logged; the shell reinstalls from the card once, within `heal_tries`), 2 cannot check now. |
@@ -140,6 +140,37 @@ On the first boot `mirror.png` does not exist yet: the stock home screen uses th
 view and icons (and `home.sig`). hibyshell generates `mirror.png` and `mirror.next.sig`; on the
 next boot `boot` applies the mirror view and transparent icons (`mirror_on`).
 
+### HiBy's settings (`user.ini`), revision 5
+The player rewrites `/usr/data/user.ini` in place on every change, without `fsync`, and
+`/usr/data` has no `-o sync`: a power cut a few seconds after a save could leave it empty, and the
+player then started with its factory settings (research_settings_api.md §13). hibyshell flushes
+the file each time the player closes it and keeps a last-known-good copy in
+`/usr/data/hibymod/state/` (`user.ini.good`, `region.good`, `localtime.good`;
+`src/health.inc.c`). `boot` (`userini_guard`) puts the copy back before the player starts when
+`user.ini` is **damaged** (missing, shorter than 0xad0 bytes, first word not `0xff`) or **reset to
+defaults** (version word 0, or region `0x814` empty), and only from a copy that is complete, of
+this firmware's format (0xad0 bytes, `0xff`, version `0x0134fe6e`) and configured (region set).
+Region and time zone are put back when missing. HiBy's own "Restore factory settings" deletes
+`state/` with the rest of `/data`, so a deliberate reset is never undone. It writes
+`/tmp/hibymod/userini_checked`: the shell keeps new copies only in a start that was checked.
+
+### HiBy's light theme ("stock mode"), revision 5
+`boot` turns on HiBy's dark theme (`user.ini` `0x1c` = 2) at every start, unless the user picked
+the light one in HiBy's own settings while ByOS was running (`state/theme_light`, kept by the
+shell). When the player runs light (theme2), `boot` (`stock_binds`) adds bind mounts before it
+starts: `layout/theme2/topbar/topbar.view` with a black bar (rebuilt in `/tmp` from the
+firmware's own file, `"color":"0xe4f5fe"` → `"0x000000"`: ByOS's white status glyphs were
+invisible on HiBy's light-blue bar), and, while the ByOS launcher runs, `layout/theme2/launcher`,
+`litegui/theme2/launcher` and `layout/theme2/dialog` from ByOS's theme3 (the mirror home and
+the dialogs ByOS recognises). HiBy's own pages keep its light theme; what the shell reads from the
+player's frames is the same in both themes.
+
+### Restarts the installer asks for
+`restart_player` (after an install that left no 8 MiB block) restarts through `hibyguard` or the
+watchdog. Such a restart is not a failed start: the safe-mode counter that `hiby_player.sh`
+raised for this start is lowered once (`boot_uncount`, `/tmp/hibymod/boot_ok`; the guard does the
+same for every requested restart, `src/hibyguard.c`).
+
 ## Flows
 
 - **Fresh install**: copy `r3ii_2025.upt` and `ByOS/` to the SD → update the
@@ -161,7 +192,10 @@ with the untouched official layouts, an unknown `opt` base (skipped and logged),
 `req` base (refused, nothing changed, not retried), an unknown base with the right file
 already installed (kept), an `awk` that fails (the `dd` path gives the same files), a
 payload in the old format, and a firmware with the revision 1 installer receiving this
-payload.
+payload; HiBy's settings (`user.ini` emptied, truncated, zeroed, missing, reset to defaults,
+another format, a copy that must not be used, a factory reset, region and time zone), the
+theme rule, the light-theme bind mounts and the installer's own restart. `HISIM_T` gives the
+simulation another folder than `/tmp/hisim` (two runs at once must not share one).
 
 `--expect DIR` writes the full files that the player must end up with for everything in
 `derive/` (they contain HiBy's text: keep that folder out of git and out of releases); the
@@ -177,8 +211,10 @@ simulation compares the rebuilt files with them byte by byte. Environment of the
 `hibyos_install.sh` carries `# HIBYOS_SYS_REV=N`; a payload brings the newest installer in
 `sys/` and the installer in the firmware hands over to it when it is newer (docs/OTA.md).
 
-- **Revision 2** (current): understands `derive/` and writes the revision in
-  `install_failed`.
+- **Revision 5** (current, ByOS 1.2.6): puts back HiBy's settings (`userini_guard`), respects a
+  light theme the user picked, prepares HiBy's light theme (`stock_binds`) and does not count its
+  own restarts as failed starts. Reaches every player through a normal update (`sys/`).
+- **Revision 2**: understands `derive/` and writes the revision in `install_failed`.
 - **Revision 1** (development firmware only, never published): does not know `derive/`.
   With a payload that has `derive/`, its first attempt stops at the home-view backup and
   is recorded as failed (the start-up goes on; the installation is not complete yet). That

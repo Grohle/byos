@@ -316,9 +316,74 @@ static void wd_open(void)
     logl(0, "watchdog: armed, timeout %d s", to);
 }
 static void wd_feed(void) { if (wd >= 0) { if (ioctl(wd, WDIOC_KEEPALIVE, 0) < 0 && write(wd, "1", 1) != 1) {} } }
+/* ---- safe-mode counter (/data/.hibymod_bootfail; the firmware's hiby_player.sh adds 1 at every
+ * start, 3 -> safe mode). The shell takes the start back as soon as ByOS is really up and keeps
+ * the value the counter had in BOOT_OK (src/health.inc.c). Here:
+ *   - a restart someone asked for (installer, first setup, Settings) does not count either;
+ *   - a player that still dies in its first 120 s (crash: hiby_player.sh leaves crash_reboot
+ *     before restarting) counts again, so player crash loops still lead to safe mode, as with the
+ *     firmware's own 120 s rule. A clean power-off never leaves crash_reboot (S95hibymod stop). */
+#define BOOTFAIL    "/data/.hibymod_bootfail"
+#define BOOT_OK     DIR_TMP "/boot_ok"
+#define CRASH_MARK  DIR_TMP "/crash_reboot"
+static void put_small(const char *path, const char *s)
+{
+    char tmp[96]; snprintf(tmp, sizeof tmp, "%s.new", path);
+    int f = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644); if (f < 0) return;
+    int ok = write(f, s, strlen(s)) == (ssize_t)strlen(s) && !fsync(f);
+    close(f);
+    if (!ok || rename(tmp, path)) { unlink(tmp); return; }
+    int d = open(strstr(path, "/data/") == path ? "/data" : DIR_TMP, O_RDONLY | O_CLOEXEC); if (d >= 0) { fsync(d); close(d); }
+}
+static void boot_uncount(void)
+{
+    char b[16];
+    if (!access(BOOT_OK, F_OK)) return;            /* already taken back (good start) */
+    int n = read_file(BOOTFAIL, b, sizeof b) > 0 && b[0] >= '0' && b[0] <= '9' ? atoi(b) : 0;
+    snprintf(b, sizeof b, "%d\n", n); put_small(BOOT_OK, b);
+    if (n > 0) { snprintf(b, sizeof b, "%d\n", n - 1); put_small(BOOTFAIL, b); }
+    logl(0, "restart asked for: this start does not count (counter %d -> %d)", n, n > 0 ? n - 1 : 0);
+}
+static int pl_pid; static double pl_t0, pl_gone_t;
+/* the clock of /proc/<pid>/stat's start time (it includes suspend) */
+static double boottime(void) { struct timespec t; clock_gettime(CLOCK_BOOTTIME, &t); return t.tv_sec + t.tv_nsec / 1e9; }
+static void crash_watch(void)
+{
+    double t = boottime();
+    if (pl_gone_t > 0) {                           /* the player is gone: crash or shutdown? */
+        if (!access(CRASH_MARK, F_OK)) {
+            double age = pl_gone_t - pl_t0;
+            char b[16];
+            if (age < 120 && read_file(BOOT_OK, b, sizeof b) > 0 && b[0] >= '0' && b[0] <= '9') {
+                put_small(BOOTFAIL, b); unlink(BOOT_OK);
+                logl(1, "player crashed %.0f s after it started: this start counts again (failed starts: %d)", age, atoi(b));
+            }
+            pl_gone_t = -1;                        /* once */
+        } else if (t - pl_gone_t > 30) pl_gone_t = -1;   /* its crash report takes a few s first */
+        return;
+    }
+    if (pl_gone_t < 0) return;
+    if (pl_pid > 0) {
+        if (kill(pl_pid, 0) && errno == ESRCH) { pl_gone_t = t; pl_pid = 0; }
+        return;
+    }
+    static double next; if (t < next) return; next = t + 5;
+    int p = 0; for_procs(find_player, &p); if (!p) return;
+    /* its age from /proc/<pid>/stat: field 22 = start time in clock ticks since boot */
+    char path[48], b[512]; snprintf(path, sizeof path, "/proc/%d/stat", p);
+    if (read_file(path, b, sizeof b) <= 0) return;
+    char *s = strrchr(b, ')'); if (!s) return;
+    unsigned long long start = 0; int fld = 2;
+    for (char *q = s + 1; *q && fld < 22; q++) if (*q == ' ') { fld++; if (fld == 22) start = strtoull(q + 1, 0, 10); }
+    long hz = sysconf(_SC_CLK_TCK); if (hz <= 0) hz = 100;
+    double age = t - (double)start / hz; if (age < 0) age = 0;
+    pl_pid = p; pl_t0 = t - age;
+}
+
 static void wd_reboot(const char *why)
 {
     logl(1, "RESTART through the watchdog: %s", why);
+    if (strstr(why, "requested")) boot_uncount();
     if (strstr(why, "requested") == 0) {
         int f = open(REBOOTS, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
         if (f >= 0) { char b[32]; int n = snprintf(b, sizeof b, "%ld\n", (long)time(0)); if (write(f, b, n) != n) {} fsync(f); close(f); }
@@ -393,6 +458,7 @@ static int run(void)
         if (wd_wait_bg && !bg_holds()) wd_open();   /* the boot guard let it go: ours now */
         wd_feed();
         if (!access(REBOOT_REQ, F_OK)) { unlink(REBOOT_REQ); wd_reboot("requested (hibyguard reboot)"); }
+        crash_watch();                        /* safe-mode counter: early player crashes count */
         struct sample s; if (sample(&s)) continue;
         double t = mono(), dt = t - t_prev; if (dt <= 0) dt = 1;
         long rr = s.refault >= prev.refault ? (long)((s.refault - prev.refault) / dt) : 0;

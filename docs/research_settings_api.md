@@ -406,3 +406,47 @@ key plus a ByOS "Waiting for connection" page, or opening HiBy's page.
 5. Headphones page › Volume Up / Volume Down: the headphones beep or change level, like their
    own buttons.
 6. Turn Bluetooth off and on: `alsa.conf` keeps the chosen codec; the headphones reconnect with it.
+
+## 13. How the player loads and saves `user.ini`, and why it can come back with factory settings
+
+Found 19 Dec 2026 after the owner's R3 II (ByOS 1.2.5) came back with HiBy's factory settings
+(light theme, first-run wizard, region and time zone asked again) after forced power-offs.
+Disassembly of v1.3 (md5 above) [V], VM checks [V-vm] (X1600 VM, `os/stockui`).
+
+- **Save** `0x42a2a0`: `fopen(L"/data/user.ini", "wb")` (truncates), `fwrite(struct, 1, 0xad0)`,
+  `fclose`. No `fsync`, no temporary file and rename. Called by every `setting_set` case and on
+  track/state changes; `0x42a4c0` (power-off path) sets struct `0x414` = 1 and saves once more.
+- **Load** `0x42ae40` (from `0x42b040`, at start): `fopen("rb")`, read 4 bytes; if the first word
+  is not `0xff` (missing file, empty file, zeros) it returns -1. Otherwise it reads up to 0xad0
+  bytes, clears `0x4bc..0x6c4` and `0x484`; version word `0x4` = `0x0134fe6e` → done. Other
+  versions: a short file is migrated (`0x42ab20` defaults, then the old bytes over them, version
+  stamped, saved); a full-size one is kept as is.
+- **Load failed** (`0x42b110`): `0x42ab20` fills the struct with the defaults (theme `0x1c` = 1 =
+  light, version `0x4` = **0**, region `0x814` and time zone `0x818` = ""), **saves it with
+  version 0**, then sets the version in memory only. So a file in that state on disk is
+  recognisable until the player's next save.
+- **No deliberate reset after an unclean start**: nothing in the load path looks at how the
+  previous session ended (`0x414` is only written at power-off). The only causes of the factory
+  settings are a file without the `0xff` header (missing/empty/zero) and the factory reset.
+- **First-run wizard** (VM, diff of `user.ini` across its three pages): Language writes `0x260`
+  (language) and `0x704`; Region writes `0x814` ("US"); Time zone writes `0x818..0x827`
+  ("America/New_York") and `0x77c` (EU volume warning off for the US); the zone is also
+  `/usr/data/localtime` (a symlink to `/usr/share/zoneinfo/...`) and `/usr/data/time_zone`, the
+  language `/usr/data/region` (`lang=en`). Region empty = defaults = wizard pending.
+- **Factory reset** (`restore.dlg` → `0x4eae80` → `0x480920`): `flash_erase /dev/mtd5 0x20000 1`,
+  `echo recovery_data|recovery_all > /data/recovery_all`, `reboot`; at the next start
+  `S39_recovery.recovery` runs `recovery_all.sh`, which deletes every entry of `/data` (except
+  `usrlocal_media.db` with `recovery_data`), dot files excluded.
+- **Why it happened**: ByOS removes HiBy's `-o sync` from the `/usr/data` mount (`tools/build.py`,
+  for the music database). With writeback (`dirty_expire` 5 s, `dirty_writeback` 3 s in
+  `hibymod_tune.sh`) the truncation of `fopen("wb")` reaches the UBIFS journal before the new
+  data, so for a few seconds after every save a power cut leaves an **empty** file; the next start
+  loads the defaults (above). Forced power-offs while the player is being used (settings, volume,
+  tracks: each rewrites the file) hit that window often. Reproduced in the VM (section below in
+  `src/health.inc.c` and the 19-12 report): file emptied + power cut → wizard and light theme.
+- **What ByOS does now** (1.2.6, `src/health.inc.c`, `hibyos_install.sh` `userini_guard`): flushes
+  the file as soon as the player closes it (inotify `IN_CLOSE_WRITE` + `fsync`, at most once a second), keeps a
+  last-known-good copy (`/usr/data/hibymod/state/user.ini.good`, atomic), and puts it back before
+  the player starts when the file is damaged (missing, < 0xad0 bytes, no `0xff` header) or reset to
+  defaults (version 0, or region empty) — never after HiBy's own factory reset, which deletes the
+  copy with the rest of `/data`.

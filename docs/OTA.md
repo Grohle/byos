@@ -42,7 +42,13 @@ A rootfs script that knows how to delegate checks `/usr/data/hibymod/sys/<name>`
    `HIBYOS_NO_OVERRIDE` is not set;
 2. fewer than 2 failed boots in a row (`/data/.hibymod_bootfail`, counted by the rootfs
    `hiby_player.sh` *before* anything else). A bad override costs at most one failed boot,
-   then the built-in script is used; 3 failed boots still give the existing safe mode;
+   then the built-in script is used; 3 failed boots still give the existing safe mode.
+   Since 1.2.6 a start stops counting as soon as ByOS is really up (the shell runs with the
+   display library, the player has drawn, and the ByOS launcher was shown or 20 s passed;
+   `src/health.inc.c`), restarts ByOS asks for never count, and a player that still crashes in
+   its first 120 s counts again (`src/hibyguard.c`). All of it is in the payload: no firmware
+   change. The firmware's own rules stay (player alive after 120 s → 0; clean power-off,
+   `S95hibymod stop` → 0);
 3. its sha256 equals the line for it in `sys/MANIFEST.sha256`. Both files come from the same
    payload, whose tar is verified (signature + sha256) before installing, and are written with
    the installer's copy-to-`.new`-then-rename. A half-written, damaged or mismatched pair
