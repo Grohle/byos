@@ -415,7 +415,7 @@ static void launch_app_body(int a, int ix, int iy)
         present();
         if (t >= 1) break;
     }
-    if (!is_home(fr1)) { uint32_t c = st->cap_frames; inj_tap(SK_BACK_X, SK_BACK_Y); settle(c, 600, 120); }
+    if (!is_home(fr1) && !usb_lent()) { uint32_t c = st->cap_frames; inj_tap(SK_BACK_X, SK_BACK_Y); settle(c, 600, 120); }
     toast(tr("No se pudo abrir"));
     launcher_present();
 }

@@ -912,9 +912,11 @@ static void settle(uint32_t c0, int first_ms, int quiet_ms)
         else if (now_ms() - q > quiet_ms) break;
     }
 }
+static int usb_lent(void);
 static int back_to_home(void)
 {
     int still = 0;
+    if (usb_lent()) { lg("nav: the card is on the computer: HiBy's USB page is not left"); return 0; }   /* usbpop.inc.c */
     for (int i = 0; i < 8; i++) {
         if (is_home(fr1)) return 1;
         uint32_t c = st->cap_frames;
@@ -953,6 +955,8 @@ static void *nav_thread(void *arg)
                     ok = is_plane(fr1);
                 }
             }
+        } else if (req == NAV_BACK && usb_lent()) {
+            lg("nav: the card is on the computer: no back");
         } else if (req == NAV_BACK) {
             uint32_t c = st->cap_frames;
             inj_tap(SK_BACK_X, SK_BACK_Y);
@@ -1881,6 +1885,7 @@ static void mem_trim(const char *why);
 #include "vollimit.inc.c"              /* limite de volumen seguro de la UE y su aviso */
 #include "pwrpop.inc.c"                /* el boton de encendido mantenido: ventana "Apagando" */
 #include "dlgpop.inc.c"                /* HiBy's dialogs as ByOS sheets (presented by syspop) */
+#include "usbpop.inc.c"                /* USB storage: the card on the computer, ByOS steps aside (presented by syspop) */
 #include "syspop.inc.c"                /* avisos del sistema sobre cualquier pantalla */
 #include "sync.inc.c"                  /* ByOS Sync: demonio hibysync, pagina de Ajustes y avisos de emparejamiento */
 #include "cfgsync.inc.c"               /* Companion inbox: settings, audio content and the Spotify hand-off from the apps (docs/COMPANION_SYNC.md) */
@@ -2913,6 +2918,20 @@ int main(int argc, char **argv)
             for (int i = 0; i < n / (ssize_t)sizeof ke[0]; i++)
                 if (ke[i].type == EV_KEY && ke[i].value && (ke[i].code == HM_KEY_VDN || ke[i].code == HM_KEY_VUP)) hud_key(ke[i].code);
         }
+        if (usb_lent_tick()) {
+            /* the card is on the computer (usbpop.inc.c): every touch goes to the player, but its
+             * back arrow only once the computer has let the card go (panel off: the player ignores
+             * touches, so the card is not released for nothing) */
+            syspop_tick();
+            if (pr > 0 && (pf[0].revents & POLLIN)) {
+                struct pkt mp;
+                if (read_pkt(&mp, 300) && mp.n) {
+                    if (mp.down && usb_back_hit(mp.x, mp.y) && sysfs_get(BL_PATH, 1) > 0 && !usb_release()) { drain_until_up(); usb_pop_req = 1; }
+                    else { fwd(&mp); while (cur_down && read_pkt(&mp, 5000)) fwd(&mp); }
+                }
+            }
+            continue;
+        }
         if (hiby_modal_tick()) {
             /* dialogo de HiBy (p. ej. el aviso de volumen alto): ni inicio, ni pildora, ni barra
              * de inicio, ni gestos de borde; cada toque va entero al reproductor */
@@ -2962,7 +2981,7 @@ int main(int argc, char **argv)
                     st->ov_on = 0; ov_cur = 0;
                     cmd('C');
                     double tc = now_ms(); while (!st->capture && now_ms() - tc < 200) msleep(2);
-                    if (st->capture) {
+                    if (st->capture && !usb_lent()) {
                         inj_tap(SK_BACK_X, SK_BACK_Y);
                         double tw = now_ms(); while (!is_home(fr1) && now_ms() - tw < 1500) { msleep(10); st->shell_beat++; }
                         if (!launcher_resume()) cmd('R');
