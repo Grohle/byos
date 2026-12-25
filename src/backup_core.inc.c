@@ -34,13 +34,16 @@
 #define BAK_KEEP_AUTO 4               /* automatic backups kept (the user's own are never deleted) */
 #define BAK_AUTO_DAYS 7
 
-enum { BAKI_DIR = 1, BAKI_SECRET = 2 };
+/* BAKI_GONE: a path that older backups hold and this version no longer has. A new backup leaves it
+ * out and a restore skips it, but the archive is still accepted (bak_verify rejects the whole file
+ * on any path that is not in the list) */
+enum { BAKI_DIR = 1, BAKI_SECRET = 2, BAKI_GONE = 4 };
 /* what a backup holds, relative to /usr/data. Paths from the modules that own them:
  * launcher.inc.c (home, dock, widgets, Control Center incl. "cc v2 npwide", gestures, language,
  * keyboard layouts, wallpaper choice), keyboard.inc.c, power.inc.c, settings_app.inc.c (audio.conf,
  * override/), vollimit.inc.c, sound_ed.inc.c (MSEB presets, /usr/data/peq PEQ/AutoEq presets),
  * store.inc.c (app store repositories), history.inc.c, widgets.inc.c (listening stats),
- * buds (headphones: known devices and preferences), appdata/ (free-music sources and settings,
+ * buds (the Headphones app that was removed: only in older backups), appdata/ (free-music sources and settings,
  * radio stations and sources, podcast subscriptions/episodes/sources, books positions, the data
  * of installed apps), fondos/ (own wallpapers), scrobble_core.inc.c. */
 static const struct { const char *rel; int fl; } BAK_ITEMS[] = {
@@ -57,7 +60,7 @@ static const struct { const char *rel; int fl; } BAK_ITEMS[] = {
     { "hibymod/listen.dat", 0 },
     { "hibymod/scrobble.q", 0 },
     { "hibymod/backup.conf", 0 },
-    { "hibymod/buds", BAKI_DIR },
+    { "hibymod/buds", BAKI_DIR | BAKI_GONE },
     { "hibymod/appdata", BAKI_DIR },
     { "hibymod/fondos", BAKI_DIR },
     { "peq", BAKI_DIR },
@@ -265,6 +268,7 @@ static int bak_create(const char *kind, int secrets, const char *version, char *
     if (ok) { int n = bak_settings_text(set, BAK_MAXSET); if (n > 0) ok = bak_add_mem(f, "settings.byos-settings", set, (size_t)n); }
     for (int i = 0; ok && i < BAK_NITEMS; i++) {
         if ((BAK_ITEMS[i].fl & BAKI_SECRET) && !secrets) continue;
+        if (BAK_ITEMS[i].fl & BAKI_GONE) continue;
         if (BAK_ITEMS[i].fl & BAKI_DIR) ok = bak_add_tree(f, BAK_ITEMS[i].rel, secrets, 0);
         else ok = bak_add_file(f, BAK_ITEMS[i].rel);
     }
@@ -405,7 +409,8 @@ static int bak_restore(const char *path)
     for (;;) {
         char nm[256]; long long sz; int r = bak_tar_next(f, nm, sizeof nm, &sz);
         if (r <= 0) { if (r < 0) ok = bak_bad("damaged archive", 0); break; }
-        if (!strncmp(nm, "data/", 5) && bak_allowed(nm + 5)) {
+        int ba = !strncmp(nm, "data/", 5) ? bak_allowed(nm + 5) : 0;
+        if (ba && !(ba & BAKI_GONE)) {                      /* a BAKI_GONE entry is read past, below */
             char dst[400], tmp[420]; snprintf(dst, sizeof dst, BAK_ROOT "/%s", nm + 5); snprintf(tmp, sizeof tmp, "%s.bktmp", dst);
             char dir[400]; snprintf(dir, sizeof dir, "%s", dst); char *s = strrchr(dir, '/'); if (s) { *s = 0; bak_mkdirs(dir); }
             int mode = !strncmp(nm + 5, "hibymod/spotify/", 16) || !strcmp(nm + 5, "hibymod/scrobble.conf") ? 0600 : 0644;

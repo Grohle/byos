@@ -50,12 +50,13 @@ static struct trk *T; static int nT;
 static int hist[64], nhist;                         /* indices de T en el historial (0 = la mas reciente) */
 
 size_t arena_total;
+static int arena_fail;                              /* a text was lost for lack of memory (it came back as "") */
 static char *dupz(const unsigned char *s)          /* copia hasta el NUL, en bloques de 32 KB (sin coste por malloc) */
 {
     static char *blk; static size_t left; extern size_t arena_total;
     const char *p = s ? (const char *)s : ""; size_t n = strlen(p) + 1;
     if (n == 1) return "";
-    if (n > left) { left = n > 32768 ? n : 32768; blk = malloc(left); if (!blk) { left = 0; return ""; } arena_total += left; }
+    if (n > left) { left = n > 32768 ? n : 32768; blk = malloc(left); if (!blk) { left = 0; arena_fail = 1; return ""; } arena_total += left; }
     char *r = blk; memcpy(r, p, n); blk += n; left -= n;
     return r;
 }
@@ -596,14 +597,21 @@ static int same_album(const struct lt *a, const struct lt *b)
 {
     return !strcasecmp(a->album, b->album) && !strcasecmp(a->aa, b->aa);
 }
+/* "lib": the whole library for ByOS Music, which keeps what comes out as its cache until the
+ * database changes. So it is all or nothing (24-12): nothing is written before every row has
+ * been read, and a read that stopped early (database busy or damaged), a text or a table that
+ * did not fit in memory, or an output that could not be written end with a status other than 0
+ * (main checks the output). Before, a query that stopped half-way printed the part it had and
+ * ended with 0, and Music stored that part as the library. */
 static int lib_dump(sqlite3 *db)
 {
-    sqlite3_stmt *st; int cap = 64;
+    sqlite3_stmt *st; int cap = 64, rc;
     if (!sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM MEDIA_TABLE", -1, &st, 0)) { if (sqlite3_step(st) == SQLITE_ROW) cap = sqlite3_column_int(st, 0) + 64; sqlite3_finalize(st); }
     if (sqlite3_prepare_v2(db, "SELECT path, name, artist, album, album_artist, genre, year, dis_id, ck_id, size, bit_rate, ctime, begin_time, end_time FROM MEDIA_TABLE WHERE has_child_file = 0 OR has_child_file IS NULL", -1, &st, 0)) return 2;
     LT = malloc(cap * sizeof *LT);
-    while (sqlite3_step(st) == SQLITE_ROW) {
-        if (nLT >= cap) { cap *= 2; LT = realloc(LT, cap * sizeof *LT); }
+    if (!LT) { sqlite3_finalize(st); return 3; }
+    while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+        if (nLT >= cap) { struct lt *nl = realloc(LT, 2 * cap * sizeof *LT); if (!nl) { rc = SQLITE_NOMEM; break; } LT = nl; cap *= 2; }
         struct lt *t = &LT[nLT]; memset(t, 0, sizeof *t);
         t->path = dupz(sqlite3_column_text(st, 0)); if (!t->path[0]) continue;
         t->name = dupz(sqlite3_column_text(st, 1)); t->artist = dupz(sqlite3_column_text(st, 2));
@@ -621,10 +629,12 @@ static int lib_dump(sqlite3 *db)
         nLT++;
     }
     sqlite3_finalize(st);
+    if (rc != SQLITE_DONE || arena_fail) { fprintf(stderr, "lib: lectura incompleta (%d)\n", rc); return 3; }
     /* sin album: el nombre de la carpeta */
     for (int i = 0; i < nLT; i++) if (!LT[i].album[0]) { const char *d = dirpart(LT[i].path), *b = strrchr(d, '\\'); LT[i].album = b ? b + 1 : d; }
     qsort(LT, nLT, sizeof *LT, cmp_lt_key);
     LA = malloc((nLT + 1) * sizeof *LA);
+    if (!LA || arena_fail) return 3;
     for (int i = 0, j; i < nLT; i = j) {
         struct la *a = &LA[nLA]; memset(a, 0, sizeof *a);
         a->title = LT[i].album; a->artist = LT[i].aa; a->first = i;
@@ -638,7 +648,9 @@ static int lib_dump(sqlite3 *db)
     }
     /* orden de los albumes por titulo; se renumeran */
     int *rank = malloc((nLA + 1) * sizeof *rank);
-    struct la *S = malloc((nLA + 1) * sizeof *S); memcpy(S, LA, nLA * sizeof *S);
+    struct la *S = malloc((nLA + 1) * sizeof *S);
+    if (!rank || !S) return 3;
+    memcpy(S, LA, nLA * sizeof *S);
     for (int i = 0; i < nLA; i++) S[i].dir = (const char *)(long)i;   /* recuerda el indice original */
     qsort(S, nLA, sizeof *S, cmp_la);
     for (int i = 0; i < nLA; i++) rank[(int)(long)S[i].dir] = i;
@@ -746,6 +758,9 @@ static int playlist(sqlite3 *db, const char *kind, const char *arg)
 
 int main(int argc, char **argv)
 {
+    /* dispensable from its first instruction (24-12; the reason is in hibywall.c's main): it
+     * only reads, and what asked for it tries again. 600 is the shell's own value for it. */
+    { FILE *o = fopen("/proc/self/oom_score_adj", "w"); if (o) { fputs("600", o); fclose(o); } }
     const char *pos[4] = {0}; int np = 0;
     const char *lg = getenv("HIBYMIX_LANG");
     for (int i = 1; i < argc; i++) {
@@ -766,7 +781,8 @@ int main(int argc, char **argv)
     if (query) {
         static char obuf[65536]; setvbuf(stdout, obuf, _IOFBF, sizeof obuf);
         int r = !strcmp(pos[0], "lib") ? lib_dump(db) : !strcmp(pos[0], "playlists") ? playlists(db) : np >= 3 ? playlist(db, pos[1], pos[2]) : 1;
-        fflush(stdout); sqlite3_close(db);
+        if ((fflush(stdout) || ferror(stdout)) && !r) r = 5;      /* the reader must not take a part for the whole */
+        sqlite3_close(db);
         return r;
     }
     if (!strcmp(pos[0], "stats")) {          /* para los widgets: una linea por dato, separada por tabuladores */

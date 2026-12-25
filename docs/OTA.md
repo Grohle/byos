@@ -376,7 +376,7 @@ built for: `make_payload.py --channel beta` writes `shell/channel` = `beta`.
   ```
   The JSON's URLs point at the real release's assets, so nothing else is copied there.
 
-The apps included with ByOS (Headphones, Podcasts, DAC, Free Music, Books) are part of the
+The apps included with ByOS (Podcasts, DAC, Free Music, Books) are part of the
 shell, so they are updated with ByOS: the App Store shows **UPDATE** on them and a **ByOS X.Y.Z**
 row in its Updates list when this page has an update, and that button opens this page. The store
 checks quietly when it is opened if the last check is more than 6 hours old (Wi-Fi and SD only).

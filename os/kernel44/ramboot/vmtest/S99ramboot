@@ -1,0 +1,82 @@
+#!/bin/sh
+# VM ONLY: exercises byos_ramboot.ko from the stock kernel. Mode in /etc/ramboot.conf:
+#   go     dry run, then start /usr/share/byos/xImage from RAM
+#   bad    a damaged image must be refused, the system keeps running
+#   hang   start an image that only loops: the watchdog must reset into the kernel in flash
+[ "$1" = start ] || exit 0
+MODE=go; WDT=120; QUIESCE=1; SETTLE=15; PRE=; EARLY=0; KOARGS=
+[ -f /etc/ramboot.conf ] && . /etc/ramboot.conf
+C=/dev/console
+KO=/usr/bin/byos_ramboot.ko
+IMG=/usr/share/byos/xImage
+say() { echo "RB: $*" > $C; }
+dump() { say "---- $1"; sh -c "$2" 2>&1 | sed "s/^/RB|$1| /" > $C; }
+(
+  say "kernel: $(cat /proc/version)"
+  say "cmdline: $(cat /proc/cmdline)"
+  if [ -e /sys/block/zram0 ]; then
+    say "SECOND KERNEL UP"
+    dump wdt "for r in 0 4 8 c; do devmem 0x1000200\$r 32; done"
+    [ -e /dev/zram0 ] || mknod /dev/zram0 b $(sed "s/:/ /" /sys/block/zram0/dev)
+    dump zram "echo lz4 > /sys/block/zram0/comp_algorithm; echo 1 > /sys/block/zram0/max_comp_streams; echo 24M > /sys/block/zram0/disksize; echo 12M > /sys/block/zram0/mem_limit; mkswap /dev/zram0; swapon /dev/zram0; echo swapon_rc=\$?; echo 100 > /proc/sys/vm/swappiness; cat /proc/swaps"
+    i=0; while [ $i -lt 180 ] && ! pidof hiby_player >/dev/null; do sleep 1; i=$((i+1)); done
+    say "hiby_player pid=$(pidof hiby_player) after ${i}s"
+    sleep 20
+    devmem 0x10002004 32 0
+    dump wdt_stopped "for r in 0 4 8 c; do devmem 0x1000200\$r 32; done"
+    dump nmods "wc -l < /proc/modules"
+    dump meminfo "head -5 /proc/meminfo; grep Swap /proc/meminfo"
+    dump dmesgerr "dmesg | grep -i -E 'oops|bug:|call trace|panic|unable to handle' | head -20"
+    say "player alive: $(pidof hiby_player || echo DEAD)"
+    say "DONE"
+    exit 0
+  fi
+  if [ -f /usr/data/rb_tried ]; then
+    say "BACK ON THE FLASH KERNEL after a RAM start (marker present)"
+    rm -f /usr/data/rb_tried; sync
+    say "DONE"
+    exit 0
+  fi
+  if [ "$EARLY" = 1 ]; then
+    say "early start: not waiting for the player"
+  else
+    i=0; while [ $i -lt 180 ] && ! pidof hiby_player >/dev/null; do sleep 1; i=$((i+1)); done
+    say "hiby_player pid=$(pidof hiby_player) after ${i}s; settling ${SETTLE}s"
+    sleep $SETTLE
+  fi
+  dump nmods "wc -l < /proc/modules"
+  case "$MODE" in
+  bad)
+    cp $IMG /tmp/bad.img
+    printf '\125' | dd of=/tmp/bad.img bs=1 seek=200000 conv=notrunc 2>/dev/null
+    insmod $KO image=/tmp/bad.img go=1 wdt=$WDT; say "insmod bad image rc=$?"
+    dmesg | grep byos_ramboot | sed "s/^/RB|bad| /" > $C
+    insmod $KO image=/nonexistent go=1; say "insmod missing image rc=$?"
+    head -c 100000 $IMG > /tmp/short.img
+    insmod $KO image=/tmp/short.img go=1; say "insmod short image rc=$?"
+    dmesg | grep byos_ramboot | tail -3 | sed "s/^/RB|bad2| /" > $C
+    sleep 5
+    say "player alive: $(pidof hiby_player || echo DEAD)"
+    dump meminfo "head -3 /proc/meminfo"
+    say "DONE"
+    ;;
+  hang)
+    touch /usr/data/rb_tried; sync
+    say "starting the looping image; expect a watchdog reset in ${WDT}s"
+    insmod $KO image=/usr/share/byos/loop.img go=1 wdt=$WDT quiesce=$QUIESCE $KOARGS
+    say "insmod returned rc=$?"
+    ;;
+  *)
+    insmod $KO image=$IMG notifiers=1 wdt=$WDT $KOARGS; say "dry run rc=$?"
+    dmesg | grep byos_ramboot | sed "s/^/RB|dry| /" > $C
+    rmmod byos_ramboot; say "rmmod rc=$?"
+    dump meminfo "head -3 /proc/meminfo"
+    [ -n "$PRE" ] && { say "pre: $PRE"; sh -c "$PRE" > $C 2>&1; }
+    sync
+    say "go (wdt=$WDT quiesce=$QUIESCE $KOARGS)"
+    insmod $KO image=$IMG go=1 wdt=$WDT quiesce=$QUIESCE $KOARGS
+    say "insmod returned rc=$?"
+    ;;
+  esac
+) &
+exit 0

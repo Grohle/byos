@@ -2500,13 +2500,23 @@ static int pl_build(int tb, const hw16 *lpath, int lpn, struct pl_ent *e, int n,
     return rows;
 }
 
+/* disp.log for the lines that repeat (one per request): it lives on the internal flash and nothing
+ * trims it, so past DLOG_MAX it starts again */
+#define DLOG_MAX (128 * 1024)
+static int dlog_open(void)
+{
+    int f = r_open("/usr/data/hibymod/disp.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (f >= 0 && r_lseek && r_lseek(f, 0, SEEK_END) > DLOG_MAX && ftruncate(f, 0)) {}
+    return f;
+}
+
 static void pl_result(int id, int rc, int rows, int idx, int slot, uint32_t ms, const char *msg)
 {
     char l[400];
     int n = snprintf(l, sizeof l, "id=%d rc=%d rows=%d index=%d slot=%d ms=%u %s\n", id, rc, rows, idx, slot, ms, msg ? msg : "");
     int f = r_open(PL_RES ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (f >= 0) { if (write(f, l, n) < 0) {} r_close(f); rename(PL_RES ".tmp", PL_RES); }
-    f = r_open("/usr/data/hibymod/disp.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+    f = dlog_open();
     if (f >= 0) { if (write(f, "pl: ", 4) < 0 || write(f, l, n) < 0) {} r_close(f); }
 }
 
@@ -2659,7 +2669,7 @@ static void pl_kick(void)
  * Peticion (ST_REQ, escrita con rename atomico):  HMSET1 / id=N / op=get|set|list|check /
  *            key=NOMBRE / val=V / [force=1]
  * Respuesta (ST_RES): "id=N rc=R key=K val=V ms=T mensaje" y, para list, una linea "k=v" por
- * opcion. Una linea por peticion en disp.log ("st: ..."). */
+ * opcion. Una linea por peticion en disp.log ("st: ..."), salvo las lecturas sin clave que salen bien. */
 #define ST_REQ "/tmp/hibymod_setreq"
 #define ST_RES "/tmp/hibymod_setres"
 #ifdef HM_MODEL_R1
@@ -3013,7 +3023,10 @@ static void st_result(const char *head, const char *extra)
         if (write(f, head, strlen(head)) < 0 || (extra && write(f, extra, strlen(extra)) < 0)) {}
         r_close(f); rename(ST_RES ".tmp", ST_RES);
     }
-    f = r_open("/usr/data/hibymod/disp.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+    /* the shell asks for all the values about once a second while music plays: a good answer to that
+     * ("rc=0 key=-") is not logged, or it wrote to the flash every second */
+    if (strstr(head, " rc=0 key=- ")) return;
+    f = dlog_open();
     if (f >= 0) { if (write(f, "st: ", 4) < 0 || write(f, head, strlen(head)) < 0) {} r_close(f); }
 }
 

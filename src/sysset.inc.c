@@ -170,9 +170,11 @@ static const char *ps_errmsg(int rc, int idx)
     default: return "No se pudo cambiar el ajuste";
     }
 }
+static void zr_tick(int ui);                  /* compressed memory (zram), further down */
 /* en el hilo de la interfaz, cada vuelta: avisos de los rechazos */
 static void ps_tick(void)
 {
+    zr_tick(1);
     int e = ps_err;
     if (e) { ps_err = 0; toast(tr(ps_errmsg(e, ps_err_idx))); }
 }
@@ -987,6 +989,125 @@ static const char *v_mm_last(void)
 static const char *v_mm_prio(void) { snprintf(mm_v[6], sizeof mm_v[6], "%d", guard_changes); return mm_v[6]; }
 static void page_memory(struct spage *p);
 static void mm_free_now(void) { mem_trim("manual"); mm_read(); toast(tr("Memoria liberada")); }
+
+/* ------------------------------------------------------------------ compressed memory (zram)
+ * The ByOS kernel has zram: a swap device that lives, compressed, in RAM itself. Its size is the
+ * owner's to choose (24-12). The contract with the kernel's start script (byoskernel.sh):
+ *   - ZR_CONF, plain text, one line "size_mb=N": 0 = off, otherwise the size of the swap in MiB.
+ *     No file = ZR_DEF_MB. Written whole and renamed into place, then synced.
+ *   - "/bin/sh ZR_SCRIPT zram" brings the running system to what the file says (swapoff and
+ *     create again when the size changes: a couple of seconds). Run here as a child, never two
+ *     at once, and collected from the interface's tick and the main loop's idle tick: no thread.
+ *   - a kernel without zram (HiBy's) has no ZR_SYS: the choice is only stored, for the day the
+ *     ByOS kernel runs, and the page says so instead of hiding the row.
+ * What the page shows is read when it opens and after each apply (zr_read), never per repaint. */
+#define ZR_DIR    "/usr/data/hibymod/kernel"
+#define ZR_CONF   ZR_DIR "/zram.conf"
+#define ZR_SCRIPT ZR_DIR "/byoskernel.sh"
+#define ZR_SYS    "/sys/block/zram0"
+#define ZR_DEF_MB 24
+static const int V_ZRAM[] = { 0, 16, 24, 32, 48 };
+static const char *O_ZRAM[] = { "Desactivado", "16 MB", "24 MB (recomendado)", "32 MB", "48 MB" };
+static int zr_i = 2, zr_mb = ZR_DEF_MB;       /* the choice on screen; the size the file holds */
+static int zr_kernel, zr_swap_kb = -1, zr_used_kb;   /* running kernel has zram; its swap (-1: not on) and what is in it */
+static long long zr_orig, zr_ram;             /* mm_stat: data kept in it, and the RAM that really takes (bytes) */
+static pid_t zr_pid; static int zr_again;     /* the script running; the choice changed meanwhile: run it once more */
+static char zr_v[48], zr_foot[768];
+static int zr_slurp(const char *path, char *b, int n)
+{
+    int f = open(path, O_RDONLY | O_CLOEXEC); if (f < 0) return -1;
+    int k = (int)read(f, b, n - 1); close(f);
+    if (k < 0) return -1;
+    b[k] = 0; return k;
+}
+static void zr_read(void)
+{
+    char b[768];
+    zr_mb = ZR_DEF_MB;
+    if (zr_slurp(ZR_CONF, b, sizeof b) > 0) {
+        char *s = strstr(b, "size_mb=");
+        while (s && s != b && s[-1] != '\n') s = strstr(s + 1, "size_mb=");   /* at the start of a line */
+        if (s && s[8] >= '0' && s[8] <= '9') { int v = atoi(s + 8); if (v <= 1024) zr_mb = v; }
+    }
+    zr_i = zr_mb ? nearest(V_ZRAM, 5, zr_mb) : 0;
+    zr_kernel = !access(ZR_SYS, F_OK);
+    zr_swap_kb = -1; zr_used_kb = 0; zr_orig = zr_ram = 0;
+    if (!zr_kernel) return;
+    if (zr_slurp("/proc/swaps", b, sizeof b) > 0) {            /* "/dev/zram0  partition  24572  1180  100" */
+        char *s = strstr(b, "zram0"); int sz = 0, us = 0;
+        if (s && sscanf(s, "%*s %*s %d %d", &sz, &us) == 2 && sz > 0) { zr_swap_kb = sz; zr_used_kb = us; }
+    }
+    if (zr_swap_kb >= 0 && zr_slurp(ZR_SYS "/mm_stat", b, sizeof b) > 0) {   /* orig_data_size compr_data_size mem_used_total ... */
+        long long o = 0, c = 0, u = 0;
+        if (sscanf(b, "%lld %lld %lld", &o, &c, &u) >= 2) { zr_orig = o; zr_ram = u > 0 ? u : c; }
+    }
+}
+static int zr_write(int mb)
+{
+    char b[32]; int n = snprintf(b, sizeof b, "size_mb=%d\n", mb);
+    mkdir(ZR_DIR, 0755);
+    int f = open(ZR_CONF ".new", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (f < 0) return -1;
+    int ok = write(f, b, n) == n && !fsync(f);
+    if (close(f)) ok = 0;
+    if (!ok || rename(ZR_CONF ".new", ZR_CONF)) { unlink(ZR_CONF ".new"); return -1; }
+    int d = open(ZR_DIR, O_RDONLY | O_CLOEXEC); if (d >= 0) { fsync(d); close(d); }
+    return 0;
+}
+static void zr_spawn(void)
+{
+    char *argv[] = { "/bin/sh", ZR_SCRIPT, "zram", 0 };
+    zr_again = 0;
+    if (posix_spawn(&zr_pid, argv[0], 0, 0, argv, environ)) { zr_pid = 0; lg("zram: no se pudo lanzar %s", ZR_SCRIPT); toast(tr("No se pudo aplicar")); return; }
+    lg("zram: aplicando %d MB (pid %d)", zr_mb, (int)zr_pid);
+}
+/* the script's end; ui: inside Settings (a late "could not apply" on some other screen says nothing) */
+static void zr_tick(int ui)
+{
+    if (zr_pid <= 0) return;
+    int stt = 0; pid_t r = waitpid(zr_pid, &stt, WNOHANG);
+    if (r == 0) return;
+    zr_pid = 0;
+    if (zr_again) { zr_spawn(); return; }       /* only the last choice counts */
+    zr_read();
+    /* a swap of N MiB shows as N MiB less one page */
+    int ok = zr_mb ? zr_swap_kb >= 0 && abs(zr_swap_kb - zr_mb * 1024) <= 64 : zr_swap_kb < 0;
+    lg("zram: %d MB pedidos, script %s %d: swap %d kB, %s", zr_mb, r < 0 ? "sin recoger" : WIFEXITED(stt) ? "salio con" : "senal",
+       r < 0 ? 0 : WIFEXITED(stt) ? WEXITSTATUS(stt) : WTERMSIG(stt), zr_swap_kb, ok ? "aplicado" : "NO aplicado");
+    if (!ok && ui) toast(tr("No se pudo aplicar"));
+}
+static void zr_apply(void)
+{
+    int mb = V_ZRAM[zr_i];
+    if (zr_write(mb)) {
+        lg("zram: no se pudo guardar %s (%s)", ZR_CONF, strerror(errno));
+        zr_i = zr_mb ? nearest(V_ZRAM, 5, zr_mb) : 0;
+        toast(tr("No se pudo guardar")); return;
+    }
+    zr_mb = mb;
+    if (!zr_kernel) { lg("zram: %d MB guardados (este kernel no tiene zram)", mb); toast(tr("Guardado")); return; }
+    if (zr_pid > 0) zr_again = 1; else zr_spawn();
+}
+static const char *v_zr_state(void)
+{
+    return tr(zr_pid > 0 ? "Aplicando…" : !zr_kernel ? "No disponible" : zr_swap_kb >= 0 ? "Activo" : "Desactivado");
+}
+static const char *v_zr_use(void)
+{
+    char a[16], b[16];
+    snprintf(a, sizeof a, "%.1f MB", zr_used_kb / 1024.0); snprintf(b, sizeof b, "%.0f MB", zr_swap_kb / 1024.0);
+    snprintf(zr_v, sizeof zr_v, tr("%s de %s"), a, b); return zr_v;
+}
+static const char *zr_footer(void)
+{
+    if (!zr_kernel) return "ZRAM_NOKERNEL_HELP";
+    if (zr_swap_kb < 0 || zr_orig <= 0 || zr_ram <= 0) return "ZRAM_HELP";
+    char a[16], b[16], s[160];
+    snprintf(a, sizeof a, "%.1f MB", zr_orig / 1048576.0); snprintf(b, sizeof b, "%.1f MB", zr_ram / 1048576.0);
+    snprintf(s, sizeof s, tr("%s guardados en %s."), a, b);
+    snprintf(zr_foot, sizeof zr_foot, "%s %s", tr("ZRAM_HELP"), s); return zr_foot;
+}
+
 static void page_memory(struct spage *p)
 {
     *p = (struct spage){ "Memoria" };
@@ -995,9 +1116,13 @@ static void page_memory(struct spage *p)
     p->secs[1] = (struct ssec){ "GESTOR", "MEM_GUARD_HELP", { ROWV("Memoria devuelta", v_mm_trims), ROWV("La última vez", v_mm_last),
                                                             ROWV("Prioridades ajustadas", v_mm_prio) }, 3 };
     p->secs[2] = (struct ssec){ 0, 0, { ROW("Liberar memoria ahora", R_ACTION, 0, 0, 0, mm_free_now, 0, 0) }, 1 };
-    p->nsec = 3;
+    /* the size can always be chosen; "En uso" only while the swap is on */
+    p->secs[3] = (struct ssec){ "MEMORIA COMPRIMIDA (ZRAM)", zr_footer(), { ROWC("Tamaño", &zr_i, O_ZRAM, 5, zr_apply, 0),
+                                                                          ROWV("Estado", v_zr_state), ROWV("En uso", v_zr_use) },
+                                zr_kernel && zr_swap_kb >= 0 ? 3 : 2 };
+    p->nsec = 4;
 }
-static void nav_memory(void) { mm_read(); open_page(page_memory, "General"); }
+static void nav_memory(void) { mm_read(); zr_read(); open_page(page_memory, "General"); }
 
 static void nav_backup(void); static const char *v_backup(void);   /* backup.inc.c */
 static void page_general(struct spage *p)
@@ -1018,13 +1143,11 @@ static void page_general(struct spage *p)
 }
 
 /* ------------------------------------------------------------------ raiz */
-static void buds_settings_open(void); static const char *v_buds(void);   /* buds.inc.c: Auriculares dentro de Ajustes */
 static void page_root(struct spage *p)
 {
     *p = (struct spage){ "Ajustes" };
     p->secs[0] = (struct ssec){ 0, 0, { ROWI("Wi-Fi", nav_wifi, v_wifi, IC_WIFI), ROWI("Bluetooth", nav_bt, v_bt, IC_BT),
-                                        ROWI("Auriculares", buds_settings_open, v_buds, IC_BUDS),
-                                        ROWI("Streaming", nav_stream, 0, IC_STREAM), ROWI("USB", nav_usb, v_usbmode, IC_USB) }, 5 };
+                                        ROWI("Streaming", nav_stream, 0, IC_STREAM), ROWI("USB", nav_usb, v_usbmode, IC_USB) }, 4 };
     /* como iOS: conexiones / sistema / personalizacion (lo que era la app "Personalizar") / contenido */
     p->secs[1] = (struct ssec){ 0, 0, { ROWI("General", nav_general, 0, IC_GENERAL), ROWI("Sonido", nav_sound, 0, IC_SOUND),
                                         ROWI("Pantalla y brillo", nav_display, 0, IC_DISPLAY), ROWI("Batería y energía", nav_power, 0, IC_BATTERY) }, 4 };

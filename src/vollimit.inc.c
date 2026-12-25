@@ -3,8 +3,8 @@
  * - Activado por defecto. Con el limite, el volumen maximo del reproductor (volmax, ajuste 0x10)
  *   se pone a 50: la propia rueda no pasa de ahi, sin saltos audibles ni correcciones a destiempo.
  * - Al intentar subir por encima (rueda hacia arriba estando en 50) aparece SU PROPIA VENTANA,
- *   centrada y modal como la de "Apagando" (no la tarjeta de abajo compartida con auriculares y
- *   biblioteca): "Volumen alto" con Mantener / Subir el volumen. Se queda hasta que se responde.
+ *   centrada y modal como la de "Apagando" (no la tarjeta de abajo de la biblioteca): "Volumen
+ *   alto" con Mantener / Subir el volumen. Se queda hasta que se responde.
  *   Subir devuelve volmax a 100 hasta que se acumulen 20 horas de escucha; entonces se vuelve a
  *   limitar (el reproductor baja a 50) y se vuelve a preguntar, como pide la norma.
  * - El nivel se sigue tambien por los pasos de la rueda (estimacion local): el publicado por la
@@ -106,11 +106,18 @@ static void vl_key_event(int code)
     } else if (vl_est > 0) vl_est--;
     vl_est_t = t;
 }
+/* sonando de verdad: PCM abierto, sin pausa y escrito hace menos de 1,5 s (solo lee el estado
+ * compartido de la libreria) */
+static int vl_playing(void)
+{
+    struct hm_state *s = np_map();
+    return s && s->pcm_open && !s->pcm_paused && np_ms() - s->pcm_last_ms < 1500;
+}
 /* cada 10 s (guard_tick): tiempo de escucha, las 20 h y que volmax siga como debe */
 static void vl_tick(void)
 {
     if (!vl_loaded) return;
-    if (vl_on && vl_ack && bu_playing()) {
+    if (vl_on && vl_ack && vl_playing()) {
         vl_listen += 10;
         if (vl_listen >= VL_REARM_S) {
             vl_ack = 0; vl_listen = 0; vl_save();

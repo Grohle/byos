@@ -683,6 +683,10 @@ static int edge_dispatch(struct pkt *p, const uint16_t *v, int plane)
     }
     lg("gesto borde z%d %d,%d: %s (%d/%d, %d paq, %.0f ms)", zone, sx, sy, decided == 2 ? "si" : "no", along, across, nh, now_ms() - t0);
     if (decided != 2) { for (int i = 0; i < nh; i++) fwd(&held[i]); if (p->n) fwd(p); return 1; }
+    /* the boot / loading screen (boot_gate, hibyshell.c) is not an app: nothing to leave, nothing
+     * to go back to, nothing to slide a panel over. The swipe is dropped whole (the part held
+     * back is not sent to the player either: it is still loading) */
+    if (boot_gate_up()) { lg("gesto borde z%d: pantalla de carga, se ignora", zone); drain_until_up(); return 1; }
     if (plane && zone == 1) { plane_home_drag(sy); drain_until_up(); update_overlay(); return 1; }
     if (act == GA_NONE) { drain_until_up(); return 1; }     /* arriba sin accion: nunca el panel antiguo */
     if (act == GA_BACK) back_gesture(zone == 5, sx, sy);

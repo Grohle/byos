@@ -1,8 +1,6 @@
-# Widgets page in the QEMU harness (docs/VM_SHELL.md): fake headphones, page swipe in/out,
+# Widgets page in the QEMU harness (docs/VM_SHELL.md): page swipe in/out,
 # vertical scroll, idle refreshes, press feedback, edit mode, gallery (large size), add, done.
-sleep 2000
-sh echo "1 F0:5C:77:A1:02:14 connect 0 0 0" > /tmp/hibybuds.cmd
-sleep 3000
+sleep 5000
 shot 00_home
 mark swipe_to_widgets
 rec 45 swipe_in

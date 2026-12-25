@@ -138,7 +138,7 @@ def default_wall(out=None, screen_h=480):
 def cc_icons():
     """Glifos del centro de control (26x26, blancos con alfa, peso tipo SF Symbols): shell/cc_<nombre>.ov
     Se dibujan en theme/launcher_icons.js (SVG) -> shell/icons_png/cc/cc_<nombre>.png.
-    Incluye cc_bt (Bluetooth) y cc_buds (auriculares) ademas de los 11 que usa el centro de control."""
+    Incluye cc_bt (Bluetooth) ademas de los 11 que usa el centro de control."""
     src = os.path.join(OUT, "icons_png", "cc")
     if not os.path.isdir(src):
         print("sin shell/icons_png/cc: ejecuta theme/launcher_icons.js"); return

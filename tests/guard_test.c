@@ -11,6 +11,11 @@
  *              (restart request) at most once per 10 min and spreading out; step 3 kills at least
  *              10 min apart.
  *   thrashsmall the same with a 5.0 MB shell: no restart request at all (it would not help).
+ *   zram       the ByOS kernel (24-12): 2.5 MB of MemAvailable for 12 min, but 20 MB of zram swap
+ *              free and few refaults. That is not pressure: no step at all, nothing cut, and
+ *              /proc is not walked beyond the look for adbd every 2 min.
+ * Every scenario also prints how many times /proc was walked (the guard before 24-12 walked it
+ * more than once a second).
  * Exit 0 when every check passes. GUARD_OLD=1 (the old guard): prints what it does, no checks. */
 #define _GNU_SOURCE
 #include <dirent.h>
@@ -31,7 +36,7 @@
 #undef main
 
 /* ---------------------------------------------------------------- scenario */
-struct phase { int secs; long avail_kb, rr, shell_kb; };
+struct phase { int secs; long avail_kb, rr, shell_kb, swap_kb; };   /* avail_kb: MemAvailable; swap_kb: SwapFree (0: no swap) */
 static const struct phase SC_LOWSTABLE[] = {
     { 120, 9000, 100, 5900 },                /* after boot: calm */
     { 20, 3684, 2199, 5900 }, { 40, 3236, 1646, 5900 }, { 60, 2908, 884, 5900 },   /* the start of the episode */
@@ -41,6 +46,8 @@ static const struct phase SC_THRASH[] = {
     { 120, 9000, 100, 6400 }, { 3000, 3500, 5000, 6400 }, { 0, 0, 0, 0 } };
 static const struct phase SC_THRASHSMALL[] = {
     { 120, 9000, 100, 5000 }, { 1200, 3500, 5000, 5000 }, { 0, 0, 0, 0 } };
+static const struct phase SC_ZRAM[] = {
+    { 120, 9000, 100, 5900, 24000 }, { 720, 2500, 100, 5900, 20000 }, { 0, 0, 0, 0 } };
 static const struct phase *sc; static const char *sc_name;
 static double vt = 100.0;                    /* virtual CLOCK_MONOTONIC (s) */
 static double sc_t0;
@@ -55,7 +62,7 @@ static const struct phase *cur(void)
 #define MAXEV 256
 static double req_t[MAXEV]; static int nreq;      /* restart requests (rejuv_req created) */
 static double kill_t[MAXEV]; static int nkill;    /* shell killed */
-static int nhelper, nstep1;
+static int nhelper, nstep1, nwalk;                /* helpers cut, step 1 runs, passes over /proc */
 static char tdir[256];
 static uint32_t *beatp;
 static int old_guard;
@@ -81,20 +88,27 @@ static int memfile(const char *s)
     unlink(p);
     return f;
 }
-enum { P_SHELL = 100, P_PLAYER = 101, P_BUDS = 102, P_DBUS = 103 };
+enum { P_SHELL = 100, P_PLAYER = 101, P_BTD = 102, P_DBUS = 103 };   /* the last two: system daemons the guard never cuts */
 int __wrap_open(const char *p, int fl, ...)
 {
     va_list a; va_start(a, fl); int mode = va_arg(a, int); va_end(a);
     char buf[400], s[600];
     const struct phase *ph = cur();
-    if (!strcmp(p, "/proc/meminfo")) { snprintf(s, sizeof s, "MemTotal: 56936 kB\nMemFree: 2000 kB\nMemAvailable: %ld kB\n", ph ? ph->avail_kb : 9000); return memfile(s); }
+    if (!strcmp(p, "/proc/meminfo")) {
+        int k = snprintf(s, sizeof s, "MemTotal: 56936 kB\nMemFree: 2000 kB\nMemAvailable: %ld kB\n", ph ? ph->avail_kb : 9000);
+        if (ph && ph->swap_kb) snprintf(s + k, sizeof s - k, "SwapCached: 0 kB\nSwapTotal: 24572 kB\nSwapFree: %ld kB\n", ph->swap_kb);
+        return memfile(s);
+    }
     if (!strcmp(p, "/proc/vmstat")) { snprintf(s, sizeof s, "nr_free_pages 500\nworkingset_refault %ld\nworkingset_activate 1\n", refaults); return memfile(s); }
     if (!strcmp(p, "/proc/mounts")) return memfile("rootfs / rootfs rw 0 0\n");
     if (!strncmp(p, "/proc/", 6) && p[6] >= '0' && p[6] <= '9') {
         int pid = atoi(p + 6); const char *f = strchr(p + 6, '/'); f = f ? f + 1 : "";
-        if (!strcmp(f, "comm")) return memfile(pid == P_SHELL ? "hibyshell\n" : pid == P_PLAYER ? "hiby_player\n" : pid == P_BUDS ? "hibybudsd\n" : "dbus-monitor\n");
+        if (!strcmp(f, "comm")) return memfile(pid == P_SHELL ? "hibyshell\n" : pid == P_PLAYER ? "hiby_player\n" : pid == P_BTD ? "bluetoothd\n" : "dbus-daemon\n");
         if (!strcmp(f, "statm")) { snprintf(s, sizeof s, "9000 %ld 300 100 0 500 0\n", pid == P_SHELL ? (ph ? ph->shell_kb : 5000) / 4 : 3000L); return memfile(s); }
         if (!strcmp(f, "oom_score_adj")) return (fl & O_ACCMODE) == O_RDONLY ? memfile("0\n") : __real_open("/dev/null", O_WRONLY);
+        /* field 22: started 10 s after boot (crash_watch reads the player's; without it the old fake
+         * had it look for the player, a walk, every 5 s for the whole run) */
+        if (!strcmp(f, "stat")) { snprintf(s, sizeof s, "%d (x) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1000 0 0\n", pid); return memfile(s); }
         return -1;
     }
     if (!strcmp(p, "/proc/self/oom_score_adj") || !strncmp(p, "/proc/sys/", 10) || !strcmp(p, "/dev/null")) return __real_open("/dev/null", O_RDWR);
@@ -118,7 +132,8 @@ static struct dirent de[4]; static int de_i; static DIR *fake_dir = (DIR *)&de;
 DIR *__wrap_opendir(const char *p)
 {
     if (strcmp(p, "/proc")) { errno = ENOENT; return 0; }
-    int pids[4] = { P_SHELL, P_PLAYER, P_BUDS, P_DBUS };
+    nwalk++;
+    int pids[4] = { P_SHELL, P_PLAYER, P_BTD, P_DBUS };
     for (int i = 0; i < 4; i++) { memset(&de[i], 0, sizeof de[i]); snprintf(de[i].d_name, sizeof de[i].d_name, "%d", pids[i]); }
     de_i = 0; return fake_dir;
 }
@@ -173,7 +188,7 @@ static void finish(void)
         printf("  | %s", line + 20);
     }
     if (f) fclose(f);
-    printf("  step 1 runs: %d, helpers cut: %d, restart requests: %d, shell kills: %d\n", nstep1, nhelper, nreq, nkill);
+    printf("  step 1 runs: %d, helpers cut: %d, restart requests: %d, shell kills: %d, /proc walks: %d\n", nstep1, nhelper, nreq, nkill, nwalk);
     for (int i = 0; i < nreq; i++) printf("    request at %.0f s\n", req_t[i] - sc_t0);
     if (!old_guard) {
         double mingap = 1e9; for (int i = 1; i < nreq; i++) if (req_t[i] - req_t[i - 1] < mingap) mingap = req_t[i] - req_t[i - 1];
@@ -188,9 +203,14 @@ static void finish(void)
             check(nreq < 2 || mingap >= 600, "requests at least 10 min apart (min gap %.0f s)", nreq < 2 ? 0 : mingap);
             check(nkill <= 1, "a shell that keeps beating is killed at most once per episode (%d kills)", nkill);
             check(nkill < 2 || kgap >= 600, "shell kills at least 10 min apart (%d kills, min gap %.0f s)", nkill, nkill < 2 ? 0 : kgap);
+        } else if (!strcmp(sc_name, "zram")) {
+            check(nstep1 == 0 && nhelper == 0, "little MemAvailable but 20 MB of swap free: no step 1, nothing cut (%d runs, %d cut)", nstep1, nhelper);
+            check(nreq == 0 && nkill == 0, "... and the shell is left alone (%d requests, %d kills)", nreq, nkill);
+            check(nwalk <= 10, "/proc walked only to look for adbd, every 2 min (%d walks in 14 min)", nwalk);
         } else {
             check(nreq == 0, "thrash with a small shell: no restart request (%d)", nreq);
         }
+        if (!strcmp(sc_name, "lowstable")) check(nwalk <= 40, "/proc walked for step 1 and to look for adbd only (%d walks in 12 min, was more than one a second)", nwalk);
     }
     exit(fails ? 1 : 0);
 }
@@ -198,7 +218,7 @@ static void finish(void)
 int main(int argc, char **argv)
 {
     sc_name = argc > 1 ? argv[1] : "lowstable";
-    sc = !strcmp(sc_name, "thrash") ? SC_THRASH : !strcmp(sc_name, "thrashsmall") ? SC_THRASHSMALL : SC_LOWSTABLE;
+    sc = !strcmp(sc_name, "thrash") ? SC_THRASH : !strcmp(sc_name, "thrashsmall") ? SC_THRASHSMALL : !strcmp(sc_name, "zram") ? SC_ZRAM : SC_LOWSTABLE;
     old_guard = getenv("GUARD_OLD") != 0;
     setvbuf(stdout, 0, _IONBF, 0);
     snprintf(tdir, sizeof tdir, "/tmp/guard_test.%d", getpid());

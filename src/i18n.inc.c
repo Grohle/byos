@@ -618,7 +618,6 @@ static const struct trp *const TRX[LANG_N] = { 0, 0, 0, TR_DE, TR_IT, TR_JA, TR_
 #include "lang/books_tr.inc.c"           /* app Libros: { clave, es, en, ... uk } */
 #include "lang/freemusic_tr.inc.c"       /* app Musica libre: { clave, es, en, ... uk } */
 #include "lang/tags_tr.inc.c"            /* editor de etiquetas: { clave, es, en, ... uk } */
-#include "lang/buds_tr.inc.c"            /* app Auriculares: { clave, es, en, ... uk } */
 #include "lang/radio_tr.inc.c"           /* app Radio: { clave, es, en, ... uk } */
 #include "lang/dac_tr.inc.c"             /* dac app (15-12): { clave, es, en, ... uk } */
 #include "lang/sonix_tr.inc.c"           /* sonix gap (15-12): limite de carga, AutoEq, Historial */
@@ -638,7 +637,6 @@ static const char *tr_lang(const char *s, int l)
     { const char *x = btr_lookup(s, l); if (x) return x; }     /* app Libros */
     { const char *x = fmtr_lookup(s, l); if (x) return x; }    /* app Musica libre */
     { const char *x = tgtr_lookup(s, l); if (x) return x; }    /* editor de etiquetas */
-    { const char *x = budtr_lookup(s, l); if (x) return x; }   /* app Auriculares */
     { const char *x = ratr_lookup(s, l); if (x) return x; }    /* app Radio */
     { const char *x = dactr_lookup(s, l); if (x) return x; }   /* dac app (15-12) */
     { const char *x = sxtr_lookup(s, l); if (x) return x; }    /* sonix gap (15-12) */

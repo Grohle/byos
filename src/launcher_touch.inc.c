@@ -11,7 +11,6 @@ static void settings_deep_app(int ix, int iy, int start);
 static void books_app_at(int ix, int iy);
 static int bk_gut;
 static void freemusic_app_at(int ix, int iy);
-static void buds_app_at(int ix, int iy);
 static void radio_app_at(int ix, int iy);
 static void store_app(int ix, int iy);
 static void run_ext_app(int a, int ix, int iy);
@@ -354,7 +353,6 @@ static void launch_app_body(int a, int ix, int iy)
     }
     if (ap->act == ACT_BOOKS) { V.pressed_app = -1; last_app = a; bk_gut = ap->ax == 1; books_app_at(ix, iy); return; }
     if (ap->act == ACT_FREEMUSIC) { V.pressed_app = -1; last_app = a; freemusic_app_at(ix, iy); return; }
-    if (ap->act == ACT_BUDS) { V.pressed_app = -1; last_app = a; buds_app_at(ix, iy); return; }
     if (ap->act == ACT_DAC) { V.pressed_app = -1; last_app = a; dac_app_at(ix, iy); return; }   /* dac app (15-12) */
     if (ap->act == ACT_PODCASTS) { V.pressed_app = -1; last_app = a; podcasts_app_at(ix, iy); return; }   /* Podcasts (15-12) */
     if (ap->act == ACT_RADIO) { V.pressed_app = -1; last_app = a; radio_app_at(ix, iy); return; }

@@ -319,22 +319,6 @@ ICONS.appstore = s => tile(s, [[0, '#2ad0ff'], [1, '#1663ee']],
      <rect x="61.6" y="52.5" width="5.8" height="24" rx="2.9"/><rect x="52.5" y="61.6" width="24" height="5.8" rx="2.9"/>
    </g>`);
 
-// Auriculares: diadema metalica, almohadillas y conchas grafito sobre turquesa
-ICONS.headphones = s => tile(s, [[0, '#5fe6d4'], [1, '#0a9e93']],
-  lin('hb', [[0, '#5a5a60'], [1, '#2a2a2e']]) + lin('cup', [[0, '#4a4a50'], [1, '#1c1c1f']], 0, 0, .4, 1)
-  + lin('pad', [[0, '#77777e'], [1, '#3c3c42']]) + lin('sl', [[0, '#f2f2f6'], [1, '#a2a2aa']]) + shadow('sh', 1.8, 2, .35, '#00413b'),
-  `<g filter="url(#sh)">
-     <path d="M21 60V52a29 29 0 0 1 58 0v8" fill="none" stroke="url(#hb)" stroke-width="6.4" stroke-linecap="round"/>
-     <path d="M27.5 53a22.5 22.5 0 0 1 45 0" fill="none" stroke="#fff" stroke-opacity=".18" stroke-width="1.2"/>
-     <rect x="18.6" y="55" width="4.8" height="9" rx="1.6" fill="url(#sl)"/><rect x="76.6" y="55" width="4.8" height="9" rx="1.6" fill="url(#sl)"/>
-     <rect x="13" y="58" width="17" height="27" rx="7.5" fill="url(#cup)"/>
-     <rect x="70" y="58" width="17" height="27" rx="7.5" fill="url(#cup)"/>
-     <rect x="25.5" y="60.5" width="8" height="22" rx="4" fill="url(#pad)"/>
-     <rect x="66.5" y="60.5" width="8" height="22" rx="4" fill="url(#pad)"/>
-   </g>
-   <path d="M15.5 64a6 6 0 0 1 5-4.5" fill="none" stroke="#fff" stroke-opacity=".35" stroke-width="1.2" stroke-linecap="round"/>
-   <path d="M72.5 64a6 6 0 0 1 5-4.5" fill="none" stroke="#fff" stroke-opacity=".35" stroke-width="1.2" stroke-linecap="round"/>`);
-
 // Archivos: carpeta azul (fondo con pestana, hoja asomando y frontal) sobre blanco
 ICONS.files = s => tile(s, [[0, '#ffffff'], [1, '#dfe2e8']],
   lin('bk', [[0, '#2a8ff7'], [1, '#0f62d8']]) + lin('fr', [[0, '#6fd0ff'], [.5, '#3aa6ff'], [1, '#1e7ef5']])
@@ -424,8 +408,6 @@ const CC = {
   bt: st('M8.2 8.4l9.4 9-4.6 4.4V4.2l4.6 4.4-9.4 9', 2.35),
   // modo avion: avion visto desde arriba, hacia arriba a la derecha (como el de iOS)
   plane: `<g transform="rotate(45 13 13)">` + fl('M13 2.2c1.1 0 1.9 1.3 1.9 3v4.4l8.3 5.3v2.5l-8.3-2.6v4.7l2.7 2v1.9l-4.6-1.3-4.6 1.3v-1.9l2.7-2v-4.7l-8.3 2.6v-2.5l8.3-5.3V5.2c0-1.7.8-3 1.9-3z') + `</g>`,
-  buds: st('M5 17.4v-3a8 8 0 0 1 16 0v3', 2.1)
-    + `<rect x="3.4" y="14.6" width="5.4" height="8.6" rx="2.3" fill="#fff"/><rect x="17.2" y="14.6" width="5.4" height="8.6" rx="2.3" fill="#fff"/>`,
 };
 const ccSvg = (body, z) => `<svg xmlns="http://www.w3.org/2000/svg" width="${z}" height="${z}" viewBox="0 0 26 26">${body}</svg>`;
 

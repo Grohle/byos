@@ -25,7 +25,6 @@ Open **Settings** on the home screen (grey gear). The old **Customize** app is n
 | Group | Page | What is in it |
 |---|---|---|
 | Connections | **Wi-Fi**, **Bluetooth** | shortcuts to the [Wireless](../wireless/README.md) pages, with the current state |
-| | **Headphones** (1.2) | the [Headphones](../headphones/README.md) app inside Settings: the connected headphones' name on the row, then their battery, noise control, EQ and the other options; back returns to Settings |
 | | **Streaming** | AirPlay and DLNA (need Wi-Fi), HiBy Link (control from the HiBy Music phone app) |
 | | **USB** | USB mode: **USB DAC** (a computer or phone plays through the HiBy) or **Storage** (they see the SD card as a drive); connection status; **USB only (don't charge)** |
 | System | **General** | Info (model, ByOS version, songs, albums, installed apps, storage, free memory, project link), Software Update (with the **Beta Updates** switch, 1.2), Date & Time, Language (13 languages or "same as the system"), auto power-off (Sleep Timer, When Idle), **Back up** (1.2: make a backup now, weekly automatic backups, include accounts or not, and the backups on the card with Restore and Delete) |
@@ -35,7 +34,7 @@ Open **Settings** on the home screen (grey gear). The old **Customize** app is n
 | ByOS | **Music Library** | counts, *Find New Music Automatically*, *Library on the SD card* and *Cover cache on the SD card* (reboot to apply) |
 | | **Home Screen** | live preview, icon size, columns, app names, page dots, dock background, dim the wallpaper, wallpaper (images from `SD/Pictures`), widgets page, reset the home screen |
 | | **Gestures** | the action of each edge (bottom in apps, bottom on the home screen, top-left, top-right, left edge, right edge) with an animated preview: swipe from the edge on the page to see it |
-| | **Control Center** | which controls appear, in two groups: Airplane Mode, Noise Control, Bluetooth, Wi-Fi, USB only, Power mode; then USB DAC, Digital filter, Files, Settings |
+| | **Control Center** | which controls appear, in two groups: Airplane Mode, Bluetooth, Wi-Fi, USB only, Power mode; then USB DAC, Digital filter, Files, Settings |
 | | **Keyboard** | height (Compact, Normal, Tall), number row, **Keyboards**: one per interface language (13), turn on the ones you use; see [the keyboard guide](../../docs/KEYBOARD.md) |
 | | **Developer** | ADB: Off, Wi-Fi (shows the address to `adb connect`) or USB |
 

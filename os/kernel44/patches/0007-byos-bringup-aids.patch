@@ -1,0 +1,163 @@
+ByOS: bring-up aids for a device with no serial console (both do nothing without their
+command-line parameter).
+
+byos_logsync: every kernel log record is written back from the caches to RAM as soon as it
+is stored, so the log can be read from RAM after a reset (a kernel that panics and spins in
+the panic delay keeps its last lines in the L1/L2 caches for ever; start it with
+log_buf_len= and a memory hole so that the buffer sits where the next boot does not write).
+
+byos_deadline=SECONDS (drivers/misc/byos_bringup.c): until the deadline suspend is refused
+and power-off / halt become a restart; at the deadline the kernel restarts unconditionally.
+A hard time box for test starts: the SDK watchdog driver stops the watchdog on suspend, and
+a player that powers itself off (idle power-off) or falls asleep stays there.
+
+--- a/kernel/printk/printk.c
++++ b/kernel/printk/printk.c
+@@ -48,6 +48,7 @@
+ #include <linux/uio.h>
+ 
+ #include <asm/uaccess.h>
++#include <asm/io.h>
+ 
+ #define CREATE_TRACE_POINTS
+ #include <trace/events/printk.h>
+@@ -419,6 +420,15 @@
+ 	return msg_used_size(*text_len + *trunc_msg_len, 0, pad_len);
+ }
+ 
++static bool byos_logsync;
++
++static int __init byos_logsync_setup(char *str)
++{
++	byos_logsync = true;
++	return 0;
++}
++early_param("byos_logsync", byos_logsync_setup);
++
+ /* insert record into the buffer, discard old ones, update heads */
+ static int log_store(int facility, int level,
+ 		     enum log_flags flags, u64 ts_nsec,
+@@ -472,6 +482,19 @@
+ 	msg->len = size;
+ 
+ 	/* insert message */
++#ifdef CONFIG_MIPS
++	if (unlikely(byos_logsync) && _dma_cache_wback_inv) {
++		static bool whole;
++
++		if (!whole) {
++			/* the records stored before the parameter was seen */
++			whole = true;
++			_dma_cache_wback_inv((unsigned long)log_buf, log_buf_len);
++		} else {
++			_dma_cache_wback_inv((unsigned long)msg, msg->len);
++		}
++	}
++#endif
+ 	log_next_idx += msg->len;
+ 	log_next_seq++;
+ 
+--- a/drivers/misc/Makefile
++++ b/drivers/misc/Makefile
+@@ -58,3 +58,4 @@
+ obj-$(CONFIG_CXL_BASE)		+= cxl/
+ obj-$(CONFIG_SY7734)	+= sy7734.o
+ obj-$(CONFIG_INGENIC_AK5811)	+= ak5811.o
++obj-y += byos_bringup.o
+--- /dev/null
++++ b/drivers/misc/byos_bringup.c
+@@ -0,0 +1,94 @@
++/*
++ * ByOS bring-up guard: a hard time box for test starts of a new kernel on a device that has
++ * no serial console and no recovery button sequence.
++ *
++ *   byos_deadline=SECONDS   on the kernel command line. Until the deadline:
++ *     - suspend is refused (the SDK watchdog driver stops the watchdog on suspend, and a
++ *       player that falls asleep with no USB can only be woken by hand);
++ *     - power-off and halt become a restart (a device that powers itself off stays off);
++ *   at the deadline the kernel restarts unconditionally (emergency_restart: the SoC watchdog,
++ *   RAM contents are kept, the boot loader starts the kernel in flash).
++ *
++ * Without the parameter this file does nothing. Not for release images: a test aid only.
++ */
++#define pr_fmt(fmt) "byos_deadline: " fmt
++
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/timer.h>
++#include <linux/jiffies.h>
++#include <linux/reboot.h>
++#include <linux/suspend.h>
++#include <linux/notifier.h>
++#include <linux/pm.h>
++
++static unsigned int byos_deadline;
++static unsigned long byos_deadline_at;
++static struct timer_list byos_dl_timer;
++
++static void byos_dl_power_off(void)
++{
++	pr_emerg("power-off turned into a restart\n");
++	emergency_restart();
++}
++
++static void byos_dl_tick(unsigned long data)
++{
++	if (time_after_eq(jiffies, byos_deadline_at)) {
++		pr_emerg("%u s are over: restarting\n", byos_deadline);
++		emergency_restart();
++	}
++	if (pm_power_off != byos_dl_power_off)
++		pm_power_off = byos_dl_power_off;	/* a PMIC driver loaded later took it */
++	mod_timer(&byos_dl_timer, jiffies + HZ);
++}
++
++static int byos_dl_reboot(struct notifier_block *nb, unsigned long code, void *p)
++{
++	if (code == SYS_POWER_OFF || code == SYS_HALT) {
++		pr_emerg("%s turned into a restart\n", code == SYS_HALT ? "halt" : "power-off");
++		emergency_restart();
++	}
++	return NOTIFY_DONE;
++}
++
++static struct notifier_block byos_dl_reboot_nb = {
++	.notifier_call = byos_dl_reboot,
++	.priority = INT_MAX,
++};
++
++static int byos_dl_pm(struct notifier_block *nb, unsigned long event, void *p)
++{
++	if (event == PM_SUSPEND_PREPARE || event == PM_HIBERNATION_PREPARE) {
++		pr_warn("suspend refused\n");
++		return NOTIFY_BAD;
++	}
++	return NOTIFY_DONE;
++}
++
++static struct notifier_block byos_dl_pm_nb = {
++	.notifier_call = byos_dl_pm,
++};
++
++static int __init byos_dl_setup(char *str)
++{
++	byos_deadline = simple_strtoul(str, NULL, 0);
++	return 0;
++}
++early_param("byos_deadline", byos_dl_setup);
++
++static int __init byos_dl_init(void)
++{
++	if (!byos_deadline)
++		return 0;
++	byos_deadline_at = jiffies + (unsigned long)byos_deadline * HZ;
++	setup_timer(&byos_dl_timer, byos_dl_tick, 0);
++	mod_timer(&byos_dl_timer, jiffies + HZ);
++	pm_power_off = byos_dl_power_off;
++	register_reboot_notifier(&byos_dl_reboot_nb);
++	register_pm_notifier(&byos_dl_pm_nb);
++	pr_info("this kernel restarts in %u s; suspend refused, power-off becomes a restart\n",
++		byos_deadline);
++	return 0;
++}
++core_initcall(byos_dl_init);

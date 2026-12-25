@@ -50,7 +50,10 @@ struct mu_lib {
 static struct mu_lib *ML;
 static struct mu_lib *volatile mu_lib_new;
 static double mu_lib_fail_t;                       /* cuando fallo la ultima carga (se reintenta) */
-static volatile int mu_lib_state;                  /* 0 nada, 1 cargando, 2 lista para adoptar, 3 error */
+static int mu_lib_fails;                           /* cargas fallidas seguidas: cada reintento espera el doble (MU_RETRY_MS) */
+/* 0 nada, 1 cargando, 2 lista para adoptar, 3 error, 4 adoptada, 5 error ya mostrado. The load
+ * thread writes 2/3 (or 0, with Music closed) under mu_mu, where mu_lib_new changes hands. */
+static volatile int mu_lib_state;
 static pthread_mutex_t mu_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t mu_cv = PTHREAD_COND_INITIALIZER;
 static volatile int mu_open, mu_dirty;
@@ -233,10 +236,14 @@ static struct mu_lib *mu_parse(char *buf, int len)
     return L;
 }
 
-/* ejecuta argv y devuelve su salida en un bufer nuevo (crece); -1 si no se pudo */
-static int mu_capture(char *const argv[], char **out)
+/* ejecuta argv y devuelve su salida en un bufer nuevo (crece); -1 si no se pudo.
+ * *whole (may be 0): 1 only when the helper ended by itself with status 0 and all it wrote was
+ * read. A helper cut half-way (the memory guards kill it with SIGKILL), one that failed, or an
+ * output that did not fit in memory still return the bytes that came out, as before, but with
+ * *whole 0: a part of the answer, never to be taken or stored as the answer. */
+static int mu_capture(char *const argv[], char **out, int *whole)
 {
-    *out = 0;
+    *out = 0; if (whole) *whole = 0;
     int fd[2]; if (pipe(fd)) return -1;
     posix_spawn_file_actions_t fa; posix_spawn_file_actions_init(&fa);
     posix_spawn_file_actions_adddup2(&fa, fd[1], 1);
@@ -245,56 +252,87 @@ static int mu_capture(char *const argv[], char **out)
     pid_t pid; int r = posix_spawn(&pid, argv[0], &fa, 0, argv, environ);
     posix_spawn_file_actions_destroy(&fa);
     close(fd[1]);
-    int n = 0, cap = 0; char *b = 0;
+    int n = 0, cap = 0, cut = 0; char *b = 0;                /* cut: stopped before the end of its output */
     if (!r) for (;;) {
-        if (cap - n < 16384) { int nc = cap ? cap * 2 : 65536; char *nb = realloc(b, nc); if (!nb) break; b = nb; cap = nc; }
-        ssize_t k = read(fd[0], b + n, cap - n - 1); if (k <= 0) break; n += (int)k;
+        if (cap - n < 16384) { int nc = cap ? cap * 2 : 65536; char *nb = realloc(b, nc); if (!nb) { cut = 1; break; } b = nb; cap = nc; }
+        ssize_t k = read(fd[0], b + n, cap - n - 1);
+        if (k < 0 && errno == EINTR) continue;
+        if (k < 0) cut = 1;
+        if (k <= 0) break;
+        n += (int)k;
     }
     close(fd[0]);
-    int stt = 0; if (!r) waitpid(pid, &stt, 0);
+    int stt = 0;                                             /* stays 0 if its status cannot be had (nobody to wait for) */
+    if (!r) { pid_t w; while ((w = waitpid(pid, &stt, 0)) < 0 && errno == EINTR) {} if (w != pid) stt = 0; }
     if (r || !b) { free(b); return -1; }
     b[n] = 0; *out = b;
-    return WIFEXITED(stt) && WEXITSTATUS(stt) == 0 ? n : (n ? n : -1);
+    int ok = WIFEXITED(stt) && WEXITSTATUS(stt) == 0;
+    if (whole) *whole = ok && !cut;
+    return ok ? n : (n ? n : -1);
 }
 static void mu_mkcache(void) { mkdir("/usr/data/mnt/sd_0/ByOS", 0755); mkdir("/usr/data/mnt/sd_0/ByOS/cache", 0755); mkdir(MU_CACHE, 0755); }
+/* The library, from its cache on the card or from "hibymix lib". 24-12:
+ *   - only a whole answer counts (mu_capture): before, whatever a helper killed half-way had
+ *     written was parsed, shown and stored in the cache as the library, where it stayed until
+ *     the database changed;
+ *   - the cache says how long it is ("#mulib2 mtime size bytes"): a file cut short by a power
+ *     loss or a full card is not taken. The old "#mulib1" files, which may hold a part, are
+ *     simply read again from the database once;
+ *   - what it loaded changes hands under mu_mu, and with Music closed by then it is freed here:
+ *     before, a load that ended after the app was closed stayed in memory until the next visit
+ *     (the whole library), and the next visit started another load on top of it and lost it
+ *     for good. */
 static void *mu_load_thread(void *arg)
 {
     (void)arg;
     setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 5);
     struct stat s; long m = 0, sz = 0;
     if (!stat(MU_DB, &s)) { m = (long)s.st_mtime; sz = (long)s.st_size; }
-    char hdr[64]; snprintf(hdr, sizeof hdr, "#mulib1 %ld %ld\n", m, sz);
+    char hdr[64]; int hl = snprintf(hdr, sizeof hdr, "#mulib2 %ld %ld ", m, sz);   /* then the bytes that follow the line */
     char *buf = 0; int len = -1;
     int f = open(MU_CACHE "/lib.tsv", O_RDONLY);
     if (f >= 0) {
         struct stat cs;
-        if (!fstat(f, &cs) && cs.st_size > (off_t)strlen(hdr) && cs.st_size < (64 << 20) && (buf = malloc(cs.st_size + 1))) {
-            if (read(f, buf, cs.st_size) == cs.st_size && !memcmp(buf, hdr, strlen(hdr))) {
-                int hl = (int)strlen(hdr); len = (int)cs.st_size - hl; memmove(buf, buf + hl, len); buf[len] = 0;
+        if (!fstat(f, &cs) && cs.st_size > (off_t)hl && cs.st_size < (64 << 20) && (buf = malloc(cs.st_size + 1))) {
+            char *nl = 0;
+            if (read(f, buf, cs.st_size) == cs.st_size && !memcmp(buf, hdr, hl) && (nl = memchr(buf, '\n', cs.st_size))
+                && atol(buf + hl) == (long)(buf + cs.st_size - (nl + 1))) {
+                len = (int)(buf + cs.st_size - (nl + 1)); memmove(buf, nl + 1, len); buf[len] = 0;
             } else { free(buf); buf = 0; }
         }
         close(f);
     }
     double t0 = now_ms();
     if (len < 0) {
-        char *argv[] = { MU_BIN, "lib", 0 };
-        len = mu_capture(argv, &buf);
-        lg("musica: hibymix lib %d bytes en %.0f ms", len, now_ms() - t0);
+        char *argv[] = { MU_BIN, "lib", 0 }; int whole = 0;
+        len = mu_capture(argv, &buf, &whole);
+        lg("musica: hibymix lib %d bytes en %.0f ms%s", len, now_ms() - t0, whole ? "" : " (incompleta o con error: no se usa)");
+        if (!whole) { free(buf); buf = 0; len = -1; }
         if (len > 0) {
             mu_mkcache();
+            char h2[96]; int h2l = snprintf(h2, sizeof h2, "%s%d\n", hdr, len);
             int o = open(MU_CACHE "/lib.tsv.tmp", O_WRONLY | O_CREAT | O_TRUNC, 0644);
             if (o >= 0) {
-                int ok = write(o, hdr, strlen(hdr)) == (ssize_t)strlen(hdr) && write(o, buf, len) == len;
-                close(o); if (ok) rename(MU_CACHE "/lib.tsv.tmp", MU_CACHE "/lib.tsv"); else unlink(MU_CACHE "/lib.tsv.tmp");
+                int ok = write(o, h2, h2l) == (ssize_t)h2l && write(o, buf, len) == len;
+                if (close(o)) ok = 0;
+                if (ok) rename(MU_CACHE "/lib.tsv.tmp", MU_CACHE "/lib.tsv"); else unlink(MU_CACHE "/lib.tsv.tmp");
             }
         }
     }
     struct mu_lib *L = len >= 0 && buf ? mu_parse(buf, len) : (free(buf), (struct mu_lib *)0);
     if (L) lg("musica: biblioteca %d albumes, %d pistas, %d artistas (%.0f ms)", L->nA, L->nT, L->nR, now_ms() - t0);
-    mu_lib_new = L;
-    __sync_synchronize();
-    mu_lib_state = L ? 2 : 3; mu_dirty = 1;
+    pthread_mutex_lock(&mu_mu);
+    if (!mu_open) { mu_lib_free(L); mu_lib_state = 0; }          /* Music was closed meanwhile: nobody to hand it to */
+    else { mu_lib_free(mu_lib_new); mu_lib_new = L; mu_lib_state = L ? 2 : 3; }
+    pthread_mutex_unlock(&mu_mu);
+    mu_dirty = 1;
     return 0;
+}
+/* starts a load (the interface's thread; never with one running: mu_lib_state 1) */
+static void mu_lib_start(void)
+{
+    mu_lib_state = 1;
+    pthread_t th; if (!pthread_create(&th, 0, mu_load_thread, 0)) pthread_detach(th); else mu_lib_state = 3;
 }
 
 /* ------------------------------------------------------------------ caratulas */
@@ -787,7 +825,7 @@ static void *mu_job_thread(void *a)
 {
     struct mu_job *j = a;
     setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 5);
-    j->len = mu_capture(j->argv, &j->out);
+    j->len = mu_capture(j->argv, &j->out, 0);
     __sync_synchronize(); j->done = 1; mu_dirty = 1;
     mu_job_release(j);
     return 0;
@@ -1693,21 +1731,38 @@ static int mu_search_edit(int *tap_x)
 }
 
 /* --------- refresco de datos en el hilo de la interfaz */
+/* A load that fails is tried again while Music stays open, but each time after twice the wait:
+ * 4, 8, 16, 32 s and then every 64 s. Every try starts hibymix (its code and the database, read
+ * from the flash) and, with the memory short, it is cut again; before, that went on every 4 s
+ * for as long as the app stayed open. A load that works starts the count again; opening Music
+ * again tries at once (the user asked) and goes on from the wait it had reached. */
+#define MU_RETRY_MS 4000
+#define MU_RETRY_MAX_MS 64000
+static double mu_lib_retry_ms(void)
+{
+    double w = MU_RETRY_MS;
+    for (int i = 1; i < mu_lib_fails && w < MU_RETRY_MAX_MS; i++) w *= 2;
+    return w < MU_RETRY_MAX_MS ? w : MU_RETRY_MAX_MS;
+}
 static int mu_poll(void)
 {
     int dirty = 0;
     if (mu_lib_state == 2) {
-        __sync_synchronize();
-        pthread_mutex_lock(&mu_mu); mu_lib_free(ML); ML = mu_lib_new; mu_lib_new = 0; mu_pref_i = 0; pthread_mutex_unlock(&mu_mu);
-        mu_lib_state = 4;
+        pthread_mutex_lock(&mu_mu); mu_lib_free(ML); ML = mu_lib_new; mu_lib_new = 0; mu_pref_i = 0; mu_lib_state = 4; pthread_mutex_unlock(&mu_mu);
+        mu_lib_fails = 0;
         for (int i = 0; i <= mu_sp; i++) { if (mu_st[i]->kind == PG_LIST && mu_st[i]->arg >= 0 && !mu_st[i]->tl) {} mu_build(mu_st[i]); }
         mu_np_trk = mu_np.path[0] && ML ? mu_find_sys(ML, mu_np.path) : -1;
         dirty = 1;
-    } else if (mu_lib_state == 3) { mu_lib_state = 5; mu_lib_fail_t = now_ms(); for (int i = 0; i <= mu_sp; i++) mu_build(mu_st[i]); dirty = 1; }
-    else if (mu_lib_state == 5 && !ML && mu_open && now_ms() - mu_lib_fail_t > 4000) {
+    } else if (mu_lib_state == 3) {
+        mu_lib_state = 5; mu_lib_fail_t = now_ms(); mu_lib_fails++;
+        lg("musica: la biblioteca no se pudo cargar (%d seguidas), otro intento en %.0f s", mu_lib_fails, mu_lib_retry_ms() / 1000);
+        for (int i = 0; i <= mu_sp; i++) mu_build(mu_st[i]); dirty = 1;
+    }
+    else if (mu_lib_state == 5 && !ML && mu_open && now_ms() - mu_lib_fail_t > mu_lib_retry_ms()) {
         /* hibymix failed (the memory guard cuts helpers under pressure, measured 15-12 with a
-         * podcast downloading): try again while the app is open */
-        mu_lib_state = 1; pthread_t th; if (!pthread_create(&th, 0, mu_load_thread, 0)) pthread_detach(th); else { mu_lib_state = 3; }
+         * podcast downloading): try again while the app is open, each time after twice the wait
+         * (mu_lib_retry_ms; it was every 4 s for as long as the app stayed open) */
+        mu_lib_start();
         for (int i = 0; i <= mu_sp; i++) mu_build(mu_st[i]); dirty = 1;
     }
     for (int i = 0; i <= mu_sp; i++) if (mu_st[i]->job && mu_st[i]->job->done) { mu_job_done(mu_st[i]); dirty = 1; }
@@ -1739,10 +1794,14 @@ static void music_free_all(void)
 {
     for (int i = 0; i <= mu_sp; i++) { mu_page_free(mu_st[i]); mu_st[i] = 0; }
     mu_sp = 0;
+    /* with the load thread's hand-over (mu_load_thread): what it left and nobody took goes too;
+     * a load still running (state 1) frees its own result when it sees the app closed */
+    pthread_mutex_lock(&mu_mu);
     mu_open = 0;
-    pthread_mutex_lock(&mu_mu); mu_lib_free(ML); ML = 0; pthread_mutex_unlock(&mu_mu);
-    if (mu_lib_state == 2) { mu_lib_free(mu_lib_new); mu_lib_new = 0; }
+    mu_lib_free(ML); ML = 0;
+    mu_lib_free(mu_lib_new); mu_lib_new = 0;
     if (mu_lib_state != 1) mu_lib_state = 0;
+    pthread_mutex_unlock(&mu_mu);
     mu_covers_free();
     for (int r = 0; r <= MU_GS / 2; r++) { free(mu_ctab[r]); mu_ctab[r] = 0; }
     free(mu_up); mu_up = 0; mu_up_alb = -1;
@@ -1755,10 +1814,16 @@ static void music_app(int ix, int iy)
     mu_open = 1; mu_last_input = now_ms(); mu_q[0] = 0; snprintf(mu_qlast, sizeof mu_qlast, "\x01");
     mu_mkcache();
     if (!mu_wk_started) { pthread_t th; if (!pthread_create(&th, 0, mu_cover_thread, 0)) { pthread_detach(th); mu_wk_started = 1; } }
-    if (mu_lib_state != 1) { mu_lib_state = 1; pthread_t th; if (!pthread_create(&th, 0, mu_load_thread, 0)) pthread_detach(th); else mu_lib_state = 3; }
+    /* 1: a load from the last visit is still running; 2: it ended just now, after "open" above,
+     * and mu_poll takes it below (starting another one on top lost that library for good).
+     * Looked at under mu_mu, where that load decides whether Music is open (mu_load_thread). */
+    pthread_mutex_lock(&mu_mu);
+    int load = mu_lib_state != 1 && mu_lib_state != 2;
+    pthread_mutex_unlock(&mu_mu);
+    if (load) mu_lib_start();
     npx_snapshot(&mu_np, mu_npcov, &mu_npcov_ok);
     mu_sp = 0; mu_st[0] = mu_page_new(PG_LIB, 0, tr("Biblioteca"));
-    if (!mu_st[0]) { mu_open = 0; return; }
+    if (!mu_st[0]) { music_free_all(); return; }
     /* la biblioteca suele estar en cache: esperar un poco para abrir ya con contenido */
     { double tw = now_ms(); while (mu_lib_state == 1 && now_ms() - tw < 120) msleep(5); mu_poll(); }
     mu_page_t = now_ms();

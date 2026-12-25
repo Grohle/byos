@@ -18,7 +18,7 @@
 #define GRID_TOP 46
 #define DOTS_Y (DOCK_Y - 13)
 
-enum { ACT_TAP, ACT_PLANE, ACT_STREAM, ACT_FILES, ACT_SETTINGS, ACT_STORE, ACT_EXT, ACT_MUSIC, ACT_BOOKS, ACT_FREEMUSIC, ACT_BUDS,
+enum { ACT_TAP, ACT_PLANE, ACT_STREAM, ACT_FILES, ACT_SETTINGS, ACT_STORE, ACT_EXT, ACT_MUSIC, ACT_BOOKS, ACT_FREEMUSIC,
        ACT_WIRELESS, ACT_RADIO, ACT_SOON, ACT_DAC, ACT_PODCASTS };
 struct hpk_info;
 /* definidas en launcher_touch.inc.c (definiciones provisionales de C, mismo objeto) */
@@ -46,12 +46,11 @@ static struct lapp apps[40] = {
     { "files",      "Archivos",      ACT_FILES,    0,   0 },
     { "appstore",   "Apps",          ACT_STORE,    0,   0 },
     { "freemusic",  "Vinyl",         ACT_FREEMUSIC, 0,  0 },   /* Vinyl: musica libre (Internet Archive, Jamendo, repositorios) */
-    { "headphones", "Auriculares",   ACT_BUDS,     0,   0 },   /* AirPods, Galaxy Buds, Nothing... */
     { "gutenberg",  "Gutenberg",     ACT_BOOKS,    1,   0 },   /* Libros abierto en su tienda (audiolibros + libros) */
     { "dac",        "DAC",           ACT_DAC,      0,   0 },   /* dac app (15-12): el modo DAC USB como un ampli de valvulas (dacamp.inc.c) */
     { "podcasts",   "Podcasts",      ACT_PODCASTS, 0,   0 },   /* Podcasts (15-12): directorio, suscripciones, descargas y escucha (podcast.inc.c) */
 };
-static int napps = 14;              /* internas + instaladas (register_installed_apps) */
+static int napps = 13;              /* internas + instaladas (register_installed_apps) */
 #define NAPPS napps
 static const char *app_label(int a) { int l = lang3(); return apps[a].names3[l] && apps[a].names3[l][0] ? apps[a].names3[l] : tr(apps[a].label); }
 
@@ -81,7 +80,7 @@ static int app_by_id(const char *id)
 }
 /* Apps incluidas que NO son del sistema base: vienen instaladas, pero se pueden desinstalar (salen
  * del inicio) y volver a instalar desde Apps, como las que se bajan de un repositorio. */
-static const char *const sys_removable[] = { "gutenberg", "freemusic", "headphones", "dac", "podcasts" };
+static const char *const sys_removable[] = { "gutenberg", "freemusic", "dac", "podcasts" };
 #define NSYSREM ((int)(sizeof sys_removable / sizeof *sys_removable))
 static unsigned char app_removed[40];        /* por indice de apps[] (solo internas: indices fijos) */
 static int app_sys_removable(int a)
@@ -135,7 +134,7 @@ static void lconf_default(void)
     /* ORDEN OFICIAL de una instalacion nueva (LCONF_ORDER lo aplica una vez a las ya instaladas) */
     static const char *const p0[] = { "settings", "files", "radio", "appstore",
                                       "tidal", "qobuz", "gutenberg", "freemusic", "dac", "podcasts" };
-    static const char *const d0[] = { "books", "headphones", "nowplaying", "music" };
+    static const char *const d0[] = { "books", "nowplaying", "music" };
     for (unsigned i = 0; i < sizeof p0 / sizeof *p0; i++) { int a = app_find(p0[i]); if (a >= 0) L.page[0][L.pn[0]++] = a; }
     for (unsigned i = 0; i < sizeof d0 / sizeof *d0; i++) { int a = app_find(d0[i]); if (a >= 0) L.dock[L.dn++] = a; }
 }
@@ -247,7 +246,7 @@ static void lconf_save(void)
 static int kb_layout_for(int l) { return lang_ok(l) ? l : LANG_EN; }
 /* idioma nuevo (Ajustes o "igual que el sistema"): su teclado se activa y pasa a ser el actual (iOS) */
 static void kb_lang_added(int l) { l = kb_layout_for(l); kb_cfg_layouts |= 1 << l; kb_cfg_layout = l; }
-static int lconf_order_migrated;     /* lconf_load reordeno al orden oficial: hay que guardarlo */
+static int lconf_order_migrated;     /* lconf_load reordeno al orden oficial o descarto ids que ya no existen: hay que guardarlo */
 static void relabel_apps(void);
 /* "Igual que el sistema": si el usuario cambio el idioma en los ajustes de HiBy, seguirlo */
 static void lang_sys_poll(void)
@@ -282,11 +281,13 @@ static void lconf_load0(void)
         else if (!strcmp(t, "kbs")) { char *v = strtok(0, " \t\r\n"); kb_cfg_layouts = v ? atoi(v) & ((1 << LANG_N) - 1) : 0; }
         else if (!strcmp(t, "look")) { char *a = strtok(0, " \t\r\n"), *b = strtok(0, " \t\r\n"), *c = strtok(0, " \t\r\n"), *d = strtok(0, " \t\r\n");
             if (a && b && c && d) { L.labels = atoi(a) != 0; L.dots = atoi(b) != 0; L.dockbg = atoi(c) != 0; L.dim = atoi(d) != 0; } }
-        else if (!strcmp(t, "widgets")) wg_conf_line(strtok(0, "\r\n"));
-        else if (!strcmp(t, "cc")) cc_conf_line(strtok(0, "\r\n"));
+        /* widgets, cc, removed, dock, page: un id que ya no existe (app, control o widget retirado,
+         * p.ej. "headphones" o "noise") se descarta y el fichero se guarda sin el en este arranque */
+        else if (!strcmp(t, "widgets")) { if (wg_conf_line(strtok(0, "\r\n"))) lconf_order_migrated = 1; }
+        else if (!strcmp(t, "cc")) { if (cc_conf_line(strtok(0, "\r\n"))) lconf_order_migrated = 1; }
         else if (!strcmp(t, "gesture")) { char *k = strtok(0, " \t\r\n"); char *v = strtok(0, " \t\r\n"); gestures_conf_line(k, v); }
         else if (!strcmp(t, "wall")) { char *v = strtok(0, "\r\n"); if (v && strcmp(v, "-")) snprintf(L.wall, sizeof L.wall, "%s", v); }
-        else if (!strcmp(t, "removed")) { while ((t = strtok(0, " \t\r\n"))) { int a = app_find(t); if (app_sys_removable(a)) app_removed[a] = 1; } }
+        else if (!strcmp(t, "removed")) { while ((t = strtok(0, " \t\r\n"))) { int a = app_find(t); if (a < 0) lconf_order_migrated = 1; if (app_sys_removable(a)) app_removed[a] = 1; } }
         else if (!strcmp(t, "dock")) { got_dock = 1; while ((t = strtok(0, " \t\r\n"))) { int a = app_find(t); if (a < 0) lconf_order_migrated = 1; if (a >= 0 && !seen[a] && nd < 4) { dk[nd++] = a; seen[a] = 1; } } }
         else if (!strcmp(t, "page") && pages < MAXPAGES) {
             while ((t = strtok(0, " \t\r\n"))) { int a = app_find(t); if (a < 0) lconf_order_migrated = 1; /* app que ya no existe (p.ej. "wireless"): guardar sin ella */ if (a >= 0 && !seen[a] && npn[pages] < MAXAPPS) { np[pages][npn[pages]++] = a; seen[a] = 1; } }
@@ -729,9 +730,7 @@ static const uint16_t *sb_source(void)
 static void compose_statusbar_on(uint16_t *dst, const uint16_t *bg)
 {
     if (bg != dst) memcpy(dst, bg, HM_SB_H * W * 2);
-    static uint16_t sb_tmp[HM_SB_H * W];                     /* the bar + the headphone battery (buds.inc.c) */
-    memcpy(sb_tmp, sb_source(), sizeof sb_tmp); buds_sb_draw(sb_tmp);
-    const uint16_t *src = sb_tmp;
+    const uint16_t *src = sb_source();
     for (int y = 0; y < HM_SB_H; y++) {
         uint16_t *d = dst + y * W; const uint16_t *s = src + y * W;
         int k = 22 + y * 10 / 30;

@@ -6,7 +6,7 @@
 One payload per player (--model, ids of tools/models.json; default r3ii_2025):
 
   player        SD folder            binaries from                 official rootfs (default)
-  r3ii_2025     ByOS/payload/        bin/ (+ out/agent_buds/)      ~/hiby/rootfs
+  r3ii_2025     ByOS/payload/        bin/                          ~/hiby/rootfs
   r1            ByOS/payload-r1/     bin_r1/ (-DHM_MODEL_R1)       ~/hiby/r1v20/extracted/rootfs
 
 The R1 payload has its own folder so that no installer that predates the R1 (ByOS 1.2.x knows
@@ -136,7 +136,6 @@ BINS = {  # payload/bin/<name>: source
     "hibymod_disp.so": "bin/hibymod_disp.so",
     "hibynet": "bin/hibynet",          # lyrics and covers (LRCLIB, iTunes, Cover Art Archive)
     "cacert.pem": "bin/cacert.pem",    # Mozilla TLS roots for hibynet
-    "hibybudsd": "out/agent_buds/hibybudsd",   # headphones daemon (tools/wsl/zbuild_buds.sh); the Headphones app needs it
     "hibyguard": "bin/hibyguard",      # stability guard: memory pressure + hardware watchdog (tools/wsl/zbuild_guard.sh)
     "hibysync": "bin/hibysync",        # BTP/1 sync daemon for the companion apps (tools/wsl/zbuild_sync.sh, docs/SYNC_PROTOCOL.md)
 }
@@ -148,7 +147,6 @@ SRCS = {
     "hibytag": ["src/hibytag.c", "src/hibytag.h"],
     "hibymod_disp.so": ["src/hibymod_disp.c", "src/hm_shared.h"],
     "hibynet": ["src/hibynet.c", "src/hibynet_core.inc.c", "src/hibynet_radio.inc.c", "src/radio_stream.inc.c"],
-    "hibybudsd": ["src/hibybudsd.c"],
     "hibyguard": ["src/hibyguard.c", "src/hm_shared.h"],
     "hibysync": ["src/hibysync.c", "src/btp.h", "src/btp_*.inc.c", "src/ota_net.inc.c"],
 }

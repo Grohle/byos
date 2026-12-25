@@ -230,10 +230,12 @@ What `data/` may hold (`BAK_ITEMS` in `src/backup_core.inc.c`, `ByosBackup.ITEMS
 player, gestures, language, keyboards, wallpaper choice), `shell/keyboard.conf`,
 `shell/wall_custom.raw` (own wallpaper), `power.conf`, `audio.conf`, `vlim.state`, `override/`,
 `mseb_presets.txt`, `store_repos.conf` (app-store repositories), `history.tsv`, `listen.dat`,
-`scrobble.q`, `backup.conf`, `buds/` (headphones), `appdata/` (free-music sources and settings,
+`scrobble.q`, `backup.conf`, `appdata/` (free-music sources and settings,
 radio stations and sources, podcast subscriptions and sources, book positions, installed apps'
 data), `fondos/`, and `/usr/data/peq` (PEQ and AutoEq presets). Never: binaries, caches, `*.tmp`,
-`*.log`, links, files over 2 MB; at most 16 MB and 800 entries in all.
+`*.log`, links, files over 2 MB; at most 16 MB and 800 entries in all. A backup made before the
+Headphones app was removed also holds `buds/`: it is still accepted, and that folder is skipped
+on restore.
 
 **Accounts.** Last.fm/ListenBrainz sessions (`scrobble.conf`), the user's API keys
 (`lastfm_api.txt`, the Jamendo key), saved passwords of music sources (`appdata/freemusic/pw_*`) and

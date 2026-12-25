@@ -2,7 +2,7 @@
 # pruebas en PC de la app Inalambrico: analizadores (wpa_supplicant, bluez) y textos en 13 idiomas.
 # No toca el aparato.
 set -e
-H=/mnt/c/Users/alber/Downloads/Hiby/hibymod
+H=$(cd "$(dirname "$0")/.." && pwd)
 F=$HOME/hiby/rootfs/usr/resource/fonts/
 gcc -O1 -g -Wall -Wextra -Wno-unused-function -fsanitize=address,undefined -I$H/src \
   -o /tmp/wireless_test $H/tests/wireless_test.c

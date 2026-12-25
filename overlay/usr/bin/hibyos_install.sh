@@ -1,5 +1,5 @@
 #!/bin/sh
-# HIBYOS_SYS_REV=6
+# HIBYOS_SYS_REV=7
 # ByOS: instala/actualiza en /usr/data/hibymod el payload de la SD (ByOS/payload).
 # El rootfs no tiene sitio: shell, binarios, libreria de pantalla y tema viven en la
 # particion de datos (UBIFS, sobrevive al flasheo). Ver docs/INSTALLER.md.
@@ -29,7 +29,8 @@
 # and docs/INSTALLER.md).
 #
 # Players (rev 5; rev 6 adds boot health, the user.ini guard and stock mode, the last two R3 II
-# only: UI_GUARD, STOCK_MODE): the HiBy R3 II (2025) and the HiBy R1. The player is read from
+# only: UI_GUARD, STOCK_MODE; rev 7 starts the ByOS kernel from RAM at "boot" when
+# kernel/byoskernel.sh is installed, os/kernel44/ramboot): the HiBy R3 II (2025) and the HiBy R1. The player is read from
 # /usr/share/web/hostname ("R1" = HiBy R1; anything else, or no file = R3 II (2025), the only player
 # before the R1 port); HIBYOS_MODEL (r3ii_2025 | r1) overrides it for the PC tests. Each player has
 # its own payload folder on the card: ByOS/payload (R3 II) and ByOS/payload-r1 (R1), so that an
@@ -811,6 +812,10 @@ case "$1" in
     exit 0
     ;;
   boot)
+    # ByOS kernel started from RAM (os/kernel44/ramboot): on HiBy's kernel this jumps into the ByOS
+    # kernel and does not return; on the ByOS kernel it turns zram on. Without kernel/byoskernel.sh
+    # (the image is never part of a payload) nothing happens. First, so no install is cut by the jump.
+    [ -f $HM/kernel/byoskernel.sh ] && /bin/sh $HM/kernel/byoskernel.sh boot </dev/null >/dev/null 2>&1
     clean_partial
     userini_guard
     dark_theme

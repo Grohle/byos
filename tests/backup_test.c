@@ -1,7 +1,9 @@
 /* backup_test.c - ByOS backups (src/backup_core.inc.c) on the PC: makes a backup of a fake
  * /usr/data, checks it with the system's tar, restores it into an empty folder, and checks that
  * damaged, cut, tampered or hostile archives are refused before anything is written. Also the
- * name rules (what may be restored), secrets on/off and the pruning of automatic copies.
+ * name rules (what may be restored), secrets on/off and the pruning of automatic copies. A backup
+ * made before the Headphones app was removed (tests/fixtures/backup/with_headphones.tar, written by
+ * that older code) must still restore, without its data/hibymod/buds entries.
  *   bash tests/backup_test.sh */
 #define _GNU_SOURCE
 #include <ctype.h>
@@ -64,7 +66,7 @@ static void fill_root(void)
     put("hibymod/appdata/radio/stations.tsv", "Radio 3\thttp://x\n");
     put("hibymod/appdata/radio/stations.tsv.tmp", "half\n");          /* junk */
     put("hibymod/appdata/podcasts/cache/big.json", "cache\n");         /* cache: never */
-    put("hibymod/buds/shell.conf", "anc 1\n");
+    put("hibymod/buds/shell.conf", "anc 1\n");                         /* the removed Headphones app: an updated player may still have its folder; never in a new backup */
     put("hibymod/buds/hibybudsd.log", "log\n");                        /* junk */
     put("peq/Truthear Hexa.peq", "Preamp: -3 dB\nFilter 1: ON PK Fc 100 Hz Gain 2 dB Q 1\n");
     put("hibymod/scrobble.conf", "lfm_sk=SECRET\nlfm_on=1\n");          /* secret */
@@ -92,6 +94,8 @@ static void test_names(void)
     CHECK(bak_allowed("hibymod/scrobble.conf") & BAKI_SECRET, "scrobble secret");
     CHECK(bak_allowed("hibymod/appdata/freemusic/pw_1") & BAKI_SECRET, "pw secret");
     CHECK(!(bak_allowed("hibymod/appdata/freemusic/sources.tsv") & BAKI_SECRET), "sources not secret");
+    CHECK(bak_allowed("hibymod/buds/known.txt") & BAKI_GONE, "the old headphones folder: accepted, marked as gone");
+    CHECK(!(bak_allowed("hibymod/appdata/podcasts/subs.tsv") & BAKI_GONE) && !(bak_allowed("hibymod/shell/launcher.conf") & BAKI_GONE), "a live path marked as gone");
 }
 
 /* a hand-made archive with a correct manifest, to see the name rules hold on restore */
@@ -139,6 +143,7 @@ int main(void)
     CHECK(!tar_has(path, "data/hibymod/shell/hibyshell"), "binary included");
     CHECK(!tar_has(path, "data/hibymod/scrobble.conf") && !tar_has(path, "data/hibymod/spotify/token.conf") && !tar_has(path, "data/hibymod/appdata/freemusic/pw_1234abcd") && !tar_has(path, "data/hibymod/appdata/freemusic/jamendo_client_id"), "secrets without asking");
     CHECK(!tar_has(path, "data/hibymod/appdata/radio/stations.tsv.tmp") && !tar_has(path, "data/hibymod/buds/hibybudsd.log") && !tar_has(path, "data/hibymod/appdata/podcasts/cache/big.json"), "junk included");
+    CHECK(!tar_has(path, "data/hibymod/buds/shell.conf"), "the removed headphones folder included");
     CHECK(!tar_has(path, "data/hibymod/appdata/books/huge.bin"), "big file included");
     CHECK(!tar_has(path, "data/hibymod/appdata/radio/link"), "symlink included");
     CHECK(bak_read_info(name, &in) && !strcmp(in.version, "ByOS 1.2.0") && in.secrets == 0, "info");
@@ -152,14 +157,35 @@ int main(void)
     CHECK(set_calls == 1 && strstr(set_got, "gain 1"), "settings hook");
     const char *same_files[] = { "hibymod/shell/launcher.conf", "hibymod/shell/keyboard.conf", "hibymod/power.conf", "hibymod/store_repos.conf",
         "hibymod/mseb_presets.txt", "hibymod/appdata/freemusic/sources.tsv", "hibymod/appdata/podcasts/subs.tsv", "hibymod/appdata/radio/stations.tsv",
-        "hibymod/buds/shell.conf", "peq/Truthear Hexa.peq", "hibymod/shell/wall_custom.raw" };
+        "peq/Truthear Hexa.peq", "hibymod/shell/wall_custom.raw" };
     for (unsigned i = 0; i < sizeof same_files / sizeof *same_files; i++) {
         char a[400], b[400]; snprintf(a, sizeof a, T "/orig/%s", same_files[i]); snprintf(b, sizeof b, BAK_ROOT "/%s", same_files[i]);
         CHECK(same(a, b), "restored %s differs", same_files[i]);
     }
-    CHECK(!exists("hibymod/scrobble.conf") && !exists("hibymod/shell/hibyshell"), "restored more than it should");
+    CHECK(!exists("hibymod/scrobble.conf") && !exists("hibymod/shell/hibyshell") && !exists("hibymod/buds"), "restored more than it should");
     { DIR *d = opendir(BAK_ROOT "/hibymod/shell"); struct dirent *e; while (d && (e = readdir(d))) CHECK(!strstr(e->d_name, ".bktmp") && !strstr(e->d_name, ".baktmp"), "temp left: %s", e->d_name); if (d) closedir(d); }
     if (system("rm -rf " T "/root && cp -r " T "/orig " T "/root")) {}
+
+    /* a backup from before the Headphones app was removed: accepted whole, its headphones entries
+     * skipped, everything else written */
+    {
+        const char *old = "tests/fixtures/backup/with_headphones.tar";
+        CHECK(tar_has(old, "data/hibymod/buds/shell.conf") && tar_has(old, "data/hibymod/buds/known.txt"), "%s is not a backup with the headphones folder", old);
+        if (system("rm -rf " T "/root && mkdir -p " T "/root")) {}
+        set_calls = 0;
+        CHECK(bak_verify(old, &in), "old backup refused: %s", bak_err);
+        CHECK(bak_restore(old), "old backup not restored: %s", bak_err);
+        CHECK(set_calls == 1 && strstr(set_got, "gain 1"), "old backup: settings hook");
+        const char *came[] = { "hibymod/shell/launcher.conf", "hibymod/shell/keyboard.conf", "hibymod/power.conf", "hibymod/store_repos.conf", "hibymod/mseb_presets.txt",
+            "hibymod/appdata/freemusic/sources.tsv", "hibymod/appdata/podcasts/subs.tsv", "hibymod/appdata/radio/stations.tsv", "peq/Truthear Hexa.peq",
+            "hibymod/scrobble.conf", "hibymod/spotify/token.conf" };
+        for (unsigned i = 0; i < sizeof came / sizeof *came; i++) {
+            char a[400], b[400]; snprintf(a, sizeof a, T "/orig/%s", came[i]); snprintf(b, sizeof b, BAK_ROOT "/%s", came[i]);
+            CHECK(same(a, b), "old backup: %s differs", came[i]);
+        }
+        CHECK(!exists("hibymod/buds"), "old backup: the headphones folder was written");
+        if (system("rm -rf " T "/root && cp -r " T "/orig " T "/root")) {}
+    }
 
     /* with the accounts */
     sleep(0);

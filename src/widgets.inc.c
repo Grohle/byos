@@ -5,7 +5,7 @@
  * GRANDE (288 x 288, dos filas). Tarjetas de cristal (el fondo desenfocado de esa zona, con luz
  * de arriba y un filo claro) y, en Reproduciendo, tenidas con el color de la caratula.
  * Datos reales solamente:
- *   Baterias (HiBy + auriculares de la app Auriculares: izquierdo / derecho / estuche, o BlueZ),
+ *   Baterias (HiBy + los aparatos Bluetooth conectados cuya bateria da BlueZ),
  *   Reproduciendo (caratula, titulo, artista, progreso; anterior / play-pausa / siguiente con
  *   playctl), Fecha (calendario), Reloj (analogico; la hora y la fecha), Almacenamiento,
  *   Energia, Biblioteca (hibymix stats), Recien anadido (caratulas de la cache de Musica,
@@ -37,7 +37,7 @@ enum { WG_BATT, WG_NOW, WG_DATE, WG_STORAGE, WG_POWER, WG_LIB, WG_NEW, WG_LISTEN
 static const char *const wg_id[WG_N] = { "battery", "nowplaying", "date", "storage", "power", "library", "recent", "listening", "clock", "mixes" };
 static const char *const wg_name[WG_N] = { "Baterías", "Reproduciendo", "Fecha", "Almacenamiento", "Energía", "Biblioteca", "Recién añadido", "Escuchas", "Reloj", "Mezclas" };
 static const char *const wg_desc[WG_N] = {
-    "WG_DESC_BATT", "WG_DESC_NOW", "El día de hoy y el calendario del mes.", "Espacio libre en la tarjeta SD y en el HiBy.",
+    "Nivel de batería del HiBy y de tus auriculares Bluetooth.", "WG_DESC_NOW", "El día de hoy y el calendario del mes.", "Espacio libre en la tarjeta SD y en el HiBy.",
     "Modo de energía, frecuencia de la pantalla y carga.", "Canciones, álbumes, artistas y favoritas.", "WG_DESC_RECENT", "WG_DESC_LISTEN",
     "WG_DESC_CLOCK", "WG_DESC_MIX" };
 static const unsigned char wg_defsz[WG_N] = { 0, 1, 0, 0, 0, 0, 1, 1, 0, 0 };   /* 0 pequeno, 1 mediano, 2 grande */
@@ -55,19 +55,24 @@ static int widgets_on;                       /* la pagina de widgets esta en pan
 static int wg_has(int type, int size) { for (int i = 0; i < wg_n; i++) if (wg_it[i].type == type && wg_it[i].size == size) return 1; return 0; }
 static int wg_has_type(int type) { for (int i = 0; i < wg_n; i++) if (wg_it[i].type == type) return 1; return 0; }
 static int wg_size_ok(int type, int sz) { return sz >= 0 && sz < 3 && (wg_sizes[type] >> sz & 1); }
-static void wg_conf_line(char *rest)
+/* Devuelve cuantos ids no conoce (un widget que ya no existe): lconf_load guarda entonces el
+ * fichero sin ellos */
+static int wg_conf_line(char *rest)
 {
-    wg_n = 0; char *t;
+    wg_n = 0; char *t; int gone = 0;
     while ((t = strtok(rest, " \t\r\n"))) { rest = 0;
         if (!strncmp(t, "page=", 5)) { wg_page_on = atoi(t + 5) != 0; continue; }
-        char *c = strchr(t, ':'); int sz = -1;
+        char *c = strchr(t, ':'); int sz = -1, hit = 0;
         if (c) { *c = 0; sz = c[1] == 'l' ? 2 : c[1] == 'm'; }
         for (int i = 0; i < WG_N; i++) if (!strcmp(t, wg_id[i])) {
+            hit = 1;
             if (sz < 0) sz = wg_defsz[i];
             while (sz > 0 && !wg_size_ok(i, sz)) sz--;
             if (!wg_has(i, sz) && wg_n < WG_MAX) { memset(&wg_it[wg_n], 0, sizeof wg_it[0]); wg_it[wg_n].type = i; wg_it[wg_n++].size = sz; }
         }
+        if (!hit) gone++;
     }
+    return gone;
 }
 static void wg_conf_save(FILE *f)
 {
@@ -88,15 +93,9 @@ static const char *wgt(const char *s)
 
 /* ------------------------------------------------------------------ datos */
 struct wg_bt { char name[40]; int pct; };
-/* headphones of the Headphones app (buds.inc.c, daemon hibybudsd): battery items. hp = L / R / case
- * of the first device (medium and large widgets), hps = one merged item per device (small widget) */
-struct wg_hp { int pct, chg, fam, part; char name[32]; };
-static int buds_wg_items(int *pct, int *chg, int *fam, int *part, int max, int split);
-static int buds_wg_items_n(int *pct, int *chg, int *fam, int *part, char (*name)[32], int max, int split);
-static void buds_glyph(uint16_t *d, float cx, float cy, float s, int family, int part, int clip0, int clip1);
 #define WG_NREC 6                            /* Recien anadido: albumes */
 #define WG_RCS 80                            /* lado de sus caratulas en memoria */
-struct wdata { int batt, charging, usb; struct wg_bt bt[3]; int nbt; struct wg_hp hp[3], hps[2]; int nhp, nhps; long long sd_free, sd_tot, in_free, in_tot; double t;
+struct wdata { int batt, charging, usb; struct wg_bt bt[3]; int nbt; long long sd_free, sd_tot, in_free, in_tot; double t;
                int songs, albums, artists, favs; long long lib_bytes; char new_artist[64], new_album[96], top_artist[64], last_title[96], last_artist[64]; int top_n;
                int nrec; char rec_alb[WG_NREC][64], rec_art[WG_NREC][48]; unsigned char rec_cov[WG_NREC]; unsigned rc_gen;
                int lis_day[7]; };          /* segundos escuchados cada dia ([6] = hoy) */
@@ -306,10 +305,7 @@ static void wg_refresh_now(void)
     struct statvfs v;
     if (!statvfs("/usr/data/mnt/sd_0", &v) && v.f_blocks) { n.sd_free = (long long)v.f_bavail * v.f_frsize; n.sd_tot = (long long)v.f_blocks * v.f_frsize; } else n.sd_tot = n.sd_free = 0;
     if (!statvfs("/usr/data", &v)) { n.in_free = (long long)v.f_bavail * v.f_frsize; n.in_tot = (long long)v.f_blocks * v.f_frsize; }
-    {   /* Bluetooth de BlueZ solo si la app Auriculares no ve ninguno (dbus-send cuesta) */
-        int p[3], c[3], fa[3], k[3];
-        if (buds_wg_items(p, c, fa, k, 1, 0) > 0) n.nbt = 0; else wg_bt_scan(&n);
-    }
+    wg_bt_scan(&n);                          /* Bluetooth: lo que BlueZ dice que hay conectado */
     {   /* biblioteca de HiBy (hibymix stats: solo lectura), solo si la base cambio (o cada 5 min) */
         struct stat s; long m = 0, sz = 0; if (!stat(MU_DB, &s)) { m = (long)s.st_mtime; sz = (long)s.st_size; }
         char *argv[] = { "/usr/data/hibymod/shell/hibymix", "stats", 0 };
@@ -356,13 +352,6 @@ static void wg_snap(void)
     npx_snapshot(&wg_ni, wg_cov, &wg_cok);
     if (wg_ni.track_id != tid || wg_cok != cok || wg_tint == -1) wg_tint = wg_cok ? wg_cover_tint(wg_cov) : -2;
     wg_np_drawn = wg_prog_key(wg_ni.position_ms, wg_ni.duration_ms);
-    {   /* headphones: copied from the Headphones app's snapshot (no I/O; it changes wg_fresh) */
-        int p[3], c[3], f[3], k[3]; char nm[3][32];
-        WDs.nhp = buds_wg_items_n(p, c, f, k, nm, 3, 1);
-        for (int i = 0; i < WDs.nhp; i++) { WDs.hp[i].pct = p[i]; WDs.hp[i].chg = c[i]; WDs.hp[i].fam = f[i]; WDs.hp[i].part = k[i]; memcpy(WDs.hp[i].name, nm[i], 32); }
-        WDs.nhps = buds_wg_items_n(p, c, f, k, nm, 1, 0);
-        for (int i = 0; i < WDs.nhps; i++) { WDs.hps[i].pct = p[i]; WDs.hps[i].chg = c[i]; WDs.hps[i].fam = f[i]; WDs.hps[i].part = k[i]; memcpy(WDs.hps[i].name, nm[i], 32); }
-    }
     wls_week(WDs.lis_day);
 }
 #endif /* WG_RENDER_ONLY */
@@ -1051,16 +1040,11 @@ static void wg_render(int type, int sz, uint16_t *d, int w, int h)
     wg_nbcur = 0;
     switch (type) {
     case WG_BATT: {
-        /* items: the HiBy, then the headphones the Headphones app talks to (L / R / case in the
-         * medium and large sizes, one merged ring in the small one) or, if it knows none, the
-         * Bluetooth devices BlueZ says are connected (generic glyph, BlueZ's name) */
-        struct wbi { int pct, kind, chg, fam, part; const char *name, *dev; } dv[5]; int nd = 0;    /* kind 0 HiBy, 1 BlueZ, 2 app Auriculares */
-        dv[nd++] = (struct wbi){ D->batt, 0, D->charging, 0, 0, "HiBy R3 II", 0 };
-        const struct wg_hp *hp = sz ? D->hp : D->hps; int nh = sz ? D->nhp : D->nhps;
-        if (nh) for (int i = 0; i < nh && nd < (sz ? 4 : 2); i++)
-            dv[nd++] = (struct wbi){ hp[i].pct, 2, hp[i].chg, hp[i].fam, hp[i].part,
-                                     hp[i].part == 4 ? (hp[i].name[0] ? hp[i].name : tr("Auriculares")) : tr(hp[i].part == 1 ? "Izquierdo" : hp[i].part == 2 ? "Derecho" : "Estuche"), hp[i].name };
-        else for (int i = 0; i < D->nbt && nd < (sz ? 4 : 2); i++) dv[nd++] = (struct wbi){ D->bt[i].pct, 1, 0, 0, 0, D->bt[i].name, 0 };
+        /* items: the HiBy, then the Bluetooth devices BlueZ says are connected (generic glyph,
+         * BlueZ's name) */
+        struct wbi { int pct, kind, chg; const char *name; } dv[5]; int nd = 0;    /* kind 0 HiBy, 1 BlueZ */
+        dv[nd++] = (struct wbi){ D->batt, 0, D->charging, "HiBy R3 II" };
+        for (int i = 0; i < D->nbt && nd < (sz ? 4 : 2); i++) dv[nd++] = (struct wbi){ D->bt[i].pct, 1, 0, D->bt[i].name };
         /* anillo de iOS: pista tenue, avance de color (verde / rojo <= 20 % / amarillo en ahorro),
          * el glifo del aparato dentro y, cargando, una insignia con el rayo encima del anillo.
          * Sin dato de bateria (aparato que no lo informa): solo la pista y el glifo, atenuado.
@@ -1068,8 +1052,7 @@ static void wg_render(int type, int sz, uint16_t *d, int w, int h)
         #define WG_ITEM(e, cx, cy, r, th) do { uint16_t col_ = wg_batt_col((e)->pct, (e)->chg, !(e)->kind); \
             if ((e)->pct >= 0) wg_ring(d, cx, cy, r, th, (e)->pct / 100.f, col_); else wg_arc(d, cx, cy, r, th, 0, 0, C_TRACK, 60); \
             uint16_t gc_ = (e)->pct >= 0 ? 0xFFFF : rgb(150, 150, 158); \
-            if ((e)->kind == 2) buds_glyph(d, cx, cy, ((r) - (th)) / 34.f, (e)->fam, (e)->part, wg_cy0, wg_cy1); \
-            else if ((e)->kind) wg_glyph_phones(d, cx, cy, (r) * .78f, gc_); else wg_glyph_player(d, (cx) - ((r) - (th)) * .03f, cy, ((r) - (th)) * 1.18f, 0xFFFF); \
+            if ((e)->kind) wg_glyph_phones(d, cx, cy, (r) * .78f, gc_); else wg_glyph_player(d, (cx) - ((r) - (th)) * .03f, cy, ((r) - (th)) * 1.18f, 0xFFFF); \
             if ((e)->chg) { float br_ = (th) * .9f + 3; fill_circle(d, cx, (cy) - (r), br_, rgb(28, 28, 30), 255); \
                 wg_bolt(d, (cx) - br_ * .42f, (cy) - (r) - br_ * .62f, br_ * 1.25f, C_GREEN); } } while (0)
         const float mx = w / 2.f;
@@ -1108,21 +1091,19 @@ static void wg_render(int type, int sz, uint16_t *d, int w, int h)
             wg_pct(d, mx, 236, dv[0].pct, dv[0].chg, 30, 0xFFFF);
             const char *stt = D->charging ? tr("Cargando") : D->usb ? tr("Conectado por USB") : tr("Con batería");
             wlb(d, p, 262, stt, 14, C_SEC, cw, W_REG, WA_C);
-        } else {   /* filas: anillo con el glifo, nombre, estado (o el de los auriculares) y porcentaje */
+        } else {   /* filas: anillo con el glifo, nombre, estado y porcentaje */
             int rh = (h - 2 * p) / 4, oy = (4 - nd) * rh / 2;      /* menos de 4: el bloque centrado en alto */
             for (int i = 0; i < nd; i++) {
                 int cy = p + oy + i * rh + rh / 2, tx = p + 62;
                 WG_ITEM(&dv[i], p + 26.f, (float)cy, 24, 6);
                 const char *sub = dv[i].chg ? tr("Cargando") : (!dv[i].kind && D->usb) ? tr("Conectado por USB") : "";
-                int subraw = 0;
-                if (!sub[0] && dv[i].kind == 2 && dv[i].part != 4 && dv[i].dev && dv[i].dev[0]) { sub = dv[i].dev; subraw = 1; }
                 char pc[12]; if (dv[i].pct >= 0) snprintf(pc, sizeof pc, "%d %%", dv[i].pct); else snprintf(pc, sizeof pc, "—");
                 int pw = wg_tw(pc, 22, W_SEMI);
                 wg_text(d, w - p - pw, cy + 8, pc, 22, 0xFFFF, 0, W_SEMI);
                 int nw = w - p - pw - 10 - tx;
-                if (dv[i].kind == 1 || (dv[i].kind == 2 && dv[i].part == 4)) wtx(d, tx, sub[0] ? cy - 1 : cy + 6, dv[i].name, 16, 0xFFFF, nw, W_SEMI, WA_L);
+                if (dv[i].kind == 1) wtx(d, tx, sub[0] ? cy - 1 : cy + 6, dv[i].name, 16, 0xFFFF, nw, W_SEMI, WA_L);
                 else wlb(d, tx, sub[0] ? cy - 1 : cy + 6, dv[i].name, 16, 0xFFFF, nw, W_SEMI, WA_L);
-                if (sub[0]) { if (subraw) wtx(d, tx, cy + 16, sub, 12, C_SEC, nw, W_REG, WA_L); else wlb(d, tx, cy + 16, sub, 12, C_SEC, nw, W_REG, WA_L); }
+                if (sub[0]) wlb(d, tx, cy + 16, sub, 12, C_SEC, nw, W_REG, WA_L);
                 if (i < nd - 1) for (int x = tx; x < w - p; x++) wg_px(d, x, p + oy + (i + 1) * rh, 0xFFFF, 34);
             }
         }
@@ -1377,9 +1358,7 @@ static uint32_t wg_sig(int type, int sz, int sx, int sy)
 #define HM(v) h = (h ^ (uint32_t)(v)) * 16777619u
     HM(type); HM(sz); HM(sx); HM(sy); HM(ui_lang); HM(wall_gen);
     switch (type) {
-    case WG_BATT: HM(D->batt); HM(D->charging); HM(D->usb); HM(D->nbt); HM(pw_mode); for (int i = 0; i < D->nbt; i++) { HM(D->bt[i].pct); h = wg_hs(h, D->bt[i].name); }
-        HM(D->nhp); HM(D->nhps); for (int i = 0; i < D->nhp; i++) { HM(D->hp[i].pct); HM(D->hp[i].chg); HM(D->hp[i].fam); HM(D->hp[i].part); h = wg_hs(h, D->hp[i].name); }
-        for (int i = 0; i < D->nhps; i++) { HM(D->hps[i].pct); HM(D->hps[i].chg); HM(D->hps[i].fam); h = wg_hs(h, D->hps[i].name); } break;
+    case WG_BATT: HM(D->batt); HM(D->charging); HM(D->usb); HM(D->nbt); HM(pw_mode); for (int i = 0; i < D->nbt; i++) { HM(D->bt[i].pct); h = wg_hs(h, D->bt[i].name); } break;
     case WG_NOW: HM(wg_ni.source); HM(wg_ni.track_id); HM(wg_playing()); HM(wg_cok); HM(wg_tint); HM(wg_prog_px(sz)); h = wg_hs(h, wg_ni.title); h = wg_hs(h, wg_ni.artist);
         if (sz == 2) { h = wg_hs(h, wg_ni.album); HM(wg_ni.rate); HM(wg_ni.bits); HM(wg_ni.duration_ms / 1000); } break;
     case WG_DATE: { time_t now = time(0); struct tm tm; localtime_r(&now, &tm); HM(tm.tm_yday); HM(tm.tm_year); break; }
@@ -2114,8 +2093,7 @@ static void widgets_touch(struct pkt *p)
     case WG_NOW: id = "nowplaying"; break;
     case WG_STORAGE: id = "files"; break;
     case WG_LIB: case WG_NEW: case WG_LISTEN: case WG_MIX: id = "music"; break;
-    case WG_BATT: id = WDs.nhp || WDs.nhps ? "headphones" : "settings"; if (!(WDs.nhp || WDs.nhps)) settings_start = SET_POWER; break;
-    case WG_POWER: id = "settings"; settings_start = SET_POWER; break;   /* Bateria y energia, no la raiz */
+    case WG_BATT: case WG_POWER: id = "settings"; settings_start = SET_POWER; break;   /* Bateria y energia, no la raiz */
     }
     int a = id ? app_by_id(id) : -1;
     if (a < 0) { launcher_present(); return; }

@@ -1,5 +1,5 @@
 /* libpop.inc.c - aviso del sistema "Actualizando la biblioteca" (iOS), en lugar del dialogo negro
- * a pantalla completa de HiBy. Lo presenta syspop.inc.c como la tarjeta de los auriculares: sube
+ * a pantalla completa de HiBy. Lo presenta syspop.inc.c: sube
  * desde abajo sobre cualquier pantalla y se queda mientras dure el escaneo (st->lib_scan, lo vigila
  * la libreria); al acabar dice "Biblioteca actualizada" 2,5 s y se va. La X lo cierra (el escaneo
  * sigue) y ese escaneo ya no lo vuelve a mostrar.

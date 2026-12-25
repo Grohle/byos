@@ -55,6 +55,14 @@ static unsigned char *load_jpeg(FILE *f, int tw, int th, int *w, int *h)
 #include <sys/resource.h>
 int main(int argc, char **argv)
 {
+    /* Dispensable from its first instruction (24-12). Started by the shell it inherited the
+     * shell's oom_score_adj (-800) until the shell lowered it, up to 10 s later and only from
+     * the idle home screen; with a big picture it reaches 8 MB in less than that. On HiBy's
+     * kernel (no swap) the kernel then ran out of memory with this process better protected
+     * than the player (-500) and killed sys_server and the player instead: the device
+     * restarted (crash reports of 20-12 and 24-12, both with hibywall at -800 in the table).
+     * 600 is the value the shell gives it anyway (guard_rules): what it does can be done again. */
+    { FILE *o = fopen("/proc/self/oom_score_adj", "w"); if (o) { fputs("600", o); fclose(o); } }
     /* tope de memoria: un JPEG progresivo enorme necesita todos sus coeficientes en RAM y
      * agotaba la del aparato (el OOM mato al reproductor). Con el tope, malloc falla y la
      * decodificacion termina con error limpio. HIBYWALL_MAX_MB cambia el tope (por defecto 12). */

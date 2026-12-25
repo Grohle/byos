@@ -15,7 +15,7 @@
  *   runs inside every app, and from the main loop when idle). Requests that need the user (the
  *   pairing code, an update install, a rescan while music plays) open an iOS alert above
  *   whatever is on screen: a shell screen keeps its image under the dimmed alert, a HiBy screen
- *   is frozen ('C') like the headphones card of syspop.inc.c and released ('R') afterwards.
+ *   is frozen ('C') like under the cards of syspop.inc.c and released ('R') afterwards.
  * - RESCAN -> lib_post() (sysset.inc.c); UPDATE -> the OTA install of ota_net.inc.c on the files
  *   the daemon verified and staged in SD/ByOS/ota.
  * The SAS code is never logged and is wiped after the alert. */

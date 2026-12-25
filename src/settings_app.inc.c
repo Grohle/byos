@@ -6,7 +6,7 @@
 
 /* controles del Centro de control (cc.inc.c). CT_GAIN..CT_SLEEP (12-11): ajustes de fabrica en el
  * panel, opcionales (Ajustes > Centro de control) */
-enum { CT_NOCHARGE, CT_POWER, CT_DAC, CT_BT, CT_WIRELESS, CT_FILTER, CT_FILES, CT_SETTINGS, CT_AIRPLANE, CT_NOISE,
+enum { CT_NOCHARGE, CT_POWER, CT_DAC, CT_BT, CT_WIRELESS, CT_FILTER, CT_FILES, CT_SETTINGS, CT_AIRPLANE,
        CT_GAIN, CT_MSEB, CT_EQ, CT_SLEEP, CT_N };
 #define CC_CELLS 12                       /* lo que cabe: 2 en la columna derecha + 10 en las filas */
 static int cc_tiles[CT_N], cc_ntiles;   /* definidos en cc.inc.c */
@@ -165,7 +165,7 @@ static int sl_value(const struct srow *rw, int v0, int dx)      /* arrastre rela
 
 /* ------------------------------------------------------------------ iconos de las filas (iOS) */
 enum { IC_NONE, IC_WIFI, IC_BT, IC_STREAM, IC_USB, IC_GENERAL, IC_DISPLAY, IC_SOUND, IC_BATTERY, IC_LIBRARY,
-       IC_HOME, IC_GESTURE, IC_CC, IC_KB, IC_DEV, IC_SYNC, IC_SCROB, IC_BUDS, IC_N };
+       IC_HOME, IC_GESTURE, IC_CC, IC_KB, IC_DEV, IC_SYNC, IC_SCROB, IC_N };
 static struct sprite ic_spr[IC_N]; static int ic_loaded;
 static void ic_load(void)
 {
@@ -209,7 +209,7 @@ static void sp_icon(uint16_t *d, int x, int y, int ic)
 {
     static const uint8_t col[IC_N][3] = { { 0, 0, 0 }, { 10, 132, 255 }, { 10, 132, 255 }, { 52, 199, 89 }, { 88, 86, 214 }, { 142, 142, 147 },
         { 10, 132, 255 }, { 255, 45, 85 }, { 52, 199, 89 }, { 252, 61, 57 }, { 88, 86, 214 }, { 255, 149, 0 }, { 142, 142, 147 },
-        { 120, 120, 126 }, { 99, 99, 102 }, { 48, 176, 199 }, { 213, 16, 7 }, { 142, 142, 147 } };
+        { 120, 120, 126 }, { 99, 99, 102 }, { 48, 176, 199 }, { 213, 16, 7 } };
     if (ic <= 0 || ic >= IC_N) return;
     if (!ic_loaded) ic_load();
     uint16_t bg = rgb(col[ic][0], col[ic][1], col[ic][2]), w = 0xFFFF;
@@ -251,9 +251,6 @@ static void sp_icon(uint16_t *d, int x, int y, int ic)
         for (int sd = -1; sd <= 1; sd += 2) for (int rg = 1; rg <= 2; rg++) for (int a = -45; a <= 45; a += 9) {
             float t = a * 0.01745f, r = 2.5f + rg * 3.6f; fill_circle(d, cx + sd * cosf(t) * r, cy + sinf(t) * r, 0.85f, w, 255); }
         break;
-    case IC_BUDS:                                              /* auriculares: diadema y dos almohadillas */
-        for (int a = 180; a <= 360; a += 6) { float t = a * 0.01745f; fill_circle(d, cx + cosf(t) * 7.5f, cy + 1 + sinf(t) * 7.5f, 0.95f, w, 255); }
-        fill_rrect(d, (int)cx - 10, (int)cy, 5, 8, 2, w, 255); fill_rrect(d, (int)cx + 5, (int)cy, 5, 8, 2, w, 255); break;
     case IC_DEV:                                               /* </> */
         sp_line(d, cx - 4, cy - 5, cx - 8.5f, cy, 0.95f, w); sp_line(d, cx - 8.5f, cy, cx - 4, cy + 5, 0.95f, w);
         sp_line(d, cx + 4, cy - 5, cx + 8.5f, cy, 0.95f, w); sp_line(d, cx + 8.5f, cy, cx + 4, cy + 5, 0.95f, w);
@@ -848,9 +845,9 @@ static void page_cc(struct spage *p)
     *p = (struct spage){ "Centro de control" };
     p->secs[3] = (struct ssec){ 0, "CC_WIDE_HELP", { ROW("Reproductor ancho", R_TOGGLE, &cc_np_wide, 0, 0, apply_cc_np, 0, 0) }, 1 };
     p->secs[0] = (struct ssec){ "CONTROLES", 0, {
-        ROW("Modo avión", R_TOGGLE, &cc_on[8], 0, 0, apply_cc, 0, 0), ROW("Control de ruido", R_TOGGLE, &cc_on[9], 0, 0, apply_cc, 0, 0),
+        ROW("Modo avión", R_TOGGLE, &cc_on[8], 0, 0, apply_cc, 0, 0),
         ROW("Bluetooth", R_TOGGLE, &cc_on[3], 0, 0, apply_cc, 0, 0), ROW("Wi-Fi", R_TOGGLE, &cc_on[4], 0, 0, apply_cc, 0, 0),
-        ROW("Solo USB", R_TOGGLE, &cc_on[0], 0, 0, apply_cc, 0, 0), ROW("Modo de energía", R_TOGGLE, &cc_on[1], 0, 0, apply_cc, 0, 0) }, 6 };
+        ROW("Solo USB", R_TOGGLE, &cc_on[0], 0, 0, apply_cc, 0, 0), ROW("Modo de energía", R_TOGGLE, &cc_on[1], 0, 0, apply_cc, 0, 0) }, 5 };
     p->secs[1] = (struct ssec){ 0, "CC_HELP", {
         ROW("DAC USB", R_TOGGLE, &cc_on[2], 0, 0, apply_cc, 0, 0), ROW("Filtro digital", R_TOGGLE, &cc_on[5], 0, 0, apply_cc, 0, 0),
         ROW("Archivos", R_TOGGLE, &cc_on[6], 0, 0, apply_cc, 0, 0), ROW("Ajustes", R_TOGGLE, &cc_on[7], 0, 0, apply_cc, 0, 0) }, 4 };

@@ -1,7 +1,7 @@
 #!/bin/bash
 # pruebas en PC del nucleo de Libros (EPUB/TXT, inflate, maquetacion); no toca el aparato
 set -e
-H=/mnt/c/Users/alber/Downloads/Hiby/hibymod
+H=$(cd "$(dirname "$0")/.." && pwd)
 R=$HOME/hiby/rootfs/usr/resource
 S=/tmp/books_samples
 python3 -I $H/tests/books_samples.py $S >/dev/null

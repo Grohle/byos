@@ -28,7 +28,7 @@ HiBy's own music player and audio path exactly as they are and builds a new syst
 them:
 - an iOS-style home screen with a dock of four apps and a widgets page;
 - system-wide gestures and a multitasking switcher;
-- a Control Center with Airplane Mode, headphone noise control, Bluetooth and a wide player;
+- a Control Center with Airplane Mode, Bluetooth and a wide player;
 - a new Music app with synced lyrics, cover-art search, a tag editor, history and Last.fm /
   ListenBrainz scrobbling;
 - its own sound editors (equalizer, MSEB, parametric EQ with AutoEq profiles) and a
@@ -92,7 +92,7 @@ known limitations: see the **[app index](apps/README.md)**.
 | <img src="docs/media/apps/icons/ytmusic_64.png" width="32" alt=""> | [Online Music](apps/ytmusic/README.md) | **Available in the App Store, not built in.** Search and listen on the HiBy through its DAC: an independent third-party client for YouTube Music that runs on the device (no relay, PC or account needed; search, shelves, albums, artists, playlists), plus an optional LAN relay for personal account cookies | Beta (App Store) |
 | <img src="docs/media/apps/icons/dac_64.png" width="32" alt=""> | DAC ([docs/DAC_APP.md](docs/DAC_APP.md)) | USB DAC mode as a tube amp: tubes that warm up, nixie sample rate, VU needles on the real signal, gain and filter knobs | New in 1.1 |
 | <img src="docs/media/apps/icons/wavify_64.png" width="32" alt=""> | Wavify ([research](docs/research_spotify_client.md)) | The HiBy as a Spotify Connect speaker (Premium), your playlists and playlist import | Prototype (not on the home screen yet) |
-| <img src="docs/media/apps/icons/settings_64.png" width="32" alt=""> | [Settings](apps/settings/README.md) | Player and system settings, USB DAC, headphones, home screen, gestures, Control Center, keyboard, backups, updates (the old Customize app is now part of it) | Beta |
+| <img src="docs/media/apps/icons/settings_64.png" width="32" alt=""> | [Settings](apps/settings/README.md) | Player and system settings, USB DAC, home screen, gestures, Control Center, keyboard, backups, updates (the old Customize app is now part of it) | Beta |
 | <img src="docs/media/apps/icons/wireless_64.png" width="32" alt=""> | [Wireless](apps/wireless/README.md) | Wi-Fi and Bluetooth | Beta |
 | <img src="docs/media/apps/icons/appstore_64.png" width="32" alt=""> | [Apps](apps/store/README.md) | App store: repositories, `.hpk` files, SD card installs, backups, updates of the included apps | Beta |
 | <img src="docs/media/apps/icons/navegador_64.png" width="32" alt=""> | [Browser](apps/navegador/README.md) | NetSurf web browser | Experimental (blocked) |
@@ -284,7 +284,7 @@ never HiBy's firmware.
 versions; the next stable version then reaches you as usual. ByOS installed from a beta's SD
 files starts with the switch on. Details: [docs/OTA.md](docs/OTA.md) ("Channels").
 
-**The apps included with ByOS** (Podcasts, Headphones, DAC, Books, Vinyl...) are updated with
+**The apps included with ByOS** (Podcasts, DAC, Books, Vinyl...) are updated with
 ByOS itself: when a new version exists, the **Apps** store shows **UPDATE** on them and a
 **ByOS x.y.z** row, which opens Software Update.
 
@@ -347,7 +347,7 @@ The player applies the command once and renames the file to `<name>.done`.
 - **Boot animation.** The ByOS logo animation loops on a black background while the
   system starts, and hands over to the home screen without a visible cut.
 - **Home screen.**
-  - iOS-style pages and a dock of four: Books, Headphones, Now Playing and Music;
+  - iOS-style pages and a dock for up to four apps: Books, Now Playing and Music to start with;
   - long-press an app for its menu: **Open**, **Edit Home Screen** and **Uninstall**;
   - wallpapers from the SD card (9 included);
   - 3 to 5 columns and three icon sizes;
@@ -373,14 +373,7 @@ The player applies the command once and renames the file to `<name>.done`.
   - a brightness slider that behaves like iOS;
   - **Airplane Mode**: turns Wi-Fi and Bluetooth off and, when you turn it off, back on only
     the ones that were on. If you are using ADB over Wi-Fi it asks first;
-  - **Noise Control**: cycles the noise modes your connected headphones support (off,
-    noise cancelling, transparency, adaptive). Without headphones, or with a model that has
-    no noise control, it is dimmed and tells you why when tapped;
-  - a **Bluetooth** module with the connected device's name and battery. With headphones
-    that have noise control (new in 1.2.1) its circle shows the current mode: tap it for the
-    next mode, touch and hold it for a card with all the modes of those headphones, under
-    their brand's names (AirPods: Noise Cancellation, Adaptive, Transparency; Bose: Quiet,
-    Immersion, Aware), and a link to their settings;
+  - a **Bluetooth** module that shows whether Bluetooth is on: tap it to switch it;
   - round controls: **USB only (don't charge the battery)**, **power mode**, **USB DAC**,
     Wireless, **DAC filter**, Files and Settings.
 
@@ -438,7 +431,7 @@ The player applies the command once and renames the file to `<name>.done`.
 - **Backups** (new in 1.2, Settings › General › Back up). Saves your ByOS and player
   settings, home screen and widgets, Control Center, gestures, keyboard, EQ, MSEB and PEQ
   presets, Vinyl's music sources, app store repositories, radio stations, podcasts, reading
-  positions, listening history, headphones and the data of installed apps to
+  positions, listening history and the data of installed apps to
   `ByOS/backup/` on the SD card, by hand or every week. Restore one on the HiBy, or keep and
   restore them from the ByOS app on the computer or the phone, and from Google Drive. Before a
   restore ByOS saves the current state, so a restore can be undone.
@@ -455,9 +448,7 @@ The player applies the command once and renames the file to `<name>.done`.
   - the time;
   - icons at the same height;
   - a rounded battery;
-  - no icon when Wi-Fi or Bluetooth are off;
-  - the connected headphones and their battery, in their own space (since 1.2.1 they no
-    longer touch the HiBy Link or volume icons).
+  - no icon when Wi-Fi or Bluetooth are off.
 - **Volume indicator** (Settings › Sound › Volume Indicator): **HiBy** (default) shows the
   player's own volume bar on every screen, ByOS's included; **ByOS** shows an iOS volume
   pill that follows the real level (50 or 100 steps). The pill is still being polished.
@@ -502,21 +493,12 @@ The player applies the command once and renames the file to `<name>.done`.
 - **Radio.** Internet radio stations from the community Radio Browser directory, a built-in
   list of European public radio (RNE, Radio France, ARD, RAI, BBC and more, HLS streams
   included), station lists you add yourself and your own stations; see [docs/RADIO.md](docs/RADIO.md).
-- **Headphones** (Settings › Headphones, under Bluetooth; since 1.2). Battery and noise
-  control for AirPods, Galaxy Buds, Nothing, Sony, Bose, Soundcore and Fast Pair headphones,
-  with an iOS-style battery card when they connect. The row in Settings shows the connected
-  headphones' name and the page has their battery, noise control, EQ and the rest of their
-  options. Soundcore covers 38 models (case battery and EQ presets where the model reports
-  them). The connected headphones' battery shows in the status bar, and the Batteries widget
-  draws the R3 II and your headphones' own model. Their noise control is also in the Control
-  Center's Bluetooth module, and the list no longer says "Connect headphones" while some are
-  connected.
 - **App Store.** Install `.hpk` apps from online repositories (this project's by default,
   others can be added) or from the SD card. Every install asks whether it goes on the card or
   on the player, showing the free space of each, and warns before leaving less than the
   recommended minimum free (6 MB on the player, where HiBy keeps its library, playlists and
   settings). Apps can be moved, backed up and uninstalled. The apps included with ByOS (Gutenberg, Vinyl,
-  Headphones, Hello) appear there too, so you can uninstall and reinstall them. Since 1.2 the
+  Hello) appear there too, so you can uninstall and reinstall them. Since 1.2 the
   store also shows **UPDATE** on the included apps when ByOS has a new version, and a
   **ByOS x.y.z** row that opens Software Update.
 - **13 languages:** English, Spanish, French, German, Italian, Polish, Russian, Ukrainian,
@@ -551,8 +533,10 @@ themselves from this project's releases (signed and checked):
   you (HiBy R1: coming soon). A clean install names the exact official firmware it starts
   from (R3 II 2025: v1.3 of 2 March 2026) and says why any other file is refused.
 - **ByOS kernel** (experimental, **not recommended**): off unless you turn it on and accept its
-  warning; included with the ByOS 1.2.4 files. Tested only in an emulator: on the R3 II there
-  is no button combination to recover the player today ([docs/PATCHER.md](docs/PATCHER.md)).
+  warning. **The ByOS 1.2.7 files no longer carry it:** on a real R3 II, kernels of this family
+  (with CPU frequency scaling) stopped while starting, and there is no button combination to
+  recover the player today ([docs/PATCHER.md](docs/PATCHER.md)). Do not install the one in the
+  1.2.4 to 1.2.6 files.
 - **About**: **Beta Versions** (off in a stable version) brings the next betas of the app and
   of the ByOS files; **All Versions** lists every published app version, older ones included,
   to install on the computer or to download and save on the phone (Android needs the app
@@ -689,14 +673,11 @@ Raising the clock brings a high risk of instability for no visible gain. See
   <img src="docs/media/apps/podcasts/04_sources.png" width="160" alt="Podcast sources: RSS, OPML and directories">
   <img src="docs/media/apps/settings/24_backup.png" width="160" alt="Back up">
 </p>
-<p align="center">
-  <img src="docs/media/apps/headphones/08_airpods_noise_control.png" width="160" alt="Headphones: battery and noise control (PC render)">
-</p>
 
 These screenshots were taken in English on a real HiBy R3 II (2025) running ByOS, with
 the player's own music library. Network names and addresses are blurred. The renders (the
-podcast catalogue and sources, the Back up page, the Headphones page with simulated
-headphones, and the ByOS app pictures in the section above) come from the same drawing code
+podcast catalogue and sources, the Back up page, and the ByOS app pictures in the section
+above) come from the same drawing code
 run on a PC, with example data. More screenshots on each [app's page](apps/README.md).
 
 ## Installing apps
@@ -783,7 +764,7 @@ bash tools/wsl/zbuild_shell.sh       # bin/hibyshell (the interface)
 bash tools/wsl/zbuild_boot.sh        # bin/hibyboot (boot animation)
 bash tools/wsl/zbuild_so.sh src/hibymod_disp.c bin/hibymod_disp.so
 bash tools/wsl/zbuild_mix.sh; bash tools/wsl/zbuild_tag.sh; bash tools/wsl/zbuild_wall.sh; bash tools/wsl/zbuild_net.sh
-bash tools/wsl/zbuild_all.sh         # every binary of the SD payload at once (bin/, out/agent_buds/)
+bash tools/wsl/zbuild_all.sh         # every binary of the SD payload at once (bin/)
 bash tools/wsl/zbuild_all.sh --model r1   # the HiBy R1 build (-DHM_MODEL_R1) into bin_r1/
 
 python3 tools/bootanim.py theme/bootanim/source.mp4 theme/bootanim   # animation (HBA1)
@@ -899,8 +880,6 @@ This is a work in progress, tested on one player. What is known not to work well
   computer acting as Bluetooth headphones and with the warning forced on, not yet with every
   pair of headphones. If the wheel still does nothing, the ByOS log (`hibymod/logs/`) says
   what the player was doing: please attach it to an issue.
-- The noise-control card in the Control Center was checked with simulated AirPods and Bose
-  headphones; the mode names come from each brand's own apps.
 
 **Memory and smoothness**
 - The player has 57 MB of RAM, no swap, and HiBy's own player uses about 12 MB of it. Inside

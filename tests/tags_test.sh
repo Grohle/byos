@@ -2,7 +2,7 @@
 # Pruebas en PC de hibytag: todas las etiquetas, renombrar y rutas de la base (no toca el aparato)
 #   bash tests/tags_test.sh
 set -e
-H=/mnt/c/Users/alber/Downloads/Hiby/hibymod
+H=$(cd "$(dirname "$0")/.." && pwd)
 T=$HOME/hiby/third
 [ -f /tmp/sqlite3_x86.o ] || gcc -O1 -w -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -c $T/sqlite3.c -o /tmp/sqlite3_x86.o
 gcc -O1 -g -Wall -Wextra -Wno-unused-function -Wno-sign-compare -Wno-format-truncation -fsanitize=address,undefined \

@@ -171,13 +171,13 @@ struct pkt;
 static int syspop_touch(const struct pkt *p);
 static void pw_frame_cap(void);
 static void cc_open(int start_y);
-static void cc_conf_line(char *rest);
+static int cc_conf_line(char *rest);
 static void lcd_boost(void);
 static int hz_hold;
 static void cc_conf_save(FILE *f);
 static int widgets_on;
 static void widgets_draw(uint16_t *d, int ox);
-static void wg_conf_line(char *rest);
+static int wg_conf_line(char *rest);
 static void wg_conf_save(FILE *f);
 static void present_rows(int y0, int y1) { dirty_y0 = y0 < 0 ? 0 : y0; dirty_y1 = y1 > H ? H : y1; present(); }
 /* Perfil generico por rafaga de fotogramas (solo si existe /tmp/hibymod/perf al arrancar):
@@ -214,13 +214,11 @@ static void perf_frame(double t_in, double t_out, int rows)
 static int hb_apps, hb_block; static double hb_k, hb_lt, hb_after;
 static void homebar_layer(uint16_t *shm_dst, const uint16_t *src, int *dy0, int *dy1);
 static int homebar_moving(void);
-static void buds_sb_draw(uint16_t *bar);   /* buds.inc.c: headphone battery in the bar */
 static void statusbar_tint(uint16_t *d)
 {
     int dark = 0;
     for (int y = 2; y < HM_SB_H; y += 3) for (int x = 1; x < W; x += 5) { uint16_t q = d[y * W + x]; if ((q >> 11) < 2 && ((q >> 5) & 63) < 4 && (q & 31) < 2) dark++; }
     if (dark < 10 * 64 * 80 / 100) return;                      /* no es la barra negra del reproductor */
-    buds_sb_draw(d);                                            /* bateria de los auriculares (hueco del codec) */
     const uint16_t *ref = d + (HM_SB_H + 1) * W;
     int lum = 0; for (int x = 0; x < W; x += 8) { uint16_t q = ref[x]; lum += (q >> 11) * 2 + ((q >> 5) & 63) + (q & 31) * 2 / 2; }
     lum /= W / 8;                                               /* ~0..157 */
@@ -1823,6 +1821,51 @@ static void update_overlay(void)
     if (!plane && !cc && is_home(v)) { memcpy(img_cache_home, v, sizeof img_cache_home); have_cache_home = 1; }
 }
 
+/* ------------------------------------------------------------------ boot / loading screen
+ * From the moment the shell is up until the player shows its first real page, the panel still
+ * shows the ByOS logo: the rest frame hibyboot left and then the player's own
+ * boot_animation/0.png (the same image), for as long as the player takes to load. For the main
+ * loop that was "a HiBy screen" like any other: a swipe up from the bottom took it for an app,
+ * shrank it into a card and showed the home screen behind it (up to 3 s, nav_wait) before the
+ * logo came back, and the other edges went "back" from it or slid the player or the Control
+ * Centre over it (owner, 24-12: the loading screen must not be left like an app).
+ * boot_gate is 1 while that screen is in front: edge_dispatch (gestures.inc.c) then runs no
+ * system gesture. It goes to 0, for the rest of this start, at the first of:
+ *   - the ByOS home is in (launcher_on) or the library has put it in a frame (home_hits);
+ *   - the player shows a page of its own: one with the status bar, its home, or Now Playing;
+ *   - BOOT_GATE_MS after this shell reached its main loop, whatever is on screen (a player
+ *     stuck on the logo, a first page with no status bar): the gestures never stay blocked.
+ * BOOT_SHOWN (tmpfs) remembers it: the player starts once per power-on (hiby_player.sh restarts
+ * the device when it exits), so a shell started again later in the same start (rejuvenated,
+ * crashed, restarted by an update) blocks nothing. */
+#define BOOT_SHOWN "/tmp/hibymod/boot_shown"
+#define BOOT_GATE_MS 60000
+static int boot_gate; static double boot_gate_t0;
+static void boot_gate_start(void)
+{
+    boot_gate_t0 = now_ms();
+    boot_gate = access(BOOT_SHOWN, F_OK) != 0;
+    if (boot_gate) lg("arranque: pantalla de carga delante, sin gestos de sistema hasta la primera pantalla (como mucho %d s)", BOOT_GATE_MS / 1000);
+}
+static void boot_gate_tick(void)
+{
+    if (!boot_gate) return;
+    const char *why = 0;
+    if (launcher_on || st->home_hits) why = "inicio de ByOS";
+    else if (now_ms() - boot_gate_t0 > BOOT_GATE_MS) why = "tiempo maximo";
+    else {
+        const uint16_t *v = fr1;                 /* the player's last frame, captured or not */
+        if (has_statusbar(v) || is_home(v) || is_plane(v)) why = "pantalla del reproductor";
+    }
+    if (!why) return;
+    boot_gate = 0;
+    mkdir("/tmp/hibymod", 0755);
+    { int f = open(BOOT_SHOWN, O_WRONLY | O_CREAT | O_CLOEXEC, 0644); if (f >= 0) close(f); }
+    lg("arranque: fin de la pantalla de carga a los %.1f s del bucle (%s): gestos de sistema activos", (now_ms() - boot_gate_t0) / 1000, why);
+}
+/* 1 while the boot / loading screen is what is on screen (looked at again right now) */
+static int boot_gate_up(void) { boot_gate_tick(); return boot_gate; }
+
 /* ------------------------------------------------------------------ launcher */
 static void draw_toast(uint16_t *dst);
 static int back_zone(int sx, int sy);
@@ -1849,6 +1892,8 @@ static const char *v_sync_root(void);
 #include "hibykb.inc.c"                  /* el teclado de ByOS sobre el T9 de HiBy */
 #include "tageditor.inc.c"
 #include "nowplaying.inc.c"
+static void play_mem_room(void);        /* memory before a play request (next to mem_watch, further down) */
+#define PC_MEM_ROOM() play_mem_room()
 #include "playctl.inc.c"
 #include "history.inc.c"               /* sonix gap (15-12): historial y Mas escuchadas (lo anota el hilo de nowplay) */
 #include "scrobble_core.inc.c"          /* scrobbling (15-12): Last.fm y ListenBrainz (cola, reglas, red) */
@@ -1859,6 +1904,7 @@ static const char *v_sync_root(void);
 /* gestor de memoria y de recursos (mas abajo): datos para Ajustes > General > Memoria */
 static int memg_trims, memg_last_before, memg_last_after, guard_changes; static double memg_last_t;
 static int mem_avail_kb(void);
+static int mem_room_kb(int *avail);
 static void mem_trim(const char *why);
 #include "settings_app.inc.c"
 #include "cc.inc.c"
@@ -1874,13 +1920,12 @@ static void mem_trim(const char *why);
 #include "wireless.inc.c"
 #include "freemusic.inc.c"
 #include "radio.inc.c"                 /* app Radio (emisoras por internet; ayudante hibynet radio) */
-#include "buds.inc.c"                  /* app Auriculares (headphones; daemon hibybudsd) */
 #include "autoeq.inc.c"                /* sonix gap (15-12): PEQ > Buscar en AutoEq (perfil por modelo de auriculares) */
 #include "dacamp.inc.c"                /* dac app (15-12): el modo DAC USB como un ampli de valvulas */
 #include "podcast.inc.c"               /* Podcasts (15-12): directorio, suscripciones, descargas, escucha */
 #include "ytmusic.inc.c"               /* Música online: interfaz sin servicio; lo pone un paquete con provides=onlinemusic (docs/YT_MUSIC.md) */
 #include "ccbt.inc.c"                  /* modulo de Bluetooth del centro de control */
-#include "ccair.inc.c"                 /* modo avion y control de ruido del centro de control */
+#include "ccair.inc.c"                 /* modo avion y boton de Wi-Fi del centro de control */
 #include "libpop.inc.c"                /* aviso "Actualizando la biblioteca" (lo presenta syspop) */
 #include "vollimit.inc.c"              /* limite de volumen seguro de la UE y su aviso */
 #include "pwrpop.inc.c"                /* el boton de encendido mantenido: ventana "Apagando" */
@@ -2227,36 +2272,30 @@ static const struct guard_rule guard_rules[] = {
     { "hibyshell", -800, -99 },
     { "adbd", -500, -99 }, { "wpa_supplicant", -500, -99 }, { "sys_server", -500, -99 },
     { "dbus-daemon", -500, -99 }, { "bluetoothd", -400, -99 }, { "bluealsa", -400, -99 },
-    { "hibybudsd", -200, -99 },
     { "hibywall", 600, 10 }, { "hibynet", 600, 10 }, { "hibytag", 600, 10 }, { "hibymix", 600, 10 },
     { "hibysync", 600, 19 },          /* ByOS Sync: only its nice; it owns its oom_score_adj (-700 with a session, 600 idle) */
 };
 /* hibyguard es el dueno del oom_score_adj del reproductor (sonando/parado); si el usuario lo
- * desactiva (guard_off) o el guardia murio, la reserva la pone el shell con el mismo criterio */
-static int guard_running(void)
-{
-    DIR *d = opendir("/proc"); struct dirent *e; int on = 0;
-    while (d && (e = readdir(d))) {
-        if (e->d_name[0] < '1' || e->d_name[0] > '9') continue;
-        char pth[64], c[32] = ""; snprintf(pth, sizeof pth, "/proc/%s/comm", e->d_name);
-        int f = open(pth, O_RDONLY | O_CLOEXEC); if (f < 0) continue;
-        ssize_t n = read(f, c, sizeof c - 1); close(f); if (n <= 0) continue;
-        c[n] = 0; if (c[n - 1] == '\n') c[n - 1] = 0;
-        if (!strcmp(c, "hibyguard")) { on = 1; break; }
-    }
-    if (d) closedir(d);
-    return on;
-}
+ * desactiva (guard_off) o el guardia murio, la reserva la pone el shell con el mismo criterio
+ * (guard_tick ve si corre en su misma pasada por /proc: antes era otra pasada entera cada vez) */
 /* sonando = el PCM esta abierto y se le escribio hace menos de 2 s (hm_shared.h; igual que
  * hibyguard, que lee el mismo estado compartido) */
 static int player_oom_adj(void)
 {
     return (st && st->pcm_open && now_ms() - (double)st->pcm_last_ms < 2000) ? -900 : -500;
 }
+/* -700 is the reserve a ByOS component takes on purpose while someone waits for its work: hibytag
+ * gives it to itself while it copies or swaps the library database (htdb_protect), hibysync while
+ * it has a session (and what it starts inherits it). A helper fresh from the shell has the
+ * shell's -800 instead, so exactly -700 is never an accident. Before, the helpers' rule (600)
+ * was written over it within 10 s and the memory watchers then cut hibytag in the middle of the
+ * database (they spare it only at -500 or below). Now only force takes a -700 away: the player's
+ * planned drop, and hibynet's, whose reserve is the shell's own to give and take (guard_tick). */
+#define GUARD_HELD_ADJ (-700)
 static int guard_write(const char *path, int v, int force)
 {
     char cur[16] = ""; int f = open(path, O_RDONLY | O_CLOEXEC);
-    if (f >= 0) { ssize_t n = read(f, cur, sizeof cur - 1); close(f); if (n > 0) { cur[n] = 0; int c = atoi(cur); if (c == v || (v < 0 && c < v && !force)) return 0; } }   /* mas protegido ya (hibyguard: reproductor -1000, adbd -800): no se le quita, salvo que sea nuestra baja planificada */
+    if (f >= 0) { ssize_t n = read(f, cur, sizeof cur - 1); close(f); if (n > 0) { cur[n] = 0; int c = atoi(cur); if (c == v || (!force && ((v < 0 && c < v) || (c == GUARD_HELD_ADJ && v > c)))) return 0; } }   /* mas protegido ya (hibyguard: reproductor -1000, adbd -800; una reserva tomada a proposito): no se le quita, salvo que sea nuestra baja planificada */
     f = open(path, O_WRONLY | O_CLOEXEC); if (f < 0) return -1;
     char b[16]; int n = snprintf(b, sizeof b, "%d", v), ok = write(f, b, n) == n; close(f);
     return ok ? 1 : -1;
@@ -2324,6 +2363,83 @@ static int proc_kill_name(const char *comm)
     if (d) closedir(d);
     return killed;
 }
+/* ------------------------------------------------------------------ the Headphones app is gone
+ * A player that updates from a version that had it can still have its daemon running (hibybudsd was
+ * started detached and outlives the shell that started it) with its dbus-monitor child, the daemon's
+ * files in /tmp, its data folder and, if the install had no file list to compare with, its binary
+ * and sprites. All of that goes once, here. On every later start nothing is left, so this is a
+ * dozen failed access() calls; the pass over /proc and the waiting are in a thread of their own.
+ * The shell restarts in place (execv, same pid), so the daemon can still be its child: every pid
+ * is also waited for, or the dead daemon would stay as a zombie until the next reboot. */
+#define BUDS_OLD_DATA "/usr/data/hibymod/buds"
+static const char *const buds_old_files[] = {
+    "/tmp/hibybudsd.pid", "/tmp/hibybuds.cmd", "/tmp/hibybuds.evt", "/tmp/hibybuds.state", "/tmp/hibybudsd.log",
+    ASSETS "/hibybudsd", ASSETS "/hibybuds.fake", ASSETS "/cc_buds.ov",
+    ASSETS "/icons/headphones_48.ov", ASSETS "/icons/headphones_56.ov", ASSETS "/icons/headphones_64.ov" };
+/* the arguments the daemon gave its dbus-monitor, as /proc/<pid>/cmdline has them: a dbus-monitor
+ * that lost its parent is ended only if it carries exactly these (never another program's) */
+static const char buds_old_mon[] = "/usr/bin/dbus-monitor\0--system\0"
+    "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'\0"
+    "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.ObjectManager'";
+static int buds_old_comm(int pid, const char *comm)
+{
+    char pth[48], c[32] = ""; snprintf(pth, sizeof pth, "/proc/%d/comm", pid);
+    int f = open(pth, O_RDONLY | O_CLOEXEC); if (f < 0) return 0;
+    ssize_t n = read(f, c, sizeof c - 1); close(f); if (n <= 0) return 0;
+    c[n] = 0; if (c[n - 1] == '\n') c[n - 1] = 0;
+    return !strcmp(c, comm);
+}
+static void *buds_old_thread(void *a)
+{
+    (void)a; thread_nice(10);
+    int pids[12], np = 0, nd = 0, mpid[8], mpp[8], mown[8], nm = 0, ended = 0, left = 0;
+    DIR *d = opendir("/proc"); struct dirent *e;
+    while (d && (e = readdir(d))) {
+        if (e->d_name[0] < '1' || e->d_name[0] > '9') continue;
+        char pth[48], b[512], stt = 0; int pid = atoi(e->d_name), pp = -1;
+        snprintf(pth, sizeof pth, "/proc/%d/stat", pid);
+        int f = open(pth, O_RDONLY | O_CLOEXEC); if (f < 0) continue;
+        ssize_t n = read(f, b, sizeof b - 1); close(f); if (n <= 0) continue;
+        b[n] = 0; char *c0 = strchr(b, '('), *c1 = strrchr(b, ')');           /* "pid (comm) state ppid ..." */
+        if (!c0 || !c1 || c1 < c0 || sscanf(c1 + 1, " %c %d", &stt, &pp) != 2) continue;
+        *c1 = 0; c0++;
+        if (stt == 'Z') { if (!strcmp(c0, "hibybudsd")) waitpid(pid, 0, WNOHANG); continue; }   /* already dead: only collect it if it is ours */
+        if (!strcmp(c0, "hibybudsd")) { if (nd < 4) pids[nd++] = pid; }
+        else if (!strcmp(c0, "dbus-monitor") && nm < 8) {
+            snprintf(pth, sizeof pth, "/proc/%d/cmdline", pid);
+            f = open(pth, O_RDONLY | O_CLOEXEC); n = f >= 0 ? read(f, b, sizeof b) : -1; if (f >= 0) close(f);
+            mpid[nm] = pid; mpp[nm] = pp; mown[nm++] = n == (ssize_t)sizeof buds_old_mon && !memcmp(b, buds_old_mon, sizeof buds_old_mon);
+        }
+    }
+    if (d) closedir(d);
+    /* its dbus-monitor: the daemon's child, or an orphan (the daemon was killed before) with the
+     * daemon's own arguments. Any other dbus-monitor stays */
+    np = nd;
+    for (int i = 0; i < nm; i++) { int child = 0; for (int k = 0; k < nd; k++) child |= mpp[i] == pids[k]; if (child || (mpp[i] == 1 && mown[i])) pids[np++] = mpid[i]; }
+    for (int i = 0; i < np; i++) if (!kill(pids[i], SIGTERM)) ended++;
+    /* on SIGTERM the daemon ends its monitor and leaves; one that is inside a BlueZ call gets 2 s */
+    for (int w = 0; w < 20 && np; w++) { int alive = 0; for (int i = 0; i < np; i++) { waitpid(pids[i], 0, WNOHANG); alive |= !kill(pids[i], 0); } if (!alive) break; msleep(100); }
+    for (int i = 0; i < np; i++) if (buds_old_comm(pids[i], i < nd ? "hibybudsd" : "dbus-monitor")) { kill(pids[i], SIGKILL); waitpid(pids[i], 0, 0); }   /* (not ours: ECHILD at once) */
+    for (unsigned i = 0; i < sizeof buds_old_files / sizeof *buds_old_files; i++) if (unlink(buds_old_files[i]) && errno != ENOENT) left++;
+    /* the data folder held files only (known devices, preferences, a log): they go one by one and
+     * then the folder; never a walk down a tree. Anything else in it stays, and the log says so */
+    DIR *bd = opendir(BUDS_OLD_DATA);
+    if (bd) {
+        while ((e = readdir(bd))) { char p[400]; if (e->d_name[0] == '.' && (!e->d_name[1] || (e->d_name[1] == '.' && !e->d_name[2]))) continue; snprintf(p, sizeof p, BUDS_OLD_DATA "/%s", e->d_name); unlink(p); }
+        closedir(bd);
+        if (rmdir(BUDS_OLD_DATA)) left++;
+    }
+    lg("auriculares: app retirada, restos borrados (%d procesos terminados%s)", ended, left ? "; algo no se pudo borrar" : "");
+    return 0;
+}
+static void buds_old_cleanup(void)
+{
+    int any = !access(BUDS_OLD_DATA, F_OK);
+    for (unsigned i = 0; !any && i < sizeof buds_old_files / sizeof *buds_old_files; i++) any = !access(buds_old_files[i], F_OK);
+    if (!any) return;
+    pthread_t th; if (!pthread_create(&th, 0, buds_old_thread, 0)) pthread_detach(th);
+}
+#define SVC_SWEEP(n) ((n) == 2 || ((n) > 2 && (n) % 30 == 2))   /* rounds of 20 s with the setting off */
 static void svc_demand_tick(void)
 {
     static double next; double t = now_ms();
@@ -2336,9 +2452,12 @@ static void svc_demand_tick(void)
      * a que el propio reproductor haya parado el demonio tras el ui_post */
     ap_off = (ps_ok[PS_AIRPLAY] && !ps_v[PS_AIRPLAY] && !ps_queued(PS_AIRPLAY)) ? ap_off + 1 : 0;
     dl_off = (ps_ok[PS_DLNA] && !ps_v[PS_DLNA] && !ps_queued(PS_DLNA)) ? dl_off + 1 : 0;
-    if (ap_off >= 2 && proc_kill_name("shairport"))
+    /* each look is a pass over /proc, in the interface's thread: when the setting has just been
+     * seen off twice, and then once every 10 min in case the daemon came back. Before, both
+     * passes ran every 20 s for as long as the settings stayed off, which is the usual state. */
+    if (SVC_SWEEP(ap_off) && proc_kill_name("shairport"))
         lg("streaming: AirPlay apagado -> shairport fuera (~0,5 MB)");
-    if (dl_off >= 2 && proc_kill_name("dmrd"))
+    if (SVC_SWEEP(dl_off) && proc_kill_name("dmrd"))
         lg("streaming: DLNA apagado -> dmrd fuera (~0,9 MB)");
 }
 /* 1.2.4 (hm_shared.h v9): keep the parking lease while the shell owns the screen and the
@@ -2377,6 +2496,7 @@ static void guard_tick(void)
     svc_demand_tick();                            /* shairport/dmrd fuera si su ajuste esta apagado */
     DIR *d = opendir("/proc"); if (!d) return;
     struct dirent *e; int changed = 0;
+    int guard_seen = 0, pl_pid[2], pl_n = 0;      /* hibyguard runs; the player (its turn comes after the pass) */
     while ((e = readdir(d))) {
         if (e->d_name[0] < '1' || e->d_name[0] > '9') continue;
         char p[64], comm[32] = ""; snprintf(p, sizeof p, "/proc/%s/comm", e->d_name);
@@ -2384,8 +2504,12 @@ static void guard_tick(void)
         ssize_t n = read(f, comm, sizeof comm - 1); close(f);
         if (n <= 0) continue;
         comm[n] = 0; if (comm[n - 1] == '\n') comm[n - 1] = 0;
+        if (!strcmp(comm, "hibyguard")) { guard_seen = 1; continue; }
         for (unsigned i = 0; i < sizeof guard_rules / sizeof *guard_rules; i++) {
             if (strcmp(comm, guard_rules[i].comm)) continue;
+            /* the player: hibyguard applies its value (sounding -1000, stopped -500, every 10 s);
+             * whether the guard runs is only known when this pass is over */
+            if (!strcmp(comm, "system_main_thr") || !strcmp(comm, "hiby_player")) { if (pl_n < 2) pl_pid[pl_n++] = atoi(e->d_name); break; }
             snprintf(p, sizeof p, "/proc/%s/oom_score_adj", e->d_name);
             /* lo que esta sonando hereda la reserva: con la radio en marcha su ayudante de red
              * queda justo detras del reproductor (y sin nice), no entre lo prescindible. Los
@@ -2397,14 +2521,11 @@ static void guard_tick(void)
              * the daemon left after a transfer with the phone still connected, and hibyguard
              * then cut it */
             int own = !strcmp(comm, "hibysync");
-            int player = !strcmp(comm, "system_main_thr") || !strcmp(comm, "hiby_player");
-            if (player) {
-                /* hibyguard lo aplica (sonando -1000, parado -500, cada 10 s); sin guardia, el
-                 * shell pone el suyo (y si queda una reserva vieja, la reajusta) */
-                if (!guard_running()) { own = 0; radio = 0; }
-                else own = 1;
-            }
-            if (!own && guard_write(p, player ? player_oom_adj() : radio ? -700 : guard_rules[i].oom, player) > 0) changed++;
+            /* hibynet's reserve is the shell's (given just below while something of ours plays or
+             * waits): when that is over the shell takes it back. Any other helper at -700 gave
+             * it to itself and keeps it (GUARD_HELD_ADJ). */
+            int ours = !radio && !strcmp(comm, "hibynet");
+            if (!own && guard_write(p, radio ? -700 : guard_rules[i].oom, ours) > 0) changed++;
             if (radio) break;
             if (guard_rules[i].nice > -99) {
                 int pid = atoi(e->d_name);
@@ -2415,27 +2536,43 @@ static void guard_tick(void)
         }
     }
     closedir(d);
+    /* sin guardia, el shell pone el valor del reproductor (y si queda una reserva vieja, la reajusta) */
+    for (int k = 0; !guard_seen && k < pl_n; k++) {
+        char p[64]; snprintf(p, sizeof p, "/proc/%d/oom_score_adj", pl_pid[k]);
+        if (guard_write(p, player_oom_adj(), 1) > 0) changed++;
+    }
     if (changed) { guard_changes += changed; lg("recursos: %d prioridades ajustadas", changed); }
 }
 
 /* ------------------------------------------------------------------ vigilante de memoria critica
  * Un hilo propio (no depende de que el inicio este en reposo: dentro de una app el bucle
- * principal no corre). Cada 2 s mira MemAvailable; por debajo de MEM_CRIT_KB corta en seco lo
- * prescindible para que el sonido y la app en pantalla sigan: los ayudantes de ByOS (caratulas,
- * etiquetas, mezclas y red, salvo el de la radio si esta sonando) y vacia las caches del nucleo.
+ * principal no corre). Cada MEMW_LOOK_S s mira la memoria; por debajo de MEM_CRIT_KB corta en
+ * seco lo prescindible para que el sonido y la app en pantalla sigan: los ayudantes de ByOS
+ * (caratulas, etiquetas, mezclas y red, salvo el de la radio si esta sonando).
  * El reproductor, el shell y lo esencial del sistema no se tocan (y tienen la reserva del gestor
  * de recursos). Los lienzos del shell los devuelve mem_guard en reposo (no desde aqui: una app
  * podria estar usandolos).
  *
- * Con histesis (17-12): el aparato vive a veces en ~4,3-4,5 MB libres y antes el aviso
- * "memoria CRITICA" (y drop_caches=2) se repetia cada ~5 s sin liberar nada (20+ veces seguidas
- * en Vinyl/Ajustes). Ahora: 1) hibysync ya no es victima (sync.inc.c); 2) si no hay victimas y la
- * ultima accion no libero nada util, no se repite hasta que la memoria empeore de verdad o pasen
- * 5 min; 3) el aviso de "aguantando" sale como mucho una vez por minuto. */
+ * 24-12, what it costs and what it measures. Before, it looked every 2 s at MemAvailable alone,
+ * walked /proc on every look under 4500 kB (one comm file per process, and this player idles at
+ * 4.3-4.5 MB on HiBy's kernel) and wrote 2 to /proc/sys/vm/drop_caches whenever it acted. Now:
+ *   - the level is MemAvailable + SwapFree (mem_room_kb): what the kernel can still hand out by
+ *     itself. With the ByOS kernel's zram a low MemAvailable is the normal state (the kernel
+ *     fills the RAM with cache and compresses what nobody touches), not an emergency; on HiBy's
+ *     kernel SwapFree is 0 and the level is the one it was;
+ *   - nothing is written to drop_caches, ever: that also throws away the cached pages of every
+ *     file nobody has open, which come back from the flash at 1-2 MB/s (the freezes). The only
+ *     action left is cutting helpers, which frees their memory at once;
+ *   - above the level a look is one read of /proc/meminfo, every MEMW_LOOK_S s. /proc is walked
+ *     only under it, and when a walk found nothing to cut, not again until MEMW_WALK_MS have
+ *     passed or the memory has fallen MEMW_WORSE_KB further (a helper that eats memory is still
+ *     cut on the next look; one that does not gets the time to finish). */
 #define MEM_CRIT_KB 4500
-#define MEMW_WORSE_KB 256        /* la memoria cae tanto desde la ultima accion: actuar otra vez */
-#define MEMW_MINFREED 256        /* KB que cuenta como "liberar algo" */
-#define MEMW_RECHECK_MS 300000   /* sin mejoras: reintentar cada 5 min */
+#define MEMW_LOOK_S 2            /* s entre dos miradas a /proc/meminfo: una lectura. Con 5 s un ayudante que
+                                  * crece 8 MB en 3 s (hibywall) agotaba la memoria del nucleo de HiBy antes
+                                  * de la siguiente mirada */
+#define MEMW_WALK_MS 30000       /* critica y sin nada que cortar: /proc no se recorre otra vez antes de esto */
+#define MEMW_WORSE_KB 256        /* ... salvo que la memoria caiga tanto desde ese recorrido */
 #define MEMW_HOLD_LOG_MS 600000  /* maximo un aviso de "aguantando" cada 10 min */
 static int memw_kills;
 static int oom_adj_pid(int pid)            /* oom_score_adj de otro proceso (0 si no se lee) */
@@ -2454,60 +2591,59 @@ static int memw_victim(const char *comm, int pid)
         || (!strcmp(comm, "hibynet") && !ra_active() && !pd_net_foreground() && !ym_net_foreground()
             && !(fg_helper_pid && pid == (int)fg_helper_pid) && oom_adj_pid(pid) > -500);
 }
+/* corta los ayudantes que ahora mismo son prescindibles; cuantos. Una pasada por /proc: solo se
+ * llama con la memoria critica (mem_watch, y play_mem_room desde el hilo que manda reproducir) */
+static int memw_cut(void)
+{
+    int killed = 0;
+    DIR *d = opendir("/proc"); struct dirent *e;
+    while (d && (e = readdir(d))) {
+        if (e->d_name[0] < '1' || e->d_name[0] > '9') continue;
+        char pth[64], comm[32] = ""; snprintf(pth, sizeof pth, "/proc/%s/comm", e->d_name);
+        int f = open(pth, O_RDONLY | O_CLOEXEC); if (f < 0) continue;
+        ssize_t n = read(f, comm, sizeof comm - 1); close(f); if (n <= 0) continue;
+        comm[n] = 0; if (comm[n - 1] == '\n') comm[n - 1] = 0;
+        if (memw_victim(comm, atoi(e->d_name)) && kill(atoi(e->d_name), SIGKILL) == 0) killed++;
+    }
+    if (d) closedir(d);
+    return killed;
+}
 static void *mem_watch(void *arg)
 {
     (void)arg; thread_nice(-5);
-    double last_act = 0, said_t = 0;
-    int last_freed = 0, min_kb = 1 << 30;
+    double walk_t = 0, said_t = 0; int walk_kb = 0;       /* el ultimo recorrido que no encontro nada que cortar */
     for (;;) {
-        sleep(2);
-        int kb = mem_avail_kb();
+        sleep(MEMW_LOOK_S);
+        int avail = 0, kb = mem_room_kb(&avail);
         if (kb < 0) continue;
-        if (kb >= MEM_CRIT_KB) { min_kb = 1 << 30; continue; }   /* fuera de criticidad */
-        if (kb < min_kb) min_kb = kb;
-        /* cuantas victimas hay ahora mismo (contar no cuesta; matarlas solo si toca actuar) */
-        int victims = 0;
-        DIR *d = opendir("/proc"); struct dirent *e;
-        while (d && (e = readdir(d))) {
-            if (e->d_name[0] < '1' || e->d_name[0] > '9') continue;
-            char pth[64], comm[32] = ""; snprintf(pth, sizeof pth, "/proc/%s/comm", e->d_name);
-            int f = open(pth, O_RDONLY | O_CLOEXEC); if (f < 0) continue;
-            ssize_t n = read(f, comm, sizeof comm - 1); close(f); if (n <= 0) continue;
-            comm[n] = 0; if (comm[n - 1] == '\n') comm[n - 1] = 0;
-            if (memw_victim(comm, atoi(e->d_name))) victims++;
-        }
-        if (d) closedir(d);
+        if (kb >= MEM_CRIT_KB) { walk_t = 0; continue; }         /* fuera de criticidad */
         double t = now_ms();
-        if (!victims && last_act && t - last_act < MEMW_RECHECK_MS
-            && (last_freed < MEMW_MINFREED || kb > min_kb - MEMW_WORSE_KB)) {
+        if (walk_t && t - walk_t < MEMW_WALK_MS && kb > walk_kb - MEMW_WORSE_KB) continue;
+        int killed = memw_cut();
+        if (!killed) {
+            walk_t = t; walk_kb = kb;
             if (t - said_t > MEMW_HOLD_LOG_MS) {
-                lg("memoria baja: %d KB libres (nada util que cortar; el ultimo intento libero %d KB)", kb, last_freed);
+                lg("memoria baja: %d KB disponibles (%d con el intercambio), nada que cortar", avail, kb);
                 said_t = t;
             }
             continue;
         }
-        int killed = 0;
-        d = opendir("/proc");
-        while (d && (e = readdir(d))) {
-            if (e->d_name[0] < '1' || e->d_name[0] > '9') continue;
-            char pth[64], comm[32] = ""; snprintf(pth, sizeof pth, "/proc/%s/comm", e->d_name);
-            int f = open(pth, O_RDONLY | O_CLOEXEC); if (f < 0) continue;
-            ssize_t n = read(f, comm, sizeof comm - 1); close(f); if (n <= 0) continue;
-            comm[n] = 0; if (comm[n - 1] == '\n') comm[n - 1] = 0;
-            if (memw_victim(comm, atoi(e->d_name)) && kill(atoi(e->d_name), SIGKILL) == 0) killed++;
-        }
-        if (d) closedir(d);
-        /* "2": solo objetos del nucleo (dentries, inodos). Nunca "1": la cache de paginas es el
-         * CODIGO de todos los procesos; vaciarla obliga a releerlo de la flash y agrava el atasco */
-        { int f = open("/proc/sys/vm/drop_caches", O_WRONLY | O_CLOEXEC); if (f >= 0) { if (write(f, "2", 1) != 1) {} close(f); } }
-        int after = mem_avail_kb();
-        last_freed = after - kb; if (last_freed < 0) last_freed = 0;
-        last_act = t; min_kb = kb;
-        memw_kills += killed;
-        lg("memoria CRITICA: %d KB libres -> %d ayudantes cortados, caches vaciadas (ahora %d KB)", kb, killed, after);
+        walk_t = 0; memw_kills += killed;
+        lg("memoria CRITICA: %d KB disponibles (%d con el intercambio) -> %d ayudantes cortados", avail, kb, killed);
         sleep(3);                                         /* dar tiempo a que se note */
     }
     return 0;
+}
+/* Before a play request (playctl.inc.c PC_MEM_ROOM; in the thread that sends it: the interface's,
+ * or the radio's and the online queues' own). The player is about to ask for memory: one read of
+ * /proc/meminfo, and only when the kernel has almost nothing left to give (the watcher's own
+ * level) the helpers go now instead of on the watcher's next look. */
+static void play_mem_room(void)
+{
+    int avail = 0, kb = mem_room_kb(&avail);
+    if (kb < 0 || kb >= MEM_CRIT_KB) return;
+    int killed = memw_cut();
+    if (killed) lg("reproducir: %d KB disponibles (%d con el intercambio) -> %d ayudantes cortados", avail, kb, killed);
 }
 
 /* ------------------------------------------------------------------ guardian de memoria
@@ -2524,6 +2660,21 @@ static int mem_avail_kb(void)
     char b[600]; int f = open("/proc/meminfo", O_RDONLY | O_CLOEXEC); if (f < 0) return -1;
     int n = (int)read(f, b, sizeof b - 1); close(f); if (n <= 0) return -1; b[n] = 0;
     char *m = strstr(b, "MemAvailable:"); return m ? atoi(m + 13) : -1;
+}
+/* MemAvailable + SwapFree (KB; -1 if it cannot be read): what the kernel can still hand out by
+ * itself, by giving up cache and, with the ByOS kernel's zram, by compressing memory nobody
+ * touches. HiBy's kernel has no swap: SwapFree is 0 there and this is MemAvailable. It is the
+ * level the critical watcher and the play request go by (mem_watch, play_mem_room).
+ * *avail (may be 0): MemAvailable alone. */
+static int mem_room_kb(int *avail)
+{
+    char b[1024]; int f = open("/proc/meminfo", O_RDONLY | O_CLOEXEC); if (f < 0) return -1;
+    int n = (int)read(f, b, sizeof b - 1); close(f); if (n <= 0) return -1; b[n] = 0;
+    char *m = strstr(b, "MemAvailable:"), *s = strstr(b, "SwapFree:");
+    if (!m) return -1;
+    int a = atoi(m + 13), sw = s ? atoi(s + 9) : 0;
+    if (avail) *avail = a;
+    return a + (sw > 0 ? sw : 0);
 }
 static void mem_trim(const char *why)
 {
@@ -2835,7 +2986,7 @@ int main(int argc, char **argv)
     strcpy(a.sun_path, HM_SOCK);
     if (connect(sock, (struct sockaddr *)&a, sizeof a)) { lg("socket: %s", strerror(errno)); return 1; }
     ts = open_touch();
-    /* los procesos que lance el shell (hibynet, hibymix, el demonio de auriculares...) no deben
+    /* los procesos que lance el shell (hibynet, hibymix...) no deben
      * heredar la tactil: el "grab" es del fichero abierto y un hijo que sobreviva al shell la
      * dejaria capturada (el shell siguiente no podria leerla) */
     { int fds[] = { ts, fbf, fifo, sock }; for (unsigned i = 0; i < 4; i++) if (fds[i] >= 0) fcntl(fds[i], F_SETFD, FD_CLOEXEC); }
@@ -2867,7 +3018,7 @@ int main(int argc, char **argv)
     npx_start();
     scr_start();                     /* scrobbling: hilo de envio (no hace nada sin cuenta) */
     audio_boot();
-    buds_preload();                  /* auriculares: hilo + demonio hibybudsd (avisos, widget, app) */
+    buds_old_cleanup();              /* app Auriculares retirada: su demonio y sus ficheros, una vez */
     load_wall();
     load_icons();
     relabel_apps();
@@ -2892,13 +3043,13 @@ int main(int argc, char **argv)
         while (cur_down && now_ms() - tb < 8000) { if (read_pkt(&bp, 200)) nd++; else if (cur_down) touch_resync(); }
         if (nd) lg("arranque: %d paquetes tactiles del arranque descartados", nd);
     }
+    boot_gate_start();                          /* the logo is still up: no system gestures on it */
 
     double next_poll = 0, home_t = 1;
     uint32_t home_hits_seen = st->home_hits;
     uint32_t home_frames = st->frames, last_cap = st->cap_frames;
     for (;;) {
         double t = now_ms();
-        if (sp_open_req) { sp_open_req = 0; cc_open_app("headphones"); continue; }   /* toque en el aviso */
         if (t >= next_poll) {
             int m = music_session();
             if (m != music_on) lg("musica: %s (pid %d)", m ? "si" : "no", player_pid);
@@ -2906,6 +3057,7 @@ int main(int argc, char **argv)
         }
         /* teclas de volumen (rueda) sin capturarlas: el reproductor sigue cambiando el volumen */
         st->shell_beat++;
+        boot_gate_tick();                       /* before every "continue" below: it always gets its time limit */
         if (perf_on && pf.n && t - pf.last_end > 300) perf_flush();
         vl_wheel_tick();
         pw_tick();
@@ -2942,7 +3094,7 @@ int main(int argc, char **argv)
             continue;
         }
         if (hud_active) { hud_main = 1; hud_step(); hud_main = 0; }
-        /* avisos del sistema (auriculares, biblioteca, volumen alto) tambien en el inicio en reposo y
+        /* avisos del sistema (biblioteca, volumen alto) tambien en el inicio en reposo y
          * sobre las pantallas de HiBy: antes solo se movian dentro de las apps (read_pkt) */
         syspop_tick();
         if (sp_on) {
@@ -2990,6 +3142,7 @@ int main(int argc, char **argv)
                 } else if (!is_stream_page(vv) && !is_home(vv)) { /* sigue en la app */ }
             }
         }
+        boot_gate_tick();                       /* the home may have come in just above, and a touch on it can open an app below */
         starts_tick();
         if (pend_kind && !fake_home_req && launcher_on) {      /* lo que pidio el Centro de control dentro de una app */
             int k = pend_kind; pend_kind = 0;
@@ -2997,7 +3150,7 @@ int main(int argc, char **argv)
             continue;
         }
         poke_service();
-        if (pr <= 0 || !(pf[0].revents & POLLIN)) { if (!cur_down) { if (!hud_active) lazy_release(); if (!hud_active) { mem_guard(); wifi_tcpack_off(); first_setup_tick(); guard_tick(); park_tick(); vl_service(); sync_tick(); podcast_bg_tick(); cfg_tick(); bak_tick(); } } continue; }
+        if (pr <= 0 || !(pf[0].revents & POLLIN)) { if (!cur_down) { if (!hud_active) lazy_release(); if (!hud_active) { mem_guard(); wifi_tcpack_off(); first_setup_tick(); guard_tick(); park_tick(); vl_service(); sync_tick(); podcast_bg_tick(); cfg_tick(); bak_tick(); zr_tick(0); } } continue; }
         struct pkt p;
         if (!read_pkt(&p, 300)) continue;
         if (launcher_on && p.down && p.n) { launcher_touch(&p); last_cap = st->cap_frames; continue; }

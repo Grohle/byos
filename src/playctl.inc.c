@@ -168,26 +168,27 @@ static int pc_list_write(const char *const *paths, int n, int index, const char 
 }
 
 /* sin bloquear: devuelve el id de la peticion (> 0) o < 0 */
-/* con el reproductor ocupando 12-13 MB, al shell le quedan ~2 MB de RAM libre y el motor de
- * fabrica a veces no consigue arrancar la pista (se para al segundo): si la memoria fisica
- * libre esta muy justa, se devuelven al nucleo las paginas limpias (cache) antes de mandarla */
-static void pc_free_mem(void)
-{
-    int free_kb = -1;
-    int f = open("/proc/meminfo", O_RDONLY | O_CLOEXEC);
-    if (f >= 0) {
-        char b[512]; ssize_t n = read(f, b, sizeof b - 1); close(f);
-        if (n > 0) { b[n] = 0; char *m = strstr(b, "MemFree:"); if (m) free_kb = atoi(m + 8); }
-    }
-    if (free_kb < 0 || free_kb >= 4600) return;
-    sync();
-    f = open("/proc/sys/vm/drop_caches", O_WRONLY | O_CLOEXEC);
-    if (f >= 0) { if (write(f, "3", 1) != 1) {} close(f); }
-}
+/* Memory before a play request (24-12). Until now, with MemFree under 4600 kB this ran sync()
+ * and wrote 3 to /proc/sys/vm/drop_caches, so that the factory engine had free pages to start
+ * the track with. MemFree is under 4600 kB practically always on this player (the kernel keeps
+ * the RAM nobody uses as page cache), so nearly every play request threw away every cached page
+ * no process had mapped at that instant: the files just read (the library database, covers,
+ * fonts, the card's directories) and the program code read ahead of its use, all of which then
+ * came back from the flash at 1-2 MB/s, right after choosing a song; and sync() held the
+ * interface for as long as the card took to write.
+ * Nothing is dropped and nothing is synced here any more. The player gets its memory from the
+ * kernel, which gives up its coldest cache pages when someone asks for memory and, with the ByOS
+ * kernel's zram, compresses the memory nobody touches: MemAvailable + SwapFree is what it can
+ * still hand out. Only the program that includes this file knows what else could go, so it may
+ * define PC_MEM_ROOM() (hibyshell.c: with that sum under its critical level it cuts its
+ * dispensable helpers at once, instead of a few seconds later). Without it, nothing is done. */
+#ifndef PC_MEM_ROOM
+#define PC_MEM_ROOM() ((void)0)
+#endif
 static int pc_list_send(const char *const *paths, int n, int index, const char *title, int mode)
 {
     if (!paths || n <= 0) return -EINVAL;
-    pc_free_mem();
+    PC_MEM_ROOM();
     return pc_list_write(paths, n, index, title, mode, 0);
 }
 #ifdef NP_COVER

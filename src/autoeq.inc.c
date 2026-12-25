@@ -207,7 +207,7 @@ static int aeq_search_bundle(void)
     return n;
 }
 
-/* the Headphones app's short model names in AutoEq's words: "Bose QC45" -> "Bose QuietComfort 45",
+/* short model names (a Bluetooth name) in AutoEq's words: "Bose QC45" -> "Bose QuietComfort 45",
  * "Bose NC Headphones 700" -> "Bose Noise Cancelling Headphones 700"; a trailing " 2" (2nd
  * generation) is dropped, AutoEq rarely has it */
 static void aeq_expand(char *q, int cap)
@@ -247,6 +247,16 @@ static void *aeq_thread(void *a)
 {
     int job = (int)(intptr_t)a;
     if (job == 1) {
+        if (!aeq_q[0]) {
+            /* no query and the widgets page had no name to lend (page off, or not shown since the
+             * headphones connected): ask BlueZ once, here, off the interface thread */
+            struct wdata *w = calloc(1, sizeof *w);
+            if (w) {
+                wg_bt_scan(w);
+                if (w->nbt > 0 && w->bt[0].name[0]) { char q[sizeof aeq_q]; snprintf(q, sizeof q, "%s", w->bt[0].name); aeq_expand(q, sizeof q); snprintf(aeq_q, sizeof aeq_q, "%s", q); }
+                free(w);
+            }
+        }
         int nb = aeq_search_bundle();
         if (nb) aeq_state = AQ_SEARCH;                              /* already shown while the catalogue loads */
         if (!aeq_q[0]) { lg("autoeq: %d perfiles incluidos", nb); aeq_state = AQ_DONE; return 0; }   /* empty: just the bundled list */
@@ -340,12 +350,11 @@ static void aeq_tap(const struct se_hit *h, int x, int y)
 }
 static void aeq_drag(const struct se_hit *h, int sx, int sy, int ph) { (void)h; (void)sx; (void)sy; (void)ph; }
 static void aeq_draw_fn(uint16_t *d) { aeq_tick(); aeq_draw(d); }
-/* nombre de los auriculares conectados (app Auriculares; si no, los de BlueZ) para empezar la busqueda */
+/* nombre de los auriculares Bluetooth conectados para empezar la busqueda: el que ya tiene la
+ * pagina de widgets (sin coste); si no lo tiene, aeq_thread se lo pide a BlueZ */
 static void aeq_guess(void)
 {
     if (aeq_q[0]) return;
-    struct buds_st s;
-    if (buds_status(&s) && s.conn != BS_NONE && (s.model[0] || s.name[0])) { snprintf(aeq_q, sizeof aeq_q, "%s", s.model[0] ? s.model : s.name); aeq_expand(aeq_q, sizeof aeq_q); return; }
     if (WDs.nbt > 0 && WDs.bt[0].name[0]) { snprintf(aeq_q, sizeof aeq_q, "%s", WDs.bt[0].name); aeq_expand(aeq_q, sizeof aeq_q); }
 }
 static void aeq_open(void)

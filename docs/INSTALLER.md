@@ -246,7 +246,10 @@ simulation compares the rebuilt files with them byte by byte. Environment of the
 `hibyos_install.sh` carries `# HIBYOS_SYS_REV=N`; a payload brings the newest installer in
 `sys/` and the installer in the firmware hands over to it when it is newer (docs/OTA.md).
 
-- **Revision 6** (current): revisions 5 of both branches together. ByOS 1.2.6's boot health
+- **Revision 7** (current, ByOS 1.2.7): `boot` first runs `/usr/data/hibymod/kernel/byoskernel.sh boot`
+  if that file exists (the ByOS kernel started from RAM, `os/kernel44/ramboot`). No payload carries
+  it, so on every other player nothing changes.
+- **Revision 6**: revisions 5 of both branches together. ByOS 1.2.6's boot health
   (puts back HiBy's settings, `userini_guard`; respects a light theme the user picked and
   prepares HiBy's light theme, `stock_binds`; does not count its own restarts as failed starts,
   `boot_uncount`) and the players (one folder per player, `ByOS/payload` and `ByOS/payload-r1`,

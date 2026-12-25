@@ -52,13 +52,7 @@ static int sysfs_get(const char *p, int d) { (void)p; (void)d; return sim_bl; }
 static int hs_ini_get(const char *k, int *v) { (void)k; *v = 1; return 0; }
 static int air_wifi_now(void) { return 1; }
 static int cc_air_state(void) { return 0; }
-static void cc_noise_tile(uint16_t *d, int x, int y);
 #include "cc_render_cc.inc"               /* cc.inc.c from the top to cc_render, + cc_sun, cc_slider_paint */
-static void cc_noise_tile(uint16_t *d, int x, int y)      /* (ccair.inc.c draws the headphones' mode figure) */
-{
-    cc_rrect(d, x, y, CC_T, CC_T, CC_T / 2.f, rgb(255, 255, 255), 26);
-    const struct sprite *s = cc_icon("buds"); if (s && s->w) blit(d, s, x + (CC_T - s->w) / 2, y + (CC_T - s->h) / 2, 32, 150);
-}
 static void cc_bt_module(uint16_t *d, int x, int y, int w, int h, int pressed)   /* ccbt.inc.c, Bluetooth on, nothing connected */
 {
     cc_rrect(d, x, y, w, h, 22, rgb(255, 255, 255), pressed == 1 ? 80 : 46);
@@ -137,7 +131,7 @@ int main(int argc, char **argv)
         sim_ni = keep; sim_cok = 1; fake_cover(sim_cov, 1);
         /* every optional control on: the 12 cells in the rows */
         int sv[CT_N], sn = cc_ntiles; memcpy(sv, cc_tiles, sizeof sv);
-        static const int all[] = { CT_AIRPLANE, CT_NOISE, CT_BT, CT_WIRELESS, CT_NOCHARGE, CT_POWER, CT_DAC, CT_FILTER, CT_GAIN, CT_EQ, CT_SETTINGS };
+        static const int all[] = { CT_AIRPLANE, CT_MSEB, CT_BT, CT_WIRELESS, CT_NOCHARGE, CT_POWER, CT_DAC, CT_FILTER, CT_GAIN, CT_EQ, CT_SETTINGS };
         cc_ntiles = 0; for (unsigned i = 0; i < sizeof all / sizeof *all; i++) cc_tiles[cc_ntiles++] = all[i];
         printf("12 cells fit: compact %d, wide %d\n", cc_layout_fits(cc_tiles, cc_ntiles, 0), cc_layout_fits(cc_tiles, cc_ntiles, 1));
         snprintf(n, sizeof n, "%s_06_ancho_lleno", lc); shot(n, 1, -1);

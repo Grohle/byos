@@ -98,4 +98,3 @@ More: `docs/WIRELESS.md`.
 
 - [All apps](../README.md)
 - [Settings](../settings/README.md)
-- [Headphones](../headphones/README.md) (in development)

@@ -4,39 +4,45 @@
  * la pantalla de debajo se desenfoca y oscurece y los controles aparecen con ella.
  *   - Reproduciendo (2x2): abre el reproductor.
  *   - Brillo (1x2): deslizador vertical (sysfs del backlight).
- *   - Botones configurables (Ajustes > Centro de control): modo avion, control de ruido de
- *     los auriculares conectados, Solo USB, modo de energia, DAC USB (Ajustes > USB), Bluetooth,
- *     Wi-Fi, filtro del DAC, Archivos, Ajustes. (Modo avion y control de ruido: ccair.inc.c)
+ *   - Botones configurables (Ajustes > Centro de control): modo avion, Solo USB, modo de energia,
+ *     DAC USB (Ajustes > USB), Bluetooth, Wi-Fi, filtro del DAC, Archivos, Ajustes. (Modo avion y
+ *     boton de Wi-Fi: ccair.inc.c)
  * Se cierra deslizando hacia arriba, tocando fuera o con la barra de inicio.
  * Rendimiento: el panel completo (fondo desenfocado + controles) se compone UNA vez en
  * img_base y cada fotograma es solo una mezcla lineal con la pantalla de debajo. */
 
 /* los tipos de control (CT_*) y CC_CELLS estan en settings_app.inc.c (se incluye antes) */
-static const char *const ct_id[CT_N] = { "nocharge", "power", "dac", "bt", "wireless", "filter", "files", "settings", "airplane", "noise", "gain", "mseb", "eq", "sleep" };
-static const char *const ct_name[CT_N] = { "Solo USB", "Modo de energía", "DAC USB", "Bluetooth", "Wi-Fi", "Filtro digital", "Archivos", "Ajustes", "Modo avión", "Control de ruido",
+static const char *const ct_id[CT_N] = { "nocharge", "power", "dac", "bt", "wireless", "filter", "files", "settings", "airplane", "gain", "mseb", "eq", "sleep" };
+static const char *const ct_name[CT_N] = { "Solo USB", "Modo de energía", "DAC USB", "Bluetooth", "Wi-Fi", "Filtro digital", "Archivos", "Ajustes", "Modo avión",
                                           "Ganancia", "MSEB", "Ecualizador", "Temporizador" };
-/* por defecto: modo avion y control de ruido en la columna derecha, junto a los modulos grandes */
-static int cc_tiles[CT_N] = { CT_AIRPLANE, CT_NOISE, CT_BT, CT_NOCHARGE, CT_POWER, CT_DAC, CT_WIRELESS, CT_FILTER, CT_FILES, CT_SETTINGS };
-static int cc_ntiles = 10;                 /* los de antes; los nuevos se anaden a mano */
+/* por defecto: modo avion y Solo USB en la columna derecha, junto a los modulos grandes */
+static int cc_tiles[CT_N] = { CT_AIRPLANE, CT_BT, CT_NOCHARGE, CT_POWER, CT_DAC, CT_WIRELESS, CT_FILTER, CT_FILES, CT_SETTINGS };
+static int cc_ntiles = 9;                  /* los de antes; los nuevos se anaden a mano */
 /* Reproduciendo ancho (3x2, owner 15-12): ocupa los dos huecos de la columna derecha; el brillo
  * pasa alli y esos dos botones bajan a las filas (caben los mismos: CC_CELLS). Se cambia en
  * Ajustes > Centro de control o manteniendo pulsado el modulo. launcher.conf: "cc v2 npwide ..." */
 static int cc_np_wide;
 
-static void cc_conf_line(char *rest)      /* "cc id id id..." de launcher.conf */
+/* "cc id id id..." de launcher.conf. Devuelve cuantos ids no conoce (un control que ya no existe,
+ * como "noise", el control de ruido de la app Auriculares): lconf_load guarda entonces el fichero
+ * sin ellos; el resto de la linea se conserva tal cual */
+static int cc_conf_line(char *rest)
 {
-    cc_ntiles = 0; cc_np_wide = 0; char *t; int v2 = 0;
+    cc_ntiles = 0; cc_np_wide = 0; char *t; int v2 = 0, gone = 0;
     while ((t = strtok(rest, " \t\r\n"))) { rest = 0;
         if (!strcmp(t, "v2")) { v2 = 1; continue; }
         if (!strcmp(t, "npwide")) { cc_np_wide = 1; continue; }
         if (!strcmp(t, "hiby")) t = "bt";        /* el boton del panel antiguo de HiBy ya no existe */
-        for (int i = 0; i < CT_N; i++) if (!strcmp(t, ct_id[i])) { int dup = 0; for (int k = 0; k < cc_ntiles; k++) dup |= cc_tiles[k] == i; if (!dup) cc_tiles[cc_ntiles++] = i; } }
-    /* una configuracion anterior a "v2" no conocia el modo avion ni el control de ruido: entran
-     * los primeros (una sola vez; despues se pueden quitar en Ajustes > Centro de control) */
-    if (!v2) for (int n = CT_NOISE; n >= CT_AIRPLANE; n--) {
-        int have = 0; for (int k = 0; k < cc_ntiles; k++) have |= cc_tiles[k] == n;
+        int hit = 0;
+        for (int i = 0; i < CT_N; i++) if (!strcmp(t, ct_id[i])) { int dup = 0; hit = 1; for (int k = 0; k < cc_ntiles; k++) dup |= cc_tiles[k] == i; if (!dup) cc_tiles[cc_ntiles++] = i; }
+        if (!hit) gone++; }
+    /* una configuracion anterior a "v2" no conocia el modo avion: entra el primero (una sola vez;
+     * despues se puede quitar en Ajustes > Centro de control) */
+    if (!v2) {
+        int n = CT_AIRPLANE, have = 0; for (int k = 0; k < cc_ntiles; k++) have |= cc_tiles[k] == n;
         if (!have && cc_ntiles < CT_N) { memmove(cc_tiles + 1, cc_tiles, sizeof(int) * (size_t)cc_ntiles); cc_tiles[0] = n; cc_ntiles++; }
     }
+    return gone;
 }
 static void cc_conf_save(FILE *f) { fprintf(f, cc_np_wide ? "cc v2 npwide" : "cc v2"); for (int i = 0; i < cc_ntiles; i++) fprintf(f, " %s", ct_id[cc_tiles[i]]); fprintf(f, "\n"); }
 
@@ -76,21 +82,16 @@ static void cc_tile_rect(int slot, int *x, int *y) { int w; cc_tile_geom(slot, x
 #define BR_H (2 * CC_T + CC_G)
 
 static struct sprite cc_ic[16]; static int cc_ic_ok;
-static const char *const cc_ic_name[16] = { "plug", "leaf", "gauge", "bolt", "usb", "sliders", "wifi", "wave", "folder", "gear", "sun", "bt", "buds", "plane", 0 };
+static const char *const cc_ic_name[16] = { "plug", "leaf", "gauge", "bolt", "usb", "sliders", "wifi", "wave", "folder", "gear", "sun", "bt", "plane", 0 };
 static const struct sprite *cc_icon(const char *n) { for (int i = 0; cc_ic_name[i]; i++) if (!strcmp(n, cc_ic_name[i])) return &cc_ic[i]; return 0; }
 
 static void cc_bt_module(uint16_t *d, int x, int y, int w, int h, int pressed);   /* ccbt.inc.c */
 static int cc_bt_toggle(void);
-static int cc_bt_connected(void);
-/* ccair.inc.c: modo avion y control de ruido de los auriculares */
+/* ccair.inc.c: modo avion y boton de Wi-Fi */
 static int cc_air_state(void);
 static int cc_air_toggle(const char **why);       /* 1 activado, 0 desactivado, -1 no se hizo (why: motivo o 0) */
 static int cc_wifi_toggle(const char **why);      /* the Wi-Fi button: same contract */
 static void cc_air_radio_on(void);                /* el usuario enciende Wi-Fi o Bluetooth a mano: fuera el modo avion */
-static void cc_noise_tile(uint16_t *d, int x, int y);
-static const char *cc_noise_tap(void);
-static int cc_noise_menu(const uint16_t *panel);
-static int cc_ext_poll(void);                     /* 1: algo cambio (auriculares, error de un cambio): repintar */
 static int cc_filter_short(void) { return au_filt_cur; }
 static const char *cc_caption; static double cc_caption_t;
 
@@ -172,7 +173,6 @@ static int cc_usb_dac_on(void) { int v = 1; return !hs_ini_get("usbmode", &v) &&
 static void cc_tile(uint16_t *d, int x, int y, int tile)
 {
     int on = 0; uint16_t acc = rgb(10, 132, 255); const char *ic = "gear";
-    if (tile == CT_NOISE) { cc_noise_tile(d, x, y); return; }
     switch (tile) {
     case CT_AIRPLANE: on = cc_air_state(); acc = rgb(255, 149, 0); ic = "plane"; break;
     case CT_NOCHARGE: on = pw_nocharge; acc = rgb(48, 209, 88); ic = "plug"; break;
@@ -830,9 +830,8 @@ static void cc_session_body(uint16_t *under, uint16_t *panel, uint16_t *blur, do
     if (start_y != -2) cc_animate(under, panel, e, 1, start_y >= 0 ? 300 : 360);   /* el desenfoque crece en varios fotogramas (revisor r2) */
     for (;;) {
         if (!read_pkt(&p, cc_caption && now_ms() - cc_caption_t < 1900 ? 100 : 500)) {
-            int ext = cc_ext_poll();              /* puede dejar un rotulo (error de los auriculares) */
             if (cc_pp_until && now_ms() >= cc_pp_until) npx_changed = 1;   /* fin del estado optimista: repintar con el real */
-            if (ext || (cc_caption && now_ms() - cc_caption_t >= 1800) || npx_changed) { npx_changed = 0; if (cc_caption && now_ms() - cc_caption_t >= 1800) cc_caption = 0; cc_render(panel, blur, -1); cc_mask_build(panel, blur); memcpy(fr0, panel, HM_FRAME_BYTES); present(); }
+            if ((cc_caption && now_ms() - cc_caption_t >= 1800) || npx_changed) { npx_changed = 0; if (cc_caption && now_ms() - cc_caption_t >= 1800) cc_caption = 0; cc_render(panel, blur, -1); cc_mask_build(panel, blur); memcpy(fr0, panel, HM_FRAME_BYTES); present(); }
             else if (cc_np_wide) {                /* la barra de progreso avanza: solo las filas del modulo */
                 struct np_info ni; npx_snapshot(&ni, 0, 0);
                 if (cc_np_prog_px(&ni) != cc_prog_drawn) {
@@ -891,14 +890,9 @@ static void cc_session_body(uint16_t *under, uint16_t *panel, uint16_t *blur, do
             while (cur_down && read_pkt(&p, 3000)) {}
             switch (tl) {
             case -1: cc_go_settings(under, panel, SET_DISPLAY); return;
-            /* Bluetooth: its settings page only (19-12, owner: like every other control; the noise
-             * modes of the headphones have their own control, CT_NOISE) */
+            /* Bluetooth: its settings page only (19-12, owner: like every other control) */
             case CT_BT:
             case CT_AIRPLANE: case CT_WIRELESS: cc_go_settings(under, panel, SET_WIRELESS); return;
-            case CT_NOISE: {
-                int r = cc_noise_menu(panel);
-                if (r == 0) { cc_render(panel, blur, -1); cc_mask_build(panel, blur); memcpy(fr0, panel, HM_FRAME_BYTES); dirty_y0 = dirty_y1 = 0; present(); continue; }
-                cc_go_app(under, panel, "headphones"); return; }
             case CT_NOCHARGE: case CT_POWER: cc_go_settings(under, panel, SET_POWER); return;
             case CT_DAC: cc_go_settings(under, panel, SET_USB); return;
             case CT_FILTER: cc_go_settings(under, panel, SET_SOUND); return;
@@ -943,7 +937,6 @@ static void cc_session_body(uint16_t *under, uint16_t *panel, uint16_t *blur, do
             if (r >= 0) cc_set_caption(tr(r ? "Modo avión activado" : "Modo avión desactivado"));
             else if (why) cc_set_caption(why);
             break; }
-        case CT_NOISE: cc_set_caption(cc_noise_tap()); break;
         case CT_NOCHARGE:
             pw_set_nocharge(!pw_nocharge);
             cc_set_caption(tr(pw_nocharge ? "Solo USB: la batería no se carga" : "Carga de la batería activada")); break;
@@ -962,8 +955,7 @@ static void cc_session_body(uint16_t *under, uint16_t *panel, uint16_t *blur, do
         /* 19-12 (owner): every control follows one rule: a tap does its action, holding it opens
          * its settings page (dir == 4 above). A tap anywhere on the Bluetooth module (circle or
          * name) and on the Wi-Fi button only switches it, like iOS; the name used to open
-         * Wireless (or Headphones) and, inside an app, close that app, and with noise-control
-         * headphones the circle cycled their noise modes (that is the CT_NOISE control's job). */
+         * Wireless and, inside an app, close that app. */
         case CT_BT: {
             int on = cc_bt_toggle();
             if (on) cc_air_radio_on();
