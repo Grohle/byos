@@ -91,6 +91,12 @@ the player in `/usr/data/user.ini`, exactly as when you change them in HiBy's ow
 screen goes off, whatever is open: the home screen, one of its apps, HiBy's own screens or an
 installed app. When the screen comes back on:
 
+<p align="center">
+  <img src="../../docs/media/apps/system/16_lock_screen.png" width="200" alt="Lock screen: date, stretched clock and what is playing">
+  <img src="../../docs/media/apps/system/17_lock_editor.png" width="200" alt="Editing it: the corner stretches the clock">
+  <img src="../../docs/media/apps/system/18_lock_code.png" width="200" alt="The code">
+</p>
+
 - the date, a large clock and, if you like, what is playing with its controls;
 - **swipe up** to unlock: you are exactly where you were. With a code, the pad comes first;
 - **swipe down** from the top for the Control Center (it can be turned off here: anything that opens

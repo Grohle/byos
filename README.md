@@ -55,10 +55,10 @@ on these pages were taken on a real HiBy R3 II (2025).
 > direction.
 
 <p align="center">
-  <img src="docs/media/apps/system/01_home.png" width="200" alt="Home screen">
-  <img src="docs/media/apps/system/04_control_center.png" width="200" alt="Control Center">
-  <img src="docs/media/apps/system/02_widgets.png" width="200" alt="Widgets">
-  <img src="docs/media/apps/music/02_albums.png" width="200" alt="Albums">
+  <img src="docs/media/apps/system/14_home_glass.png" width="200" alt="Home screen">
+  <img src="docs/media/apps/system/15_control_center_glass.png" width="200" alt="Control Center">
+  <img src="docs/media/apps/system/16_lock_screen.png" width="200" alt="Lock screen">
+  <img src="docs/media/apps/music/20_now_playing_glass.png" width="200" alt="Now Playing">
 </p>
 
 ## Contents
@@ -663,16 +663,23 @@ Raising the clock brings a high risk of instability for no visible gain. See
 ## Screenshots
 
 <p align="center">
-  <img src="docs/media/apps/system/01_home.png" width="160" alt="Home screen">
-  <img src="docs/media/apps/system/02_widgets.png" width="160" alt="Widgets">
-  <img src="docs/media/apps/system/04_control_center.png" width="160" alt="Control Center">
-  <img src="docs/media/apps/system/07_multitasking.png" width="160" alt="Multitasking">
+  <img src="docs/media/apps/system/14_home_glass.png" width="160" alt="Home screen">
+  <img src="docs/media/apps/system/19_widgets_glass.png" width="160" alt="Widgets">
+  <img src="docs/media/apps/system/15_control_center_glass.png" width="160" alt="Control Center">
+  <img src="docs/media/apps/system/20_multitasking_glass.png" width="160" alt="Multitasking">
+  <img src="docs/media/apps/music/20_now_playing_glass.png" width="160" alt="Now Playing">
+</p>
+<p align="center">
+  <img src="docs/media/apps/system/16_lock_screen.png" width="160" alt="Lock screen">
+  <img src="docs/media/apps/system/17_lock_editor.png" width="160" alt="Editing the lock screen: stretch the clock, change its style">
+  <img src="docs/media/apps/system/18_lock_code.png" width="160" alt="Lock screen code">
+  <img src="docs/media/apps/headphones/08_airpods_noise_control.png" width="160" alt="Headphones: battery and noise control">
   <img src="docs/media/apps/system/08_back_gesture.png" width="160" alt="Back gesture">
 </p>
 <p align="center">
   <img src="docs/media/apps/music/03_album_tracks.png" width="160" alt="Album tracks">
   <img src="docs/media/apps/music/08_song_menu.png" width="160" alt="Song menu">
-  <img src="docs/media/apps/music/09_now_playing.png" width="160" alt="Now Playing">
+  <img src="docs/media/apps/music/02_albums.png" width="160" alt="Albums">
   <img src="docs/media/apps/music/11_lyrics_search.png" width="160" alt="Choosing lyrics">
   <img src="docs/media/apps/music/16_tag_editor.png" width="160" alt="Tag editor">
 </p>
@@ -691,8 +698,6 @@ Raising the clock brings a high risk of instability for no visible gain. See
   <img src="docs/media/apps/system/10_app_menu.png" width="160" alt="App menu: open, edit, uninstall">
 </p>
 <p align="center">
-  <img src="docs/media/apps/system/12_control_center_wide.png" width="160" alt="Wide player in the Control Center">
-  <img src="docs/media/apps/system/13_home_icons.png" width="160" alt="Home screen with the new apps (DAC, Podcasts)">
   <img src="docs/media/apps/music/18_lyrics_search.png" width="160" alt="Choosing lyrics">
   <img src="docs/media/apps/music/19_lyrics_preview.png" width="160" alt="Synced lyrics and timing">
   <img src="docs/media/apps/settings/23_lastfm.png" width="160" alt="Scrobbling to Last.fm">
@@ -711,17 +716,13 @@ Raising the clock brings a high risk of instability for no visible gain. See
   <img src="docs/media/apps/podcasts/04_sources.png" width="160" alt="Podcast sources: RSS, OPML and directories">
   <img src="docs/media/apps/settings/24_backup.png" width="160" alt="Back up">
 </p>
-<p align="center">
-  <img src="docs/media/apps/headphones/08_airpods_noise_control.png" width="160" alt="Headphones: battery and noise control (PC render)">
-</p>
 
-These screenshots were taken in English on a real HiBy R3 II (2025) running ByOS, with
-the player's own music library. Network names and addresses are blurred. The renders (the
-podcast catalogue and sources, the Back up page, the Headphones page with simulated
-headphones, and the ByOS app pictures in the section above) come from the same drawing code
-run on a PC, with example data. The home screen pictures are from earlier versions and still
-show the Headphones icon, which is gone: it is a page of Settings now. More screenshots on
-each [app's page](apps/README.md).
+The first two rows are ByOS 1.2.8, except for the back gesture: they come from the same drawing
+code run on a PC, with example data and simulated headphones, and so do the podcast catalogue and
+sources, the Back up page and the ByOS app pictures in the section above. The rest were taken in
+English on a real HiBy R3 II (2025) with the player's own music library; most are from earlier
+versions, before the glass. Network names and addresses are blurred. More screenshots on each
+[app's page](apps/README.md).
 
 ## Installing apps
 
