@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Grohle/hibyos/releases/latest"><img src="https://img.shields.io/github/v/release/Grohle/hibyos?color=5E5CE6&label=release" alt="Latest release"></a>
+  <a href="https://github.com/Grohle/byos/releases/latest"><img src="https://img.shields.io/github/v/release/Grohle/byos?color=5E5CE6&label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-free%20non--commercial-333333" alt="Free non-commercial licence"></a>
   <img src="https://img.shields.io/badge/device-HiBy%20R3%20II%202025-000000" alt="HiBy R3 II 2025">
   <img src="https://img.shields.io/badge/SoC-Ingenic%20X1600%20MIPS-555555" alt="Ingenic X1600">
@@ -45,8 +45,10 @@ them:
 - a long list of fixes and hidden features unlocked from the stock firmware.
 
 Everything is written for a 57 MB RAM, 320×480 device and tested on the real player, frame
-by frame, so that it runs faster and smoother than the stock interface. All the screenshots
-on these pages were taken on a real HiBy R3 II (2025).
+by frame, so that it runs faster and smoother than the stock interface. The screenshots on
+these pages come from a real HiBy R3 II (2025), except those of the glass look of 1.2.8 and a
+few others, drawn by the same code on a PC with example data (the notes under the pictures
+say which).
 
 > **A project directed by [Grohle](https://github.com/Grohle) and executed mostly by AI
 > agents.** Grohle set the goals, the design direction and the quality bar ("don't stop
@@ -155,7 +157,7 @@ Choose **one** option.
 
 #### Option A: in your browser with GitHub Codespaces (recommended, nothing to install)
 
-1. Open <https://github.com/Grohle/hibyos> and sign in.
+1. Open <https://github.com/Grohle/byos> and sign in.
 2. Click the green **Code** button, open the **Codespaces** tab and click
    **Create codespace on main**. A code editor opens in your browser after a minute or two.
 3. Drag `r3ii_2025.upt` from your computer into the **file list on the left** of the
@@ -186,18 +188,18 @@ Choose **one** option.
 
    ```bash
    sudo apt-get update && sudo apt-get install -y git squashfs-tools python3-venv
-   git clone https://github.com/Grohle/hibyos && cd hibyos
+   git clone https://github.com/Grohle/byos && cd byos
    bash tools/build_hibyos.sh /mnt/c/Users/YOUR_NAME/Downloads/r3ii_2025.upt
    ```
 
-3. When it says **`Done`**, the ByOS firmware is at `\\wsl$\Ubuntu\home\<user>\hibyos\out\r3ii_2025.upt`.
+3. When it says **`Done`**, the ByOS firmware is at `\\wsl$\Ubuntu\home\<user>\byos\out\r3ii_2025.upt`.
    Paste that path in File Explorer's address bar to find it.
 
 #### Option C: on Linux
 
 ```bash
 sudo apt-get install -y git squashfs-tools python3-venv   # or your distribution's equivalent
-git clone https://github.com/Grohle/hibyos && cd hibyos
+git clone https://github.com/Grohle/byos && cd byos
 bash tools/build_hibyos.sh ~/Downloads/r3ii_2025.upt
 ```
 
@@ -205,7 +207,7 @@ The result is `out/r3ii_2025.upt`. macOS cannot run the build directly: use opti
 
 ### Step 3. Download the ByOS files for the SD card
 
-1. Open the [latest release](https://github.com/Grohle/hibyos/releases/latest).
+1. Open the [latest release](https://github.com/Grohle/byos/releases/latest).
 2. Under **Assets**, download **`ByOS-sd-<version>.zip`**.
 3. Unzip it. You get a folder called **`ByOS`**.
 
@@ -234,7 +236,7 @@ The result is `out/r3ii_2025.upt`. macOS cannot run the build directly: use opti
 
 ### Step 5. Install
 
-> ?? **Set HiBy's theme to Dark before installing (especially from scratch).** In the stock
+> ⚠️ **Set HiBy's theme to Dark before installing (especially from scratch).** In the stock
 > settings, turn **Theme color off** and choose the **Dark** theme. Installing from scratch
 > while the player is in the light theme can fail to enter ByOS after the restart (you only
 > see HiBy's original menu). If that happens, switch the player to the Dark theme and restart
@@ -322,7 +324,7 @@ Centre, power mode, DAC filter and installed apps.
 | The player keeps restarting | After three failed starts in a row ByOS starts in **safe mode**: HiBy's original look, without ByOS. A start fails when ByOS never got as far as its home screen, or when the player crashed in its first two minutes; switching the player off (even by holding the power button) once the ByOS home screen has appeared does not count. To leave safe mode, use the `NORMAL` command below. |
 | HiBy's settings were lost (light theme, language and region asked again) after the player was switched off by force | Since 1.2.6 ByOS keeps a copy of HiBy's settings and puts it back at the next start. HiBy's own **Restore factory settings** is respected. |
 | ByOS does not start at all | Use a command file (below). As a last resort, use `REINSTALL` with the official firmware at the root of the card. |
-| Something else went wrong | Look in the card's `hibymod/logs/` folder and in `ByOS/install.log`, and attach them to an [issue](https://github.com/Grohle/hibyos/issues). |
+| Something else went wrong | Look in the card's `hibymod/logs/` folder and in `ByOS/install.log`, and attach them to an [issue](https://github.com/Grohle/byos/issues). |
 
 **Command files.** For problems that happen while the player starts:
 1. Put the card in a computer.
@@ -811,7 +813,8 @@ bash tools/wsl/zbuild_mix.sh; bash tools/wsl/zbuild_tag.sh; bash tools/wsl/zbuil
 bash tools/wsl/zbuild_all.sh         # every binary of the SD payload at once (bin/, out/agent_buds/)
 bash tools/wsl/zbuild_all.sh --model r1   # the HiBy R1 build (-DHM_MODEL_R1) into bin_r1/
 
-python3 tools/bootanim.py theme/bootanim/source.mp4 theme/bootanim   # animation (HBA1)
+# only to change the boot animation: the pictures that theme/bootanim/render_intro.js makes, into one file (HBA1)
+python3 tools/bootanim.py FRAMES_DIR theme/bootanim
 python3 theme/topbar.py; python3 theme/hibyos_brand.py; python3 tools/shell_assets.py
 bash tools/build_hibyos.sh /path/to/official/r3ii_2025.upt          # firmware -> out/r3ii_2025.upt
 python3 tools/make_payload.py        # SD folder ByOS/ -> out/sd/
@@ -936,6 +939,10 @@ This is a work in progress, tested on one player. What is known not to work well
   album grid in Music (while covers load) and Books runs at about 25-30 fps instead of 44.
 
 **Apps and screens**
+- **Multitasking in 1.2.8:** if you hold the home gesture to see the open apps, the card of the
+  app you were in can stay too high, beside the other one instead of level with it; and the DAC
+  app's picture can come back garbled from there or from the Control Center (close the app and
+  open it again). Both are already fixed for the next version.
 - **Tidal and Qobuz** keep HiBy's look (typing in them uses the ByOS keyboard), and so do
   HiBy's USB connection screen and the "loading" and "delete song/folder" dialogs. Tidal and
   Qobuz plays cannot be scrobbled: ByOS does not see what they play.
