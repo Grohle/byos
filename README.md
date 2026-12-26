@@ -571,7 +571,7 @@ themselves from this project's releases (signed and checked):
   you (HiBy R1: coming soon). A clean install names the exact official firmware it starts
   from (R3 II 2025: v1.3 of 2 March 2026) and says why any other file is refused.
 - **ByOS kernel** (experimental, **not recommended**): off unless you turn it on and accept its
-  warning. **The ByOS 1.2.7 files no longer carry it:** on a real R3 II, kernels of this family
+  warning. **Since 1.2.7 the ByOS files no longer carry it:** on a real R3 II, kernels of this family
   (with CPU frequency scaling) stopped while starting, and there is no button combination to
   recover the player today ([docs/PATCHER.md](docs/PATCHER.md)). Do not install the one in the
   1.2.4 to 1.2.6 files.
