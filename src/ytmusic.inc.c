@@ -121,13 +121,13 @@ static void ym_kb_frame(float k) { (void)k; ym_render(); }
 static void ym_search_edit_ui(void)
 {
     if (ym_sp <= 0 || ym_navs[ym_sp].page != YP_SEARCH) return;
-    struct ebuf e = { ym_search.q, (int)strlen(ym_search.q), sizeof ym_search.q - 1, (int)strlen(ym_search.q) };
+    struct ebuf e = { ym_search.q, (int)strlen(ym_search.q), sizeof ym_search.q - 1, (int)strlen(ym_search.q) }; tf_use(&e);
     ls_rest(ym_lim(ym_sp)); ym_editing = 1; ym_edit_e = 1.f;
     kb_layer = 0; kb_shift = 0; kb_layout(tr("Buscar"));
     if (ym_push_kb) { ym_push_kb = 0; ym_render_page(fm_pb, YP_SEARCH, 1); kb_begin_with(&e, ym_search_redraw, ym_push_frame); }
     else kb_begin(&e, fr0, ym_search_redraw);
     char last[80]; ym_cpy(last, sizeof last, ym_search.q);
-    double qtyped = 0, blink = now_ms();
+    double qtyped = 0;
     int dirty = 1;
     for (;;) {
         if (ym_poll()) dirty = 1;
@@ -138,8 +138,7 @@ static void ym_search_edit_ui(void)
             dirty = 1;
         }
         if (qtyped > 0 && now_ms() - qtyped > 450) { ym_search_commit(0); qtyped = 0; dirty = 1; }
-        if (now_ms() - blink > 530) { blink = now_ms(); dirty = 1; }
-        int spin = ym_search.state == 1;
+        int spin = ym_search.state == 1; dirty |= tf_blink();
         if (dirty || spin) { ym_search_redraw(fr0, -1); present(); dirty = 0; }
         struct pkt p;
         if (!read_pkt(&p, spin ? 40 : 120)) continue;
@@ -147,14 +146,19 @@ static void ym_search_edit_ui(void)
         if (!kb_off && p.y >= KB_Y) {
             int r = kb_touch(&p, &e, fr0, ym_search_redraw, 0);
             if (r == K_ENTER) { qtyped = 0; ym_search_commit(1); break; }
+            if (r == K_HOME && home_page(kb_hx, kb_hy)) break;
             dirty = 1;
             continue;
         }
-        const int bk = back_zone(p.x, p.y) ? app_back_gesture(p.x, p.y) : 0;
-        if (bk < 0) { dirty = 1; continue; }
-        int y = p.y, moved = 0, idx = -1, k = bk ? FH_BACK : fm_hit_at(p.x, p.y, &idx); const int list = y >= ym_top0(YP_SEARCH) && ym_search.items.n;
+        int y = p.y, moved = 0, idx = -1, k = fm_hit_at(p.x, p.y, &idx); const int home = kb_bar(p.x, y), bk = home ? 0 : app_back_from(p.x, y, k == FH_BAR);
+        if (home > 0) break;
+        if (home < 0 || bk < 0) { dirty = 1; continue; }
+        if (bk) k = FH_BACK;
+        const int list = y >= ym_top0(YP_SEARCH) && ym_search.items.n;
+        if (k == FH_BAR) { tf_touch(&e, 0, ym_search_redraw); continue; }
         if (list) fl_press(ym_lim(ym_sp), y);
         while (cur_down && !(moved && list) && read_pkt(&p, 3000)) if (abs(cur_y - y) > (list ? 8 : 12)) moved = 1;
+        if (touch_cut) { fl_stop(&ym_f[ym_sp]); TOUCH_GONE(); dirty = 1; continue; }
         if (moved && list) {                                 /* the results follow the finger while the keyboard leaves (iOS) */
             if (qtyped > 0) { ym_search_commit(0); fl_press(ym_lim(ym_sp), y); }
             ym_editing = 0; ym_edit_e = 0.f;
@@ -168,7 +172,6 @@ static void ym_search_edit_ui(void)
             if (kb_off) kb_reveal(fr0, ym_search_redraw);
             dirty = 1; continue;
         }
-        if (k == FH_BAR) { if (kb_off) kb_reveal(fr0, ym_search_redraw); continue; }
         if (moved) { if (!kb_off) kb_hide(); break; }       /* a drag puts the keyboard away (iOS) */
         if (k) { ym_edit_tap_k = k; ym_edit_tap_i = idx; break; }
         if (!kb_off) kb_hide();

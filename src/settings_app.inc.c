@@ -995,8 +995,8 @@ static void sp_slide(struct spview *v, int sx)
     const float f0 = sw_unit((float)(v0 - rw->lo) / n);
     sl_iv = sw_held = rw->ival;
     while (cur_down) {
-        sl_raw = sw_unit(f0 + (cur_x - sx) / (float)(SL_X1 - SL_X0));
-        int nv = sl_value(rw, v0, cur_x - sx); if (nv != *rw->ival) { *rw->ival = nv; if (rw->fn) rw->fn(); }
+        if (!touch_cut) sl_raw = sw_unit(f0 + (cur_x - sx) / (float)(SL_X1 - SL_X0));
+        int nv = touch_cut ? *rw->ival : sl_value(rw, v0, cur_x - sx); if (nv != *rw->ival) { *rw->ival = nv; if (rw->fn) rw->fn(); }
         ps_tick(); sp_view(fr0, v, -1); present();
         if (read_pkt(&p, sw_busy() ? 0 : 3000)) while (cur_down && read_pkt(&p, 0)) {}
         else if (!sw_busy()) break;
@@ -1009,8 +1009,8 @@ static void sp_flip(struct spview *v, int sx)
     const struct srow *rw = v->rw; struct pkt p; const int v0 = *rw->ival; int far = sx;
     sw_held = rw->ival;
     while (cur_down) {
-        if (*rw->ival ? cur_x > far : cur_x < far) far = cur_x;
-        if (abs(cur_x - far) > 9) { *rw->ival = !*rw->ival; far = cur_x; }
+        if (!touch_cut && (*rw->ival ? cur_x > far : cur_x < far)) far = cur_x;
+        if (!touch_cut && abs(cur_x - far) > 9) { *rw->ival = !*rw->ival; far = cur_x; }
         sp_view(fr0, v, -1); present();
         if (read_pkt(&p, sw_busy() ? 0 : 3000)) while (cur_down && read_pkt(&p, 0)) {}
         else if (!sw_busy()) break;

@@ -21,6 +21,9 @@
 #define N_(s) s                  /* texto para tr() guardado en una tabla */
 static int action_sheet(const char *title, const char **opts, int n, int destructive_idx);
 static int draw_wrapped(uint16_t *dst, int x, int y, int w, const char *s, int size, uint16_t col, int lh, int draw);
+/* > 0: an editor is open: of tags, of a text, or the search of a cover or of lyrics. They share their pages, and those of the network their
+ * files. The player's page may come down over any of them (own_top_gesture): there its own are not offered (nu_song_menu, nu_lx) */
+static int ed_open;
 static void cover_search(char *const *paths, int n, const char *artist, const char *album);
 static void lyrics_search(const char *path, const char *artist, const char *title, const char *album);
 static const char *const TE_FIELDS[HT_NFIELDS] = { N_("Título"), N_("Artista"), N_("Álbum"), N_("Artista del álbum"), N_("Género"), N_("Año"), N_("Pista"), N_("Disco") };
@@ -86,7 +89,7 @@ static void sg_fetch(const char *prefix)
     char *argv[] = { TAGBIN, "suggest", (char *)sg_field, (char *)prefix, "5", 0 };
     if (run_capture(argv, out, sizeof out) <= 0) return;
     char *s = out, *nl;
-    while (nsg < 5 && (nl = strchr(s, '\n'))) { *nl = 0; if (*s) snprintf(sg[nsg++], 128, "%s", s); s = nl + 1; }
+    while (nsg < 5 && (nl = strchr(s, '\n'))) { *nl = 0; if (*s && strlen(s) < sizeof sg[0]) strcpy(sg[nsg++], s); s = nl + 1; }      /* (one that does not fit would be written cut) */
 }
 static int sg_seen(void) { int n = (KB_Y - 4 + 2 - le_fy - 52) / 40; return n < 0 ? 0 : n < nsg ? n : nsg; }      /* those that fit over the keyboard */
 static void sg_redraw(uint16_t *dst, int pressed)
@@ -101,28 +104,45 @@ static void sg_redraw(uint16_t *dst, int pressed)
 /* The pages that ask for a text come up over the form with their keyboard (kb_in). They are still on the screen when they come
  * back, whatever the answer was: the caller puts it in the form and te_uncover() makes the page go down over it */
 static uint16_t *te_over;
+/* up from the bar, in any of the pages of the editor: all of it goes with the finger, like any app (home_over); if there is something that is
+ * not saved, it asks first, like the text editor of Files. 1: it closes, and the pages below it too, asking nothing else */
+static int te_bye;                                             /* what is not saved is given up */
+static const char *te_was, *te_now;                            /* the text that is being written, as it was and as it is: it is not in the form yet */
+static int te_any_dirty(void);
+static int te_typed(void) { return te_was && strcmp(te_was, te_now); }
+static int te_lose(void) { return !te_bye && (te_typed() || te_any_dirty()); }
+static int te_leave(int sx, int sy)
+{
+    if (te_lose()) { if (!ask_lose()) { drain_until_up(); return 0; } te_bye = 1; }
+    if (home_page(sx, sy)) return 1;
+    te_bye = 0; return 0;
+}
 static int line_edit_suggest(const char *title, const char *hint, char *buf, int cap, const char *field)
 {
     struct ebuf e = { buf, (int)strlen(buf), cap, (int)strlen(buf) };
-    le_title = title; le_hint = hint; le_buf = &e; le_caret = 1; sg_field = field; nsg = 0; sg_hot = -1;
+    le_title = title; le_hint = hint; le_buf = &e; tf_use(&e); sg_field = field; nsg = 0; sg_hot = -1;
     kb_layer = 0; kb_shift = 0; kb_layout(tr("Aceptar"));
-    char last[128] = "\x01"; double typed = 0;
+    char last[128] = "\x01", *orig = strdup(buf); double typed = 0; te_was = orig; te_now = buf;
     te_over = kb_in(&e, sg_redraw, le_fy, le_fy + 44);
-    struct pkt p;
-    for (;;) {
+    struct pkt p; int res = -1;
+    while (res < 0) {
         /* sugerencias tras una pausa al escribir (no en cada tecla) */
-        if (field && strcmp(last, buf) && now_ms() - typed > 140) { snprintf(last, sizeof last, "%s", buf); sg_fetch(buf); sg_redraw(fr0, -1); present(); }
+        if (field && strncmp(last, buf, sizeof last - 1) && now_ms() - typed > 140) { snprintf(last, sizeof last, "%s", buf); sg_fetch(buf); sg_redraw(fr0, -1); present(); }
+        if (tf_blink()) { sg_redraw(fr0, -1); kb_present_rows(le_fy + 8, le_fy + 38); }
         if (!read_pkt(&p, 60) || !p.down) continue;
         kb_map(&p);
-        if (p.y >= KB_Y) { int r = kb_touch(&p, &e, fr0, sg_redraw, 0); typed = now_ms(); if (r == K_ENTER) return 1; continue; }
+        if (p.y >= KB_Y) {
+            const int r = kb_touch(&p, &e, fr0, sg_redraw, 0); typed = now_ms();
+            if (r == K_ENTER) res = 1; else if (r == K_HOME && te_leave(kb_hx, kb_hy)) res = 0;
+            continue;
+        }
+        if (p.y >= YB(456)) { if (bar_up(p.y) > 0 && te_leave(p.x, p.y)) res = 0; continue; }      /* the keyboard is away: the bar */
         const int y = p.y, i = y >= le_fy + 52 ? (y - le_fy - 52) / 40 : -1;
-        le_hot = y < 90 && p.x < 100; sg_hot = i < sg_seen() ? i : -1;
-        if (le_hot || sg_hot >= 0) { sg_redraw(fr0, -1); present(); }
-        while (cur_down && read_pkt(&p, 3000)) {}
-        if (le_hot) { le_hot = 0; return 0; }
-        if (sg_hot >= 0) { snprintf(buf, cap, "%s", sg[sg_hot]); sg_hot = -1; return 1; }
-        if (y >= le_fy && y < le_fy + 44) { e.cur = e.len; if (kb_off) kb_reveal(fr0, sg_redraw); else { sg_redraw(fr0, -1); present(); } }
+        if (y >= le_fy && y < le_fy + 44) { tf_touch(&e, 0, sg_redraw); continue; }
+        if (y < 90) { if (le_press(&le_hot, y >= KB_SB && p.x < 100, 0, sg_redraw)) res = 0; }
+        else if (le_press(&sg_hot, i < sg_seen() ? i : -1, -1, sg_redraw)) { snprintf(buf, cap, "%s", sg[i]); res = 1; }
     }
+    te_was = 0; free(orig); return res;
 }
 
 static int te_batch_cb(void *ud, int idx, int n, uint64_t done, uint64_t total)
@@ -393,24 +413,19 @@ enum { EV_LEFT = 1, EV_RIGHT, EV_ROW, EV_LONG, EV_BACK };
 static struct { const struct te_scr *s; int row, hot; } te_on;      /* what the finger came down on */
 static void te_touched(void *u, int lit) { (void)u; te_hot = lit ? te_on.hot : 0; te_render(fr0, te_on.s, lit ? te_on.row : -1); sb_draw(fr0, &te_on.s->f, TE_TOP, H, 0xFFFF); te_hot = 0; }      /* ls_touch */
 /* a page until something is asked of it: one of its two buttons, a row, a field held down, the back gesture, or the swipe up
- * from the bottom, which here closes, like the button at the left (its callers do not know how to be left behind) */
+ * from the bottom (te_leave), which for its callers is the button at the left */
 static int te_loop(struct te_scr *s, int *row, int *tx)
 {
     struct pkt p; int need = 1;
     struct ltouch lt = { .f = &s->f, .draw = te_touched, .top = TE_TOP, .self = -1, .back = 1 };
     for (;;) {
+        if (home_left) return EV_LEFT;
         const int mv = fl_step(&s->f);
         if (need || mv || (sb_active(&s->f) && !sb_fade(fr0, &s->f))) te_paint(s, -1);
         need = 0;
         if (!read_pkt(&p, mv ? 0 : sb_wait(&s->f, 400)) || !p.down) continue;
         const int sx = p.x, sy = p.y; need = 1;
-        if (sy >= YB(456)) {
-            int up = 0; double tw = now_ms();
-            while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); if (sy - cur_y > 12) up = 1; }
-            while (cur_down && read_pkt(&p, 1000)) {}
-            if (up) return EV_LEFT;
-            continue;
-        }
+        if (sy >= YB(456)) { if (bar_up(sy) > 0 && te_leave(sx, sy)) return EV_LEFT; continue; }
         const int r = sy >= TE_TOP ? te_row_at(s, sy) : -1, t = r >= 0 && te_tappable(s->r[r].type) ? s->r[r].type : R_GAP;
         te_on.s = s; te_on.row = t != R_GAP && t != R_BTNS ? r : -1;
         te_on.hot = t == R_BTNS ? (sx < W / 2 ? 3 : 4) : sy < 30 || sy >= TE_TOP ? 0 : sx < 100 ? 1 : sx > W - 100 && s->right && s->right_on ? 2 : 0;
@@ -540,7 +555,7 @@ static int te_text_edit(const char *title, char *buf, int cap)
     /* \r\n -> \n */
     int o = 0; for (int i = 0; buf[i]; i++) if (!(buf[i] == '\r' && buf[i + 1] == '\n')) buf[o++] = buf[i] == '\r' ? '\n' : buf[i];
     buf[o] = 0;
-    char *orig = strdup(buf);
+    char *orig = strdup(buf); te_was = orig; te_now = buf;
     mt_open(buf, o, cap, o); mt.y = TE_TOP; mt.x = 14; mt.size = 15; mt.lh = 21; mt.pad = 8; mt.col = rgb(235, 235, 240); mt.edit = 1; tt_title = title;
     kb_layer = 0; kb_shift = 0; kb_layout(tr("intro"));
     kb_scroll_area(TE_TOP); kb_set_vmove(mt_vmove);   /* el texto sigue al cursor (se desplaza solo) */
@@ -554,19 +569,23 @@ static int te_text_edit(const char *title, char *buf, int cap)
         need = 0;
         if (!read_pkt(&p, mv ? 0 : sb_wait(&mt.f, 400)) || !p.down) continue;
         kb_map(&p);
-        const int sx = p.x, sy = p.y;
-        if (sy >= KB_Y) { kb_touch(&p, &mt.e, fr0, tt_redraw, 1); mt_prep(); continue; }
+        const int sx = p.x, sy = p.y, keys = sy >= KB_Y;
+        if (keys || sy >= YB(456)) {                            /* the keyboard; or, with it away, the bar */
+            const int up = keys ? kb_touch(&p, &mt.e, fr0, tt_redraw, 1) == K_HOME : bar_up(sy) > 0; mt_prep();
+            if (up) { need = 1; if (te_leave(sx, sy)) r = 0; }
+            continue;
+        }
         hot = sy < 30 || sy >= TE_TOP ? 0 : sx < 100 ? 1 : sx > W - 100 ? 2 : 0;
         lt.press = hot != 0; lt.bot = mt_foot() < H ? mt_foot() : 0;
         const int q = ls_touch(&lt, sx, sy);
         if (q == LT_NONE) { need = 2; continue; }
         need = 1;
-        if (q == LT_BACK || hot == 1) { if (!orig || !strcmp(orig, buf) || confirm(tr("Hay cambios sin guardar"), tr("Descartar cambios"))) r = 0; }
+        if (q == LT_BACK || hot == 1) { if (!te_typed() || ask_lose()) r = 0; }
         else if (hot == 2) r = 1;
         else if (sy >= TE_TOP) { mt_tap(sx, sy); if (kb_off) kb_reveal(fr0, tt_redraw); }
     }
     if (!r) snprintf(buf, cap, "%s", orig ? orig : "");
-    free(orig);
+    te_was = 0; free(orig);
     return r;
 }
 
@@ -1078,6 +1097,7 @@ static void tag_editor(char **paths, int n)
     uint16_t *was = malloc(HM_FRAME_BYTES); if (was) memcpy(was, fr0, HM_FRAME_BYTES);      /* the page it is called from: it goes back down over it */
     te_load(paths, n);
     if (!te_fs) { free(was); return; }
+    int (*lose)(void) = home_lose; home_lose = te_lose; te_bye = 0; ed_open++;
     struct te_scr s; memset(&s, 0, sizeof s);
     te_build_main(&s); te_show(&s, was, 1);
     int side = 0;
@@ -1085,8 +1105,8 @@ static void tag_editor(char **paths, int n)
         int row, x, ev = te_loop(&s, &row, &x);
         if (ev == EV_LEFT || ev == EV_BACK) {
             side = ev == EV_BACK;
-            if (!te_any_dirty()) break;
-            if (confirm(tr("Hay cambios sin guardar"), tr("Descartar cambios"))) { side = 0; break; }
+            if (home_left || !te_lose()) break;
+            if (ask_lose()) { side = 0; break; }
         } else if (ev == EV_RIGHT) {
             side = 0; if (te_save()) break;
         } else if (ev == EV_LONG) {
@@ -1109,7 +1129,8 @@ static void tag_editor(char **paths, int n)
         }
         te_build_main(&s);
     }
+    home_lose = lose;
     te_show(&s, was, side ? 0 : -1); free(was);
     free(s.r);
-    te_free();
+    te_free(); ed_open--;
 }

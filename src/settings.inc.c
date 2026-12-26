@@ -188,7 +188,7 @@ static void fs_modal(const uint16_t *under, const uint16_t *top, int dir);      
 static int picker_run(char *out, int cap)
 {
     struct pickv v = { .sel = -1 }; struct fling *f = &v.f; int shown = 0, need = 1, got = 0;
-    struct ltouch lt = { .f = f, .draw = pick_draw, .u = &v, .top = PICK_Y, .self = out ? -1 : sp_self, .back = 1 };
+    struct ltouch lt = { .f = f, .draw = pick_draw, .u = &v, .top = PICK_Y, .self = out ? LT_OVER : sp_self, .back = 1 };
     uint16_t *keep = out ? malloc(HM_FRAME_BYTES) : 0;             /* over what it came up: it goes back down over the same */
     if (keep) memcpy(keep, fr0, HM_FRAME_BYTES);
     pick_off = out ? 1 : 0;
@@ -223,8 +223,8 @@ reload:
         int b = sy >= PICK_Y || sy < 30 ? -1 : sx > W - 90 ? 1 : sx < 110 ? 0 : -1, ok = sy >= PICK_Y && sx >= 8 && col <= 2 && i >= pick_off && i <= nimg;
         v.sel = ok ? i : -1; lt.press = ok || b >= 0;
         int r = ls_touch(&lt, sx, sy); need = 1;
-        if (r == LT_HOME) { sp_gone = thumbs_stop = 1; return 0; }
-        if (r == LT_BACK || (r == LT_TAP && b == 1)) break;
+        if (r == LT_HOME && !out) { sp_gone = thumbs_stop = 1; return 0; }
+        if (r == LT_HOME || r == LT_BACK || (r == LT_TAP && b == 1)) break;
         if (r != LT_TAP) continue;
         if (b == 0) { pick_all = !pick_all; goto reload; }
         if (!ok) continue;

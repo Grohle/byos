@@ -1,0 +1,45 @@
+# The code of the lock (its page in Settings, asked for with the pad) and a photograph for the lock screen, chosen in its editor.
+# The home gesture closes them one by one: what is not saved is asked for
+wait 300
+# codigo
+set lock 1
+tap 52 92
+wait 900
+down 160 400
+moves 160 250 300
+hold 80
+up
+wait 700
+tap 160 380
+wait 700
+down 160 400
+moves 160 200 300
+hold 80
+up
+wait 700
+tap 160 360
+wait 900
+shot codigo_01_codigo
+tap 160 328
+wait 1200
+shot codigo_02_teclado
+tap 60 200
+wait 300
+tap 160 200
+wait 300
+shot codigo_03
+down 160 476b
+move 160 200 120
+up
+wait 1500
+shot codigo_fuera1
+down 160 476b
+move 160 200 120
+up
+wait 1500
+shot codigo_fuera2
+down 160 476b
+move 160 200 120
+up
+wait 1500
+shot codigo_fuera3

@@ -51,64 +51,6 @@ static void open_cc(void)
 #define PGV_R 28.f                        /* its corners on the way */
 #define PGV_BACK .06f                     /* how much smaller what is behind gets, */
 #define PGV_DIM 13                        /* and how much darker, of 32 */
-#define PGV_ROWS (HM_SB_H + 2)
-static void mu_statusbar_body(uint16_t *d);              /* music.inc.c */
-static struct { uint16_t *px; uint32_t h[2], gen; double t; uint8_t bar[2], light[2]; } pgv;      /* px: the icons of the bar on black, and the first rows of both pages without them */
-static int pgv_black(const uint16_t *s) { int b = 0, n = 0; for (int y = 1; y < HM_SB_H; y += 3) for (int x = 2; x < W; x += 6) { n++; b += s[y * W + x] < 0x0841; } return b * 100 >= n * 70; }
-static int pgv_load(void)
-{
-    if (!pgv.px) { if (!(pgv.px = lazy_alloc((void **)&pgv.px, 3 * PGV_ROWS * W * 2, 1))) return 0; pgv.h[0] = pgv.h[1] = 0; pgv.t = 0; }
-    sbl_sample();
-    double t = now_ms(); if (pgv.t > 0 && pgv.gen == sbl_gen && t - pgv.t < 3000) return 1;
-    pgv.gen = sbl_gen; pgv.t = t;
-    mu_statusbar_body(pgv.px);
-    if (!pgv_black(pgv.px)) { const uint16_t *s = sb_source(); if (pgv_black(s)) memcpy(pgv.px, s, HM_SB_H * W * 2); else memset(pgv.px, 0, HM_SB_H * W * 2); }
-    buds_sb_draw(pgv.px);
-    return 1;
-}
-/* the first rows of a page without the icons that are painted in them: across each icon, from what is at its left to what
- * is at its right (i: 0 the page behind, 1 the one that moves) */
-static const uint16_t *pgv_strip(int i, const uint16_t *page)
-{
-    uint16_t *s = pgv.px + (i + 1) * PGV_ROWS * W; uint32_t h = sbl_hash(page);
-    for (int x = 0; x < W; x += 8) h = (h ^ page[(HM_SB_H + 1) * W + x]) * 16777619u;      /* (that row gives the colour of the bar) */
-    if (h == pgv.h[i]) return s;
-    pgv.h[i] = h; memcpy(s, page, PGV_ROWS * W * 2); statusbar_tint(s);
-    int ink = 0, seen = 0, dark = 0;
-    for (int y = 0; y < HM_SB_H; y++) {
-        const uint16_t *ic = pgv.px + y * W; uint16_t *r = s + y * W;
-        for (int x = 0; x < W; x++) {
-            if (!ic[x]) continue;
-            int a = x > 0 ? x - 1 : 0, b = x + 1; while (b < W && (ic[b] || (b + 1 < W && ic[b + 1]))) b++;
-            if (b < W) b++;
-            uint16_t l = r[a > 0 ? a - 1 : b < W ? b : W - 1], q = r[b < W ? b : a > 0 ? a - 1 : 0];
-            for (int k = a; k < b; k++) {
-                uint16_t m = mix565(q, l, (unsigned)((k - a + 1) * 255 / (b - a + 1)));
-                if ((ic[k] >> 5 & 63) > 40) { int e = lum(r[k]) - lum(m); ink++; if (abs(e) > 30) { seen++; dark += e < 0; } }
-                r[k] = m;
-            }
-            x = b;
-        }
-    }
-    pgv.bar[i] = seen * 2 >= ink && ink; pgv.light[i] = dark * 2 > seen;
-    if (!pgv.bar[i]) { memcpy(s, page, PGV_ROWS * W * 2); statusbar_tint(s); }      /* a page without the bar */
-    return s;
-}
-/* the icons over columns [xa, xb) of a finished frame, k of 32 of them; dark: over a light page */
-static void pgv_icons(uint16_t *d, int xa, int xb, int k, int dark)
-{
-    if (k <= 0) return;
-    for (int y = 0; y < HM_SB_H; y++) {
-        const uint16_t *ic = pgv.px + y * W; uint16_t *o = d + y * W;
-        for (int x = xa; x < xb; x++) {
-            uint16_t p = ic[x]; if (!p) continue; if (k < 32) p = dim565(p, k);
-            unsigned r = p >> 11, g = p >> 5 & 63, b = p & 31, a = r * 2 > g ? r * 2 : g; if (b * 2 > a) a = b * 2;
-            uint16_t q = o[x]; unsigned n = 63 - a, R = (q >> 11) * n / 63, G = (q >> 5 & 63) * n / 63, B = (q & 31) * n / 63;
-            if (!dark) { R += r; G += g; B += b; if (R > 31) R = 31; if (G > 63) G = 63; if (B > 31) B = 31; }
-            o[x] = (uint16_t)(R << 11 | G << 5 | B);
-        }
-    }
-}
 /* two pages side by side (files.inc.c fs_slide_frame): their first rows without the icons (0: both have the player's black bar, which
  * present() colours), and the icons over the finished frame, where the second page begins at column x */
 static int pgv_pair(const uint16_t *a, const uint16_t *b, const uint16_t **sa, const uint16_t **sb)
@@ -128,7 +70,7 @@ static void pgv_back(uint16_t *d, const uint16_t *page, const uint16_t *bar, flo
     float r = (1 - s) * 420; if (r > 24) r = 24;
     int a = x0 > 0 ? (int)((x0 - W / 2.f) / s + W / 2.f) - 30 : 0, b = x1 < W ? (int)((x1 - W / 2.f) / s + W / 2.f) + 30 : W;      /* 30: its other corners stay under the page that moves */
     if (a < 0) a = 0; if (b > W) b = W; a &= ~1; b = (b + 1) & ~1; if (b > W) b = W;
-    if (bar) { layer_top = HM_SB_H; layer_bar = bar; layer_bark = 0; }
+    if (bar) { layer_top = HM_SB_H; layer_bar = bar; }
     layer_blit(d, page, a, 0, b - a, H, r / s, W / 2.f + ((a + b) / 2.f - W / 2.f) * s, H / 2.f, s, s, k * 255 / 32, 0, y0, y1);
     layer_top = 0; layer_bar = 0;
 }
@@ -242,11 +184,11 @@ static int ride_go(struct ride *r)
     int held = r->held && cur_down, c0 = side ? cur_x : cur_y, lc = c0, moved = held, first = 1, aim = !held, hurry = 0, new = 1;
     s.v = r->v; r->t0 = now_ms(); if (held) fl_press(&tr, c0);
     for (;;) {
-        int got = hurry ? 0 : read_pkt(&p, held && !new ? 15 : 0); while (got && p.down && !fake_home_req && read_pkt(&p, 0)) {}
+        int got = hurry ? 0 : GRABBED(held, read_pkt(&p, held && !new ? 15 : 0)); while (got && p.down && !fake_home_req && GRABBED(held, read_pkt(&p, 0))) {}
         const int c = side ? cur_x : cur_y;
         if (held) {
             if (c != lc) {
-                if (first && abs(c - lc) > 6) lag.x -= sg * (c - lc);          /* it moved before we looked: no jump */
+                if (first && abs(c - lc) > 6) lag.x -= ride_band(r, g0 + sg * (c - c0)) - ride_band(r, g0 + sg * (lc - c0));      /* it moved before we looked: no jump */
                 first = 0; fl_drag(&tr, lc = c); if (abs(c - c0) > 4) moved = 1;
             }
             if (!cur_down) {             /* let go: by where it would get to with that speed. A mere tap changes nothing */
@@ -260,7 +202,7 @@ static int ride_go(struct ride *r)
         }
         if (aim) {
             aim = 0; r->t0 = now_ms(); s.to = r->open ? 0 : r->far;
-            if (r->open) spr_kind(&s, .42f, .80f); else if (r->far > r->span) spr_kind(&s, .36f, 1); else spr_kind(&s, .40f, .82f);
+            if (r->open) spr_kind(&s, .42f, s.x < 0 ? 1 : .80f); else if (r->far > r->span) spr_kind(&s, .36f, 1); else spr_kind(&s, .40f, .82f);
             spr_soft(&s, r->open ? 14 : 10);
         }
         float dt = mo_dt(&last); int m = 1;
@@ -354,7 +296,7 @@ static void plane_home_body(int sy)
     uint16_t *plane = img_sheet, *home = img_base, *soft = img_under; const int self = app_by_id("nowplaying");
     shot(plane); V.hidden_app = self;
     if (launcher_enabled) render_launcher(home, now_ms()); else if (have_cache_home) memcpy(home, img_cache_home, HM_FRAME_BYTES); else memset(home, 0, HM_FRAME_BYTES);
-    glass_blur(home, soft, DK_LIGHT, 256, 0, H); have_under = 0;
+    dk_soft(home, soft);
     st->ov_on = 0; ov_cur = 0;
     if (!capture(200)) return;
     dk_begin(home, soft, plane, self); dk.player_first = 1;
@@ -380,7 +322,7 @@ static void app_switch_gesture_body(int sy, int sx)
         memcpy(app + (st->ov_uy + r) * W + st->ov_ux, st->ov_under + r * st->ov_uw, st->ov_uw * 2);
     V.hidden_app = last_app;
     if (launcher_enabled) render_launcher(home, now_ms()); else if (have_cache_home) memcpy(home, img_cache_home, HM_FRAME_BYTES); else memset(home, 0, HM_FRAME_BYTES);
-    glass_blur(home, soft, DK_LIGHT, 256, 0, H); have_under = 0;
+    dk_soft(home, soft);
     st->ov_on = 0; ov_cur = 0;
     cmd('C');
     double tc = now_ms(); while (!st->capture && now_ms() - tc < 400) msleep(2);
@@ -485,7 +427,7 @@ static void back_gesture(int right, int sx, int sy)
     memcpy(fr0, old, HM_FRAME_BYTES);
     struct pkt p; int py0 = H, py1 = 0, armed = 0, cy = sy; float w = 0, ar = 0;
     while (cur_down) {
-        int got = read_pkt(&p, 0); while (got && p.down && read_pkt(&p, 0)) {}
+        int got = GRABBED(1, read_pkt(&p, 0)); while (got && p.down && GRABBED(1, read_pkt(&p, 0))) {}
         if (!got) { msleep(3); if (!cur_down) break; continue; }
         float dist = right ? sx - cur_x : cur_x - sx; if (dist < 0) dist = 0;
         cy = cur_y < 30 + BK_HH / 2 ? 30 + BK_HH / 2 : cur_y > H - BK_HH / 2 ? H - BK_HH / 2 : cur_y;
@@ -574,7 +516,7 @@ static int app_back_gesture(int sx, int sy)
     int py0 = H, py1 = 0, armed = 0, cy = sy, lx = cur_x; float w = 0, ar = 0;
     struct fling sp = { .lo = -1e6f, .hi = 1e6f }; fl_press(&sp, lx);      /* only to know how fast the finger goes */
     while (cur_down) {
-        int got = read_pkt(&p, 0); while (got && p.down && read_pkt(&p, 0)) {}
+        int got = GRABBED(1, read_pkt(&p, 0)); while (got && p.down && GRABBED(1, read_pkt(&p, 0))) {}
         if (cur_x != lx) fl_drag(&sp, lx = cur_x);
         float dist = right ? sx - cur_x : cur_x - sx; if (dist < 0) dist = 0;
         if (wide) dist -= 8;                                   /* el arranque ya conto */
@@ -601,12 +543,26 @@ static int app_back_gesture(int sx, int sy)
     lg("atras (app): no");
     return -1;
 }
+/* the same in a page with a field of text. field: the finger has landed on it, and then only the edge itself is the gesture: what
+ * begins further in moves the caret */
+static int app_back_from(int sx, int sy, int field)
+{
+    const int z = back_zone(sx, sy);
+    return z && !(field && (z == 3 || z == 4)) ? app_back_gesture(sx, sy) : 0;
+}
 
 /* what was being composed stays, as in kb_hide, and nothing floats over the keys: our keyboard is about to move */
 static void kb_settle(void)
 {
     if (kb_e) kbi_commit(kb_e, kb_cur_lay());
     kb_menu = kb_sheet = kb_sheet_h = kb_trackpad = kb_tpmode = kb_ov_on = 0; kb_tp_t = 0; kb_pressed = kb_cmp_top = -1;
+}
+/* a search whose keyboard is away: the finger has landed at sx, sy. 1 = up from the bar, home (what K_HOME is with the keyboard there);
+ * -1 = nothing for the page, but it is to be drawn again; 0 = it is for the page */
+static int kb_bar(int sx, int sy)
+{
+    if (kb_off < KB_H || sy < YB(456)) return 0;
+    const int up = bar_up(sy); return up > 0 ? home_page(sx, sy) ? 1 : -1 : up;
 }
 /* A search whose next step is another page (a result, or back) leaves its keyboard on the screen: kb_stay() instead of
  * kb_hide() and kb_end(). page_slide takes it down while the pages move, as in iOS. After that step, kb_gone(). */
@@ -627,7 +583,7 @@ static void page_slide(const uint16_t *under, const uint16_t *top, int from, int
     int fly = to > from && bk_end.t > 0 && t0 - bk_end.t < 400, held = cur_down, hurry = 0, go = 1;
     bk_end.t = 0;
     const int kb0 = kb_stays && kb_off < KB_H ? kb_off : KB_H, kbd = kb0 < KB_H; kb_stays = 0;
-    struct spr s = spr_make(from, to, 0.40f, 1); if (fly && bk_end.v > 0) s.v = bk_end.v;
+    struct spr s = spr_make(home_left ? to : from, to, 0.40f, 1); if (fly && bk_end.v > 0 && !home_left) s.v = bk_end.v;      /* (home_left: nobody sees it) */
     while (go) {
         go = spr_tick(&s, mo_dt(&last), 0.7f);
         struct pollfd pf = { ts, POLLIN, 0 };
@@ -677,7 +633,7 @@ static void ls_drag_kb(const struct ltouch *t, int y0, void (*head)(float k))
  * its change done. kb_begin_with() instead of kb_begin(); kb_end_with() instead of kb_hide(), before kb_end(). */
 static void kb_ride(void (*frame)(float k), int to)
 {
-    const int from = kb_off; const double t0 = now_ms() - 16; double t;
+    const int from = kb_off; const double t0 = now_ms() - (home_left ? KB_T_OPEN : 16); double t;      /* (home_left: nobody sees it) */
     const int fly = bk_end.t > 0 && t0 - bk_end.t < 400; bk_end.t = 0;      /* after the back gesture: its bubble shrinks over it, as in page_slide */
     kb_ov_on = 0; kb_cmp_top = -1; kb_pg = 0;
     do {
@@ -726,7 +682,7 @@ static void launch_app(int a, int ix, int iy);
 static void home_switcher(int sy)
 {
     uint16_t *home = img_base, *soft = img_under; const uint16_t *page = 0;
-    render_launcher(home, now_ms()); glass_blur(home, soft, DK_LIGHT, 256, 0, H); have_under = 0;
+    render_launcher(home, now_ms()); dk_soft(home, soft);
     if (last_app >= 0 && last_app == own_card_app && own_card) page = own_card;                    /* one of ByOS's apps */
     else if (last_app >= 0 && app_cache(last_app, 0)) { memcpy(img_sheet, img_app, HM_FRAME_BYTES); page = img_sheet; }
     dk_begin(home, soft, page, last_app);
@@ -803,6 +759,7 @@ static int edge_dispatch(struct pkt *p, const uint16_t *v, int plane)
         if (nh < 64) held[nh++] = *p; else { decided = 1; break; }
     }
     lg("gesto borde z%d %d,%d: %s (%d/%d, %d paq, %.0f ms)", zone, sx, sy, decided == 2 ? "si" : "no", along, across, nh, now_ms() - t0);
+    if (touch_cut) { drain_until_up(); return 1; }           /* the panel went off meanwhile: HiBy does not see this finger */
     if (decided != 2) { for (int i = 0; i < nh; i++) fwd(&held[i]); if (p->n) fwd(p); return 1; }
     /* the boot / loading screen (boot_gate, hibyshell.c) is not an app: nothing to leave, nothing
      * to go back to, nothing to slide a panel over. The swipe is dropped whole (the part held

@@ -501,33 +501,36 @@ static void pd_lit(void *u, int lit)         /* (a switch does not light its row
 }
 static void pd_search_edit(int *rk, int *ri)
 {
-    struct ebuf e = { pd_sq, (int)strlen(pd_sq), sizeof pd_sq - 1, (int)strlen(pd_sq) };
+    struct ebuf e = { pd_sq, (int)strlen(pd_sq), sizeof pd_sq - 1, (int)strlen(pd_sq) }; tf_use(&e);
     *rk = 0; *ri = -1;
     if (pd_edit_e < .5f) ls_zero(&pd_f[PG_ROOT]); else ls_rest(&pd_f[PG_ROOT]);
     pd_editing = 1; pd_edit_go(1);
     kb_layer = 0; kb_shift = 0; kb_layout(tr("Buscar"));
     if (pd_edit_from < 1) kb_begin_with(&e, pd_edit_redraw, pd_edit_frame); else kb_begin(&e, fr0, pd_edit_redraw);
     struct pkt p; char last[96]; snprintf(last, sizeof last, "%s", pd_sq);
-    double blink = now_ms();
     for (;;) {
         int dirty = pd_poll();
         if (strcmp(last, pd_sq)) { snprintf(last, sizeof last, "%s", pd_sq); pd_sq_typed = now_ms(); dirty = 1; }
         if (pd_sq_typed > 0 && now_ms() - pd_sq_typed > 450) { pd_search_now(); dirty = 1; }
-        if (now_ms() - blink > 530) { blink = now_ms(); dirty = 1; }
-        int spin = pd_ls[0].state == 1;
+        int spin = pd_ls[0].state == 1; dirty |= tf_blink();
         if (dirty || spin) { pd_edit_redraw(fr0, -1); present(); }
         if (!read_pkt(&p, spin ? 40 : 120)) continue;
         if (!p.down) continue;
         if (p.y >= KB_Y) {
             int r = kb_touch(&p, &e, fr0, pd_edit_redraw, 0);
             if (r == K_ENTER) { pd_search_now(); break; }
+            if (r == K_HOME && home_page(kb_hx, kb_hy)) break;
             continue;
         }
-        const int bk = back_zone(p.x, p.y) ? app_back_gesture(p.x, p.y) : 0;      /* from a side: out of the search, like Cancel */
-        if (bk < 0) { pd_edit_redraw(fr0, -1); present(); continue; }
-        int y = p.y, moved = 0, idx = -1, k = bk ? FH_CANCEL : fm_hit_at(p.x, p.y, &idx); const int list = y >= pd_head() && pd_sq[0];
+        int y = p.y, moved = 0, idx = -1, k = fm_hit_at(p.x, p.y, &idx); const int home = kb_bar(p.x, y), bk = home ? 0 : app_back_from(p.x, y, k == FH_BAR);      /* from a side: out of the search, like Cancel */
+        if (home > 0) break;
+        if (home < 0 || bk < 0) { pd_edit_redraw(fr0, -1); present(); continue; }
+        if (bk) k = FH_CANCEL;
+        const int list = y >= pd_head() && pd_sq[0];
+        if (k == FH_BAR) { tf_touch(&e, 0, pd_edit_redraw); continue; }
         if (list) fl_press(pd_lim(PG_ROOT), y);
         while (cur_down && !(moved && list) && read_pkt(&p, 3000)) if (abs(cur_y - y) > (list ? 8 : 12)) moved = 1;
+        if (touch_cut) { fl_stop(&pd_f[PG_ROOT]); TOUCH_GONE(); pd_edit_redraw(fr0, -1); present(); continue; }
         if (moved && list) {                         /* the results follow the finger while the keyboard leaves (iOS) */
             if (pd_sq_typed > 0) { pd_search_now(); fl_press(pd_lim(PG_ROOT), y); }
             pd_editing = 0; pd_held = 1;
@@ -537,7 +540,6 @@ static void pd_search_edit(int *rk, int *ri)
         fl_stop(&pd_f[PG_ROOT]);
         if (k == FH_CANCEL) { pd_sq[0] = 0; e.len = e.cur = 0; break; }
         if (k == FH_CLEAR) { pd_sq[0] = 0; e.len = e.cur = 0; kb_autoshift(&e); if (kb_off) kb_reveal(fr0, pd_edit_redraw); continue; }
-        if (k == FH_BAR) { if (kb_off) kb_reveal(fr0, pd_edit_redraw); continue; }
         if (moved) { pd_search_now(); break; }
         if (k >= PH_SUB && y < KB_Y) { *rk = k; *ri = idx; break; }
     }

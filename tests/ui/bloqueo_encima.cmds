@@ -1,0 +1,314 @@
+# The panel goes off, and the lock screen comes, in the middle of something else: the switcher, a finger that was taking a page away, a
+# question, a page that writes, the Control Centre, a Store app, the lock screen's own editor. When it is unlocked what was there is as it
+# was, and the icons of the bar are always whole
+set lock 1
+set music 0
+set hiby 0
+wait 300
+shot 00_inicio
+# the switcher, open: also with another minute in the meantime
+tap 53 74
+wait 1500
+shot 01_app
+down 160 476b
+move 172 290b 260
+hold 900
+up
+wait 1200
+shot 01_multitarea
+bar off
+set blank 1
+wait 900
+set blank 0
+wait 900
+bar multitarea_abre icons
+down 160 440
+move 160 250 130
+up
+wait 1300
+bar multitarea
+wait 1500
+shot 01_vuelta
+same 01_multitarea 01_vuelta
+bar off
+set blank 1
+wait 900
+set sbar 42
+set blank 0
+wait 900
+bar multitarea_abre_minuto icons
+down 160 440
+move 160 250 130
+up
+wait 1300
+bar multitarea_minuto
+wait 1500
+shot 01_vuelta2
+same 01_multitarea 01_vuelta2
+# its card goes on answering, and its app is the same
+tap 160 240
+wait 1500
+bar off
+shot 01_app2
+same 01_app 01_app2
+# with the finger on the card, that has gone up a little
+down 160 476b
+move 172 290b 260
+hold 900
+up
+wait 1200
+down 160 240
+move 160 200 120
+bar off
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1300
+bar multitarea_dedo
+wait 1500
+shot 01_vuelta3
+same 01_multitarea 01_vuelta3
+tap 160 240
+wait 1500
+bar off
+shot 01_app3
+same 01_app 01_app3
+# a finger that was taking the app away, lifted in the dark: nothing of it is left. One that had already opened the switcher, lifted when
+# there is light again: the switcher
+down 160 476b
+move 165 380b 160
+bar off
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+bar a_medias icons
+down 160 440
+move 160 250 130
+up
+wait 1300
+bar a_medias_app
+wait 1500
+bar off
+shot 02_app
+same 01_app 02_app
+down 160 476b
+move 170 300b 260
+hold 700
+bar off
+set blank 1
+wait 900
+set blank 0
+wait 900
+up
+wait 300
+down 160 440
+move 160 250 130
+up
+wait 1300
+bar a_medias_multitarea
+wait 1500
+shot 02_multitarea
+same 01_multitarea 02_multitarea
+tap 160 240
+wait 1500
+bar off
+shot 02_app2
+same 01_app 02_app2
+# the same with the back gesture
+down 3 250
+move 150 254 140
+bar off
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1300
+bar atras_app
+wait 1500
+bar off
+shot 02_app3
+same 01_app 02_app3
+# the Control Centre and the player's page, over the app
+down 60 6
+move 60 300 200
+up
+wait 1500
+shot 03_cc
+bar off
+set blank 1
+wait 900
+set blank 0
+wait 900
+bar cc_abre icons
+down 160 440
+move 160 250 130
+up
+wait 1300
+bar cc
+wait 1500
+shot 03_cc2
+same 03_cc 03_cc2
+bar off
+down 160 470b
+move 160 60 160
+up
+wait 1500
+shot 03_app_cc
+same 01_app 03_app_cc
+down 260 6
+move 260 300 200
+up
+wait 1500
+shot 03_sonando
+bar off
+set blank 1
+wait 900
+set blank 0
+wait 900
+bar sonando_abre icons
+down 160 440
+move 160 250 130
+up
+wait 1300
+bar sonando
+wait 1500
+shot 03_sonando2
+same 03_sonando 03_sonando2 30 300
+bar off
+down 160 60
+move 160 400 200
+up
+wait 1500
+shot 03_app_sonando
+same 01_app 03_app_sonando
+# a question: it is still there, not answered, and can be answered
+set sas 482913
+wait 3700
+shot 04_pregunta
+bar off
+set blank 1
+wait 900
+set blank 0
+wait 900
+bar pregunta_abre icons
+down 160 440
+move 160 250 130
+up
+wait 1300
+bar pregunta
+wait 1500
+shot 04_pregunta2
+same 04_pregunta 04_pregunta2 30 265
+same 04_pregunta 04_pregunta2 320
+# a finger that was pulling the page with the question
+down 160 476b
+move 165 420b 160
+bar off
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1300
+wait 1500
+shot 04_pregunta3
+same 04_pregunta 04_pregunta3 30 265
+same 04_pregunta 04_pregunta3 320
+bar off
+set sas 0
+wait 1500
+shot 04_app
+same 01_app 04_app
+down 160 476b
+move 160 200 120
+up
+wait 1500
+shot 04_inicio
+same 00_inicio 04_inicio
+# a page that writes: what there was, and it goes on (the caret blinks: from below the field)
+tap 124 256
+wait 2500
+tap 160 284
+wait 1200
+tap 100 147
+wait 1200
+tap 17 342b
+wait 110
+tap 112 342b
+wait 4500
+shot 05_teclado
+bar off
+set blank 1
+wait 900
+set blank 0
+wait 900
+bar teclado_abre icons
+down 160 440
+move 160 250 130
+up
+wait 1300
+bar teclado
+wait 1500
+shot 05_teclado2
+same 05_teclado 05_teclado2 150
+bar off
+down 160 476b
+move 160 200 120
+up
+wait 1500
+shot 05_inicio
+same 00_inicio 05_inicio
+# a Store app: it has no bar of the system. Its page as it was, also when the library has let the player go on
+set ext 1
+wait 500
+shot 06_tienda
+bar off
+set blank 1
+wait 900
+set blank 0
+wait 900
+shot 06_bloqueo
+down 160 440
+move 160 250 130
+up
+wait 1300
+shot 06_tienda2
+same 06_tienda 06_tienda2 0
+set held 0
+bar off
+set blank 1
+wait 900
+set blank 0
+wait 900
+shot 06_bloqueo2
+down 160 440
+move 160 250 130
+up
+wait 1300
+set held 1
+wait 100
+shot 06_tienda3
+same 06_tienda 06_tienda3 0
+same 06_bloqueo 06_bloqueo2 0
+set ext 0
+wait 900
+shot 06_inicio
+same 00_inicio 06_inicio

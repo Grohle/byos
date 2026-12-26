@@ -67,6 +67,8 @@
  *  'P' presentar frames[0] (solo en captura)
  *  'H' retener: el hilo que presenta del reproductor espera
  *  'R' devolver (si venia de captura, se muestra frames[1])
+ *  'B' after 'H': the program that had the whole panel has ended and the shell has it again (as after 'C'); what that program left on
+ *      it stays there until the shell's first 'P'. An older library does nothing: capture stays 0, and it is 'R' and 'C' as before
  *  'O' redibujar la capa superpuesta sobre lo visible
  *  'L' (v6) reproducir la lista pedida en /tmp/hibymod_playreq; respuesta en /tmp/hibymod_playres
  *      (la atiende un hilo aparte; ver playctl.inc.c pc_play_list y docs/research_play_list.md)

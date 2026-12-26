@@ -15,12 +15,14 @@
  *   - nivel: hm_state.vu_l / vu_r (pico de cada escritura). Sin dato (DSD, libreria antigua) las
  *     agujas descansan; nunca se animan sin senal.
  *
- * Dibujo: todo lo estatico se pinta una vez al abrir en da_cold (img_under) junto con una mascara
- * de luz de 8 bits (da_light: bit 7 = luz de las lamparas de los VU, si no = filamentos). Cuando
- * cambia el calor de las valvulas, da_lit (img_app) = da_cold + rampa(mascara) en las filas con
- * luz. Cada fotograma solo restaura de da_lit y repinta lo que se mueve (agujas, nixies, mandos)
- * y presenta esas filas (present_rows). Memoria propia: mascara (~92 KB) y nixies (~16 KB), que se
- * devuelven al salir.
+ * Dibujo: todo lo estatico se pinta una vez al abrir en da_lit; las filas con luz quedan tambien
+ * apagadas en da_cold, junto con una mascara de luz de 8 bits (da_light: bit 7 = luz de las lamparas
+ * de los VU, si no = filamentos). Cuando cambia el calor de las valvulas, esas filas de da_lit =
+ * da_cold + rampa(mascara). Cada fotograma solo restaura de da_lit y repinta lo que se mueve
+ * (agujas, nixies, mandos) y presenta esas filas (present_rows). Todo en memoria propia (da_lit
+ * 300 KB, da_cold 183, mascara 92, nixies 16), que se devuelve al salir: hasta la 1.2.8 da_cold y
+ * da_lit eran img_under e img_app, y al volver de la multitarea o del centro de control, que los
+ * usan, la pantalla salia con trozos del inicio y de las tarjetas (dueno, 26-12).
  *
  * DA_RENDER_ONLY: solo el dibujo (tests/dacamp_render.c). */
 
@@ -46,6 +48,9 @@
 #define DA_KNOB_X1 254
 #define DA_KNOB_R 23
 #define DA_PWR_R 29
+#define DA_HEAD_Y0 30               /* what is painted again by itself: the header, the nixies, the needles and the controls. Each one */
+#define DA_HEAD_Y1 100              /* restores its rows from da_lit first, so nothing of it may stick out of them: it would pile up */
+#define DA_CTL_Y0 (DA_CTL_Y - 2 - DA_PWR_R - 12)      /* (the glow of the switch) */
 #define DA_L0 84                /* filas con luz (mascara) */
 #define DA_L1 YM(370)
 #define DA_NXN 4                /* tubos nixie */
@@ -82,7 +87,7 @@ static struct {
     int press;                  /* 0 nada, 1 interruptor, 2 ganancia, 3 filtro */
     double t_last;
 } DA;
-static uint16_t *da_cold, *da_lit;       /* img_under / img_app en el shell */
+static uint16_t *da_cold, *da_lit;       /* las filas con luz (desde DA_L0), apagadas; la pantalla entera sin lo que se mueve */
 static uint8_t *da_light;                /* (DA_L1 - DA_L0) * W */
 static uint8_t *da_nxg;                  /* 11 cifras (0-9 y punto): nucleo y halo, DA_NXTW x DA_NXTH cada una */
 static uint8_t da_lr[256], da_lg[256], da_lb[256];   /* rampa de luz (sumandos RGB565 por canal) */
@@ -174,17 +179,21 @@ static void da_line(uint16_t *d, float xa, float ya, float xb, float yb, float l
 {
     da_line_clip(d, xa, ya, xb, yb, lw, cr, cg, cb, a, 0, 0, W, H);
 }
-/* arco de grosor lw (angulos desde la vertical hacia arriba, en radianes, a0 < a1) */
+/* arco de grosor lw (angulos desde la vertical hacia arriba, en radianes, a0 < a1; a1 puede pasar de pi: hasta a0 + 2 pi, el circulo entero) */
 static void da_arc(uint16_t *d, float cx, float cy, float r, float lw, float a0, float a1, float cr, float cg, float cb, float a, int cy0, int cy1)
 {
-    int x0 = (int)(cx - r - lw - 2), x1 = (int)(cx + r + lw + 2), y0 = (int)(cy - r - lw - 2), y1 = (int)(cy + lw + 2);
+    const int all = a1 - a0 > 6.28f, low = all || a1 > 1.57f || a0 < -1.57f;                 /* low: baja del centro */
+    int x0 = (int)(cx - r - lw - 2), x1 = (int)(cx + r + lw + 2), y0 = (int)(cy - r - lw - 2), y1 = (int)(cy + (low ? r : 0) + lw + 2);
     if (x0 < 0) x0 = 0; if (x1 > W) x1 = W; if (y0 < cy0) y0 = cy0; if (y1 > cy1) y1 = cy1;
     for (int j = y0; j < y1; j++) for (int i = x0; i < x1; i++) {
-        float dx = i + .5f - cx, dy = j + .5f - cy, rr = sqrtf(dx * dx + dy * dy), ang = atan2f(dx, -dy);
-        if (ang < a0 - .02f || ang > a1 + .02f) continue;
-        float cov = da_cl(lw / 2 + .5f - fabsf(rr - r), 0, 1);
-        float ea = da_cl((ang - a0) * rr + .5f, 0, 1) * da_cl((a1 - ang) * rr + .5f, 0, 1);
-        if (cov * ea > 0) da_mix(d + j * W + i, cr, cg, cb, cov * ea * a);
+        float dx = i + .5f - cx, dy = j + .5f - cy, rr = sqrtf(dx * dx + dy * dy), cov = da_cl(lw / 2 + .5f - fabsf(rr - r), 0, 1);
+        if (cov <= 0) continue;
+        if (!all) {
+            float ang = atan2f(dx, -dy); if (ang < a0 - .02f) ang += 6.28319f;
+            if (ang > a1 + .02f) continue;
+            cov *= da_cl((ang - a0) * rr + .5f, 0, 1) * da_cl((a1 - ang) * rr + .5f, 0, 1);
+        }
+        if (cov > 0) da_mix(d + j * W + i, cr, cg, cb, cov * a);
     }
 }
 /* luz: suma v (0..127) a la mascara en (x, y) con el tipo dado (0 filamento, 128 lampara) */
@@ -643,7 +652,7 @@ static void da_power(uint16_t *d, float cx, float cy, float lit, int on, int pre
     /* simbolo: arco abierto arriba y palo */
     float gr = 200 - 30 * (1 - lit), gl = lit;
     float cr = gr + (255 - gr) * gl, cg = gr + (165 - gr) * gl, cb = gr + (80 - gr) * gl;
-    da_arc(d, cx, cy + 1.5f, r * .36f, 2.6f, -2.45f, 2.45f, cr, cg, cb, 1, 0, H);
+    da_arc(d, cx, cy + 1.5f, r * .36f, 2.6f, .69f, 6.28319f - .69f, cr, cg, cb, 1, 0, H);
     da_line(d, cx, cy - r * .48f, cx, cy - r * .06f, 2.6f, cr, cg, cb, 1);
     if (gl > .05f) for (int j = (int)(cy - r * .7f); j <= (int)(cy + r * .7f); j++) for (int i = (int)(cx - r * .7f); i <= (int)(cx + r * .7f); i++) {
         float dx = i + .5f - cx, dy = j + .5f - cy, e = fabsf(sqrtf(dx * dx + dy * dy) - r * .36f), v = expf(-e * e / 10) * gl * .5f;
@@ -660,8 +669,9 @@ static void da_tubes_all(uint16_t *d)
     da_tube(d, 1, 274, DA_CH_Y + 4, 22, 70);
 }
 /* todo lo que no se mueve: fondo, valvulas, chasis, visor y VU; y la mascara de luz */
-static void da_build_cold(uint16_t *d)
+static void da_build_cold(void)
 {
+    uint16_t *d = da_lit;
     if (da_light) memset(da_light, 0, (size_t)(DA_L1 - DA_L0) * W);
     da_draw_bg(d);
     da_chassis(d);
@@ -669,6 +679,7 @@ static void da_build_cold(uint16_t *d)
     da_nx_glyphs();
     da_nixie_static(d);
     da_vu_static(d, 0); da_vu_static(d, 1);
+    memcpy(da_cold, d + DA_L0 * W, (size_t)(DA_L1 - DA_L0) * W * 2);
 }
 /* rampas de luz: filamentos (de rojo oscuro a naranja segun el calor) y lamparas (crema) */
 static void da_build_lut(float wt, float wl)
@@ -685,11 +696,11 @@ static void da_build_lut(float wt, float wl)
         da_lr[i] = (uint8_t)(r / 8.2f + .5f); da_lg[i] = (uint8_t)(g / 4.05f + .5f); da_lb[i] = (uint8_t)(b / 8.2f + .5f);
     }
 }
-/* da_lit = da_cold + luz (filas con luz); el resto, copia */
+/* filas con luz: da_lit = da_cold + luz (el resto de da_lit no cambia nunca) */
 static void da_compose(float wt, float wl)
 {
     da_build_lut(wt, wl);
-    memcpy(da_lit, da_cold, (size_t)W * H * 2);
+    memcpy(da_lit + DA_L0 * W, da_cold, (size_t)(DA_L1 - DA_L0) * W * 2);
     if (!da_light || (wt < .004f && wl < .004f)) { DA.lut_wt = wt; DA.lut_wl = wl; return; }
     for (int y = DA_L0; y < DA_L1; y++) {
         const uint8_t *m = da_light + (size_t)(y - DA_L0) * W; uint16_t *o = da_lit + y * W;
@@ -1049,22 +1060,19 @@ static void da_full_frame(uint16_t *d)
     da_draw_dynamic(d, &DI);
     draw_toast(d);
 }
-#define DA_HEAD_Y0 30
-#define DA_HEAD_Y1 100
-#define DA_CTL_Y0 (DA_CH_B + 4)
 static void dac_app_at(int ix, int iy)
 {
     double t_open = now_ms();
     int self = app_by_id("dac");
     ps_start(); ps_load_ini(); ps_list_t = 0; ps_refresh(); audio_sync();
-    da_cold = img_under; da_lit = img_app; have_under = 0;
+    da_lit = malloc(HM_FRAME_BYTES); da_cold = malloc((size_t)(DA_L1 - DA_L0) * W * 2);
+    if (!da_lit || !da_cold) { free(da_lit); free(da_cold); da_lit = da_cold = 0; toast(tr("No se pudo abrir")); drain_until_up(); launcher_present(); return; }
     if (!da_light) da_light = calloc((size_t)(DA_L1 - DA_L0), W);
     memset(&DI, 0, sizeof DI); da_poll(&DI, 1); da_settle(&DI);
-    da_build_cold(da_cold); da_compose(DA.wt, DA.wl);
-    da_full_frame(img_app);                                      /* el primer fotograma, para el zoom */
+    da_build_cold(); da_compose(DA.wt, DA.wl);
+    da_full_frame(img_app); have_under = 0;                      /* el primer fotograma, para el zoom */
     render_launcher(img_base, now_ms());
     app_zoom_open(img_base, img_app, ix, iy);                    /* zoom desde el icono */
-    da_compose(DA.wt, DA.wl);                                    /* da_lit sin lo que se mueve */
     da_full_frame(fr0); present();
     lg("dac: abierta en %.0f ms (%s, usb %d, ordenador %d)", now_ms() - t_open, DI.on ? "DAC" : "apagado", DI.usb, DI.host);
     int gone = 0, tdown = 0, ttgt = 0, tsx = 0, tsy = 0;
@@ -1082,7 +1090,7 @@ static void dac_app_at(int ix, int iy)
         const char *pill, *help; int dot; da_status(&DI, &pill, &dot, &help);
         int tv = now_ms() < toast_until; double tu = tv ? toast_until : 0;
         if (mv & DA_M_WARM) {                                    /* calor: todo de nuevo */
-            da_compose(DA.wt, DA.wl); da_full_frame(fr0); DA_DIRTY(30, H);
+            da_compose(DA.wt, DA.wl); da_full_frame(fr0); DA_DIRTY(HM_SB_H, H);
         } else {
             if (pill != lpill || help != lhelp || dot != ldot || tu != ltu) {
                 da_restore(DA_HEAD_Y0, DA_HEAD_Y1); da_draw_head(fr0, &DI); draw_toast(fr0); DA_DIRTY(DA_HEAD_Y0, DA_HEAD_Y1);
@@ -1131,7 +1139,7 @@ static void dac_app_at(int ix, int iy)
         if (tdown) {
             if (abs(cur_x - tsx) > 14 || abs(cur_y - tsy) > 14) DA.press = da_hit(cur_x, cur_y) == ttgt ? ttgt : 0;
             if (!cur_down) {
-                int act = DA.press && ttgt; tdown = 0; DA.press = 0;
+                int act = DA.press && ttgt && !touch_cut; tdown = 0; DA.press = 0;
                 if (act) {
                     if (ttgt == 1) { da_power_toggle(); da_full_frame(fr0); present(); }
                     else if (ttgt == 2) da_gain_toggle();
@@ -1147,7 +1155,7 @@ static void dac_app_at(int ix, int iy)
         render_launcher(img_base, now_ms());
         app_zoom_close(img_base, img_app, ix, iy);
     }
-    free(da_light); da_light = 0; free(da_nxg); da_nxg = 0;
+    free(da_light); da_light = 0; free(da_nxg); da_nxg = 0; free(da_lit); free(da_cold); da_lit = da_cold = 0;
     have_under = 0;
     drain_until_up();
     launcher_present();

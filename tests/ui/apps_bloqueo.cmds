@@ -1,0 +1,512 @@
+# The panel goes off while a finger has something with it, and the finger leaves in the dark: when it is unlocked nothing has changed. Going
+# back, the switcher, the panel or the player on their way, a menu, the page of a book... are as they were before that finger; a list is where it
+# was left. The lock screen gives whoever had the finger the end of its gesture (lock.inc.c, lk_syn_cancel)
+set lock 1
+set music 0
+set hiby 0
+wait 500
+shot 00_inicio
+# the home: the panel and the player that were coming, the switcher, another page, an icon that has been held, and one on its way
+down 60 6
+move 60 260 160
+hold 60
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1500
+shot 01_cc
+same 00_inicio 01_cc
+down 260 6
+move 260 300 160
+hold 60
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1500
+shot 01_reproductor
+same 00_inicio 01_reproductor
+down 160 476b
+move 165 400b 160
+hold 60
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1500
+shot 01_multitarea
+same 00_inicio 01_multitarea
+set widgets 1
+down 60 330
+move 280 334 200
+hold 60
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1500
+shot 01_pagina
+same 00_inicio 01_pagina
+set widgets 0
+down 124 92
+move 124 92 10
+hold 550
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1500
+shot 01_icono
+same 00_inicio 01_icono
+# (moving one starts the edit mode: it goes on, with the icon where it was)
+down 124 92
+wait 1200
+up
+wait 700
+shot 01_editando
+down 124 92
+hold 220
+move 200 330 260
+hold 60
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1500
+down 160 476b
+move 160 200 120
+up
+wait 1500
+shot 01_inicio
+same 00_inicio 01_inicio
+# over an app: back, the panel and the player that were coming, its own list
+tap 53 74
+wait 1500
+shot 02_app
+down 3 250
+move 170 254 160
+hold 60
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1500
+shot 02_atras
+same 02_app 02_atras
+down 55 250
+move 230 254 160
+hold 60
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1500
+shot 02_atras_ancho
+same 02_app 02_atras_ancho
+down 316 250
+move 150 254 160
+hold 60
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1500
+shot 02_atras_derecha
+same 02_app 02_atras_derecha
+down 60 6
+move 60 260 160
+hold 60
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1500
+shot 02_cc
+same 02_app 02_cc
+down 260 6
+move 260 300 160
+hold 60
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1500
+shot 02_reproductor
+same 02_app 02_reproductor
+# a list that was following the finger stays where the finger left it
+down 160 400b
+move 160 250b 200
+hold 200
+up
+wait 3000
+shot 02_lista
+down 160 200
+move 160 440 100
+up
+wait 3000
+shot 02_app2
+same 02_app 02_app2
+down 160 400b
+move 160 250b 200
+hold 200
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 3000
+shot 02_lista2
+same 02_lista 02_lista2
+down 160 200
+move 160 440 100
+up
+wait 3000
+# the Control Centre and the player's page, that were leaving
+down 60 6
+move 60 300 200
+up
+wait 1500
+shot 03_cc
+down 160 470b
+move 160 200b 160
+hold 60
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1500
+shot 03_cc2
+same 03_cc 03_cc2
+down 160 470b
+move 160 60 160
+up
+wait 1500
+down 260 6
+move 260 300 200
+up
+wait 1500
+shot 03_reproductor
+down 160 60
+move 160 300 160
+hold 60
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1500
+shot 03_reproductor2
+same 03_reproductor 03_reproductor2 30 300
+down 160 100
+move 165 330 160
+hold 60
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1500
+shot 03_reproductor3
+same 03_reproductor 03_reproductor3 30 300
+down 160 60
+move 160 400 200
+up
+wait 1500
+shot 03_app
+same 02_app 03_app
+# a card of the switcher that was on its way out, and the row that was following the finger
+down 160 476b
+move 172 290b 260
+hold 900
+up
+wait 1200
+shot 04_multitarea
+down 160 240
+move 160 60 160
+hold 60
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1500
+shot 04_tarjeta
+same 04_multitarea 04_tarjeta
+down 160 240
+move 290 240 160
+hold 60
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1500
+shot 04_fila
+same 04_multitarea 04_fila
+tap 160 240
+wait 1500
+shot 04_app
+same 02_app 04_app
+down 160 476b
+move 160 200 120
+up
+wait 1500
+shot 04_inicio
+same 00_inicio 04_inicio
+# questions and menus: outside them, on them, and one that was being taken down
+tap 232 419b
+wait 1500
+tap 160 285
+wait 1200
+down 160 250
+hold 600
+up
+wait 4500
+shot 05_menu
+down 160 60
+move 160 60 10
+hold 200
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1500
+shot 05_fuera
+same 05_menu 05_fuera
+down 160 200
+move 160 330 160
+hold 60
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1500
+shot 05_baja
+same 05_menu 05_baja
+down 120 263b
+move 120 263b 10
+hold 200
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1500
+shot 05_encima
+same 05_menu 05_encima
+down 160 476b
+move 160 200 120
+up
+wait 1500
+shot 05_inicio
+same 00_inicio 05_inicio
+# the menu of an icon
+down 124 92
+wait 600
+up
+wait 900
+shot 05_icono
+down 200 150
+move 200 170 60
+hold 200
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1500
+shot 05_icono2
+same 05_icono 05_icono2
+tap 160 380b
+wait 900
+shot 05_inicio2
+same 00_inicio 05_inicio2
+# a book: a page half way, pulled down, its contents and its themes
+tap 88 419b
+wait 1200
+tap 100 200
+wait 1500
+shot 06_libro
+down 260 240
+move 60 244 160
+hold 60
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1500
+shot 06_pagina
+same 06_libro 06_pagina
+down 160 150
+move 170 330 160
+hold 60
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1500
+shot 06_baja
+same 06_libro 06_baja
+tap 160 240
+wait 500
+tap 290 440b
+wait 700
+tap 160 330b
+wait 1500
+shot 06_indice
+down 160 60
+move 160 300 160
+hold 60
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1500
+shot 06_indice2
+same 06_indice 06_indice2
+down 4 250
+move 200 250 140
+up
+wait 900
+tap 160 240
+wait 700
+tap 290 440b
+wait 700
+tap 200 390b
+wait 1200
+shot 06_temas
+down 160 260b
+move 160 400b 160
+hold 60
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1500
+shot 06_temas2
+same 06_temas 06_temas2
+down 160 476b
+move 160 200 120
+up
+wait 1500
+shot 06_inicio
+same 00_inicio 06_inicio

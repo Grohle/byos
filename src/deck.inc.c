@@ -22,6 +22,7 @@ static struct {
     int top;                             /* the card that goes over the other */
     struct sprite name[2]; int named[2];
     double last;
+    uint32_t gen;                        /* the bar of the last frame (sbl_gen) */
 } dk;
 static uint16_t *dk_player;              /* the page of Now Playing for its card */
 
@@ -52,7 +53,13 @@ static void dk_ready(int i)
 static void dk_name(int i)
 {
     int pl = i == 1 || dk.player_first; if (dk.named[i]) return;
+    free(dk.name[i].rgb); free(dk.name[i].a); memset(&dk.name[i], 0, sizeof dk.name[i]);       /* the one of the last time (dk_begin keeps it) */
     text_sprite(&dk.name[i], pl ? tr("Reproduciendo") : dk.app >= 0 ? app_label(dk.app) : tr("HiBy"), 13, 0xFFFF, 1); dk.named[i] = 1;
+}
+/* the home out of focus behind the cards, without the icons of its bar: they are not part of it (window.inc.c) */
+static void dk_soft(uint16_t *home, uint16_t *soft)
+{
+    win_bars(home, 0); win_swap(home); glass_blur(home, soft, DK_LIGHT, 256, 0, H); win_swap(home); have_under = 0;
 }
 /* page: the app's last picture (0: only the player); app: which one; the pages stay where they are, the caller's */
 static void dk_begin(const uint16_t *home, const uint16_t *soft, const uint16_t *page, int app)
@@ -60,7 +67,7 @@ static void dk_begin(const uint16_t *home, const uint16_t *soft, const uint16_t 
     struct sprite n0 = dk.name[0], n1 = dk.name[1];
     memset(&dk, 0, sizeof dk); dk.name[0] = n0; dk.name[1] = n1;
     dk.b.home = home; dk.b.soft = soft; dk.b.k = 0; dk.small = img_app; dk.app = app;
-    dk.pic[0] = page; dk.n = 1; if (page) win_bar_of(page);
+    dk.pic[0] = page; dk.n = 1; win_bars(home, page);
     dk.off = spr_make(0, 0, .42f, .86f); dk.lab = spr_make(0, 0, .25f, 1);
     for (int i = 0; i < 2; i++) { dk.x[i] = spr_make(0, 0, .40f, .80f); dk.y[i] = spr_make(0, 0, .40f, .80f); dk.s[i] = spr_make(CARD_S, CARD_S, .38f, .74f); }
 }
@@ -81,6 +88,7 @@ static void dk_card(int i)
     if (cx + w / 2 < 0 || cx - w / 2 > W || cy + h / 2 < 0 || cy - h / 2 > H) return;
     if (dk.ready[i] && fabsf(s - CARD_S) < DK_NEAR) {
         layer_pitch = CARD_W; layer_blit(fr0, dk.small + i * CARD_W * CARD_H, 0, 0, CARD_W, CARD_H, win_r(CARD_W), cx, cy, 1, 1, 255, 0, 0, H); layer_pitch = W;
+        win_at(dk.pic[i], cx - w / 2, cy - h / 2, w, h, win_r(w));
     } else win_page(fr0, dk.pic[i], cx - w / 2, cy - h / 2, w, h, win_r(w), 255);
     if (dk.lab.x > .02f) {
         dk_name(i); const struct sprite *t = &dk.name[i]; int pl = i == 1 || dk.player_first, a = pl ? app_by_id("nowplaying") : dk.app, al = dk.lab.x >= 1 ? 255 : (int)(255 * dk.lab.x);
@@ -94,8 +102,9 @@ static void dk_draw(void)
     float cx, cy, w = W * dk.s[0].x, h = H * dk.s[0].x; dk_place(0, &cx, &cy);
     if (dk.n > 1 && dk.top != 0) back_draw(fr0, &dk.b, 0, 0, 0, 0, 0); else back_draw(fr0, &dk.b, cx - w / 2, cy - h / 2, w, h, win_r(w));
     for (int k = 0; k < dk.n; k++) dk_card(k == 0 ? (dk.n > 1 ? !dk.top : 0) : dk.top);
-    win_present();
+    win_show(); dk.gen = sbl_gen;
 }
+static void dk_still(void) { sbl_sample(); if (dk.gen != sbl_gen) dk_draw(); }      /* nothing moves: a new minute, the volume, the battery */
 /* one step of everything that moves; 0: all at rest */
 static int dk_step(float dt)
 {
@@ -103,6 +112,12 @@ static int dk_step(float dt)
     for (int i = 0; i < 2; i++) m |= spr_tick(&dk.x[i], dt, .3f) | spr_tick(&dk.y[i], dt, .3f) | spr_tick(&dk.s[i], dt, .0015f);
     return m;
 }
+/* every card to its own place in the row, whatever the finger left */
+static void dk_rest(void) { for (int i = 0; i < 2; i++) { dk.x[i].to = dk.y[i].to = 0; dk.s[i].to = CARD_S; } }
+/* a place along the row: past its ends it gives */
+static float dk_along(float o) { const float hi = dk.n - 1; return o < 0 ? rb_give(o * CARD_GAP, W) / CARD_GAP : o > hi ? hi + rb_give((o - hi) * CARD_GAP, W) / CARD_GAP : o; }
+/* the finger lets the row go: the nearest card, with the speed it had */
+static void dk_snap(float vx) { dk.off.to = dk.off.x + vx / CARD_GAP * .16f > .5f && dk.n > 1; dk.off.v = vx / CARD_GAP; }
 static void dk_play(void) { dk.last = 0; int m; do { m = dk_step(mo_dt(&dk.last)); dk_draw(); } while (m); }
 
 /* ---- the finger from the bar up. Returns what to do when it leaves */
@@ -118,7 +133,7 @@ static void dk_follow(int sx, int sy)                    /* card 0 where the fin
 }
 static int dk_drag(int sx, int sy)
 {
-    struct pkt p; double t0 = now_ms(), still = 0, ht[16]; int hx[16], hy[16], hn = 0, armed = 0, up = 0; float vx = 0, vy = 0;
+    struct pkt p; double t0 = now_ms(), still = 0, ht[16]; int hx[16], hy[16], hn = 0, armed = 0, up = 0, ax = 0, ay = 0; float vx = 0, vy = 0;
     dk.s[0].x = 1; dk.y[0].x = H / 2.f - CARD_CY;
     spr_kind(&dk.s[0], .13f, 1); spr_kind(&dk.x[0], .13f, 1); spr_kind(&dk.y[0], .13f, 1);
     dk.last = now_ms() - 16;
@@ -139,23 +154,24 @@ static int dk_drag(int sx, int sy)
         if (!armed && !up) {
             if (d > H * .075f && t - t0 > 90 && fabsf(vx) + fabsf(vy) < 260) {
                 if (!still) still = t;
-                else if (t - still > SW_HOLD_MS) {       /* it stopped: the other card comes in */
-                    armed = 1; lg("multitarea armada"); dk_ready(0);
+                else if (t - still > SW_HOLD_MS) {       /* it stopped: the other card comes in and this one goes to its place beside it */
+                    armed = 1; ax = cur_x; ay = cur_y; lg("multitarea armada"); dk_ready(0); dk_rest();
+                    spr_kind(&dk.s[0], .32f, .74f); spr_kind(&dk.x[0], .32f, .80f); spr_kind(&dk.y[0], .32f, .80f);
                     if (dk_add_player()) { dk.x[1] = spr_make(-90, 0, .42f, .80f); dk.last = now_ms() - 16; }
                     dk.lab.to = 1;
                 }
             } else still = 0;
         }
-        dk_follow(sx, sy);
-        if (armed) {                                     /* the finger still leads, but the card is already in the carousel */
-            spr_kind(&dk.s[0], .30f, .72f); dk.s[0].to = CARD_S;
-            dk.y[0].to = (dk.y[0].to) * .35f; spr_kind(&dk.y[0], .20f, .9f);
+        if (!armed) dk_follow(sx, sy);
+        else if (!up) {                                  /* they are in the row, the finger stays: it takes the whole row along, and up or down a little */
+            dk.off.x = dk.off.to = dk_along((cur_x - ax) / CARD_GAP); dk.off.v = 0;
+            dk.y[0].to = dk.y[1].to = rb_give(cur_y - ay, 40);
         }
         int m = dk_step(mo_dt(&dk.last));
-        if (m || got) dk_draw(); else if (!up) msleep(4);
+        if (m || got) dk_draw(); else if (!up) { msleep(4); dk_still(); }
     }
     for (int i = 0; i < 2; i++) { spr_kind(&dk.s[i], .38f, .78f); spr_kind(&dk.x[i], .42f, .80f); spr_kind(&dk.y[i], .42f, .80f); }
-    if (armed) return DK_DECK;
+    if (armed) { dk_snap(vx); return DK_DECK; }          /* (dk_run puts the cards at rest) */
     double all = now_ms() - t0; int d = sy - cur_y;      /* a very short swipe has few points: its mean counts too */
     int fling = vy < -450 || (d > 40 && all > 0 && d / all > .45);
     lg("gesto: suelta a %d px, %.0f px/s", d, vy);
@@ -181,15 +197,15 @@ static void dk_home(int hand)
 static void home_reveal(const uint16_t *home, const uint16_t *soft, int k0)
 {
     struct wback b = { home, soft, k0 }; struct spr s = spr_make((float)k0, 32, .34f, 1);
-    double last = 0; int m;
-    do { m = spr_tick(&s, mo_dt(&last), .5f); b.k = (int)(s.x + .5f); back_draw(fr0, &b, 0, 0, 0, 0, 0); win_present(); } while (m);
+    double last = 0; int m; win_bars(home, 0);
+    do { m = spr_tick(&s, mo_dt(&last), .5f); b.k = (int)(s.x + .5f); back_draw(fr0, &b, 0, 0, 0, 0, 0); win_show(); } while (m);
 }
 
 /* ---- the switcher at rest. Returns SW_*; the card that was chosen already fills the screen */
 enum { SW_HOME, SW_APP, SW_PLAYER, SW_CLOSED };
 static void dk_open(int i)
 {
-    dk.top = i; dk.lab.to = 0;
+    dk.top = i; dk.lab.to = 0; win_bars(0, dk.pic[i]);
     dk.s[i].to = 1; dk.x[i].to = -(dk.off.x - i) * CARD_GAP; dk.y[i].to = H / 2.f - CARD_CY; dk.off.to = dk.off.x; dk.off.v = 0;
     if (dk.n > 1) dk.x[!i].to = i ? W * .7f : -W * .7f;
     spr_kind(&dk.s[i], .38f, .90f); spr_kind(&dk.x[i], .38f, .92f); spr_kind(&dk.y[i], .38f, .92f);
@@ -197,33 +213,32 @@ static void dk_open(int i)
 }
 static int dk_run(int has_app)
 {
-    struct pkt p; int res = -1, moving = 1, was = 0; dk.last = now_ms() - 16; dk.lab.to = 1; dk_ready(0);
+    struct pkt p; int res = -1, moving = 1, was = 0; dk.last = now_ms() - 16; dk.lab.to = 1; dk_ready(0); dk_rest();
     int hit = -1, mode = 0, tx = 0, ty = 0; float o0 = 0, vx = 0, vy = 0; double ht[8]; int hx[8], hy[8], hn = 0;
     while (res < 0) {
-        int got = read_pkt(&p, moving || was ? 0 : 300), dn = got && p.down;
-        while (got && p.down && read_pkt(&p, 0)) {}
+        int got = GRABBED(was && mode, read_pkt(&p, moving || was ? 0 : 300)), dn = got && p.down;
+        while (got && p.down && GRABBED(was && mode, read_pkt(&p, 0))) {}
         if (dn && !was) {                     /* a finger lands (it catches the cards in motion) */
             was = 1; mode = 0; tx = cur_x; ty = cur_y; o0 = dk.off.x; hit = -1; hn = 0;
             if (ty >= YB(456)) { res = SW_HOME; break; }
             for (int i = 0; i < dk.n; i++) { float cx, cy; dk_place(i, &cx, &cy); if (fabsf(tx - cx) < CARD_W / 2.f && ty > cy - CARD_H / 2.f - 30 && ty < cy + CARD_H / 2.f) hit = i; }
         }
         if (was && cur_down) {
+            if (touch_cut == 1) continue;
             double t = now_ms(); ht[hn & 7] = t; hx[hn & 7] = cur_x; hy[hn & 7] = cur_y; hn++;
             vx = vy = 0; for (int k = hn - 1 < 7 ? hn - 1 : 7; k > 0; k--) { int i = (hn - 1 - k) & 7, l = (hn - 1) & 7; double q = ht[l] - ht[i]; if (q <= 90) { if (q >= 12) { vx = (float)((hx[l] - hx[i]) * 1000 / q); vy = (float)((hy[l] - hy[i]) * 1000 / q); } break; } }
             int dx = cur_x - tx, dy = cur_y - ty;
             if (!mode && (abs(dx) > 9 || abs(dy) > 9)) { mode = abs(dx) >= abs(dy) ? 1 : hit >= 0 ? 2 : 3; tx = cur_x; ty = cur_y; dx = dy = 0; o0 = dk.off.x; if (mode == 2) { dk.top = hit; ty = (int)(cur_y - dk.y[hit].x); } }
             if (mode == 1) {
-                float o = o0 + dx / CARD_GAP, hi = dk.n - 1;
-                o = o < 0 ? rb_give(o * CARD_GAP, W) / CARD_GAP : o > hi ? hi + rb_give((o - hi) * CARD_GAP, W) / CARD_GAP : o;
-                dk.off.x = dk.off.to = o; dk.off.v = 0; moving = 1;
+                dk.off.x = dk.off.to = dk_along(o0 + dx / CARD_GAP); dk.off.v = 0; moving = 1;
             } else if (mode == 2) {
                 float l = dy; if (l < 0 && !(hit == 0 && has_app)) l = rb_give(l, H * .35f); if (l > 0) l = rb_give(l, H * .8f);
                 dk.y[hit].x = dk.y[hit].to = l; dk.y[hit].v = 0; moving = 1;
             }
         } else if (was) {                                /* it leaves */
-            was = 0;
+            was = 0; if (touch_cut) { vx = vy = 0; if (!mode) continue; }
             if (mode == 1) {
-                float o = dk.off.x + vx / CARD_GAP * .16f; int to = o > .5f && dk.n > 1; dk.off.to = to; dk.off.v = vx / CARD_GAP; moving = 1;
+                dk_snap(vx); moving = 1;
             } else if (mode == 2) {
                 float l = dk.y[hit].x; dk.y[hit].v = vy;
                 if (hit == 0 && has_app && l < 0 && (l < -H * .23f || vy < -600)) {           /* thrown away: closed */
@@ -237,7 +252,8 @@ static int dk_run(int has_app)
             }
         }
         if (res >= 0) break;
-        if (moving || got) { moving = dk_step(mo_dt(&dk.last)); dk_draw(); } else dk.last = now_ms() - 16;
+        if (moving || got) { moving = dk_step(mo_dt(&dk.last)); dk_draw(); }
+        else { if (was) msleep(4); dk_still(); dk.last = now_ms() - 16; }      /* (a finger that rests on a card) */
     }
     return res;
 }

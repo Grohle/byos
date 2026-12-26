@@ -1,0 +1,96 @@
+# Books: the catalogues and their addresses, a book's menu, its controls, contents and themes. From the last one of each the home gesture:
+# the bar keeps still, and the home is as it was
+wait 500
+shot 00_inicio
+# catalogo
+tap 88 419b
+wait 1200
+tap 267 440b
+wait 1500
+tap 230 116
+wait 1500
+tap 60 152
+wait 1200
+shot catalogo_01_catalogos
+tap 100 167
+wait 1200
+shot catalogo_02
+tap 100 300
+wait 300
+shot catalogo_03
+bar catalogo_fuera
+down 160 476b
+move 160 200 120
+up
+wait 1500
+bar off
+shot catalogo_inicio
+same 00_inicio catalogo_inicio
+# libro_menu
+tap 88 419b
+wait 1200
+down 100 200
+hold 800
+up
+wait 700
+shot libro_menu_01_menu
+tap 160 60
+wait 900
+tap 160 440b
+wait 1200
+down 100 200
+hold 800
+up
+wait 700
+shot libro_menu_02_audiolibro
+tap 160 60
+wait 700
+tap 100 200
+wait 1200
+shot libro_menu_03_libro
+tap 296 60
+wait 900
+shot libro_menu_04
+bar libro_menu_fuera
+down 160 476b
+move 160 200 120
+up
+wait 1500
+bar off
+shot libro_menu_inicio
+same 00_inicio libro_menu_inicio
+# libros
+tap 88 419b
+wait 1200
+tap 100 200
+wait 1200
+tap 160 240
+wait 600
+shot libros_01_mandos
+tap 290 440b
+wait 700
+shot libros_02_menu
+tap 200 345
+wait 900
+shot libros_03_contenido
+tap 284 60
+wait 900
+shot libros_04
+tap 290 440b
+wait 700
+tap 200 390
+wait 900
+shot libros_05_temas
+down 160 350
+move 160 280 200
+up
+wait 700
+shot libros_06_temas_abajo
+bar libros_fuera
+down 160 476b
+move 160 200 120
+up
+wait 1500
+bar off
+shot libros_inicio
+same 00_inicio libros_inicio

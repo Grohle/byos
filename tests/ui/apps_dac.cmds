@@ -20,3 +20,24 @@ up
 wait 1000
 stop
 shot 02_inicio
+# the knobs turned a few times: what is painted again by itself leaves nothing behind (its glow used to pile up over the
+# switch). Then the gesture given up half way, that paints the whole page
+tap 53 256
+wait 3500
+tap 70 404
+wait 900
+tap 250 404
+wait 900
+tap 70 404
+wait 900
+tap 250 404
+wait 4000
+shot 03_mandos
+down 160 476b
+move 166 440b 200
+wait 60
+move 164 466b 100
+up
+wait 1200
+shot 04_entera
+same 03_mandos 04_entera

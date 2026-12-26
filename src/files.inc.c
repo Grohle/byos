@@ -316,7 +316,7 @@ static void fs_modal_frame(const uint16_t *under, const uint16_t *top, int off) 
 static void fs_modal(const uint16_t *under, const uint16_t *top, int dir)
 {
     const float end = dir > 0 ? 0 : H;
-    struct spr s = spr_make(H - end, dir > 0 ? 0 : FS_OUT, dir > 0 ? 0.42f : 0.36f, 1); double last = now_ms() - 16;
+    struct spr s = spr_make(home_left ? end : H - end, home_left ? end : dir > 0 ? 0 : FS_OUT, dir > 0 ? 0.42f : 0.36f, 1); double last = now_ms() - 16;      /* (home_left: nobody sees it) */
     int go = 1, held = cur_down, hurry = 0;
     while (go) {
         go = spr_tick(&s, mo_dt(&last), 0.7f) && (dir > 0 || s.x < H);
@@ -565,7 +565,7 @@ static void iv_swipe(int sx)                   /* the finger takes them sideways
     struct pkt p; int idle = 0; fl_rebase(&iv_f, cur_x > sx ? sx + 6 : sx - 6); fl_drag(&iv_f, cur_x);
     while (cur_down) {
         iv_pump(0); const int an = iv_anim(); iv_draw(fr0); present();
-        if (read_pkt(&p, an ? 0 : 1000)) { while (cur_down && read_pkt(&p, 0)) {} fl_drag(&iv_f, cur_x); idle = 0; } else if (!an && ++idle >= 4) break;
+        if (GRABBED(1, read_pkt(&p, an ? 0 : 1000))) { while (cur_down && GRABBED(1, read_pkt(&p, 0))) {} fl_drag(&iv_f, cur_x); idle = 0; } else if (!an && ++idle >= 4) break;
     }
     const float x = iv_f.pos, far = (W + IV_GAP) / 2.f; fl_lift(&iv_f); float v = iv_f.vel;
     const int dir = v > .25f ? 1 : v < -.25f ? -1 : x > far ? 1 : x < -far ? -1 : 0;
@@ -601,7 +601,7 @@ static void image_viewer(int idx)
         iv_check();
         if (r == LT_BACK || (r == LT_TAP && hot)) break;
         if (r == LT_TAP && !caught) iv_on = !iv_on;
-        if (r == LT_NONE && (iv_v.pos < -64 || (iv_v.pos < -20 && iv_v.vel < -.5f))) { down = 1; break; }
+        if (r == LT_NONE && !touch_cut && (iv_v.pos < -64 || (iv_v.pos < -20 && iv_v.vel < -.5f))) { down = 1; break; }
     }
     iv_stop(); if (fs_gone) return;
     if (!down) { memcpy(img_under, fr0, HM_FRAME_BYTES); have_under = 0; fs_uncover(iv_p[1].i); return; }
@@ -637,8 +637,9 @@ static void tx_touched(void *u, int lit)                    /* ls_touch */
     const int hot = *(int *)u; mt_moved();
     if (hot) { tx_hot = lit ? hot : 0; tx_head(fr0); tx_hot = 0; dirty_y0 = 0; }
 }
-/* it comes in over the list (fr0) and leaves its last picture there (or it went home: fs_gone) */
-static void text_editor(const char *path, const char *name)
+static uint32_t tx_sum; static int tx_len;                  /* the text as it is in the file */
+static int tx_lose(void) { return mt.sum != tx_sum || mt.len != tx_len; }
+static void tx_run(const char *path, const char *name)
 {
     static char *buf; if (!buf) buf = lazy_alloc((void **)&buf, TXT_CAP, 0);
     if (!buf) { toast(tr("No se pudo abrir")); return; }
@@ -651,7 +652,7 @@ static void text_editor(const char *path, const char *name)
     kb_layer = 0; kb_shift = 0; kb_layout(tr("intro"));
     memcpy(img_under, fr0, HM_FRAME_BYTES); have_under = 0; tx_redraw(img_base, -1);
     page_slide(img_under, img_base, W, 0, fs_slide_frame); sb_flash(&mt.f);
-    uint32_t kept = mt.sum; int kept_n = mt.len, need = 1, at = 0, hot = 0; const int self = app_by_id("files"); struct pkt p;
+    tx_sum = mt.sum; tx_len = mt.len; int need = 1, at = 0, hot = 0; const int self = app_by_id("files"); struct pkt p;
     struct ltouch lt = { .f = &mt.f, .draw = tx_touched, .u = &hot, .top = TX_Y, .back = 1 };
     for (;;) {
         const int mv = fl_step(&mt.f) && fl_px(&mt.f) != at;
@@ -662,30 +663,29 @@ static void text_editor(const char *path, const char *name)
         if (!p.down) continue;
         kb_map(&p);
         const int sx = p.x, sy = p.y, hy = p.y - kb_pg; int home = 0;
-        #define TX_DIRTY (mt.sum != kept || mt.len != kept_n)
         if (mt.edit && sy >= KB_Y) {
             const int r = kb_touch(&p, &mt.e, fr0, tx_redraw, 1); mt_prep(); at = fl_px(&mt.f);
             if (r != K_HOME) continue;
             home = 1;                                     /* inicio con el teclado abierto */
-        } else if (TX_DIRTY && sy >= YB(456)) {           /* desde abajo, con cambios: antes de ir al inicio se pregunta */
-            double tw = now_ms();
-            while (cur_down && !home && now_ms() - tw < 400) { read_pkt(&p, 20); if (hy - cur_y > 12) home = 1; }
+        } else if (tx_lose() && sy >= YB(456)) {           /* desde abajo, con cambios: antes de ir al inicio se pregunta */
+            if (bar_up(hy) <= 0) continue;
+            home = 1;
         }
         if (home) {
             need = 1;
-            if (TX_DIRTY && !confirm(tr("Hay cambios sin guardar"), tr("Descartar cambios"))) { drain_until_up(); continue; }
+            if (tx_lose() && !ask_lose()) { drain_until_up(); continue; }
             tx_redraw(fr0, -1);
             if (own_home_gesture(sx, hy, self)) { if (mt.edit) kb_end(); fs_gone = 1; return; }
             continue;
         }
         hot = sy < 30 || sy >= 86 ? 0 : sx < 90 ? 1 : sx > W - 110 && !tx_ro ? 2 : 0;
-        lt.press = hot != 0; lt.bot = mt_foot() < H ? mt_foot() : 0; lt.self = TX_DIRTY ? -1 : self;
+        lt.press = hot != 0; lt.bot = mt_foot() < H ? mt_foot() : 0; lt.self = tx_lose() ? -1 : self;
         const int r = ls_touch(&lt, sx, sy);
         if (r == LT_HOME) { if (mt.edit) kb_end(); fs_gone = 1; return; }
         if (r == LT_NONE) { need = 2; continue; }
         need = 1;
         if (r == LT_BACK || hot == 1) {
-            if (TX_DIRTY && !confirm(tr("Hay cambios sin guardar"), tr("Descartar cambios"))) continue;
+            if (tx_lose() && !ask_lose()) continue;
             if (mt.edit) kb_end();                         /* the keyboard goes with the page */
             return;
         }
@@ -698,7 +698,7 @@ static void text_editor(const char *path, const char *name)
             else {   /* guardar: fichero temporal y renombrado (nunca se queda a medias) */
                 char tmp[820]; snprintf(tmp, sizeof tmp, "%s.hibymod_tmp", path);
                 int o = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-                if (o >= 0 && write(o, mt.e.b, mt.e.len) == mt.e.len && !fsync(o) && !close(o) && !rename(tmp, path)) { kept = mt.sum; kept_n = mt.len; toast(tr("Guardado")); }
+                if (o >= 0 && write(o, mt.e.b, mt.e.len) == mt.e.len && !fsync(o) && !close(o) && !rename(tmp, path)) { tx_sum = mt.sum; tx_len = mt.len; toast(tr("Guardado")); }
                 else { if (o >= 0) close(o); unlink(tmp); toast(tr("No se pudo guardar")); }
                 kb_ctx(&mt.e, fr0, tx_redraw); kb_hide(); kb_end();   /* el teclado se va deslizandose */
                 mt.edit = 0;
@@ -707,7 +707,13 @@ static void text_editor(const char *path, const char *name)
         }
         if (mt.edit && sy >= TX_Y && sy < KB_Y) { mt_tap(sx, sy); if (kb_off) kb_reveal(fr0, tx_redraw); }      /* colocar el cursor */
     }
-    #undef TX_DIRTY
+}
+/* it comes in over the list (fr0) and leaves its last picture there (or it went home: fs_gone) */
+static void text_editor(const char *path, const char *name)
+{
+    int (*lose)(void) = home_lose; home_lose = tx_lose; tx_sum = mt.sum; tx_len = mt.len; ed_open++;
+    tx_run(path, name);
+    home_lose = lose; ed_open--;
 }
 
 /* ------------------------------------------------------------------ app */

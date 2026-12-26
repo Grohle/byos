@@ -226,9 +226,9 @@ static void launch_app_body(int a, int ix, int iy);
 static void app_exit_release(void);    /* syspop.inc.c: lo que la app usaba vuelve al sistema */
 static void launch_app(int a, int ix, int iy)
 {
-    hb_apps++; hb_after = now_ms() + 330; hi_reset(); V.lift_app = -1; V.hidden_app = a;
+    const int was = hb_self; hb_apps++; hb_self = a; hb_after = now_ms() + 330; hi_reset(); V.lift_app = -1; V.hidden_app = a;
     launch_app_body(a, ix, iy);
-    V.hidden_app = -1; hb_apps--;
+    V.hidden_app = -1; hb_apps--; hb_self = was;
     app_exit_release();
 }
 static void launch_app_body(int a, int ix, int iy)
@@ -272,6 +272,7 @@ static void launch_app_body(int a, int ix, int iy)
     render_launcher(img_base, now_ms());
     int have = app_cache(a, 0);
     if (!have) memset(img_app, 0, sizeof img_app);   /* las pantallas de HiBy son negras */
+    if (pgv_black(img_app)) memcpy(img_app, sb_source(), HM_SB_H * W * 2);      /* (its bar, the one of now: not that of the last time, nor none) */
     nav_app = a;
     nav_start(NAV_APP);
     double t0 = now_ms();
@@ -425,6 +426,7 @@ static int home_menu(int a, int ix, int iy, const char **rows, int n, int red)
         if (!got) continue;
         int row = cur_x >= x && cur_x < x + w && cur_y >= y + 4 && cur_y < y + 4 + n * HM_ROW ? (cur_y - y - 4) / HM_ROW : -1;
         if (p.down) { press = row; continue; }
+        if (touch_cut) { press = -1; continue; }
         r = row; press = -1; up.to = 1;                            /* it goes back into the icon */
         spr_kind(&s, .30f, 1); s.to = 0; spr_kind(&up, .30f, .70f);
     }
@@ -469,10 +471,11 @@ static void launcher_touch(struct pkt *p)
     /* arriba del todo: centro de control del reproductor (se le devuelve la pantalla) */
     int top_act = sx < W / 2 ? G.top : G.top_r;           /* mitad izquierda / derecha */
     if (sy < G_TOP && !V.edit) {                          /* the panel or the player come down under the finger; a tap: to the top (widgets) */
+        edit_bg_ok = 0;                                   /* (they use the canvas where the background waits while the icons move) */
         int moved = 0; while (read_pkt(p, 1000)) { if (!p->down) break; if (p->y - sy > 10) { moved = 1; break; } }
         if (moved && top_act == GA_PLAYER) player_from_edge(PGV_TOP, sy);
         else if (moved && top_act != GA_NONE) cc_open(sy);
-        else if (!moved && !cur_down && widgets_on) widgets_top();
+        else if (!moved && !cur_down && !touch_cut && widgets_on) widgets_top();
         drain_until_up();
         return;
     }
@@ -500,6 +503,7 @@ static void launcher_touch(struct pkt *p)
     /* botones del modo edicion */
     if (V.edit && sy >= 30 && sy < 70 && !caught) {
         while (cur_down) { read_pkt(p, 0); launcher_present(); }
+        if (touch_cut) return;
         if (sx > W - 100) home_edit_end();
         else if (sx < 120) { V.edit = 0; launcher_settings(); }
         return;
@@ -513,16 +517,16 @@ static void launcher_touch(struct pkt *p)
     struct fling f = { .pos = V.scroll, .lo = !V.edit && wg_page_on ? -W : 0, .hi = (L.npages - 1) * W, .dim = W };
     fl_press(&f, sx);
     while (cur_down) {
-        int got = read_pkt(p, home_anim() ? 0 : 30);
-        while (got && p->down && !fake_home_req && read_pkt(p, 0)) {}          /* only the last point counts for the picture */
+        int got = GRABBED(mode == HT_PAGES || mode == HT_DRAG, read_pkt(p, home_anim() ? 0 : 30));
+        while (got && p->down && !fake_home_req && GRABBED(mode == HT_PAGES || mode == HT_DRAG, read_pkt(p, 0))) {}          /* only the last point counts for the picture */
         if (!cur_down) break;
         double t = now_ms(); int dx = cur_x - sx, dy = cur_y - sy;
         if (got && t > lt) { float k = (float)(t - lt); vx = .5f * vx + .5f * (cur_x - lx) / k; vy = .5f * vy + .5f * (cur_y - ly) / k; lx = cur_x; ly = cur_y; lt = t; }
         if (mode == HT_PRESS && (caught || abs(dx) > 9 || abs(dy) > 9)) {
-            if (a >= 0 && (V.lift_app == a || (V.edit && t - t0 > 110))) mode = HT_DRAG;
+            if (a >= 0 && !touch_cut && (V.lift_app == a || (V.edit && t - t0 > 110))) mode = HT_DRAG;      /* (the panel went off with the icon held: it is not taken) */
             else if (caught || abs(dx) > abs(dy)) { mode = HT_PAGES; fl_rebase(&f, caught ? sx : cur_x); caught = 0; }
             else mode = HT_NONE;
-            V.pressed_app = -1;
+            V.pressed_app = -1; if (mode != HT_DRAG) V.lift_app = -1;      /* (it had come up when the panel went off: down again) */
         }
         if (mode == HT_PRESS && a >= 0 && !minus) {
             if (!V.edit && V.lift_app < 0 && t - t0 > HT_LIFT) { V.lift_app = a; V.pressed_app = -1; hi_busy = 1; }
@@ -550,7 +554,7 @@ static void launcher_touch(struct pkt *p)
         } else if (mode == HT_PAGES && got) { fl_drag(&f, cur_x); V.scroll = f.pos; }
         if (got || home_anim()) launcher_present();
     }
-    V.pressed_app = -1;
+    V.pressed_app = -1; if (touch_cut && mode == HT_PRESS) mode = HT_NONE;
     if (mode == HT_DRAG) {           /* let go: it flies to its place with the speed of the finger, and lands with a bounce */
         if (wrong && !hs.on) { V.drag_slot_page = want[0]; V.drag_slot = want[1]; V.drag_dock = want[2]; }
         int d = V.drag_app; commit_drop();
@@ -571,7 +575,7 @@ static void launcher_touch(struct pkt *p)
     }
     if (mode == HT_NONE) { V.lift_app = -1; launcher_present(); return; }
     if (caught) { home_go((int)floorf(V.scroll / W + .5f), 0); return; }
-    if (V.lift_app >= 0) { app_menu(a, ix, iy); return; }
+    if (a >= 0 && V.lift_app >= 0) { app_menu(a, ix, iy); return; }
     if (minus) { app_uninstall_home(a); launcher_present(); return; }
     if (a >= 0 && !V.edit) { launch_app(a, ix, iy); return; }
     if (V.edit && a < 0 && !entered) home_edit_end();   /* tocar en vacio sale de edicion */

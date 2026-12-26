@@ -1532,7 +1532,7 @@ static void bu_drag_slider(struct buview *v)
     const float f0 = (float)(v0 - row.mn) / n;
     bu_slide_id = row.id; sl_iv = sw_held = bu_keyp(row.id);
     do {
-        sl_raw = sw_unit(f0 + (cur_x - v->sx) / (float)(W - 60)); bu_slide_val = row.mn + (int)(sl_raw * n + .5f);
+        if (!touch_cut) { sl_raw = sw_unit(f0 + (cur_x - v->sx) / (float)(W - 60)); bu_slide_val = row.mn + (int)(sl_raw * n + .5f); }
         bu_show(fr0, v, -1); present();
     } while (bu_finger());
     sl_iv = sw_held = 0; bu_slide_id = -1;
@@ -1544,8 +1544,8 @@ static int bu_drag_sw(struct buview *v)
     const struct brow *r = &v->pg->r[v->sel]; int far = v->sx;
     bu_flip = r->id; bu_flip_on = r->on; sw_held = bu_keyp(r->id);
     do {
-        if (bu_flip_on ? cur_x > far : cur_x < far) far = cur_x;
-        if (abs(cur_x - far) > 9) { bu_flip_on = !bu_flip_on; far = cur_x; }
+        if (!touch_cut && (bu_flip_on ? cur_x > far : cur_x < far)) far = cur_x;
+        if (!touch_cut && abs(cur_x - far) > 9) { bu_flip_on = !bu_flip_on; far = cur_x; }
         bu_show(fr0, v, -1); present();
     } while (bu_finger());
     bu_flip = 0; sw_held = 0;

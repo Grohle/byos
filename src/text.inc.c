@@ -119,7 +119,7 @@ static uint8_t *text_mask(const char *t, float px, int *ow, int *oh, int *obase)
         if (base + y1 + 1 > bot) bot = base + y1 + 1;
     }
     base -= top; h = bot - top;
-    uint8_t *m = calloc(w * h, 1);
+    uint8_t *m = calloc(w * h, 1); if (!m) return 0;
     float x = 1; int prev = 0; const stbtt_fontinfo *pf = 0;
     s = t;
     while ((c = utf8_next(&s))) {
@@ -130,7 +130,7 @@ static uint8_t *text_mask(const char *t, float px, int *ow, int *oh, int *obase)
         stbtt_GetGlyphBitmapBoxSubpixel(f, gi, sc, sc, fx, 0, &x0, &y0, &x1, &y1);
         int gw = x1 - x0, gh = y1 - y0;
         if (gw > 0 && gh > 0) {
-            uint8_t *g = malloc(gw * gh);
+            uint8_t *g = malloc(gw * gh); if (!g) { free(m); return 0; }
             stbtt_MakeGlyphBitmapSubpixel(f, g, gw, gh, gw, sc, sc, fx, 0, gi);
             for (int yy = 0; yy < gh; yy++) {
                 int ty = base + y0 + yy; if (ty < 0 || ty >= h) continue;
@@ -171,7 +171,7 @@ static struct glyph *glyph_get(int cp, int size)
             g->cp = cp; g->size = size; g->w = x1 - x0; g->h = y1 - y0; g->xo = x0; g->yo = y0;
             g->adv = (int)(glyph_adv_px(f, gi, cp, sc) * 64);           /* 26.6 */
             g->bmp = 0;
-            if (g->w > 0 && g->h > 0) { g->bmp = malloc(g->w * g->h); stbtt_MakeGlyphBitmap(f, g->bmp, g->w, g->h, g->w, sc, sc, gi); }
+            if (g->w > 0 && g->h > 0) { g->bmp = malloc(g->w * g->h); if (g->bmp) stbtt_MakeGlyphBitmap(f, g->bmp, g->w, g->h, g->w, sc, sc, gi); else g->w = g->h = 0; }
             gcache_n++;
             return g;
         }
@@ -226,6 +226,7 @@ static int text_sprite(struct sprite *sp, const char *t, float px, uint16_t col,
     int pad = shadow ? 2 : 0, W2 = w + 2 * pad, H2 = h + 2 * pad;
     sp->w = W2; sp->h = H2;
     sp->rgb = calloc(W2 * H2, 2); sp->a = calloc(W2 * H2, 1);
+    if (!sp->rgb || !sp->a) { free(sp->rgb); free(sp->a); memset(sp, 0, sizeof *sp); free(m); return 0; }
     if (shadow) {   /* sombra: caja 3x3 de la mascara, desplazada 1 px abajo, 45 % */
         for (int y = 0; y < H2; y++) for (int x = 0; x < W2; x++) {
             int sum = 0;

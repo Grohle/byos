@@ -256,7 +256,7 @@ static int cc_noise_menu(const uint16_t *panel, int tile)
         if (press >= 0) { cnm_draw(fr0, back, &s, m, n, want, press, cx0, cy0, cw, ch, msg); present_rows(cy0, cy0 + ch); }
         int moved = 0; while (cur_down && read_pkt(&p, 3000)) if (abs(cur_x - sx) > 12 || abs(cur_y - sy) > 12) moved = 1;
         press = -1;
-        if (moved) continue;
+        if (moved || touch_cut) continue;
         if (hit == -2) break;                                     /* fuera: cerrar */
         if (hit == 100) { ret = 1; break; }
         if (hit >= 0 && hit < n) {

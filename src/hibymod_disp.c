@@ -71,6 +71,7 @@
 #include <sys/resource.h>
 #include "hm_shared.h"
 #include "topbar_layout.h"
+#include "topbar_batt.h"
 /* Panel size (PW x PH) vs the shell's screen (HM_W x HM_H, frames[] and HM_HOME). On the R3 II they
  * are the same and every PW/PH below compiles to what it was. HiBy R1 (-DHM_MODEL_R1): 480x800
  * panel, the shell's 320x533 is scaled by 1.5 (hm_scale.h); only the compositor path is supported. */
@@ -85,9 +86,12 @@
 #define REAL_TS(n) (!strcmp(n, "goodix-ts") || !strcmp(n, "ft6x06_ts"))
 #endif
 
+#ifndef HOLD_MAX_S
 #define HOLD_MAX_S 120
+#endif
 #define BOOT_HOLD_S 30         /* retencion maxima durante la animacion de arranque */
 static int boot_hold;
+static int hold_free;          /* a program has had the panel for HOLD_MAX_S (hold_wait) */
 _Static_assert(sizeof(struct hm_state) <= HM_STATE_SIZE, "hm_state no cabe en HM_STATE_SIZE");
 
 static int active, fb_fd = -1;
@@ -322,7 +326,7 @@ static void sb_fix(unsigned char *b)
             if (R >= 26 && G < 30 && B < 16) red++;   /* marco rojo de bateria baja */
         }
     }
-    if (bright <= 12) return;
+    if (bright <= 12 && !topbar_battery((const uint16_t *)b, (int)(fline / 2))) return;      /* below 32 % only its outline is there */
     char t[4]; int n = snprintf(t, sizeof t, "%d", sb_cap);
     int x1 = TOPBAR_PCT_X + TOPBAR_PCT_W, x0 = x1 - n * TOPBAR_DW - BG_W[10];
     uint16_t col = red > 6 ? BG_RED : 0xFFFF;
@@ -658,6 +662,10 @@ static pthread_cond_t cv_vs = PTHREAD_COND_INITIALIZER;
 static uint32_t comp_vs;                      /* presentaciones hechas: el reproductor oculto va a su ritmo */
 static unsigned char *pl_priv;                /* su ultimo fotograma mientras el shell no ha creado frames */
 static int pl_priv_used;
+static int pl_lost;                           /* a program ('H') has drawn in buffer 0, the player's: it is not its picture any more (pl_back) */
+#ifndef HM_MODEL_R1
+static uint16_t pl_raw[TOPBAR_Y1 - TOPBAR_Y0][HM_W - TOPBAR_PCT_X];      /* the end of the bar as the player drew it, without sb_fix and sb_bolt */
+#endif
 
 static void comp_log(const char *fmt, ...)
 {
@@ -840,6 +848,23 @@ static int compose(unsigned char *d, int src, uint32_t y0, uint32_t y1, int fl)
 /* fin del fotograma en curso (pan del mismo bufer) */
 static void comp_edge(void) { comp_var.yoffset = (uint32_t)comp_shown * PH; r_ioctl(fb_fd, FBIOPAN_DISPLAY, &comp_var); }
 
+/* The programs of the Store draw in buffers 0 and 1, and buffer 0 is the player's, that only draws what changes: after one of
+ * them its screens had pieces of the program (and the bar that the shell takes from there). Its last picture goes back there
+ * as soon as the panel is on a buffer of ours, never before: until then buffer 0 may be what is being seen */
+static void pl_back(void)
+{
+    if (!pl_lost || st->held) return;
+#ifdef HM_MODEL_R1
+    if (pl_nat) memcpy(buf_at(0), pl_nat, fsize);
+#else
+    if (plf()) {
+        memcpy(buf_at(0), plf(), fsize);
+        for (int y = TOPBAR_Y0; y < TOPBAR_Y1; y++) memcpy((uint16_t *)(buf_at(0) + y * fline) + TOPBAR_PCT_X, pl_raw[y - TOPBAR_Y0], sizeof pl_raw[0]);
+    }
+#endif
+    pl_lost = 0; pthread_cond_broadcast(&cv_vs);
+}
+
 /* Lleva al panel la composicion actual (con mu). Devuelve 1 si mostro el inicio sustituido. */
 static int comp_present(void)
 {
@@ -855,7 +880,7 @@ static int comp_present(void)
     int t = comp_n == 2 && comp_shown == 1 ? 2 : 1, k = t - 1;
     uint32_t y0 = comp_st[k][0], y1 = comp_st[k][1];
     int inplace = real == t;                  /* escribir en el que se ve: tras el fin de fotograma */
-    if (inplace && y0 >= y1) return 0;        /* nada cambio */
+    if (inplace && y0 >= y1) { pl_back(); return 0; }        /* nada cambio */
     comp_shown = real;                        /* comp_edge() presenta el mismo */
     uint32_t t0 = comp_now_us();
     if (inplace) comp_edge();                 /* fotograma acabado: copiar por delante del barrido */
@@ -871,6 +896,7 @@ static int comp_present(void)
     comp_shown = t;
     st->yoffset = (uint32_t)t * PH; scan_shown_y = st->yoffset;
     st->comp_presents++;
+    pl_back();
     comp_vs++; pthread_cond_broadcast(&cv_vs);
     return home;
 }
@@ -896,10 +922,31 @@ static void comp_take_player(const unsigned char *b)
 #else
     if (d != pl_priv) fr1_begin();
     memcpy(d, b, fsize);
+    for (int y = TOPBAR_Y0; y < TOPBAR_Y1; y++) memcpy(pl_raw[y - TOPBAR_Y0], (const uint16_t *)(d + y * fline) + TOPBAR_PCT_X, sizeof pl_raw[0]);
     sb_fix(d); sb_bolt(d);
     if (d != pl_priv) fr1_end();
 #endif
     if (d == pl_priv) pl_priv_used = 1;
+}
+
+/* While a program has the panel ('H'), and during the boot animation, the player's drawing thread waits here (with mu). Its
+ * keys are served by that same thread, so after HOLD_MAX_S it goes on, at the pace of the panel, but what it draws is not
+ * shown while there is a shell to end the hold (up to 1.2.8 it was: HiBy's screen came up over the program after two
+ * minutes). 1: this frame is not to be shown */
+static int hold_wait(void)
+{
+    const int boot = boot_hold; boot_hold = 0;
+    struct timespec until; clock_gettime(CLOCK_REALTIME, &until);
+    if (!hold_free) until.tv_sec += boot ? BOOT_HOLD_S : HOLD_MAX_S;
+    else if ((until.tv_nsec += 23000000) >= 1000000000) { until.tv_sec++; until.tv_nsec -= 1000000000; }
+    st->waiting = 1;
+    while (st->held)
+        if (pthread_cond_timedwait(&cv, &mu, &until) == ETIMEDOUT) {
+            if (!hold_free && (boot || st->input_mode != 2 || !st->shell_pid)) st->held = 0; else hold_free = 1;
+            break;
+        }
+    st->waiting = 0;
+    return st->held != 0;
 }
 
 static void comp_cmd(char c);
@@ -909,13 +956,9 @@ static int comp_player_pan(const struct fb_var_screeninfo *pv)
     pthread_mutex_lock(&mu);
     last_var = *pv; have_var = 1;
     if (st->held) {
-        struct timespec until; clock_gettime(CLOCK_REALTIME, &until);
-        until.tv_sec += boot_hold ? BOOT_HOLD_S : HOLD_MAX_S; boot_hold = 0;
-        st->waiting = 1;
-        while (st->held)
-            if (pthread_cond_timedwait(&cv, &mu, &until) == ETIMEDOUT) { st->held = 0; break; }
-        st->waiting = 0;
+        const int hide = hold_wait();
         last_var = *pv;
+        if (hide) { st->frames++; pthread_mutex_unlock(&mu); return 0; }
     }
     scan_mark(st->capture ? 1 : 2);
     if (!map_fb() || pv->yoffset + PH > (uint32_t)comp_var.yres_virtual) {
@@ -935,7 +978,13 @@ static int comp_player_pan(const struct fb_var_screeninfo *pv)
         }
     }
     comp_frames();
-    comp_take_player(buf_at(pv->yoffset));
+    if (!pl_lost) comp_take_player(buf_at(pv->yoffset));
+    else if (st->capture) {                      /* a program has just gone: the shell's first frame gives the buffer back (pl_back) */
+        struct timespec until; clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_nsec += 500000000; if (until.tv_nsec >= 1000000000) { until.tv_sec++; until.tv_nsec -= 1000000000; }
+        while (pl_lost && st->capture)
+            if (pthread_cond_timedwait(&cv_vs, &mu, &until) == ETIMEDOUT) break;
+    }
     st->frames++;
     if (st->capture) {
         st->cap_frames++;
@@ -984,7 +1033,16 @@ static void comp_cmd(char c)
         }
         st->presents++;
     } else if (c == 'H') {
-        st->capture = 0; st->held = 1;
+        st->capture = 0; st->held = 1; hold_free = 0; pl_lost = 1;
+    } else if (c == 'B') {
+        /* from a program that had the whole panel ('H') straight back to the shell. With 'R' and 'C' the player's home was seen for a
+         * moment, before the window of that program shrank into its icon */
+        if (st->held && !st->capture && map_fb() && map_frames()) {
+            comp_frames();
+            comp_src = CS_PLAYER;                        /* (so the shell's first frame goes whole) */
+            st->held = 0; st->cap_frames = 0; st->capture = 1;
+            if (st->waiting) pthread_cond_broadcast(&cv);
+        }
     } else if (c == 'R') {
         scan_mark(4);
         st->capture = 0; st->held = 0;
@@ -1061,7 +1119,7 @@ static void *control(void *arg)
                 }
                 st->presents++;
             } else if (c == 'H') {
-                st->capture = 0; st->held = 1;
+                st->capture = 0; st->held = 1; hold_free = 0;
             } else if (c == 'R') {
                 scan_mark(4);
                 int was_capture = st->capture;
@@ -1987,7 +2045,10 @@ int ioctl(int fd, unsigned long req, ...)
         if (on) {
             pthread_mutex_lock(&mu);
             st->blank_on = 0;
-            if (!r) { comp_mark(0, PH); comp_present(); }
+            struct fb_var_screeninfo v;
+            if (!r && st->held && !st->capture && !st->lk_veil) {      /* a program has it: its picture again (ours is the black that its window grew to) */
+                if (!r_ioctl(fb_fd, FBIOGET_VSCREENINFO, &v)) r_ioctl(fb_fd, FBIOPAN_DISPLAY, &v);
+            } else if (!r) { comp_mark(0, PH); comp_present(); }
             pthread_mutex_unlock(&mu);
         }
         return r;
@@ -2001,14 +2062,10 @@ int ioctl(int fd, unsigned long req, ...)
         last_var = *(struct fb_var_screeninfo *)arg; have_var = 1;
         st->yoffset = last_var.yoffset;
         if (st->held) {
-            struct timespec until; clock_gettime(CLOCK_REALTIME, &until);
-            until.tv_sec += boot_hold ? BOOT_HOLD_S : HOLD_MAX_S; boot_hold = 0;
-            st->waiting = 1;
-            while (st->held)
-                if (pthread_cond_timedwait(&cv, &mu, &until) == ETIMEDOUT) { st->held = 0; break; }
-            st->waiting = 0;
+            const int hide = hold_wait();
             last_var = *(struct fb_var_screeninfo *)arg;
             st->yoffset = last_var.yoffset;
+            if (hide) { st->frames++; pthread_mutex_unlock(&mu); return 0; }
         }
         static uint32_t shown_y = 0xffffffffu;
         if (last_var.yoffset == shown_y) { st->same_pans++; scan_mark(7); }

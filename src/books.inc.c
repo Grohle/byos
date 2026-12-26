@@ -757,7 +757,7 @@ static void bk_pages_drag(int gx)
         if (got) { fl_drag(f, cur_x); idle = 0; }
         bk_show();
         int fade = rd_cdrawn != 32 * rd_chrome;
-        if ((got = read_pkt(&p, fade ? 0 : 1000))) while (cur_down && read_pkt(&p, 0)) {}
+        if ((got = GRABBED(1, read_pkt(&p, fade ? 0 : 1000)))) while (cur_down && GRABBED(1, read_pkt(&p, 0))) {}
         else if (!fade && ++idle >= 4) break;                               /* 4 s without a word: its lift was lost */
     }
     fl_lift(f);
@@ -825,9 +825,15 @@ static int bk_menu(void)
         }
         if (!read_pkt(&p, go ? 0 : 400)) continue;
         while (cur_down == down && read_pkt(&p, 0)) {}
+        if (cur_down && !down && cur_y >= YB(456)) {                         /* up from the bar: home, with the menu and all */
+            const int hx = cur_x, hy = cur_y;
+            if (bar_up(hy) <= 0) { sel = -1; break; }
+            if (home_page(hx, hy)) { bk_anim = 0; return -1; }
+            down = cur_down; own = 0; continue;
+        }
         const int on = cur_x >= mx && cur_x < mx + BK_MW && cur_y >= my && cur_y < my + 2 * BK_MR ? (cur_y - my) / BK_MR : -1;
         if (cur_down && !down) own = 1;
-        if (!cur_down && down && (on >= 0 || own)) { sel = on; break; }
+        if (!cur_down && down && !touch_cut && (on >= 0 || own)) { sel = on; break; }
         sel = cur_down ? on : -1; down = cur_down;
     }
     s = spr_make(1, 0, .2f, 1); last = now_ms() - 16; held = 1;
@@ -890,14 +896,16 @@ static void bk_sheet(void)
         if (!read_pkt(&p, mv ? 0 : 400)) continue;
         if (!p.down || old) { old = p.down; continue; }
         const int x = p.x, y = p.y, top = H - sh - fl_px(&g), caught = fl_moving(&g); int drag = 0, idle = 0; float v = 0;
+        if (y >= YB(456)) { if (bar_up(y) > 0 && home_page(x, y)) break; dirty = 1; old = cur_down; continue; }      /* up from the bar: home, with the sheet and all */
         fl_press(&g, y); bk_anim = 1;
         while (cur_down && idle < 4) {
             if (!drag && y >= top && abs(cur_y - y) > (caught ? 2 : 8)) { drag = 1; fl_rebase(&g, cur_y > y ? y + 8 : y - 8); }
             if (drag && !idle) { fl_drag(&g, cur_y); bk_sheet_draw(fr0, H - sh - fl_px(&g)); present(); }
-            if (read_pkt(&p, 1000)) { while (cur_down && read_pkt(&p, 0)) {} idle = 0; } else idle++;
+            if (GRABBED(drag, read_pkt(&p, 1000))) { while (cur_down && GRABBED(drag, read_pkt(&p, 0))) {} idle = 0; } else idle++;
         }
         fl_lift(&g);
         if (drag) { v = g.vel; out = v < -.4f || (v < .3f && g.pos < -sh * .4f); if (g.pos > 0) v *= .35f; }
+        else if (touch_cut) {}
         else if (y < top || (y < top + 52 && x > W - 64)) out = 1;
         else if (y >= top + 58 && y < top + 104) {
             int ni = bk_size_i + (x < W / 2 ? -1 : 1);
@@ -1003,11 +1011,11 @@ static int bk_toc_pull(int sy)
     struct fling g = { .lo = -H, .dim = H }; struct pkt p; int drag = 0, idle = 0;
     fl_press(&g, sy);
     while (cur_down && idle < 4) {
-        if (!drag && cur_y - sy > 8) { drag = 1; bk_toc_scene(); fl_rebase(&g, sy + 8); }
+        if (!drag && !touch_cut && cur_y - sy > 8) { drag = 1; bk_toc_scene(); fl_rebase(&g, sy + 8); }
         if (drag && !idle) { fl_drag(&g, cur_y); bk_toc_frame(-fl_px(&g)); }
-        if (read_pkt(&p, 1000)) { while (cur_down && read_pkt(&p, 0)) {} idle = 0; } else idle++;
+        if (GRABBED(drag, read_pkt(&p, 1000))) { while (cur_down && GRABBED(drag, read_pkt(&p, 0))) {} idle = 0; } else idle++;
     }
-    fl_lift(&g); if (!drag) return 0;
+    fl_lift(&g); if (!drag) return touch_cut != 0;
     float v = -g.vel; int top = g.pos < 0 ? -fl_px(&g) : 0, out = v > .5f || (v > -.2f && top > H * .3f);
     bk_toc_move(top, out ? H : 0, v * 1000);
     return out ? 2 : 1;
@@ -1076,14 +1084,14 @@ static void bk_window(const uint16_t *lib, int k, const uint16_t *page, const ui
     win_page(fr0, page, x, y, w, h, r, 255);
     if (cover && a5 > 0) { layer_pitch = BK_CW; layer_blit(fr0, cover, 0, 0, BK_CW, BK_CHT, r * BK_CW / w, x + w / 2, y + h / 2, w / BK_CW, h / BK_CHT, a5 > 31 ? 255 : a5 * 8, 0, 0, H); layer_pitch = W; }
     if (bars > 0) { mix_row(fr0, fr0, img_sheet, a, bars); mix_row(fr0 + z, fr0 + z, img_sheet + z, W * H - z, bars); }
-    win_present();
+    win_show();
 }
 /* zoom portada <-> pagina; open=1 abre. lib = biblioteca de fondo (pantalla completa) */
 static void bk_zoom(const uint16_t *lib, const uint16_t *page, const uint16_t *cover, int cx, int cy, int cw, int ch, int open)
 {
     struct spr s = spr_make(!open, open, open ? .42f : .36f, 1); double last = now_ms() - 16; int go, held = cur_down;
     const int under = !bk_host_render && (cy < BK_LIST_Y || cy + ch > AB_TABY);                  /* the cover is half under a bar: it comes out from there */
-    bk_anim = 1;
+    bk_anim = 1; win_bars(lib, page);
     do {
         go = bk_go(&s, &last, .002f, &held);
         float e = s.x < 0 ? 0 : s.x > 1 ? 1 : s.x, c = (1 - e) * 12; if (c > 1) c = 1;             /* round while it flies, square when it fills the screen */
@@ -1104,16 +1112,16 @@ static int bk_pull(int sx, int sy)
 {
     struct pkt p; struct fling g = { .lo = -H, .dim = H }; float pr = 0, dx = 0; int cx, cy, cw, ch, idle = 0;
     memcpy(img_app, fr0, HM_FRAME_BYTES); const uint16_t *pg = img_app;     /* (as it is on screen, with the controls if they were there) */
-    bk_anim = 1; bk_save(0); win_bar_of(pg);
+    bk_anim = 1; bk_save(0);
     const uint64_t h = rb_li->h;            /* (sorting moves the entries) */
     pthread_mutex_lock(&bk_mu); qsort(bl, bln, sizeof *bl, bk_lcmp); pthread_mutex_unlock(&bk_mu);
     for (int i = 0; i < bln; i++) if (bl[i].h == h) { rb_li = &bl[i]; break; }
-    bk_back_scene(img_base, &cx, &cy, &cw, &ch);
+    bk_back_scene(img_base, &cx, &cy, &cw, &ch); win_bars(img_base, pg);
     fl_press(&g, sy);
     #define PULL_FRAME() do { float z_ = 1 - .35f * pr; bk_window(img_base, 22 + (int)(10 * pr), pg, 0, (W - W * z_) / 2 + dx, pr * 160, W * z_, H * z_, pr > .004f ? 6 + 14 * pr : 0, 0, 0); } while (0)
     while (cur_down && idle < 4) {
         if (!idle) { fl_drag(&g, cur_y); pr = g.pos < 0 ? -g.pos / 420 : 0; if (pr > 1) pr = 1; dx = (cur_x - sx) / 3.f; PULL_FRAME(); }
-        if (read_pkt(&p, 1000)) { while (cur_down && read_pkt(&p, 0)) {} idle = 0; } else idle++;
+        if (GRABBED(1, read_pkt(&p, 1000))) { while (cur_down && GRABBED(1, read_pkt(&p, 0))) {} idle = 0; } else idle++;
     }
     fl_lift(&g);
     float v = -g.vel, z = 1 - .35f * pr; double last = now_ms() - 16; int m, held = 0, close = pr > .22f || v > .5f;
@@ -1132,7 +1140,7 @@ static int bk_pull(int sx, int sy)
         } while (m);
     }
     #undef PULL_FRAME
-    win_bar_page = 0; bk_anim = 0;
+    bk_anim = 0;
     return close;
 }
 /* bucle del lector; 0 = volver a la biblioteca, 1 = salir de la app (el inicio ya se mostro), 2 = ya se cerro sobre su portada */
@@ -1160,7 +1168,7 @@ static int bk_reader(void)
             old = cur_down; continue;
         }
         if (rd_chrome) {
-            if (sy >= 30 && sy < 86 && sx < 72) { while (cur_down && read_pkt(&p, 3000)) {} return 0; }
+            if (sy >= 30 && sy < 86 && sx < 72) { drain_until_up(); if (touch_cut) { old = 0; continue; } return 0; }
             if (sy >= H - 64 && sx >= W - 80) {
                 ls_zero(f); bk_draw();
                 int m = bk_menu(); bk_save(0);
@@ -1186,6 +1194,7 @@ static int bk_reader(void)
                     memcpy(fr0, bk_page(rd_ch, rd_pg), HM_FRAME_BYTES); bk_chrome_draw(fr0, tch, tpg); present();
                     if (read_pkt(&p, 1000)) { while (cur_down && read_pkt(&p, 0)) {} idle = 0; } else idle++;
                 }
+                if (touch_cut) { TOUCH_GONE(); old = cur_down; continue; }
                 struct bk_fc *c = bk_get(tch);
                 if (c && c->np && (tch != rd_ch || tpg != rd_pg)) { rd_ch = tch; rd_pg = tpg < c->np ? tpg : c->np - 1; bk_save(0); }
                 else { int k, q; if ((!c || !c->np) && bk_step(tch, 0, 1, &k, &q)) { rd_ch = k; rd_pg = q; } }
@@ -1202,6 +1211,7 @@ static int bk_reader(void)
             mv = bk_pages_step() | (rd_cdrawn != 32 * rd_chrome); if (mv) bk_show();      /* what was moving goes on under a finger that rests */
             if (read_pkt(&p, mv ? 0 : 3000)) fl_note(f, cur_x); else if (!mv) break;
         }
+        if (touch_cut) { TOUCH_GONE(); old = cur_down; continue; }
         if (go == 1) { bk_chrome_set(0); bk_pages_drag(cur_x > sx ? sx + gate : sx - gate); }
         else if (go == 2) { ls_zero(f); bk_draw(); if (bk_pull(sx, sy + 10)) return 2; }
         else if (go || cur_down) {}                                         /* (up: nothing) */
@@ -1334,9 +1344,9 @@ static void books_app_at(int ix, int iy)
         dirty = 1;
         if (sy >= AB_TABY) {   /* barra de pestanas; en su franja de abajo el dedo puede ir a inicio (la ventana le sigue; mantener 1 s: multitarea) */
             if (sy >= YB(456)) {
-                int up = 0; double tw = now_ms();
-                while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); up = sy - cur_y > 12; }
-                if (up) { bk_lib_render(fr0, -1); if (own_home_gesture(sx, sy, self)) { gone = 1; break; } old = cur_down; continue; }
+                const int up = bar_up(sy);
+                if (up > 0) { bk_lib_render(fr0, -1); if (own_home_gesture(sx, sy, self)) { gone = 1; break; } }
+                if (up) { old = cur_down; continue; }
             }
             if (sx * 3 / W) { ls_rest(f); bk_tab = sx * 3 / W; } else if (f->pos > f->lo) fl_to(f, f->lo);
             old = cur_down; continue;
@@ -1364,6 +1374,7 @@ static void books_app_at(int ix, int iy)
 out:
     bk_meta_stop = 1;                             /* (it is waited for below, when the window is already in its icon) */
     if (!gone) { memcpy(img_app, fr0, HM_FRAME_BYTES); render_launcher(img_base, now_ms()); app_zoom_close(img_base, img_app, ix, iy); }
+    do launcher_present(); while (bk_meta_run && home_anim());               /* the icon the window has landed in settles while the thread ends */
     bk_meta_join();                               /* (el hilo guarda el indice si cambio algo) */
     bk_tab_last[bk_gut] = bk_tab;
     ab_close();
@@ -1371,7 +1382,7 @@ out:
     free(bl); bl = 0; bln = 0;
     bk_toc_free();
     drain_until_up();
-    if (!gone) launcher_present();
+    launcher_present();
 }
 /* punto de entrada: zoom desde el centro (sin coordenadas del icono) */
 static void books_app(void) { books_app_at((W - L.icon) / 2, (H - L.icon) / 2); }

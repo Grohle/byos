@@ -74,6 +74,7 @@ static void mu_statusbar(uint16_t *d);
 static void mu_album_art(uint16_t *d, int alb, int cls, int x, int y, int r);
 static int mu_find_sys(const struct mu_lib *L, const char *sys);
 static void kb_caret(int x, int y0, int y1) { (void)x; (void)y0; (void)y1; }
+static void tf_draw(uint16_t *d, int x, int base, int w, const char *s, int cur, int size, uint16_t acc, int c0, int c1) { (void)d; (void)x; (void)base; (void)w; (void)s; (void)cur; (void)size; (void)acc; (void)c0; (void)c1; }
 #include "sx_music.inc"
 #include "sx_sepread.inc"
 #undef draw_text

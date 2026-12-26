@@ -115,9 +115,14 @@ static void al_pressed(uint16_t *d, const uint16_t *lay, const struct al *a, con
 }
 #define AL_DIM 12                        /* of 32: how much the rest of the screen darkens */
 #define AL_DEPTH 2                       /* one of ByOS Sync may come up over another alert */
-/* the home gesture (up from the bottom edge) on something that asks: the answer is no, and the app below gets the gesture too */
-static int al_home(int y0) { return y0 >= YB(456) && y0 - cur_y > 40; }
-static void al_home_go(void) { drain_until_up(); if (hb_apps > 0 && !hb_block) { fake_home_req = 1; fk_step = 0; } }
+/* the home gesture (up from the bottom edge) on something that asks: all of it goes with the finger (home_over). Where there is no app
+ * to leave, the answer is no, and what is below gets the gesture too */
+static int al_home(int y0) { return y0 >= YB(456) && y0 - cur_y > 14; }
+static int home_no;                      /* > 0: nothing goes home from here: the gesture only closes what is on top (ask_lose; what the editor of the lock screen opens) */
+static void al_home_go(void) { drain_until_up(); if (hb_apps > 0 && !hb_block && !home_no) { fake_home_req = 1; fk_step = 0; } }
+/* the finger goes up from the bar on a page of ours that is open over an app's: 1 = it closes, at once and asking nothing (the home is on
+ * the screen; or there is nobody to go home with, and what is below gets the gesture). 0 = it stays, as it was */
+static int home_page(int sx, int sy) { const int r = home_over(sx, sy); if (r < 0) al_home_go(); return r != 0; }
 static uint16_t al_pic[AL_DEPTH][2][W * H] __attribute__((aligned(4))); static int al_deep;    /* the picture behind and the card, only while there is one (drop_pages) */
 /* shows it and waits: the button, or -1 (tick said so, or there is no room for another one). base: the picture behind, 0 =
  * fr0 as it is. At the end fr0 is that picture again, on the panel */
@@ -128,7 +133,7 @@ static int al_ask(struct al *a, const uint16_t *base)
     if (!base) { memcpy(keep, fr0, HM_FRAME_BYTES); base = keep; }
     al_layout(a); card_glass(lay, fr0, base, &a->c); al_paint(lay, a);
     struct spr s = spr_make(.80f, 1, .38f, .66f), pr[2] = { spr_make(0, 0, .24f, .60f), spr_make(0, 0, .24f, .60f) };
-    double last = 0; float al = 0; int res = -2, press = -1, skip = cur_down, held = 0, gy = 0, out = 0; struct pkt p;
+    double last = 0; float al = 0; int res = -2, press = -1, skip = cur_down, held = 0, gx = 0, gy = 0, out = 0, run = 0; struct pkt p;
     for (int need = 1;;) {
         float dt = mo_dt(&last); if (al <= 0 && dt > .03f) dt = .03f;
         int go = spr_tick(&s, dt, .002f); for (int i = 0; i < 2; i++) { pr[i].to = press == i; go |= spr_tick(&pr[i], dt, .01f); }
@@ -136,6 +141,7 @@ static int al_ask(struct al *a, const uint16_t *base)
         int k = a->tick ? a->tick(a) : 0;
         if (k < 0 && res == -2) { res = -1; go = 1; spr_kind(&s, .28f, 1); s.to = .90f; }
         if (k > 0) { struct gcard c0 = a->c; al_layout(a); if (c0.h != a->c.h) go = 1; card_glass(lay, fr0, base, &a->c); al_paint(lay, a); need = 1; }
+        need |= run && !go; run = go;                     /* (the turn in which it comes to rest has its exact size: without it the text stays blurred) */
         if (need || go) {
             float e = al * al * (3 - 2 * al); need = 0;
             dim_buf(fr0, base, W * H, 32 - (int)(AL_DIM * e + .5f));
@@ -153,8 +159,12 @@ static int al_ask(struct al *a, const uint16_t *base)
             press = -1; held = skip = 0; continue;
         }
         if (skip) continue;                               /* the finger that was already there when it came up */
-        int h = al_hit(a, cur_x, cur_y); if (!held) { held = h >= 0 ? 2 : 1; gy = cur_y; }
-        if (al_home(gy)) { res = -1; out = 1; press = -1; spr_kind(&s, .28f, 1); s.to = .90f; continue; }
+        int h = al_hit(a, cur_x, cur_y); if (!held) { held = h >= 0 ? 2 : 1; gx = cur_x; gy = cur_y; }
+        if (al_home(gy)) {
+            press = -1; const int r = home_over(gx, gy); if (!r) { held = 0; need = 1; last = 0; continue; }
+            res = -1; if (r > 0) { memcpy(fr0, base, HM_FRAME_BYTES); present(); break; }
+            out = 1; spr_kind(&s, .28f, 1); s.to = .90f; continue;
+        }
         press = held == 2 ? h : -1;                       /* from one button to the other, as on iOS */
     }
     al_deep--; drop_pages(keep, HM_FRAME_BYTES); drop_pages(lay, HM_FRAME_BYTES);
@@ -217,10 +227,10 @@ static int action_sheet(const char *title, const char **opts, int n, int destruc
     as_paint(lay, &s);
     enum { UP, ROW, CARD, SLIDE, ROLL, OUTSIDE } held = UP;      /* the finger: up, on a row, on the title, taking the sheet along, scrolling the rows, outside */
     const float full = H - s.c.y + 12; struct spr o = spr_make(full, 0, .44f, .76f); double last = 0, lt = 0;
-    int res = -2, press = -1, drawn = -1, skip = cur_down, gx = 0, gy = 0, ly = 0, r0 = -1, first = 1, out = 0; float g0 = 0, v = 0; struct pkt p;
+    int res = -2, press = -1, drawn = -1, skip = cur_down, gx = 0, gy = 0, ly = 0, r0 = -1, first = 1, out = 0, run = 0; float g0 = 0, v = 0; struct pkt p;
     for (int need = 1;;) {
         float dt = mo_dt(&last); if (first && dt > .03f) dt = .03f;
-        int go = held == SLIDE ? 0 : spr_tick(&o, dt, .4f), roll = s.f.hi > 0 && fl_step(&s.f);
+        int go = held == SLIDE ? 0 : spr_tick(&o, dt, .4f), roll = s.f.hi > 0 && fl_step(&s.f); need |= run && !go; run = go;
         if (need || go || roll || press != drawn) {
             float u = 1 - o.x / full; if (u < 0) u = 0; if (u > 1) u = 1;
             const int still = !need && !go, y0 = still ? s.c.y : 0, dy = (int)floorf(o.x + .5f); need = first = 0; drawn = press;      /* only the cards change */
@@ -239,7 +249,7 @@ static int action_sheet(const char *title, const char **opts, int n, int destruc
             int r = -3;                                   /* it stays */
             if (dn && held == UP && !skip) { press = as_row(&s, cur_x, cur_y - (int)o.x); held = press >= 0 ? ROW : cur_y >= s.c.y + o.x ? CARD : OUTSIDE; }      /* it came and went within a frame: a tap all the same */
             if (skip || held == UP) {} else if (held == ROW) r = press >= 0 ? press : -3;
-            else if (held == OUTSIDE || (held == SLIDE && (o.x > 60 || v > 450))) r = -1;
+            else if ((held == OUTSIDE && !touch_cut) || (held == SLIDE && (o.x > 60 || v > 450))) r = -1;
             else if (held == ROLL) fl_lift(&s.f);
             if (held == SLIDE) { o.v = v; if (r == -3) spr_kind(&o, .44f, .76f); }
             held = UP; skip = 0; press = -1;
@@ -251,7 +261,11 @@ static int action_sheet(const char *title, const char **opts, int n, int destruc
             r0 = as_row(&s, cur_x, cur_y - (int)o.x); held = r0 >= 0 ? ROW : cur_y >= s.c.y + o.x ? CARD : OUTSIDE;
             gx = cur_x; gy = ly = cur_y; g0 = o.x; lt = t; v = 0; if (s.f.hi > 0) { if (fl_moving(&s.f)) held = ROLL; fl_press(&s.f, cur_y); }
         }
-        if (al_home(gy) && held != ROLL) { res = -1; out = 1; press = -1; spr_kind(&o, .30f, 1); o.to = full + 8; need = 1; continue; }
+        if (al_home(gy) && held != ROLL) {
+            press = -1; need = 1; const int r = home_over(gx, gy); if (!r) { held = UP; last = 0; continue; }
+            res = -1; if (r > 0) break;
+            out = 1; spr_kind(&o, .30f, 1); o.to = full + 8; continue;
+        }
         if (t > lt) { v = .5f * v + .5f * (cur_y - ly) * 1000 / (float)(t - lt); ly = cur_y; lt = t; }
         if ((held == CARD || held == OUTSIDE) && cur_y - gy > 8) { held = SLIDE; gy = cur_y; }
         if (held == ROW && s.f.hi > 0 && r0 < n && abs(cur_y - gy) > 8 && abs(cur_y - gy) > abs(cur_x - gx)) { held = ROLL; fl_rebase(&s.f, cur_y); }
@@ -270,6 +284,8 @@ static int confirm(const char *title, const char *button)
     const char *o[1] = { button };
     return action_sheet(title, o, 1, 0) == 0;
 }
+/* what is not saved would be lost. The home gesture on this question only says no: it stays where it was */
+static int ask_lose(void) { home_no++; const int r = confirm(tr("Hay cambios sin guardar"), tr("Descartar cambios")); home_no--; if (!r) pend_kind = 0; return r; }      /* (it stays: what the Control Centre was going to open, not any more) */
 
 /* ------------------------------------------------------------------ a piece of work that takes a while. progress_card(0, 0, -1) takes the
  * picture that is on the screen; then a call for every step (frac 0..1, with an optional second line). The app paints its

@@ -101,6 +101,13 @@ static void ext_app_protect(int pid)
     if (write(f, b, 4) != 4) lg("app externa: oom_score_adj no se pudo escribir");
     close(f);
 }
+/* the panel went off with a finger that the app may have down already (it rested at an edge): it is lifted there */
+static void ext_app_lift(void)
+{
+    struct input_event u[3]; int n = mkev(&u[0], EV_KEY, BTN_TOUCH, 0);
+    n += mkev(&u[n], EV_SYN, SYN_MT_REPORT, 0); n += mkev(&u[n], EV_SYN, SYN_REPORT, 0);
+    drain_until_up(); if (write(app_uin, u, n * sizeof u[0]) < 0) lg("app externa: %s", strerror(errno));
+}
 static int ext_app_pid, ext_app_quit;      /* the one that runs now; ext_app_quit = 1 closes it (the lock screen: lock.inc.c) */
 static void run_ext_app(int a, int ix, int iy)
 {
@@ -112,7 +119,8 @@ static void run_ext_app(int a, int ix, int iy)
     if (omusic_is_provider(pk)) { omusic_open(a, ix, iy); return; }   /* su exec es el servicio de Música online */
     char adir[256]; app_real_dir(pk, adir, sizeof adir);
     if (pk->stop_player && music_on) {
-        if (!confirm(tr("Esta app necesita la memoria de la música: se pausará."), tr("Abrir"))) { launcher_present(); return; }
+        hb_block++; const int ok = confirm(tr("Esta app necesita la memoria de la música: se pausará."), tr("Abrir")); hb_block--;      /* (it is still the home that is on the screen: there is no app to leave) */
+        if (!ok) { launcher_present(); return; }
         player_pause();
     }
     if (!app_touch_create()) { toast(tr("No se pudo abrir")); launcher_present(); return; }
@@ -160,6 +168,7 @@ static void run_ext_app(int a, int ix, int iy)
                 if (across > 28 || along < -10 || now_ms() - tg > 450) break;
                 if (nh < 16) held[nh++] = p; else break;
             }
+            if (touch_cut) { ext_app_lift(); continue; }        /* the panel went off meanwhile: the app does not see this finger */
             if (go && ez == 5) {
                 /* la app en pausa; el shell dibuja directamente en la pagina que se ve */
                 kill(pid, SIGSTOP); msleep(30);
@@ -178,6 +187,7 @@ static void run_ext_app(int a, int ix, int iy)
         if (p.down && p.y >= YB(456) && !term_t) {
             struct pkt held[16]; int nh = 0; held[nh++] = p; int sy = p.y, quit = 0;
             while (read_pkt(&p, 600)) { if (!p.down) break; if (sy - p.y > 30) { quit = 1; break; } if (nh < 16) held[nh++] = p; }
+            if (touch_cut) { ext_app_lift(); continue; }
             if (quit) { kill(pid, SIGTERM); term_t = now_ms(); drain_until_up(); continue; }
             for (int i = 0; i < nh; i++) write(app_uin, held[i].ev, held[i].n * sizeof held[i].ev[0]);
         }
@@ -189,8 +199,8 @@ static void run_ext_app(int a, int ix, int iy)
     /* volver: la ultima imagen de la app se encoge hasta su icono */
     memcpy(img_sheet, visible(), HM_FRAME_BYTES); have_under = 0;
     for (int i = 0; i < W * H; i++) img_under[i] = 0;
-    cmd('R');
-    double tr0 = now_ms(); while (st->held && now_ms() - tr0 < 200) msleep(2);
+    cmd('B'); double tr0 = now_ms(); while (!st->capture && now_ms() - tr0 < 80) msleep(1);      /* its picture stays on the panel until our first frame */
+    if (!st->capture) { cmd('R'); for (tr0 = now_ms(); st->held && now_ms() - tr0 < 200;) msleep(2); }      /* (a library without it) */
     launcher_on = 0;
     launcher_enter_ex(2);                    /* (not drawn yet: the home would flash before the window shrinks) */
     memcpy(fr1, sbar, sizeof sbar);          /* la app piso los bufers: barra de estado anterior */
@@ -2058,9 +2068,9 @@ static void store_app_ui(int ix, int iy)
         dirty = 1;
         if (sy >= ST_TABY) {                                    /* la barra de pestanas: cambia al bajar el dedo (iOS) */
             if (sy >= YB(456)) {                                /* in its lower strip the finger may be going home: first see that it does not rise */
-                int up = 0; double t0 = now_ms();
-                while (cur_down && !up && now_ms() - t0 < 400) { read_pkt(&p, 20); up = sy - cur_y > 12; }
-                if (up) { st_render_current(); if (own_home_gesture(sx, sy, self)) { st_gone = 1; break; } old = cur_down; continue; }
+                const int up = bar_up(sy);
+                if (up > 0) { st_render_current(); if (own_home_gesture(sx, sy, self)) { st_gone = 1; break; } }
+                if (up) { old = cur_down; continue; }
             }
             if (kind == HT_TAB) { st_select_tab(idx); st_resp_mark(&p, "pestana"); }
             old = cur_down; continue;
@@ -2087,7 +2097,7 @@ static void store_app_ui(int ix, int iy)
             case HT_REFRESH: if (!st_upd_on) { st_refresh(); st_upd_start("boton"); } break;
             case HT_SEARCH: {
                 char q[64]; snprintf(q, sizeof q, "%s", st_q);
-                if (line_edit(tr("Buscar"), tr("Nombre o descripción"), q, sizeof q) || !q[0]) {
+                if (line_edit(tr("Buscar"), tr("Nombre o descripción"), q, sizeof q) || (le_accepted && !q[0])) {
                     snprintf(st_q, sizeof st_q, "%s", q); st_lower(st_q, st_lq, sizeof st_lq); ls_zero(&st_f[T_SEARCH]);
                 }
                 break;

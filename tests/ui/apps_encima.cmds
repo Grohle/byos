@@ -1,0 +1,82 @@
+# What is open over an app's page (a menu, a page with the keyboard, a question) goes with the finger too: to the switcher and
+# back, or half way and let go, it is there as it was; and home with it open, the home is the same as always
+wait 500
+shot 00_inicio
+# a song's menu
+tap 232 419b
+wait 1500
+tap 160 285
+wait 1200
+down 160 250
+hold 600
+up
+wait 4500
+shot 01_menu
+bar menu_multitarea
+round deck
+bar menu_a_medias
+round half
+bar off
+wait 1500
+shot 01_vuelta
+same 01_menu 01_vuelta
+bar menu_fuera
+down 160 476b
+move 160 200 120
+up
+wait 1300
+bar off
+shot 01_inicio
+same 00_inicio 01_inicio
+# a page with the keyboard (the caret blinks: from below the field)
+tap 124 256
+wait 2500
+tap 160 284
+wait 1200
+tap 100 147
+wait 1200
+tap 17 342b
+wait 100
+tap 112 342b
+wait 4500
+shot 02_teclado
+bar teclado_multitarea
+round deck
+bar teclado_a_medias
+round half
+bar off
+wait 1500
+shot 02_vuelta
+same 02_teclado 02_vuelta 150
+bar teclado_fuera
+down 160 476b
+move 160 200 120
+up
+wait 1300
+bar off
+shot 02_inicio
+same 00_inicio 02_inicio
+# a book's menu, over its controls
+tap 88 419b
+wait 1200
+tap 100 200
+wait 1200
+tap 160 240
+wait 600
+tap 290 440b
+wait 1500
+shot 03_libro
+bar libro_multitarea
+round deck
+bar off
+wait 1500
+shot 03_vuelta
+same 03_libro 03_vuelta
+bar libro_fuera
+down 160 476b
+move 160 200 120
+up
+wait 1300
+bar off
+shot 03_inicio
+same 00_inicio 03_inicio

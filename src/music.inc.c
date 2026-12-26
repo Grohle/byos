@@ -1261,13 +1261,9 @@ static void mu_draw_item(uint16_t *d, struct mpg *p, int idx, int y)
         int fx = 16, fw = W - 32 - (int)((cw + 14) * mu_edit_e + .5f);
         fill_rrect(d, fx, y + 8, fw, 36, 10, rgb(28, 28, 30), 255);
         fill_circle(d, fx + 17, y + 24, 6, MU_GRAY, 255); fill_circle(d, fx + 17, y + 24, 4.2f, rgb(28, 28, 30), 255); mu_line(d, fx + 21, y + 28, fx + 25, y + 32, 2.2f, MU_GRAY);
-        if (mu_q[0]) {
-            int w = draw_text(d, fx + 34, y + 32, mu_q, 16, 0xFFFF, fw - 44, 0, H);
-            if (mu_editing) { for (int yy = y + 15; yy < y + 37; yy++) for (int xx = fx + 35 + w; xx < fx + 37 + w && xx < W; xx++) d[yy * W + xx] = MU_ACC; kb_caret(fx + 35 + w, y + 15, y + 37); }
-        } else {
-            draw_text(d, fx + 34, y + 32, tr("Artistas, álbumes y canciones"), 16, rgb(110, 110, 116), fw - 44, 0, H);
-            if (mu_editing) { for (int yy = y + 15; yy < y + 37; yy++) for (int xx = fx + 33; xx < fx + 35; xx++) d[yy * W + xx] = MU_ACC; kb_caret(fx + 33, y + 15, y + 37); }
-        }
+        if (!mu_q[0]) draw_text(d, fx + 34, y + 32, tr("Artistas, álbumes y canciones"), 16, rgb(110, 110, 116), fw - 44, 0, H);
+        if (mu_editing) tf_draw(d, fx + 34, y + 32, fw - 46, mu_q, -1, 16, MU_ACC, 0, H);
+        else if (mu_q[0]) draw_text(d, fx + 34, y + 32, mu_q, 16, 0xFFFF, fw - 44, 0, H);
         if (mu_edit_e > 0) draw_text(d, W - (int)((cw + 16) * mu_edit_e + .5f), y + 32, cs, 16, MU_ACC, 0, 0, H);
         break; }
     case IT_EMPTY:
@@ -1726,7 +1722,7 @@ static void mu_edit_head(float k) { mu_edit_e = k; }
  * -3 se fue al inicio con el gesto (la app sale sin su animacion) */
 static int mu_search_edit(int *tap_x)
 {
-    struct ebuf e = { mu_q, (int)strlen(mu_q), sizeof mu_q, (int)strlen(mu_q) };
+    struct ebuf e = { mu_q, (int)strlen(mu_q), sizeof mu_q, (int)strlen(mu_q) }; tf_use(&e);
     kb_layer = 0; kb_shift = 0; kb_layout(tr("Buscar"));
     mu_editing = 1; mu_rest(mu_st[mu_sp]); mu_busy = 1;
     if (mu_kb_push) { mu_kb_push = 0; mu_edit_e = 1; mu_render(img_sheet, mu_st[mu_sp], 0); kb_begin_with(&e, mu_search_redraw, mu_kb_frame); }
@@ -1734,26 +1730,31 @@ static int mu_search_edit(int *tap_x)
     mu_busy = 0;
     struct pkt p; int res = 0;
     for (;;) {
-        if (!read_pkt(&p, 300)) { if (mu_cov_new) { mu_cov_new = 0; mu_search_redraw(fr0, -1); present(); } continue; }
+        if (!read_pkt(&p, tf_wait() < 300 ? tf_wait() : 300)) { if (mu_cov_new || tf_blink()) { mu_cov_new = 0; mu_search_redraw(fr0, -1); present(); } continue; }
         if (!p.down) continue;
         mu_last_input = now_ms();
         kb_map(&p);
-        if (p.y >= KB_Y) {
-            int kx = p.x, ky = p.y - kb_pg, r = kb_touch(&p, &e, fr0, mu_search_redraw, 0);
+        const int x = p.x, y = p.y, hy = p.y - kb_pg, keys = y >= KB_Y; int moved = 0, up = 0;
+        if (keys) {
+            const int r = kb_touch(&p, &e, fr0, mu_search_redraw, 0);
             if (r == K_ENTER) { res = 0; break; }
-            if (r == K_HOME) {                            /* inicio con el teclado abierto (iOS) */
-                mu_search_redraw(fr0, -1);
-                if (own_home_gesture(kx, ky, app_by_id("music"))) { res = -3; break; }
-                mu_search_redraw(fr0, -1); present();
-            }
-            continue;
+            up = r == K_HOME;
+        } else if (kb_off >= KB_H && y >= YB(456)) up = bar_up(y);
+        if (up > 0) {                                     /* home, with the keyboard open or without it (iOS) */
+            mu_search_redraw(fr0, -1);
+            if (own_home_gesture(x, hy, app_by_id("music"))) { res = -3; break; }
+            mu_search_redraw(fr0, -1); present();
         }
+        if (keys || up) continue;
         struct mpg *pg = mu_st[mu_sp];
-        int x = p.x, y = p.y, moved = 0; const int list = y >= MU_NAV, bk = back_zone(x, y) ? app_back_gesture(x, y) : 0;
+        const int list = y >= MU_NAV, it = list ? mu_item_at(pg, y - MU_NAV + fl_px(&pg->f)) : -1;
+        const int field = it >= 0 && pg->it[it].type == IT_SEARCH && x <= W - 30 - tw_n(tr("Cancelar"), 16, -1), bk = app_back_from(x, y, field);
         if (bk > 0) { res = -1; break; }                /* from a side: out of the search, as in the rest of the app */
         if (bk < 0) { mu_search_redraw(fr0, -1); present(); continue; }
+        if (field) { tf_touch(&e, 0, mu_search_redraw); continue; }
         if (list) fl_press(mu_ends(pg), y);
         while (cur_down && !moved && read_pkt(&p, 3000)) if (abs(cur_y - y) > (list ? 8 : 12)) moved = 1;
+        if (touch_cut) { fl_stop(&pg->f); TOUCH_GONE(); mu_search_redraw(fr0, -1); present(); continue; }
         if (moved && list) {                           /* desplazar: el teclado se va mientras la lista sigue al dedo (iOS) */
             mu_editing = 0; mu_busy = 1;
             struct ltouch lt = { .f = mu_ends(pg), .draw = mu_drag_draw, .anim = mu_drag_anim }; ls_drag_kb(&lt, cur_y > y ? y + 8 : y - 8, mu_edit_head);
@@ -1934,10 +1935,12 @@ static void music_app(int ix, int iy)
             int up = 0; double tw = now_ms();
             while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); if (sy - cur_y > 12) up = 1; }
             if (up) { mu_render(fr0, pg, 1); if (own_home_gesture(sx, sy, app_by_id("music"))) { mu_gone = 1; break; } mu_present(); continue; }
+            if (touch_cut) { mu_hold(); continue; }
         }
         /* mini reproductor */
         if (mu_mini_on() && sy >= H - MU_MINI_H) {
             if (sx < W - 100) {                       /* Reproduciendo propio: sube desde aqui (toque o dedo) */
+                if (!cur_down && abs(cur_x - sx) > 30) continue;      /* it went along the bar: no tap */
                 mu_rest(pg);                          /* que no siga lanzada al volver */
                 int arg = -1, r = nu_open(sx, sy, &arg);
                 if (r != NU_CLOSED) drain_until_up();   /* cerrado: un dedo ya en la lista la coge */
@@ -1950,7 +1953,7 @@ static void music_app(int ix, int iy)
                 continue;
             }
             mu_hold();
-            if (abs(cur_x - sx) > 30) continue;
+            if (touch_cut || abs(cur_x - sx) > 30) continue;
             if (sx >= W - 54) { pc_next(); continue; }
             if (sx >= W - 100) { mu_toggle(); mu_present(); continue; }
             mu_present(); continue;
@@ -1968,7 +1971,7 @@ static void music_app(int ix, int iy)
         /* barra de navegacion */
         if (sy < MU_NAV) {
             mu_hold();
-            if (abs(cur_x - sx) > 24 || abs(cur_y - sy) > 24) continue;
+            if (touch_cut || abs(cur_x - sx) > 24 || abs(cur_y - sy) > 24) continue;
             if (mu_sp > 0 && sx < 110 && sy >= HM_SB_H - 6) { mu_pop(); continue; }
             if (pg->kind == PG_LIB && sx > W - 56 && sy >= HM_SB_H - 6) {
                 struct mpg *s = mu_page_new(PG_SEARCH, 0, tr("Buscar"));
@@ -2005,11 +2008,12 @@ static void music_app(int ix, int iy)
         }
         mu_busy = 0;
         fl_lift(f);                                    /* lo que quede (inercia, muelle) lo mueve el bucle */
-        if (moved || !tappable) continue;
+        if (moved || !tappable || touch_cut) continue;
         if (longp) {
             mu_press = row; mu_present();
             int t_ = pg->it[row].type;                /* menu contextual: se puede elegir sin soltar (iOS) */
             if (t_ != IT_SONG && t_ != IT_TRACK && t_ != IT_GRID && t_ != IT_ALBUMROW) while (cur_down && read_pkt(&p, 3000)) {}
+            if (touch_cut) { TOUCH_GONE(); mu_press = -1; mu_present(); continue; }
         }
         else if (!pressed_shown) { mu_press = row; mu_present(); msleep(40); }
         int type = pg->it[row].type;

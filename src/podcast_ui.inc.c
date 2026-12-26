@@ -457,12 +457,9 @@ static void pd_render_root(uint16_t *d)
     int bx1 = W - 16 - (int)(fm_cancel_w() * e);
     fill_rrect(d, 16, by, bx1 - 16, 36, 10, FMC_FIELD, 255);
     fm_glyph_search(d, 32, by + 18, FMC_GREY);
-    if (pd_sq[0]) draw_text(d, 46, by + 24, pd_sq, 16, 0xFFFF, bx1 - 46 - 34, 0, H);
-    else draw_text(d, 46, by + 24, tr("Buscar podcasts"), 16, FMC_GREY, bx1 - 46 - 14, 0, H);
-    if (pd_editing && ((int)(now_ms() / 530) & 1) == 0) {
-        int cx = 46 + tw_n(pd_sq, 16, -1); if (cx > bx1 - 34) cx = bx1 - 34;
-        for (int yy = by + 8; yy < by + 28; yy++) { d[yy * W + cx] = PDC_ACC; d[yy * W + cx + 1] = PDC_ACC; }
-    }
+    if (!pd_sq[0]) draw_text(d, 46, by + 24, tr("Buscar podcasts"), 16, FMC_GREY, bx1 - 46 - 14, 0, H);
+    if (pd_editing) tf_draw(d, 46, by + 24, bx1 - 46 - 34, pd_sq, -1, 16, PDC_ACC, 0, H);
+    else if (pd_sq[0]) draw_text(d, 46, by + 24, pd_sq, 16, 0xFFFF, bx1 - 46 - 34, 0, H);
     fm_hit(16, by - 4, bx1 - 30, by + 40, FH_BAR, 0);
     if (pd_sq[0]) { fill_circle(d, bx1 - 16, by + 18, 8, rgb(99, 99, 104), 255); fm_glyph_x(d, bx1 - 16, by + 18, 3, FMC_FIELD); fm_hit(bx1 - 34, by - 4, bx1 + 2, by + 40, FH_CLEAR, 0); }
     if (e > .01f) draw_text(d, bx1 + 10, by + 24, tr("Cancelar"), 16, mix565(fm_pressed(FH_CANCEL, 0) ? PDC_ACCP : PDC_ACC, 0, (unsigned)(255 * e)), 0, 0, H);

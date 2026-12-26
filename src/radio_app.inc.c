@@ -95,34 +95,37 @@ static void ra_lit(void *u, int lit) { (void)u; fm_press_vis = lit; sw_held = li
  * cancelar y borrar. Si se toco algo de la lista mientras tanto, lo devuelve en *rk / *ri. */
 static void ra_search_edit(int *rk, int *ri)
 {
-    struct ebuf e = { ra_q, (int)strlen(ra_q), sizeof ra_q - 1, (int)strlen(ra_q) };
+    struct ebuf e = { ra_q, (int)strlen(ra_q), sizeof ra_q - 1, (int)strlen(ra_q) }; tf_use(&e);
     *rk = 0; *ri = -1;
     if (ra_edit_e < 0.5f) ra_zero(RG_ROOT); else ls_rest(&ra_f[RG_ROOT]);
     ra_editing = 1; ra_edit_go(1);
     kb_layer = 0; kb_shift = 0; kb_layout(tr("Buscar"));
     if (ra_edit_from < 1) kb_begin_with(&e, ra_edit_redraw, ra_edit_frame); else kb_begin(&e, fr0, ra_edit_redraw);
     struct pkt p; char last[96]; snprintf(last, sizeof last, "%s", ra_q);
-    double blink = now_ms();
     for (;;) {
         int dirty = ra_poll();
         ra_page_more();
         if (strcmp(last, ra_q)) { snprintf(last, sizeof last, "%s", ra_q); ra_q_typed = now_ms(); dirty = 1; }
         if (ra_q_typed > 0 && now_ms() - ra_q_typed > 450) { ra_search_now(); dirty = 1; }
-        if (now_ms() - blink > 530) { blink = now_ms(); dirty = 1; }
-        int spin = ra_ls[0].state == 1 || ra_active();
+        int spin = ra_ls[0].state == 1 || ra_active(); dirty |= tf_blink();
         if (dirty || spin) { ra_edit_redraw(fr0, -1); present(); }
         if (!read_pkt(&p, spin ? 40 : 120)) continue;
         if (!p.down) continue;
         if (p.y >= KB_Y) {
             int r = kb_touch(&p, &e, fr0, ra_edit_redraw, 0);
             if (r == K_ENTER) { ra_search_now(); break; }
+            if (r == K_HOME && home_page(kb_hx, kb_hy)) break;
             continue;
         }
-        const int bk = back_zone(p.x, p.y) ? app_back_gesture(p.x, p.y) : 0;      /* from a side: out of the search, like Cancel */
-        if (bk < 0) { ra_edit_redraw(fr0, -1); present(); continue; }
-        int y = p.y, moved = 0, idx = -1, k = bk ? FH_CANCEL : fm_hit_at(p.x, p.y, &idx); const int list = y >= ra_hdr_bot() && ra_q[0];
+        int y = p.y, moved = 0, idx = -1, k = fm_hit_at(p.x, p.y, &idx); const int home = kb_bar(p.x, y), bk = home ? 0 : app_back_from(p.x, y, k == FH_BAR);      /* from a side: out of the search, like Cancel */
+        if (home > 0) break;
+        if (home < 0 || bk < 0) { ra_edit_redraw(fr0, -1); present(); continue; }
+        if (bk) k = FH_CANCEL;
+        const int list = y >= ra_hdr_bot() && ra_q[0];
+        if (k == FH_BAR) { tf_touch(&e, 0, ra_edit_redraw); continue; }
         if (list) fl_press(ra_lim(RG_ROOT), y);
         while (cur_down && !(moved && list) && read_pkt(&p, 3000)) if (abs(cur_y - y) > (list ? 8 : 12)) moved = 1;
+        if (touch_cut) { fl_stop(&ra_f[RG_ROOT]); TOUCH_GONE(); ra_edit_redraw(fr0, -1); present(); continue; }
         if (moved && list) {                         /* arrastrar los resultados: siguen al dedo mientras el teclado se va (iOS) */
             if (ra_q_typed > 0) { ra_search_now(); fl_press(ra_lim(RG_ROOT), y); }
             ra_editing = 0;
@@ -132,7 +135,6 @@ static void ra_search_edit(int *rk, int *ri)
         fl_stop(&ra_f[RG_ROOT]);
         if (k == FH_CANCEL) { ra_q[0] = 0; e.len = e.cur = 0; break; }
         if (k == FH_CLEAR) { ra_q[0] = 0; e.len = e.cur = 0; kb_autoshift(&e); if (kb_off) kb_reveal(fr0, ra_edit_redraw); continue; }
-        if (k == FH_BAR) { if (kb_off) kb_reveal(fr0, ra_edit_redraw); continue; }
         if (moved) { ra_search_now(); break; }
         if (k >= RH_ST && y < KB_Y) { *rk = k; *ri = idx; break; }
     }

@@ -1,0 +1,133 @@
+# The minute changes while something moves: the icons of the bar go on whole, with the new minute, and what is left at the end (the home, the
+# app, the switcher, a menu, the player's page) has it too, not the one from before the movement
+wait 500
+# in the middle of an opening, and of a closing
+bar abre
+tap 53 74
+wait 180
+set sbar 42
+wait 1300
+bar cierra
+down 160 476b
+move 160 200 120
+up
+wait 120
+set sbar 43
+wait 1500
+# at the very end of a closing
+bar cierra_al_final
+tap 53 74
+wait 1500
+down 160 476b
+move 160 200 120
+up
+wait 380
+set sbar 44
+wait 1500
+bar cierra_despues
+tap 53 74
+wait 1500
+down 160 476b
+move 160 200 120
+up
+wait 520
+set sbar 45
+wait 1500
+# with the back gesture
+bar atras
+tap 53 74
+wait 1500
+down 3 250
+move 210 254 140
+up
+wait 100
+set sbar 46
+wait 1500
+# the switcher: with the finger moving, resting, and without it
+bar multitarea_moviendo
+tap 53 74
+wait 1500
+down 160 476b
+move 165 400b 130
+set sbar 47
+move 172 290b 160
+hold 900
+bar multitarea_quieta
+set sbar 48
+hold 900
+up
+wait 900
+bar multitarea_sin_dedo
+set sbar 49
+wait 900
+bar multitarea_dedo_en_la_tarjeta
+down 160 240
+hold 300
+set sbar 50
+hold 700
+move 160 250 60
+up
+wait 900
+bar multitarea_abre
+down 160 476b
+move 172 290b 260
+hold 900
+up
+wait 900
+tap 160 240
+wait 150
+set sbar 51
+wait 1500
+# the gesture given up half way
+bar a_medias
+down 160 476b
+move 166 420b 200
+set sbar 52
+move 164 466b 150
+up
+wait 1500
+# up to the home slowly with the finger down
+bar despacio
+down 160 476b
+move 160 300b 300
+set sbar 53
+move 160 200b 300
+move 160 60 100
+up
+wait 1500
+bar off
+shot 01_inicio
+# Music: the bar is made by the page itself. A song's menu open, and the player's page over it
+bar musica
+tap 232 419b
+wait 1500
+set sbar 42
+wait 1200
+tap 160 285
+wait 1200
+bar musica_menu
+down 160 250
+hold 600
+up
+wait 900
+set sbar 43
+wait 1500
+bar musica_menu_multitarea
+round deck
+set sbar 44
+wait 1500
+bar musica_menu_fuera
+tap 160 60
+wait 900
+set sbar 45
+wait 900
+bar musica_cierra
+down 160 476b
+move 160 200 120
+up
+wait 200
+set sbar 46
+wait 1500
+bar off
+shot 02_inicio
+same 01_inicio 02_inicio

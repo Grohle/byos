@@ -82,6 +82,8 @@ static void np_read_meta(const char *p, struct np_meta *m) { (void)p; m->duratio
 static void npx_snapshot(struct np_info *o, uint16_t *c, int *k) { (void)c; (void)k; memset(o, 0, sizeof *o); }
 #include "i18n.inc.c"
 #include "text.inc.c"
+static int home_page(int sx, int sy) { (void)sx; (void)sy; return 0; }        /* (launcher_touch.inc.c) */
+static int ed_open;                      /* (tageditor.inc.c) */
 #include "lyrics_render_extract.inc"     /* fill_rrect, fill_circle, mu_line, mu_text_bold, draw_wrapped... (del shell) */
 static int spn_phase(double t) { (void)t; return 0; }
 static void spn_draw(uint16_t *d, int cx, int cy, int phase, int n, int c0, int c1)

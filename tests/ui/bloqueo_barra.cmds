@@ -1,0 +1,135 @@
+# The status bar of the lock screen while it moves: its icons stay still and whole when the panel lights up, when the picture follows
+# the finger, falls back, answers a tap or a finger that stays, and when it opens, over the home screen, over a page and with a code
+set lock 1
+wait 300
+set blank 1
+wait 1200
+set blank 0
+rec 01_despierta
+bar despierta light
+wait 900
+stop
+rec 02_vuelve
+bar vuelve icons
+down 160 440
+move 160 330 160
+hold 60
+shot 02_a_medias
+move 160 390 90
+up
+wait 900
+stop
+rec 03_toque
+bar toque icons
+tap 160 300
+wait 900
+stop
+rec 04_abre
+bar abre icons
+down 160 440
+move 160 250 130
+up
+wait 1100
+stop
+bar en_casa
+wait 200
+shot 04_casa
+# up to the top with the finger, slowly
+bar off
+set blank 1
+wait 900
+set blank 0
+wait 900
+rec 05_despacio
+bar despacio icons
+down 160 440b
+move 160 60 900
+move 160 6 300
+hold 100
+shot 05_arriba
+up
+wait 900
+stop
+bar en_casa2
+wait 200
+# over a page
+bar off
+tap 53 74
+wait 3000
+shot 06_pagina
+set blank 1
+wait 1200
+set blank 0
+wait 900
+rec 06_pagina_abre
+bar pagina_abre icons
+down 160 440
+move 160 250 130
+up
+wait 1100
+stop
+bar pagina
+wait 3000
+shot 06_pagina_otra_vez
+bar off
+same 06_pagina 06_pagina_otra_vez 30
+# with a code: half way and back, the pad, a wrong code, the right one
+set pin 1234
+set blank 1
+wait 900
+set blank 0
+wait 900
+rec 07_codigo
+bar codigo icons
+down 160 440
+move 160 340 180
+move 160 420 120
+up
+wait 700
+down 160 440
+move 160 240 160
+up
+wait 700
+bar codigo_mal icons
+tap 70 178b
+wait 80
+tap 160 250b
+wait 80
+tap 250 322b
+wait 80
+tap 160 394b
+wait 900
+stop
+shot 07_codigo_mal
+rec 08_codigo_bien
+bar codigo_bien icons
+tap 70 178b
+wait 80
+tap 160 178b
+wait 80
+tap 250 178b
+wait 80
+tap 70 250b
+wait 1300
+stop
+bar pagina_con_codigo
+wait 2500
+shot 08_pagina
+bar off
+same 06_pagina 08_pagina 30
+# a finger that stays: it sinks, and the editor opens
+set pin 0
+set blank 1
+wait 900
+set blank 0
+wait 900
+rec 09_hundir
+bar hundir icons
+down 160 260
+hold 470
+bar off
+hold 330
+up
+wait 900
+stop
+shot 09_editor

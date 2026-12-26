@@ -1,0 +1,439 @@
+# The searches of Radio, Podcasts, the online music and Books: a finger on the field takes the caret with it, also when it lands near a side
+# (only the very edge is the gesture that goes back there); with the keyboard away the bar at the bottom answers: up from it, home; a
+# finger that rests on it and leaves is for nobody
+wait 500
+shot 00_inicio
+# radio
+tap 195 73
+wait 1500
+shot radio_00
+tap 160 100
+wait 900
+tap 20 325b
+wait 110
+tap 60 325b
+wait 110
+tap 112 342b
+wait 110
+tap 208 342b
+wait 110
+tap 300 300b
+wait 110
+tap 176 300b
+wait 110
+wait 3500
+shot radio_01
+rec radio_dedo
+down 42 55
+hold 120
+move 190 57 400
+hold 200
+up
+wait 500
+shot radio_02
+same radio_01 radio_02 80
+down 190 55
+hold 120
+move 42 53 400
+hold 200
+up
+wait 500
+shot radio_03
+same radio_01 radio_03 80 250
+differ radio_01 radio_03 260
+stop
+tap 294 466b
+wait 900
+shot radio_04
+# (a finger that rests on the bar and leaves, one that goes along it, and a tap on it)
+down 160 472b
+hold 700
+move 160 380b 200
+up
+wait 900
+shot radio_05
+same radio_04 radio_05 80
+down 100 472b
+move 230 470b 250
+up
+wait 900
+shot radio_06
+same radio_04 radio_06 80
+bar radio_a_medias
+round half
+bar off
+wait 600
+shot radio_07
+same radio_04 radio_07 80
+bar radio_fuera
+down 160 476b
+move 160 200 120
+up
+wait 1500
+bar off
+shot radio_08
+same 00_inicio radio_08
+tap 195 73
+wait 1500
+tap 160 100
+wait 900
+rec radio_borde
+down 4 55
+move 150 57 160
+up
+wait 2500
+stop
+shot radio_09
+same radio_00 radio_09
+down 160 476b
+move 160 200 120
+up
+wait 1500
+shot radio_10
+same 00_inicio radio_10
+# podcasts
+tap 124 256
+wait 2500
+shot podcasts_00
+tap 160 100
+wait 900
+tap 20 325b
+wait 110
+tap 60 325b
+wait 110
+tap 112 342b
+wait 110
+tap 208 342b
+wait 110
+tap 300 300b
+wait 110
+tap 176 300b
+wait 110
+wait 3500
+shot podcasts_01
+rec podcasts_dedo
+down 42 55
+hold 120
+move 190 57 400
+hold 200
+up
+wait 500
+shot podcasts_02
+same podcasts_01 podcasts_02 80
+down 190 55
+hold 120
+move 42 53 400
+hold 200
+up
+wait 500
+shot podcasts_03
+same podcasts_01 podcasts_03 80 250
+differ podcasts_01 podcasts_03 260
+stop
+tap 294 466b
+wait 900
+shot podcasts_04
+# (a finger that rests on the bar and leaves, one that goes along it, and a tap on it)
+down 160 472b
+hold 700
+move 160 380b 200
+up
+wait 900
+shot podcasts_05
+same podcasts_04 podcasts_05 80
+down 100 472b
+move 230 470b 250
+up
+wait 900
+shot podcasts_06
+same podcasts_04 podcasts_06 80
+bar podcasts_a_medias
+round half
+bar off
+wait 600
+shot podcasts_07
+same podcasts_04 podcasts_07 80
+bar podcasts_fuera
+down 160 476b
+move 160 200 120
+up
+wait 1500
+bar off
+shot podcasts_08
+same 00_inicio podcasts_08
+tap 124 256
+wait 2500
+tap 160 100
+wait 900
+rec podcasts_borde
+down 4 55
+move 150 57 160
+up
+wait 2500
+stop
+shot podcasts_09
+same podcasts_00 podcasts_09
+down 160 476b
+move 160 200 120
+up
+wait 1500
+shot podcasts_10
+same 00_inicio podcasts_10
+# online
+tap 195 256
+wait 2500
+shot online_00
+tap 160 100
+wait 900
+tap 20 325b
+wait 110
+tap 60 325b
+wait 110
+tap 112 342b
+wait 110
+tap 208 342b
+wait 110
+tap 300 300b
+wait 110
+tap 176 300b
+wait 110
+wait 3500
+shot online_01
+rec online_dedo
+down 100 53
+hold 120
+move 262 55 400
+hold 200
+up
+wait 500
+shot online_02
+same online_01 online_02 80
+down 262 53
+hold 120
+move 100 51 400
+hold 200
+up
+wait 500
+shot online_03
+same online_01 online_03 80 250
+differ online_01 online_03 260
+stop
+tap 294 466b
+wait 900
+shot online_04
+# (a finger that rests on the bar and leaves, one that goes along it, and a tap on it)
+down 160 472b
+hold 700
+move 160 380b 200
+up
+wait 900
+shot online_05
+same online_04 online_05 80
+down 100 472b
+move 230 470b 250
+up
+wait 900
+shot online_06
+same online_04 online_06 80
+bar online_a_medias
+round half
+bar off
+wait 600
+shot online_07
+same online_04 online_07 80
+bar online_fuera
+down 160 476b
+move 160 200 120
+up
+wait 1500
+bar off
+shot online_08
+same 00_inicio online_08
+tap 195 256
+wait 2500
+tap 160 100
+wait 900
+rec online_borde
+down 4 53
+move 150 55 160
+up
+wait 2500
+stop
+shot online_09
+same online_00 online_09
+down 160 476b
+move 160 200 120
+up
+wait 1500
+shot online_10
+same 00_inicio online_10
+# libros
+tap 88 419b
+wait 1200
+tap 267 440b
+wait 1500
+shot libros_00
+tap 100 154
+wait 900
+tap 20 325b
+wait 110
+tap 60 325b
+wait 110
+tap 112 342b
+wait 110
+tap 208 342b
+wait 110
+tap 300 300b
+wait 110
+tap 176 300b
+wait 110
+wait 3500
+shot libros_01
+rec libros_dedo
+down 42 56
+hold 120
+move 180 58 400
+hold 200
+up
+wait 500
+shot libros_02
+same libros_01 libros_02 80
+down 180 56
+hold 120
+move 42 54 400
+hold 200
+up
+wait 500
+shot libros_03
+same libros_01 libros_03 80 250
+differ libros_01 libros_03 260
+stop
+tap 294 466b
+wait 900
+shot libros_04
+# (a finger that rests on the bar and leaves, one that goes along it, and a tap on it)
+down 160 472b
+hold 700
+move 160 380b 200
+up
+wait 900
+shot libros_05
+same libros_04 libros_05 80
+down 100 472b
+move 230 470b 250
+up
+wait 900
+shot libros_06
+same libros_04 libros_06 80
+bar libros_a_medias
+round half
+bar off
+wait 600
+shot libros_07
+same libros_04 libros_07 80
+bar libros_fuera
+down 160 476b
+move 160 200 120
+up
+wait 1500
+bar off
+shot libros_08
+same 00_inicio libros_08
+tap 88 419b
+wait 1200
+tap 267 440b
+wait 1500
+tap 100 154
+wait 900
+rec libros_borde
+down 4 56
+move 150 58 160
+up
+wait 2500
+stop
+shot libros_09
+same libros_00 libros_09
+down 160 476b
+move 160 200 120
+up
+wait 1500
+shot libros_10
+same 00_inicio libros_10
+# the tabs of Books and of the store, and Music's little player: a finger that goes along the bar, or rests on it and leaves, chooses nothing;
+# a slow tap on a tab does
+tap 88 419b
+wait 1500
+shot tabs_00
+down 60 472b
+move 190 470b 250
+up
+wait 900
+shot tabs_01
+same tabs_00 tabs_01
+down 160 472b
+hold 700
+move 160 380b 200
+up
+wait 900
+shot tabs_02
+same tabs_00 tabs_02
+down 160 472b
+hold 600
+up
+wait 900
+shot tabs_03
+differ tabs_00 tabs_03 60
+down 60 472b
+hold 700
+move 60 380b 200
+up
+wait 900
+shot tabs_04
+same tabs_03 tabs_04
+down 160 476b
+move 160 200 120
+up
+wait 1500
+shot tabs_05
+same 00_inicio tabs_05
+tap 266 73
+wait 3000
+shot tienda_00
+down 120 472b
+move 250 470b 250
+up
+wait 900
+down 280 472b
+hold 700
+move 280 380b 200
+up
+wait 900
+shot tienda_01
+same tienda_00 tienda_01
+down 280 472b
+hold 600
+up
+wait 1500
+shot tienda_02
+differ tienda_00 tienda_02 60
+down 160 476b
+move 160 200 120
+up
+wait 1500
+shot tienda_03
+same 00_inicio tienda_03
+tap 232 419b
+wait 1500
+shot musica_00
+down 60 472b
+move 190 470b 250
+up
+wait 1200
+shot musica_01
+same musica_00 musica_01
+down 160 476b
+move 160 200 120
+up
+wait 1500
+shot musica_02
+same 00_inicio musica_02

@@ -1,0 +1,104 @@
+# A text field with a text longer than itself (the address of a podcast): the line moves with the caret, a tap or a finger
+# that slides over it places the caret, the space bar held moves it, and what is typed goes there
+wait 400
+tap 124 256
+wait 2500
+tap 160 284b
+wait 1200
+tap 100 147b
+wait 1200
+shot 01_direccion
+rec escribe
+tap 17 342b
+wait 110
+tap 112 300b
+wait 110
+tap 208 342b
+wait 110
+tap 304 300b
+wait 110
+tap 80 342b
+wait 110
+tap 160 424b
+wait 110
+tap 48 300b
+wait 110
+tap 144 342b
+wait 110
+tap 240 300b
+wait 110
+tap 17 342b
+wait 110
+tap 112 300b
+wait 110
+tap 160 424b
+wait 110
+tap 304 300b
+wait 110
+tap 80 342b
+wait 110
+tap 176 300b
+wait 110
+tap 272 342b
+wait 110
+tap 48 300b
+wait 110
+tap 160 424b
+wait 110
+tap 240 300b
+wait 110
+tap 17 342b
+wait 110
+tap 112 300b
+wait 110
+tap 208 342b
+wait 110
+tap 304 300b
+wait 110
+tap 160 424b
+wait 110
+tap 176 300b
+wait 110
+tap 272 342b
+wait 110
+tap 48 300b
+wait 110
+tap 144 342b
+wait 110
+tap 240 300b
+wait 110
+stop
+shot 02_largo
+rec espacio
+down 200 424b
+wait 420
+move 40 424b 500
+wait 60
+up
+wait 60
+stop
+shot 03_con_el_espacio
+rec arrastra
+down 150 118
+move 28 118 500
+wait 1500
+up
+wait 60
+stop
+shot 04_al_principio
+# three letters at the beginning, and gone again: the field as it was
+tap 17 342b
+wait 110
+tap 112 300b
+wait 110
+tap 208 342b
+wait 110
+shot 05_tres_letras
+tap 300 384b
+wait 160
+tap 300 384b
+wait 160
+tap 300 384b
+wait 60
+shot 06_borradas
+same 04_al_principio 06_borradas 90 150

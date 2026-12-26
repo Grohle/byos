@@ -1,0 +1,115 @@
+# apps_bloqueo.cmds, where a folder of pictures and the widgets are needed: the finger that had them leaves with the panel off
+# SIM_FILES needs usr/data/hibymod/archivos/Pictures (lista_fotos)
+set lock 1
+set music 0
+set hiby 0
+wait 500
+shot 00_inicio
+# a picture half way, and the list under it
+tap 124 74
+wait 900
+tap 160 200
+wait 900
+tap 160 226
+wait 900
+tap 160 118
+wait 4500
+shot 01_foto
+down 260 260
+move 40 262 160
+hold 60
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 4500
+shot 01_foto2
+same 01_foto 01_foto2
+down 160 476b
+move 160 200 120
+up
+wait 1500
+shot 01_inicio
+same 00_inicio 01_inicio
+# the gallery of widgets: the sheet that was going down, a row's page that was going back, another size
+set widgets 1
+down 60 300
+move 270 306 120
+up
+wait 1500
+shot 02_widgets
+down 270 300
+move 40 304 200
+hold 60
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1500
+shot 02_pagina
+same 02_widgets 02_pagina
+down 90 110
+wait 700
+up
+wait 900
+tap 36 48
+wait 1500
+shot 03_galeria
+down 160 100
+move 160 330 160
+hold 60
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1500
+shot 03_hoja
+same 03_galeria 03_hoja
+tap 160 220
+wait 1500
+shot 03_detalle
+down 8 250
+move 220 254 160
+hold 60
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1500
+shot 03_atras
+same 03_detalle 03_atras
+down 240 270
+move 40 274 160
+hold 60
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1500
+shot 03_vista
+same 03_detalle 03_vista

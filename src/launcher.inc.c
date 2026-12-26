@@ -725,23 +725,26 @@ static const uint16_t *sb_source(void)
 {
     int black = 0, n = 0;
     for (int y = 1; y < HM_SB_H; y += 4) for (int x = 2; x < W; x += 6) { uint16_t q = fr1[y * W + x]; n++; if (q < 0x0841) black++; }
-    if (black * 100 >= n * 80) { memcpy(sb_good, fr1, sizeof sb_good); sb_good_ok = 1; return fr1; }
+    if (black * 100 >= n * 80 && has_statusbar(fr1)) { memcpy(sb_good, fr1, sizeof sb_good); sb_good_ok = 1; return fr1; }      /* (and not the black top of a page without it) */
     return sb_good_ok ? sb_good : fr1;
 }
 static int sb_noclock;                                       /* 1: without its little clock (the lock screen has the big one: lock_ui.inc.c) */
-/* t: the player's bar. The clock is what comes first from the left, up to the first wide gap */
-static void sb_clock_off(uint16_t *t)
+/* t: the player's bar. The clock is what comes first from the left, up to the first wide gap: the columns it takes, 0 if there is none */
+static int sb_clock_w(const uint16_t *t)
 {
     for (int x = 0, last = -1; x < W / 2; x++) {
         int on = 0; for (int y = 4; y < HM_SB_H - 2 && !on; y++) on = (t[y * W + x] >> 5 & 63) > 12;
-        if (on) last = x;
-        else if (last >= 0 && x - last >= 12) { for (int y = 0; y < HM_SB_H; y++) memset(t + y * W, 0, (size_t)(last + 3) * 2); return; }
+        if (on) last = x; else if (last >= 0 && x - last >= 12) return last + 3;
     }
+    return 0;
 }
+static void sb_clock_off(uint16_t *t) { const size_t w = (size_t)sb_clock_w(t); for (int y = 0; w && y < HM_SB_H; y++) memset(t + y * W, 0, w * 2); }
+static struct { uint16_t bg[HM_SB_H * W]; uint32_t h; int ink; } sb_last;      /* what is behind the icons of the last bar that was made here, what that bar hashes to and how much of it is icons (window.inc.c) */
 static void compose_statusbar_on(uint16_t *dst, const uint16_t *bg)
 {
     if (bg != dst) memcpy(dst, bg, HM_SB_H * W * 2);
     static uint16_t sb_tmp[HM_SB_H * W];                     /* the bar + the headphone battery (buds.inc.c) */
+    sb_last.ink = 0;
     memcpy(sb_tmp, sb_source(), sizeof sb_tmp); if (sb_noclock) sb_clock_off(sb_tmp); buds_sb_draw(sb_tmp);
     const uint16_t *src = sb_tmp;
     for (int y = 0; y < HM_SB_H; y++) {
@@ -751,14 +754,15 @@ static void compose_statusbar_on(uint16_t *dst, const uint16_t *bg)
             uint16_t p = s[x];
             unsigned r = p >> 11, g = (p >> 5) & 63, b = p & 31;
             unsigned a = r * 2 > g ? r * 2 : g; if (b * 2 > a) a = b * 2;
-            uint16_t bg = dim565(d[x], k);
+            uint16_t bg = sb_last.bg[y * W + x] = dim565(d[x], k);
             if (!a) { d[x] = bg; continue; }
-            unsigned na = 63 - a;
+            unsigned na = 63 - a; sb_last.ink++;
             unsigned br = (bg >> 11) * na / 63 + r, bgc = ((bg >> 5) & 63) * na / 63 + g, bb = (bg & 31) * na / 63 + b;
             if (br > 31) br = 31; if (bgc > 63) bgc = 63; if (bb > 31) bb = 31;
             d[x] = (uint16_t)(br << 11 | bgc << 5 | bb);
         }
     }
+    sb_last.h = sbl_hash(dst);
 }
 
 static void render_launcher(uint16_t *dst, double t)
@@ -925,7 +929,7 @@ static void launcher_enter_ex(int instant)
     memcpy(fr0, fr0_shm, HM_FRAME_BYTES);        /* la imagen congelada (inicio de fabrica) */
     launcher_on = 1; hi_reset();
     V.scroll = cur_page * W; V.pressed_app = -1; V.drag_app = V.lift_app = V.hidden_app = -1; V.edit = 0;
-    if (instant) { if (instant < 2) launcher_present(); lg("launcher activo (directo)"); mem_trim("inicio directo"); return; }   /* 2: the caller draws the first picture (an app whose window shrinks) */
+    if (instant) { lg("launcher activo (directo)"); if (instant < 2) { launcher_present(); mem_trim("inicio directo"); } return; }   /* 2: the caller draws the first picture (an app whose window shrinks), and that window is in one of the canvases that mem_trim gives back */
     /* fundido corto desde el inicio de fabrica */
     uint16_t *from = img_under, *to = img_sheet;          /* reutilizados: no hay hoja abierta */
     have_under = 0;

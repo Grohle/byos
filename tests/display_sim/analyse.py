@@ -5,7 +5,8 @@ MARKS: the fake shell's phase marks: "ms name".
 What counts as wrong:
   torn       a scanned frame with two images in it
   flash      a single frame different from the two around it (A B A)
-  leak       a player frame on screen while the shell owns it (capture, after its first frame)
+  leak       a player frame on screen while the shell owns it (capture, after its first frame; app: a program between two shell frames);
+             anything that is not the program, once it has drawn (program), and anything but the shell from there on (after)
   player_buf a frame scanned from the player's own buffer (0) while the compositor is on
   overlay    the overlay never shown while on, or still shown after it was switched off
 Modes lock, noveil and old (shell.c): what the panel showed from every unblank until the shell opened.
@@ -21,7 +22,9 @@ def main(seq_path, marks_path, mode):
     frames = []
     for line in open(seq_path):
         p = line.split()
-        frames.append((int(p[0]), int(p[1]), int(p[2], 16), int(p[3]), len(p) > 4))
+        if len(p) < 4 or "OFF" in p:         # (the panel is off, or an event)
+            continue
+        frames.append((int(p[0]), int(p[1]), int(p[2], 16), int(p[3]), "TORN" in p))
     if not marks or not frames:
         print(f"{mode}: no data")
         return 1
@@ -36,7 +39,7 @@ def main(seq_path, marks_path, mode):
     order = [m for _, m in marks]
     stats = {m: dict(frames=0, torn=0, flash=0, leak=0, player_buf=0, ov=0) for m in order}
     comp = mode != "legacy"
-    shell_seen = False
+    shell_seen = prog_seen = False
     ids = []
     for t, buf, fid, ov, torn in frames:
         ph = phase(t)
@@ -55,7 +58,17 @@ def main(seq_path, marks_path, mode):
                 shell_seen = True
             elif shell_seen and fid:
                 s["leak"] += 1
-        if comp and buf == 0 and ph != "start":
+        if comp and ph == "app" and not fid & 0x8000:
+            s["leak"] += 1
+        prog = fid & 0xC000 == 0xC000
+        if comp and ph == "program":
+            if prog:
+                prog_seen = True
+            elif prog_seen:
+                s["leak"] += 1
+        if comp and ph == "after" and not fid & 0x8000:
+            s["leak"] += 1
+        if comp and buf == 0 and ph != "start" and not prog:
             s["player_buf"] += 1
     bad = 0
     print(f"== {mode}")
@@ -68,6 +81,9 @@ def main(seq_path, marks_path, mode):
     # the overlay must show while it is on and never after it is switched off
     if stats.get("overlay", {}).get("ov", 0) == 0:
         print("  DEFECT: the overlay never reached the panel")
+        bad += 1
+    if comp and "program" in stats and not prog_seen:
+        print("  DEFECT: the program was never seen")
         bad += 1
     late = sum(stats[m]["ov"] for m in order if m in ("capture", "release", "hold"))
     if late:

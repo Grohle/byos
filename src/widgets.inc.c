@@ -1717,7 +1717,7 @@ static int wg_edit(int press, int embedded)
         double t = now_ms(); float dt = (float)(t - tl); if (dt > 50) dt = 50; tl = t;
         struct pkt p; int prev = down;
         while (read_pkt(&p, 0) && cur_down == prev && !fake_home_req) {}          /* all that arrived, up to a finger that comes down or leaves: that one gets a turn of its own */
-        down = cur_down; int fx = cur_x, fy = cur_y;
+        down = cur_down; int fx = cur_x, fy = cur_y; if (touch_cut && tst == 1) tst = 3;      /* (the panel went off with the finger on one of them: neither a tap nor held) */
         int topc = WG_TOP + (int)wg_shift - (int)wg_scroll;
         wg_ends(tot + WG_TOP + (exiting && !embedded ? 46 : WG_ESH + 10));          /* a widget that goes or comes moves the bottom */
         if (!exiting) {
@@ -1989,7 +1989,7 @@ static int wg_gallery(int *otype, int *osize, int self)
         for (int i = 0; i < g.ns && !made && !mv && held == UP && g.push.to > 0; i++) made = wg_gal_view(&g, i);
         if (mv || need) { wg_gal_frame(&g); need = 0; }
         else if (list && sb_active(&g.f) && !sb_fade(fr0, &g.f)) wg_gal_frame(&g);
-        const int busy = mv || made, got = read_pkt(&p, busy ? 0 : held == PRESS && g.press < 0 && hit >= 0 ? 20 : list ? sb_wait(&g.f, 300) : 300);
+        const int busy = mv || made, got = GRABBED(held > PRESS, read_pkt(&p, busy ? 0 : held == PRESS && g.press < 0 && hit >= 0 ? 20 : list ? sb_wait(&g.f, 300) : 300));
         if (!busy) last = now_ms() - 11;                                  /* what begins now moves in its first frame */
         if (held == UP) {
             if (!got || !p.down) continue;
@@ -2005,9 +2005,10 @@ static int wg_gallery(int *otype, int *osize, int self)
             fl_press(&tx, sx); fl_press(&ty, sy);
             continue;
         }
-        if (got) { while (cur_down && !fake_home_req && read_pkt(&p, 0)) {} fl_drag(&tx, cur_x); fl_drag(&ty, cur_y); quiet = 0; }
+        if (got) { while (cur_down && !fake_home_req && GRABBED(held > PRESS, read_pkt(&p, 0))) {} fl_drag(&tx, cur_x); fl_drag(&ty, cur_y); quiet = 0; }
         else if (!busy) quiet++;
         const int up = !cur_down || (held > PRESS && quiet >= 14), dx = cur_x - sx, dy = cur_y - sy, page = g.push.to > .5f;      /* 4 s without a word: its lift was lost */
+        if (held == PRESS && touch_cut) { g.press = -1; g.grip.to = 0; need = 1; held = LOST; }
         if (held == PRESS && (abs(dx) > 8 || abs(dy) > 8)) {
             const int vert = abs(dy) >= abs(dx); g.press = -1; g.grip.to = 0; need = 1; held = LOST; a0 = vert ? sy + (dy > 0 ? 8 : -8) : sx + (dx > 0 ? 8 : -8);
             if (vert && dy < 0 && sy >= YB(456)) {                        /* from the bar at the bottom: home, or out of the sheet */
@@ -2126,7 +2127,7 @@ static void widgets_touch(struct pkt *p)
     struct fling fx = { .lo = -1e6f, .hi = 1e6f }; fl_press(&fx, sx);      /* only the speed sideways */
     int btn = -1, k = caught ? -1 : wg_hit(sx, sy, &btn);
     for (;;) {
-        int got = read_pkt(p, wg_f.mode ? 0 : 20); while (got && p->down && !fake_home_req && read_pkt(p, 0)) {}      /* only the last point counts for the picture */
+        int got = GRABBED(moved && horiz, read_pkt(p, wg_f.mode ? 0 : 20)); while (got && p->down && !fake_home_req && GRABBED(moved && horiz, read_pkt(p, 0))) {}      /* only the last point counts for the picture */
         double t = now_ms(); int dx = cur_x - sx, dy = cur_y - sy;
         if (!moved && (abs(dx) > 10 || abs(dy) > 10)) {
             moved = 1; horiz = abs(dx) > abs(dy);
@@ -2148,7 +2149,7 @@ static void widgets_touch(struct pkt *p)
         return;
     }
     fl_lift(&wg_f); wg_drag = 0;
-    if (moved || caught) { launcher_present(); return; }       /* the main loop goes on with the throw (wg_roll) */
+    if (moved || caught || touch_cut) { launcher_present(); return; }       /* the main loop goes on with the throw (wg_roll) */
     if (k >= 0 && wg_press < 0) { wg_press = k; wg_press_btn = btn; launcher_present(); msleep(40); }      /* a quick tap: it is seen for an instant */
     wg_press = -1;
     if (k == -2) { wg_edit(-1, 0); launcher_present(); return; }

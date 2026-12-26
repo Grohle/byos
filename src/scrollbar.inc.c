@@ -124,13 +124,13 @@ static void sb_flash(const struct fling *f)
  * The list goes 1:1 with the finger from where it began to move; one frame for all that arrived since the last.
  * A tap on the status bar takes the list to its top (LT_NONE), unless something lights up there (t.press).
  * After it the caller draws its page (an unlit row, a card that came back). */
-enum { LT_NONE, LT_TAP, LT_BACK, LT_HOME, LT_SIDE, LT_HOLD };
+enum { LT_NONE, LT_TAP, LT_BACK, LT_HOME, LT_SIDE, LT_HOLD, LT_OVER = -2 };
 struct ltouch {
     struct fling *f;
     void (*draw)(void *u, int lit); void *u;     /* the page into fr0, not presented; lit: with what is under the finger pressed */
     int (*anim)(void);                           /* something of the page moves while the finger rests (0: nothing ever does) */
     int top, bot;                                /* rows of the list [top, bot) (bot 0: down to the end); outside, the bars: a tap there does not stop it */
-    int self;                                    /* our app, for the swipe up from the bottom (< 0: that swipe is not for us) */
+    int self;                                    /* our app, for the swipe up from the bottom (LT_OVER: the page is open over an app's, home_over; -1: that swipe is not for us) */
     int back, press, side, hold;                 /* the sides go back; something here lights up; sideways is the caller's; ms of a long press (0: none) */
     double t0;                                   /* out: when the finger came down */
 };
@@ -157,21 +157,39 @@ static void ls_drag(const struct ltouch *t, int y0)
     }
     fl_lift(f);
 }
+static int home_page(int sx, int sy);                                /* alert.inc.c */
+/* the finger that has landed on the bar, at row sy: 1 = it goes up (and it is still down); 0 = a tap, for what is there; -1 = it rested,
+ * or went another way, and has left: it is for nobody */
+static int bar_up(int sy)
+{
+    struct pkt p; int up = 0, off = 0, idle = 0; const int sx = cur_x; const double t0 = now_ms();
+    while (cur_down && !up && idle < 4) {
+        const int soon = now_ms() - t0 < 400;
+        if (!read_pkt(&p, soon ? 20 : 1000) && !soon) idle++;
+        off |= idle || touch_cut || abs(cur_x - sx) > 12 || abs(cur_y - sy) > 12; up = soon && sy - cur_y > 12;
+    }
+    return up ? 1 : -off;
+}
 static int ls_touch(struct ltouch *t, int sx, int sy)
 {
     struct fling *f = t->f; struct pkt p; int on = sy >= t->top && (!t->bot || sy < t->bot), lit = 0, still = 1, zone = back_zone(sx, sy);
     int caught = on && fl_moving(f), press = t->press && !caught; double t0 = t->t0 = now_ms();
     if (on) fl_press(f, sy);
-    if (sy >= YB(456) && t->self >= 0) {                             /* the bar at the bottom */
-        const int bar = t->bot && sy >= t->bot; int up = 0;           /* bar: over one of the page's; a tap there is for its buttons */
+    if (sy >= YB(456) && t->self != -1) {                            /* the bar at the bottom */
+        const int bar = t->bot && sy >= t->bot; int up = 0, off = 0;  /* bar: over one of the page's; a tap there is for its buttons */
         while (cur_down && !up && now_ms() - t0 < 400) { read_pkt(&p, 20); up = sy - cur_y > 12; if (bar && press && !lit && !up && now_ms() - t0 >= 70) ls_frame(t, lit = 1); }
-        if (up) { ls_frame(t, 0); if (own_home_gesture(sx, sy, t->self)) return LT_HOME; }
-        else while (cur_down && read_pkt(&p, 1000)) {}
-        fl_lift(f); if (up || !bar) return LT_NONE;
+        if (up) {
+            ls_frame(t, 0);
+            if (t->self == LT_OVER ? home_page(sx, sy) : own_home_gesture(sx, sy, t->self)) { fl_lift(f); return LT_HOME; }
+        }
+        else do off |= touch_cut || abs(cur_x - sx) > 16 || abs(cur_y - sy) > 16; while (cur_down && read_pkt(&p, 1000));
+        fl_lift(f); if (off && lit) ls_frame(t, 0);                   /* (it went another way: no tap) */
+        if (up || off || !bar) return LT_NONE;
         if (press && !lit) { ls_frame(t, 1); msleep(40); }
         return LT_TAP;
     }
     while (cur_down) {
+        if (touch_cut) { if (lit) ls_frame(t, 0); TOUCH_GONE(); break; }
         int dx = cur_x - sx, dy = cur_y - sy;
         if (still && (t->back || zone == 5) && ls_edge(sx, sy)) {
             if (lit) ls_frame(t, lit = 0);
@@ -189,7 +207,7 @@ static int ls_touch(struct ltouch *t, int sx, int sy)
         if (!read_pkt(&p, mv ? 0 : w) && !mv && w == 3000) break;
     }
     fl_lift(f);
-    if (caught || !still || cur_down) return LT_NONE;
+    if (caught || !still || cur_down || touch_cut) return LT_NONE;
     if (sy < HM_SB_H && !press && f->pos > f->lo + 1) { fl_to(f, f->lo); return LT_NONE; }      /* the status bar: to the top */
     if (press && !lit) { ls_frame(t, 1); msleep(40); }
     return LT_TAP;

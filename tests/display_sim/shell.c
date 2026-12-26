@@ -5,6 +5,11 @@
  *   capture   'C', then 60 shell frames (ids 0x8000|n), one 'P' per frame
  *   release   'R', player frames again
  *   hold      'H' for 300 ms, then 'R'
+ *   app       'C' and a shell frame, 'H' for 300 ms (a program has the panel), then back to the shell with 'B': 60 ms later its
+ *             first frame. The player's must not be seen at any moment (OLD_BACK=1: with 'R' and 'C', as it was before 'B')
+ *   program   a shell frame, 'H' for longer than the player's thread waits (HOLD_MAX_S, 1 s here), with a program of the Store
+ *             that draws in the buffers 0 and 1 (player.c), the panel off and on in between, and back with 'B'. Only the
+ *             program is seen, and neither HiBy's buffer nor its picture in frames[1] keep any of it
  * argv[2]: the half of src/lock.inc.c that the library sees, while the player goes off and on (player.c):
  *   lock      arms the veil; when the panel goes off, up to 250 ms late (the longest wait of the real shell), it
  *             paints its lock screen (ids 0x9000|n), over HiBy's screen and over its own (0x8000|n) in turns
@@ -21,6 +26,7 @@
 #include <unistd.h>
 #include "hm_shared.h"
 
+#define PROG "/tmp/display_sim/program"
 #define W HM_W
 #define H HM_H
 static struct hm_state *st;
@@ -113,6 +119,28 @@ int main(int argc, char **argv)
     cmd('R'); msleep(1000);
     mark("hold");
     cmd('H'); msleep(300); cmd('R'); msleep(500);
+    cmd('C'); msleep(30); shell_frame(0xA001); msleep(60);
+    mark("app");
+    cmd('H'); msleep(300);
+    if (getenv("OLD_BACK")) { cmd('R'); msleep(4); cmd('C'); } else cmd('B');
+    msleep(60); if (!st->capture) fprintf(stderr, "shell: DEFECT: the screen did not come back\n");
+    for (int n = 2; n <= 40; n++) shell_frame((uint16_t)(0xA000 | n));
+    mark("back");
+    cmd('R'); msleep(500);
+    cmd('C'); msleep(30); shell_frame(0xA101); msleep(60);
+    mark("program");
+    st->input_mode = 2; st->shell_pid = (uint32_t)getpid();
+    cmd('H'); msleep(100); close(open(PROG, O_WRONLY | O_CREAT, 0644)); msleep(2700);
+    if (!st->held) fprintf(stderr, "shell: DEFECT: the hold ended by itself\n");
+    unlink(PROG); msleep(80);
+    mark("after");
+    cmd('B'); msleep(60); if (!st->capture) fprintf(stderr, "shell: DEFECT: the screen did not come back from the program\n");
+    for (int n = 2, bad = 0; n <= 30; n++) {
+        shell_frame((uint16_t)(0xA100 | n));
+        for (int y = 0; y < H; y++) if (fr0[W * H + y * W + 4] & 0x8000 && !bad++) fprintf(stderr, "shell: DEFECT: HiBy's picture has the pixels of a program\n");
+    }
+    mark("player");
+    cmd('R'); msleep(500);
     mark("end");
     fprintf(stderr, "shell: comp_us=%u max=%u presents=%u foreign=%u\n", st->comp_us, st->comp_us_max, st->comp_presents, st->comp_foreign);
     return 0;

@@ -1,0 +1,237 @@
+# What comes down over a page that is writing (the player's page, the Control Centre, a question) leaves it as it was, with its keyboard and
+# its caret; it cannot open a second editor over it; and what is not saved is asked about before going home, once
+# SIM_FILES needs the folders of lista_etiquetas and lista_texto
+wait 500
+shot 00_inicio
+# the tag editor: in the player's page that comes down over it the song's menu and the lyrics are not available
+tap 124 74
+wait 900
+tap 160 200
+wait 900
+tap 160 280
+wait 900
+down 160 118
+wait 600
+up
+wait 500
+tap 40 452b
+wait 1500
+shot 01_editor
+down 260 6
+move 260 300 200
+up
+wait 1500
+shot 01_sonando
+tap 280 317b
+wait 600
+shot 01_aviso_menu
+differ 01_sonando 01_aviso_menu 30 80
+same 01_sonando 01_aviso_menu 90 300
+wait 3500
+tap 52 466b
+wait 1500
+shot 01_letra
+tap 160 278
+wait 600
+shot 01_aviso_letra
+wait 3500
+shot 01_sin_letra
+same 01_letra 01_sin_letra 30 300
+down 160 60
+move 160 400 200
+up
+wait 1500
+shot 01_vuelta
+same 01_editor 01_vuelta
+# a field, with three letters more: the player's page over it, and back; it goes on being written
+tap 160 140
+wait 1500
+tap 17 342b
+wait 110
+tap 112 300b
+wait 110
+tap 208 342b
+wait 1500
+shot 02_campo
+down 260 6
+move 260 300 200
+up
+wait 1500
+shot 02_sonando
+down 160 60
+move 160 400 200
+up
+wait 1500
+shot 02_vuelta
+same 02_campo 02_vuelta 150
+tap 300 384b
+wait 160
+tap 300 384b
+wait 160
+tap 300 384b
+wait 1500
+shot 02_borradas
+tap 17 342b
+wait 110
+tap 112 300b
+wait 110
+tap 208 342b
+wait 1500
+shot 02_otra_vez
+same 02_campo 02_otra_vez 150
+# the Control Centre too
+down 60 6
+move 60 300 200
+up
+wait 1200
+down 160 470b
+move 160 60 160
+up
+wait 1500
+shot 02_centro
+same 02_campo 02_centro 150
+# home from here: what is written is not saved. No: it stays as it was
+down 160 476b
+move 160 200 120
+up
+wait 1500
+shot 02_pregunta
+tap 160 442b
+wait 1500
+shot 02_se_queda
+same 02_campo 02_se_queda 150
+# the Control Centre opens another app: the same question; and when it stays, nothing opens later
+down 60 6
+move 60 300 200
+up
+wait 1200
+tap 45 404
+wait 1800
+shot 02_pregunta2
+same 02_pregunta 02_pregunta2 150
+tap 160 442b
+wait 3000
+shot 02_se_queda2
+same 02_campo 02_se_queda2 150
+# yes: home, at once and asking nothing else
+down 160 476b
+move 160 200 120
+up
+wait 1500
+tap 160 386b
+wait 2500
+shot 02_inicio
+same 00_inicio 02_inicio
+# "Cancel" with a finger that goes away from it is not a tap
+tap 124 74
+wait 900
+tap 160 200
+wait 900
+tap 160 280
+wait 900
+down 160 118
+wait 600
+up
+wait 500
+tap 40 452b
+wait 1500
+tap 160 140
+wait 1500
+tap 17 342b
+wait 1500
+shot 02_una
+down 40 62
+move 150 200 200
+up
+wait 1500
+shot 02_no_cancela
+same 02_una 02_no_cancela 150
+tap 40 62
+wait 1500
+shot 02_cancela
+same 01_editor 02_cancela
+down 160 476b
+move 160 200 120
+up
+wait 1500
+shot 02_inicio2
+same 00_inicio 02_inicio2
+# a text of Files with changes: what comes over it, and the question. The home gesture on the question says no
+tap 124 74
+wait 900
+tap 160 200
+wait 900
+tap 160 172
+wait 900
+tap 160 172
+wait 1500
+tap 290 60
+wait 1500
+shot 03_sin_tocar
+tap 17 342b
+wait 110
+tap 112 300b
+wait 1500
+shot 03_texto
+down 160 476b
+move 160 200 120
+up
+wait 1500
+shot 03_pregunta
+down 160 476b
+move 160 200 120
+up
+wait 1500
+shot 03_se_queda
+same 03_texto 03_se_queda 250
+down 260 6
+move 260 300 200
+up
+wait 1500
+tap 280 317b
+wait 600
+shot 03_aviso_menu
+same 01_sonando 03_aviso_menu 90 300
+wait 3500
+down 160 60
+move 160 400 200
+up
+wait 1500
+shot 03_vuelta
+same 03_texto 03_vuelta 250
+# a question of the system over it (a phone that asks to be paired), and the home gesture: then the editor's own; no: the text is there
+set sas 482913
+wait 1500
+shot 04_emparejar
+down 160 476b
+move 160 200 120
+up
+wait 2000
+shot 04_pregunta
+same 03_pregunta 04_pregunta 250
+tap 160 442b
+wait 1500
+set sas 0
+wait 1500
+shot 04_se_queda
+same 03_texto 04_se_queda 250
+# with the keyboard away
+tap 294 466b
+wait 1500
+shot 05_sin_teclado
+down 160 472b
+hold 700
+move 160 380b 200
+up
+wait 1500
+shot 05_nada
+same 05_sin_teclado 05_nada
+down 160 476b
+move 160 200 120
+up
+wait 1500
+shot 05_pregunta
+tap 160 386b
+wait 2500
+shot 05_inicio
+same 00_inicio 05_inicio

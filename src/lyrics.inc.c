@@ -219,7 +219,7 @@ static void cover_search(char *const *paths, int n, const char *artist, const ch
     char a[128], b[128], dir[600]; struct cv_list v = { .sel = -1 }; struct fling *f = &v.f; struct pkt p; int shown = 0, side = 0;
     snprintf(a, sizeof a, "%s", artist ? artist : ""); snprintf(b, sizeof b, "%s", album ? album : "");
     dir_of(path, dir, sizeof dir);
-    uint16_t *was = lx_copy();
+    uint16_t *was = lx_copy(); ed_open++;
     cover_fetch(a, b);
     for (;;) {
         snprintf(v.q, sizeof v.q, "%s — %s", a, b);
@@ -231,11 +231,12 @@ static void cover_search(char *const *paths, int n, const char *artist, const ch
         const int x = p.x, y = p.y, cy = y - 128 + fl_px(f), cx = x - 8; int i = -1, r;
         if (y >= 94 && y < CV_Y1 && cy >= 0 && cx >= 0 && cy % CV_DY < CV_T && cx % (CV_T + 8) < CV_T && cx < 3 * (CV_T + 8)) { i = cy / CV_DY * 3 + cx / (CV_T + 8); if (i >= ncv) i = -1; }
         v.sel = i >= 0 ? i : y >= H - 56 ? -2 : -1;
-        if (y >= YB(456)) {                               /* the bar: up, out of here; a tap is for the button over it */
-            cover_draw(&v, 1); present(); while (cur_down && read_pkt(&p, 3000)) {}
-            if (cur_y < y - 20) break;
+        if (y >= YB(456)) {                               /* the bar: up, home, with this page and all; a tap is for the button over it */
+            cover_draw(&v, 1); present();
+            const int up = bar_up(y);
+            if (up) { cover_draw(&v, 0); if (up > 0 && home_page(x, y)) break; continue; }
             r = LT_TAP;
-        } else { struct ltouch lt = { .f = f, .draw = cover_draw, .u = &v, .top = 94, .bot = CV_Y1, .self = -1, .back = 1, .press = v.sel != -1 }; r = ls_touch(&lt, x, y); }
+        } else { struct ltouch lt = { .f = f, .draw = cover_draw, .u = &v, .top = 94, .bot = CV_Y1, .self = LT_OVER, .back = 1, .press = v.sel != -1 }; r = ls_touch(&lt, x, y); }
         if (r == LT_BACK) { side = 1; break; }
         if (r != LT_TAP) continue;
         if (y < 94 && x < 100) break;
@@ -257,7 +258,7 @@ static void cover_search(char *const *paths, int n, const char *artist, const ch
         const char *o[1] = { tr("Usar esta carátula") };
         if (action_sheet(t, o, 1, -1) == 0) { char jp[128]; snprintf(jp, sizeof jp, NETDIR "/c%d.jpg", i); if (!cover_save(jp, dir)) break; }
     }
-    lx_show(0, 0, was, side ? 0 : -1);
+    ed_open--; lx_show(0, 0, was, side ? 0 : -1);
 }
 
 /* ------------------------------------------------------------------ letras
@@ -662,9 +663,9 @@ static int lyrics_preview(const char *audio, int i)
         int wait = 100; if (v.L.synced && ck.playing) { int nx = lrc_next_in(&v.L, pos, off); if (nx >= 0 && nx < wait) wait = nx; }
         if (!read_pkt(&p, anim ? 0 : v.L.synced ? wait : sb_wait(&pf, wait)) || !p.down) continue;
         int sx = p.x, sy = p.y, h = -1, moved = 0, off0 = off;
-        if (sy >= YB(456) && sx > 60 && sx < W - 60) { while (cur_down && read_pkt(&p, 1000)) {} if (sy - cur_y > 20) break; continue; }
+        if (sy >= YB(456) && sx > 60 && sx < W - 60) { if (bar_up(sy) > 0 && home_page(sx, sy)) break; continue; }
         if (sy < card && back_zone(sx, sy)) { int bk = app_back_gesture(sx, sy); if (bk > 0) break; if (bk) continue; }
-        if (sy < 94 && sx < 120) { drain_until_up(); break; }
+        if (sy < 94 && sx < 120) { drain_until_up(); if (touch_cut) continue; break; }
         if (sy >= H - 62) h = 4;
         else if (v.L.synced && !follow && sy >= card && sy < card + 36 && sx < 50) h = 3;
         else if (v.L.synced) { int a = lx_adjust_hit(sx, sy, card + 40); if (a >= 0) h = a; }
@@ -697,7 +698,7 @@ static int lyrics_preview(const char *audio, int i)
         }
         fl_lift(&pf);
         int up = h;
-        if (h == 4 && cur_y < H - 66) up = -1;
+        if (touch_cut || (h == 4 && cur_y < H - 66)) up = -1;
         press = -1;
         if (up == 0 || up == 1) off = lx_adjust_step(off, up ? 1 : -1);
         else if (up == 3) { if (ck.playing) { ck.anc = lx_clock_pos(&ck); ck.playing = 0; } else { if (ck.dur > 0 && ck.anc >= ck.dur) ck.anc = 0; ck.playing = 1; } ck.anc_t = now_ms(); }
@@ -763,7 +764,7 @@ static void lyrics_search(const char *path, const char *artist, const char *titl
     int want = lx_dur_s(path);
     lc_start(a, t, b, want);
     struct lx_list v = { .q = q, .f = { .dim = H - LX_LIST_Y0 }, .row = -1 }; struct fling *f = &v.f; struct pkt p; int done = 0, open_i = -1, shown = 0, side = 0;
-    uint16_t *was = lx_copy();
+    uint16_t *was = lx_copy(); ed_open++;
     while (!done) {
         lc_poll();
         char ds[32] = ""; if (want > 0) snprintf(ds, sizeof ds, " \xC2\xB7 %d:%02d", want / 60, want % 60);
@@ -786,10 +787,10 @@ static void lyrics_search(const char *path, const char *artist, const char *titl
         int x = p.x, y = p.y, i = -1;
         if (nlc && lc_rc != -1 && y >= LX_LIST_Y0 && y - LX_LIST_Y0 + fl_px(f) >= 0) { i = (y - LX_LIST_Y0 + fl_px(f)) / LX_ROW; if (i >= nlc) i = -1; }
         v.row = i;
-        struct ltouch lt = { .f = f, .draw = lx_list_draw, .u = &v, .top = 94, .self = -1, .back = 1, .press = i >= 0 };
+        struct ltouch lt = { .f = f, .draw = lx_list_draw, .u = &v, .top = 94, .self = LT_OVER, .back = 1, .press = i >= 0 };
         int r = ls_touch(&lt, x, y);
         if (r == LT_BACK) { side = 1; break; }
-        if (!nlc && y >= YB(456) && cur_y < y - 20) break;
+        if (r == LT_HOME) break;
         if (r != LT_TAP) continue;
         if (y < 94 && x < 100) break;
         if ((y < 94 && x > W - 90) || (!nlc && lc_rc != -1 && lc_rc != 2 && lc_rc != 99 && y > 180 && y < 320)) {
@@ -799,6 +800,6 @@ static void lyrics_search(const char *path, const char *artist, const char *titl
         if (!nlc && lc_rc == 2 && y > 180 && y < 320) { lc_start(a, t, b, want); continue; }
         if (i >= 0) open_i = i;
     }
-    lc_cancel();
+    lc_cancel(); ed_open--;
     lx_show(0, 0, was, side ? 0 : -1);
 }

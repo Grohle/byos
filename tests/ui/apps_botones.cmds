@@ -1,0 +1,71 @@
+# The buttons of the player's page, touched and let go: they swell under the finger, and nothing of that may stay behind. After
+# each one the page as it was left is compared with the same page painted whole (the home gesture given up half way)
+set music 1
+wait 400
+tap 160 419b
+wait 1600
+# the lyrics, on and off
+tap 52 466b
+wait 1500
+tap 52 466b
+wait 4500
+shot 01_letra
+round half
+wait 1500
+shot 01_entera
+same 01_letra 01_entera
+# shuffle and repeat
+tap 24 422b
+wait 700
+tap 296 422b
+wait 4500
+shot 02_modos
+round half
+wait 1500
+shot 02_entera
+same 02_modos 02_entera
+# the three of the middle, held (pause twice: no player here goes on with it)
+down 160 422b
+hold 500
+up
+wait 700
+down 160 422b
+hold 300
+up
+wait 700
+down 80 422b
+hold 300
+up
+wait 700
+down 240 422b
+hold 300
+up
+wait 4500
+shot 03_controles
+round half
+wait 1500
+shot 03_entera
+same 03_controles 03_entera
+# the bar of the song, to its end and past it, and back
+down 60 368b
+move 250 368b 400
+move 319 368b 200
+hold 200
+move 100 368b 300
+up
+wait 4500
+shot 04_barra
+round half
+wait 1500
+shot 04_entera
+same 04_barra 04_entera
+# the menu, open and closed
+tap 280 317b
+wait 1200
+tap 10 40
+wait 4500
+shot 05_menu
+round half
+wait 1500
+shot 05_entera
+same 05_menu 05_entera

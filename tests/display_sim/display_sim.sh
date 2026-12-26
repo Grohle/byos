@@ -14,20 +14,21 @@
 set -e
 H=${H:-$(cd "$(dirname "$0")/../.." && pwd)}
 D=$H/tests/display_sim
+exec 9> /tmp/display_sim.lock; flock 9          # one at a time: they share the panel's state in /dev/shm
 O=/tmp/display_sim; rm -rf $O; mkdir -p $O/bin
 CF="-O2 -g -Wall -Wno-unused-function -Wno-unused-result"
-gcc $CF -shared -fPIC -I$H/src -o $O/hibymod_disp.so $H/src/hibymod_disp.c -ldl -lpthread
+gcc $CF -shared -fPIC -I$H/src -DHOLD_MAX_S=1 -o $O/hibymod_disp.so $H/src/hibymod_disp.c -ldl -lpthread
 gcc $CF -shared -fPIC -o $O/fakefb.so $D/fakefb.c -ldl -lpthread
-gcc $CF -o $O/bin/hiby_player $D/player.c -lpthread
+gcc $CF -I$H/src -o $O/bin/hiby_player $D/player.c -lpthread -ldl
 gcc $CF -I$H/src -o $O/shell $D/shell.c
 
 run() {   # mode buffers compositor(1/0) [seconds, power button]
-    local mode=$1 n=$2 comp=$3 secs=${4:-9} key=$5
+    local mode=$1 n=$2 comp=$3 secs=${4:-14} key=$5
     rm -f /dev/shm/hibymod_fbstate /dev/shm/hibymod_frames /tmp/hibymod_disp /tmp/hibymod_input.sock
     rm -rf $O/data; mkdir -p $O/data
     [ "$comp" = 1 ] || touch $O/data/comp_off      # the compositor is the default since 1.0.0
     FAKE_DATA=$O/data FAKEFB_N=$n FAKEFB_SEQ=$O/$mode.seq FAKEFB_OUT=$O/$mode.fb \
-        LD_PRELOAD="$O/hibymod_disp.so $O/fakefb.so" $O/bin/hiby_player $secs $key 2>$O/$mode.player &
+        LD_PRELOAD="$O/hibymod_disp.so $O/fakefb.so" $O/bin/hiby_player $secs $key 2>$O/$mode.player 9>&- &
     local pid=$!
     sleep 0.3
     $O/shell $O/$mode.marks ${key:+$mode $((secs - 2))} 2>$O/$mode.shell
@@ -35,7 +36,9 @@ run() {   # mode buffers compositor(1/0) [seconds, power button]
     cat $O/$mode.player $O/$mode.shell | sed 's/^/  /'
     [ -f $O/data/disp.log ] && sed 's/^/  log: /' $O/data/disp.log
     sed 's/^/  panel: /' $O/$mode.fb
-    python3 $D/analyse.py $O/$mode.seq $O/$mode.marks $mode
+    local bad=0; python3 $D/analyse.py $O/$mode.seq $O/$mode.marks $mode || bad=1
+    ! grep -q DEFECT $O/$mode.player $O/$mode.shell || bad=1
+    return $bad
 }
 
 # the library's watchdog alone (it starts with the touch bridge, that a PC does not have): it leaves the veil of a shell that

@@ -96,7 +96,7 @@ static void sp_show(void)                /* the frame that has just been made go
     if (present_direct) { if (lk_on) { lk_unveil(); fb_put(fr0_shm); } msleep(12); return; }        /* the lock screen over a Store app */
     uint32_t p = st->presents; double t = now_ms(); cmd('P'); while (st->presents == p && now_ms() - t < 80) msleep(1);
 }
-/* the springs, up to now: 1 something moves, -1 it has gone */
+/* the springs, up to now: 1 something moves (or has just come to rest: that frame has the exact size, its text is sharp), -1 it has gone */
 static int sp_step(void)
 {
     const int mid = !sp_k[sp_kind].from; float dt = mo_dt(&sp_last); if (sp_first && dt > .03f) dt = .03f; sp_first = 0;
@@ -104,7 +104,7 @@ static int sp_step(void)
     for (int i = 0; i < 2; i++) { sp_pr[i].to = sp_press == i; go |= spr_tick(&sp_pr[i], dt, .01f); }
     if (mid && (sp_closing ? sp_a > 0 : sp_a < 1)) { sp_a += sp_closing ? -dt / .15f : dt / .12f; go = 1; if (sp_a > 1) sp_a = 1; if (sp_a < 0) sp_a = 0; }
     if (sp_closing && (mid ? sp_a <= 0 : sp_s.x > sp_full - 3)) { if (!mid) sp_s.x = sp_full + 8; return -1; }
-    return sp_moving = go;
+    const int was = sp_moving; sp_moving = go; return go || was;
 }
 static void sp_close(int user)           /* user: 0 when something more urgent takes its place */
 {
@@ -309,6 +309,7 @@ static void app_exit_release(void)
     ab_feed_drop(); drop_pages(&ab_feed, sizeof ab_feed);     /* Libros: catalogo abierto */
     ab_res.n = 0; ab_res_state = 0; ab_res_key[0] = 0; drop_pages(&ab_res, sizeof ab_res);   /* busqueda */
     drop_pages(img_app, sizeof img_app); drop_pages(img_base, sizeof img_base);   /* zoom de apertura: se rehacen */
+    edit_bg_ok = 0;                                          /* (the home keeps its background in img_app while its icons move) */
     have_under = 0; drop_pages(img_under, sizeof img_under); drop_pages(img_sheet, sizeof img_sheet);
     have_cache_plane = 0; drop_pages(img_cache_plane, sizeof img_cache_plane);
     if (!sp_on && !hud_active) mem_trim("cierre de app");   /* con un aviso o la pilula de volumen en

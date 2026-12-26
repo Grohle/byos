@@ -55,6 +55,16 @@ static float rb_pull(float give, float dim)              /* the inverse: the pul
     return give < 0 ? -p : p;
 }
 
+/* ---- the panel goes off with a finger down: once it is unlocked, the loop that had the finger gets the end of that touch, made up (lock.inc.c,
+ * lk_syn_cancel). touch_cut says so, from the first of those points until the next real packet:
+ *   1: nothing is pressed, and nothing moves any more. What the finger had already moved stays where it is;
+ *   2: the finger had a page with it, GRABBED(on, read_pkt(...)), and where it leaves says what becomes of that page (going back, the switcher,
+ *      a sheet that is pulled, the pages of a book): it is taken to where it came down before it leaves, and nothing has changed */
+static int grab_on __attribute__((unused)), grab_r __attribute__((unused)), touch_cut __attribute__((unused));
+#define GRABBED(on, read) (grab_on = (on), grab_r = (read), grab_on = 0, grab_r)
+/* that finger is for nobody: until it has left */
+#define TOUCH_GONE() do { struct pkt p_; while (cur_down && touch_cut) read_pkt(&p_, 200); } while (0)
+
 /* ---- scroll of a list, as in iOS: 1:1 with the finger, rubber band past both ends, inertia that dies
  * away on its own, and a spring at the ends that takes the speed the list arrives with.
  *   finger down:  fl_press(&f, y)      moves:  fl_drag(&f, y)      up:  fl_lift(&f)
@@ -159,6 +169,7 @@ static float fl_even(const struct fling *f, int y)
 /* the list where the finger has it (fl_drag, without counting the point for the speed) */
 static void fl_put(struct fling *f, int y)
 {
+    if (touch_cut == 1) return;
     fl_seen(f, y); f->yr = fl_even(f, y); f->tp = now_ms();
     if (f->held < 2) { if ((y >= f->y0 && f->yr < f->y0) || (y <= f->y0 && f->yr > f->y0)) f->yr = f->y0; f->held = 2; }      /* it begins: never the wrong way */
     const float x = f->raw0 + (f->y0 - y), r = f->raw0 + (f->y0 - f->yr), hi = fl_hi(f), end = r < f->lo ? f->lo : hi; f->pos = fl_band(f, r);
@@ -168,6 +179,7 @@ static void fl_put(struct fling *f, int y)
 }
 static void fl_drag(struct fling *f, int y)
 {
+    if (touch_cut == 1) return;
     if (!f->held) fl_press(f, y);
     if (now_ms() - fl_rep > 5) fl_note(f, y);      /* (a point given again is not one more of the finger's) */
     fl_put(f, y);

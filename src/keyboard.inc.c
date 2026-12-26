@@ -72,8 +72,8 @@ static int kb_row_y(int r) { return 8 + r * (KR_H + 8); }      /* relativa a kb_
 struct key { int x, y, w, h; const char *lbl; int code; };   /* code: >0 caracter, <0 especial; y relativa */
 enum { K_SHIFT = -1, K_BACK = -2, K_LAYER = -3, K_SPACE = -4, K_ENTER = -5, K_HOME = -6 };
 /* K_HOME: deslizar hacia arriba desde el borde inferior (entre el globo y "ocultar"), con el
- * teclado abierto: el gesto de inicio de iOS. El dedo sigue apoyado; el llamante lo pasa a
- * own_home_gesture. Quien no lo atiende lo ignora (como antes: no hacia nada). */
+ * teclado abierto: el gesto de inicio de iOS. El dedo sigue apoyado (cayo en kb_hx, kb_hy); el llamante
+ * lo pasa a own_home_gesture si la pagina es la de su app, o a home_page si esta abierta encima. */
 static struct key kbk[64]; static int nkeys;
 static int kb_layer, kb_shift;            /* capa: 0 letras, 1 123, 2 #+= */
 static int kb_caps, kb_shift_auto, kb_pressed = -1;
@@ -916,7 +916,8 @@ static void kb_autoshift(const struct ebuf *e)
 }
 
 /* ------------------------------------------------------------------ interaccion */
-static struct ebuf *kb_e; static uint16_t *kb_dst; static void (*kb_rd)(uint16_t *, int); static int kb_ml;
+static int kb_hx, kb_hy;                      /* where the finger of the last touch landed, on the screen: K_HOME is a gesture that begins there */
+static struct ebuf *kb_e, *tf_e; static uint16_t *kb_dst; static void (*kb_rd)(uint16_t *, int); static int kb_ml;
 /* medidas (se escriben en el registro cada 20 teclas y al cerrar el editor) */
 static int kb_st_n; static double kb_st_lat, kb_st_latmax, kb_st_draw, kb_st_drawmax, kb_st_com, kb_st_commax;
 static void kb_stats_flush(void)
@@ -959,6 +960,7 @@ static void kb_full(void) { kb_ov_on = 0; kb_c_seen = 0; kb_rd(kb_dst, kb_presse
  * El desplazamiento de la pagina sigue al borde del teclado (altura de la fila de numeros). */
 static void kb_anim(int *v, int to, int ms)
 {
+    if (home_left) { *v = to; kb_pg = kb_need(); return; }      /* nobody sees it */
     int from = *v, n = 0; double t0 = now_ms() - 16, rs = 0, rmax = 0, ks = 0;
     for (;;) {
         double t = (now_ms() - t0) / ms; if (t > 1) t = 1;
@@ -1033,6 +1035,7 @@ static int kb_compose(const uint16_t *pg, int off, int s, int ds)
 /* animacion off0->off1 (borde del teclado), s0->s1 (pagina), ds0->ds1 (area del editor) */
 static void kb_slide(const uint16_t *pg, int off0, int off1, int s0, int s1, int ds0, int ds1, int ms, const char *what)
 {
+    if (home_left) return;                        /* nobody sees it */
     double t0 = now_ms() - 11, cs = 0, cmax = 0, gmax = 0, lastp = 0; int n = 0;
     for (;;) {
         double t = (now_ms() - t0) / ms; if (t > 1) t = 1;
@@ -1130,7 +1133,7 @@ static void kb_drag_dismiss(struct pkt *p, int sy)
     } while (kb_pump(p, 40));
     if (now_ms() - lt > 80) v = 0;
     lg("teclado: arrastre para cerrar %d fot en %.0f ms, %d px, %.2f px/ms", n, now_ms() - t0, off, v);
-    if (off > kh / 4 || v > .3f) {
+    if (!touch_cut && (off > kh / 4 || v > .3f)) {
         int ms = KB_T_CLOSE * (kh - off) / kh; if (ms < 120) ms = 120;
         kb_slide(A, off, kh, s, 0, 0, 0, ms, "cerrar (arrastre)");
         kb_off = kh; kb_pg = 0;
@@ -1148,6 +1151,7 @@ static void kb_end(void)
     kb_spr_free(); kb_pgbuf_free();
     kb_pg = 0; kb_fy0 = kb_fy1 = -1; kb_area = 0; kb_vmove = 0; kb_tpmode = 0; kb_tp_t = 0; kb_trackpad = 0;
     kbi_drop(); kb_latin_only = 0; kb_lay_tmp = -1;
+    kb_e = tf_e = 0;                              /* (it was the caller's) */
 }
 /* A page that only asks for a text (Cancel, a title, the field), like the modal ones of iOS: kb_in instead of kb_begin_ex,
  * it comes up from the bottom with its keyboard over what is on the screen; kb_out instead of kb_end, it goes back down and
@@ -1238,6 +1242,7 @@ static void kb_menu_track(struct pkt *p, int sticky_ok, int from_globe)
         int s = kb_menu_item(cur_x, cur_y); if (!kb_menu_ok(s)) s = -1;
         if (s != kb_menu_sel || ch) { kb_menu_sel = s; kb_show(); }
     }
+    if (touch_cut) { kb_menu_sel = -1; if (from_globe) kb_menu = kb_bar_press = 0; kb_show(); return; }
     if (drag) { kb_menu_sel = -1; kb_show(); return; }  /* se ha desplazado: sigue abierto */
     int s = kb_menu_item(cur_x, cur_y);
     if (s >= 0 && kb_menu_ok(s)) { kb_menu_pick(s); return; }
@@ -1251,10 +1256,10 @@ static void kb_globe_touch(struct pkt *p)
     kb_bar_press = 1; kb_show();
     if (kb_next_layout(0) >= 0) {
         double t0 = now_ms(); int sx = cur_x, sy = cur_y, open = 0;
-        while (kb_pump(p, 20)) if (now_ms() - t0 > 300 || sy - cur_y > 12 || abs(cur_x - sx) > 24) { open = 1; break; }
+        while (kb_pump(p, 20)) if (!touch_cut && (now_ms() - t0 > 300 || sy - cur_y > 12 || abs(cur_x - sx) > 24)) { open = 1; break; }
         if (!open) {
             kb_bar_press = 0;
-            if (cur_y >= kb_bar_y() - 20 && cur_x < 90) kb_next_layout(1);
+            if (!touch_cut && cur_y >= kb_bar_y() - 20 && cur_x < 90) kb_next_layout(1);
             kb_show();
             return;
         }
@@ -1271,7 +1276,7 @@ static void kb_chips_touch(struct pkt *p, int x)
         int v = x0 - (cur_x - x); if (v < 0) v = 0; if (v > mx) v = mx;
         if (v != kb_chip_x) { kb_chip_x = v; kb_show(); }
     }
-    if (drag) return;
+    if (drag || touch_cut) return;
     for (int i = 0; i < kb_nlst; i++) {
         int cx = kb_chip_x0(i) - kb_chip_x;
         if (cur_x >= cx - 3 && cur_x < cx + kb_chip_w(i) + 3) {
@@ -1328,12 +1333,12 @@ static void kb_sheet_touch(struct pkt *p, int x, int y)
         kb_sheet_press = 0; kb_show();
         while (kb_pump(p, 3000)) {}
         kb_sheet_press = -1;
-        if (cur_x >= W - 110 && cur_y >= kb_sheet_top() - 20 && cur_y < kb_sheet_top() + 50) kb_sheet_close(); else kb_show();
+        if (!touch_cut && cur_x >= W - 110 && cur_y >= kb_sheet_top() - 20 && cur_y < kb_sheet_top() + 50) kb_sheet_close(); else kb_show();
         return;
     }
     if (rel < 62 && kb_list_build() > 3) { kb_chips_touch(p, x); return; }
     while (kb_pump(p, 3000)) {}
-    if (abs(cur_y - y) > 24) return;
+    if (touch_cut || abs(cur_y - y) > 24) return;
     if (rel < 62) {                                   /* teclado (control segmentado de los activados) */
         int n = kb_list_build(), segw = (W - 28) / n, s = (cur_x - 14) / segw; if (s < 0) s = 0; if (s > n - 1) s = n - 1;
         int cur = kb_list_pos(kb_cur_lay());
@@ -1425,7 +1430,7 @@ static void kb_cand_touch(struct pkt *p, struct ebuf *e, int x)
         if (v != kb_cand_x || kb_cand_press >= 0) { kb_cand_x = v; kb_cand_press = -1; kb_show(); }
     }
     kb_cand_press = -1;
-    if (drag || hit < 0) { kb_show(); return; }
+    if (drag || hit < 0 || touch_cut) { kb_show(); return; }
     int f = kbi_pick(e, kb_cur_lay(), hit);
     kb_cand_x = 0; kb_autoshift(e); kb_after(f);
 }
@@ -1435,10 +1440,10 @@ static int kb_touch(struct pkt *p, struct ebuf *e, uint16_t *dst, void (*redraw)
     kbi_sync(e);                                  /* el llamante movio el cursor: la silaba hangul queda */
     int L = kb_cur_lay();
     double tev = kb_evt_ms(p);
-    int x = cur_x, y = cur_y;
+    int x = kb_hx = cur_x, y = kb_hy = cur_y;
     if (kb_menu) {   /* menu abierto: el toque es para el */
         if (kb_menu_item(x, y) >= 0) { int s = kb_menu_item(x, y); kb_menu_sel = kb_menu_ok(s) ? s : -1; kb_show(); kb_menu_track(p, 0, 0); }
-        else { while (kb_pump(p, 3000)) {} kb_menu = 0; kb_menu_sel = -1; kb_bar_press = 0; kb_show(); }
+        else { while (kb_pump(p, 3000)) {} if (touch_cut) return 0; kb_menu = 0; kb_menu_sel = -1; kb_bar_press = 0; kb_show(); }
         return 0;
     }
     if (kb_sheet_h > 0 && y < kb_keys_top()) { kb_sheet_touch(p, x, y); return 0; }
@@ -1449,7 +1454,7 @@ static int kb_touch(struct pkt *p, struct ebuf *e, uint16_t *dst, void (*redraw)
             kb_bar_press = 2; kb_show();
             while (kb_pump(p, 3000)) {}
             kb_bar_press = 0;
-            if (cur_x > W - 90 && cur_y > kb_bar_y() - 30) kb_hide(); else kb_show();
+            if (!touch_cut && cur_x > W - 90 && cur_y > kb_bar_y() - 30) kb_hide(); else kb_show();
             return 0;
         }
         double tw = now_ms();   /* en medio: hacia arriba desde el borde = inicio; hacia abajo = ocultar */
@@ -1477,6 +1482,7 @@ static int kb_touch(struct pkt *p, struct ebuf *e, uint16_t *dst, void (*redraw)
     kb_alt_n = 0; kb_tpmode = 0; kb_tp_ax = kb_tp_ay = 0; kb_tp_res = 0;
     int tp_n = 0, tp_fr = 0; double tp_lat = 0, tp_latmax = 0, tp_t0 = 0, tp_dr = 0, tp_drmax = 0;
     while (kb_pump(p, kb_tp_t != kb_fd_to ? 1 : 15)) {
+        if (touch_cut) continue;                    /* (the panel went off with the finger on it: it writes nothing) */
         double t = now_ms();
         if (kb_tpmode) {   /* el dedo mueve el cursor (la tecla ya no escribe) */
             int dx = cur_x - lx, dy = cur_y - ly, r = 0;
@@ -1535,6 +1541,7 @@ static int kb_touch(struct pkt *p, struct ebuf *e, uint16_t *dst, void (*redraw)
     double tc = now_ms();
     int code = kbk[k].code, r = 0, text = 0;
     kb_pressed = -1;
+    if (touch_cut && !kb_tpmode) { kb_alt_n = 0; kb_show(); return 0; }
     char o[8];
     if (kb_tpmode) {   /* fin del cursor con el dedo: no se escribe el espacio */
         int was = kb_tpmode;
@@ -1589,9 +1596,38 @@ static int kb_touch(struct pkt *p, struct ebuf *e, uint16_t *dst, void (*redraw)
 }
 
 /* ------------------------------------------------------------------ editor de una linea */
+#include "textfield.inc.c"
+/* a finger on the field: the caret goes where it is, and with it. By the edges of a line that does not fit, the line goes on by
+ * itself. shown: what the field has in its place, letter by letter (0: the text) */
+static void tf_touch(struct ebuf *e, const char *shown, void (*redraw)(uint16_t *, int))
+{
+    struct pkt p; double next = 0, rest = 0; int at = 0, n = 0; if (!shown) shown = e->b;
+    do {
+        const double t = now_ms(); if (touch_cut || t < next || (t < rest && abs(cur_x - at) < 6)) continue;
+        const int c = tf_same(shown, tf_at(shown, cur_x), e->b), off = tf_off; if (c == e->cur) continue;
+        e->cur = c; redraw(fr0, -1); present();
+        if (tf_off != off) { next = t + 120; if (!n++) { rest = t + 400; at = cur_x; } }      /* (the first time it waits for more: it may be a slow tap) */
+    } while (cur_down && (read_pkt(&p, 30), 1));
+    kb_autoshift(e);
+    if (kb_off && !touch_cut) kb_reveal(fr0, redraw); else { redraw(fr0, -1); present(); }
+}
+/* a finger on something of a page that asks for a text: *hot = on while it is over it (off: there is nothing there). 1 = it left from there, a
+ * tap. If it goes down from the top, the player's page or the Control Centre comes down over this one, that stays as it was */
+static int le_press(int *hot, int on, int off, void (*redraw)(uint16_t *, int))
+{
+    struct pkt p; const int sx = cur_x, sy = cur_y, top = back_zone(sx, sy) == 5, y0 = sy - 48 > KB_SB ? sy - 48 : KB_SB, y1 = sy + 48 < H ? sy + 48 : H;
+    if (on != off) { *hot = on; redraw(fr0, -1); present_rows(y0, y1); }
+    while (cur_down) {
+        const int dx = abs(cur_x - sx), dy = cur_y - sy, to = !touch_cut && dx < 60 && abs(dy) < 32 ? on : off, down = top && !touch_cut && dy > 12 && dy > dx;
+        if (*hot != (down ? off : to)) { *hot = down ? off : to; redraw(fr0, -1); present_rows(y0, y1); }
+        if (down) { app_back_gesture(sx, sy); return 0; }
+        read_pkt(&p, 3000);
+    }
+    const int hit = *hot != off; *hot = off; return hit;
+}
 static const char *le_title, *le_hint;
 static struct ebuf *le_buf;
-static int le_caret = 1, le_hot;              /* le_hot: "Cancel" is under the finger */
+static int le_hot;                            /* "Cancel" is under the finger */
 #ifndef KB_TEST_FIELD_Y
 #define KB_TEST_FIELD_Y 96
 #endif
@@ -1602,18 +1638,13 @@ static void le_page(uint16_t *dst)
     int top = KB_Y; if (top > H) top = H; if (top < 0) top = 0;
     for (int i = 0; i < W * top; i++) dst[i] = rgb(0, 0, 0);
     memcpy(dst, fr1, HM_SB_H * W * 2);
-    int tw = tw_n(le_title, 17, -1);
-    draw_text(dst, (W - tw) / 2, 64, le_title, 17, 0xFFFF, 0, 0, top);
+    const int tw = tw_n(le_title, 17, -1), x0 = 28 + tw_n(tr("Cancelar"), 15, -1), room = W - 14 - x0;
+    int tx = (W - tw) / 2; if (tx < x0) tx = x0 + (tw < room ? (room - tw) / 2 : 0);      /* a long title goes beside Cancel, not over it */
+    draw_text(dst, tx, 64, le_title, 17, 0xFFFF, room, 0, top);
     draw_text(dst, 14, 64, tr("Cancelar"), 15, le_hot ? rgb(4, 53, 103) : rgb(10, 132, 255), 0, 0, top);
     kb_blit(dst, 12, le_fy, W - 24, 44, 10, rgb(44, 44, 48), 255, 0, top);
-    int base = le_fy + 28;
-    draw_text(dst, 24, base, le_buf->b, 16, 0xFFFF, 0, 0, top);
-    if (!le_buf->len && le_hint) draw_text(dst, 24, base, le_hint, 16, rgb(110, 110, 116), 0, 0, top);
-    int cx = 24 + tw_n(le_buf->b, 16, le_buf->cur);
-    if (le_caret && le_fy + 36 <= top) {
-        for (int y = le_fy + 10; y < le_fy + 36; y++) for (int x = cx; x < cx + 2 && x < W; x++) dst[y * W + x] = rgb(10, 132, 255);
-        kb_caret(cx, le_fy + 10, le_fy + 36);
-    }
+    if (!le_buf->len && le_hint) draw_text(dst, 24, le_fy + 28, le_hint, 16, rgb(110, 110, 116), W - 48, 0, top);
+    tf_draw(dst, 24, le_fy + 28, W - 48, le_buf->b, le_buf->cur, 16, rgb(10, 132, 255), 0, top);
 }
 static void le_redraw(uint16_t *dst, int pressed) { le_page(dst); kb_draw(dst, pressed); }
 /* devuelve 1 si se acepto; el texto queda en buf */
@@ -1622,37 +1653,54 @@ static int line_edit(const char *title, const char *hint, char *buf, int cap)
 {
     le_accepted = 0;
     struct ebuf e = { buf, (int)strlen(buf), cap, (int)strlen(buf) };
-    le_title = title; le_hint = hint; le_buf = &e; le_caret = 1;
+    le_title = title; le_hint = hint; le_buf = &e; tf_use(&e);
     kb_layer = 0; kb_shift = 0; kb_layout(tr("Aceptar"));
     uint16_t *was = kb_in(&e, le_redraw, le_fy, le_fy + 44);
-    struct pkt p; double blink = now_ms();
+    struct pkt p;
     for (;;) {
-        int wait = (int)(blink + 530 - now_ms()); if (wait < 1) wait = 1;
-        if (!read_pkt(&p, wait)) {   /* cursor parpadeante (solo se presentan sus filas) */
-            if (now_ms() - blink >= 530) { le_caret = !le_caret; blink = now_ms(); le_redraw(fr0, -1); kb_present_rows(le_fy + 8, le_fy + 38); }
+        if (!read_pkt(&p, tf_wait())) {   /* cursor parpadeante (solo se presentan sus filas) */
+            if (tf_blink()) { le_redraw(fr0, -1); kb_present_rows(le_fy + 8, le_fy + 38); }
             continue;
         }
         if (!p.down) continue;
         kb_map(&p);
-        le_caret = 1;
         if (p.y >= KB_Y) {
             int r = kb_touch(&p, &e, fr0, le_redraw, 0);
-            blink = now_ms();
             if (r == K_ENTER) { kb_out(was); le_accepted = 1; return e.len > 0; }
+            if (r == K_HOME && home_page(kb_hx, kb_hy)) { kb_out(was); return 0; }
             continue;
         }
-        int x = p.x, y = p.y;
-        if (y < 90 && x < 100) { le_hot = 1; le_redraw(fr0, -1); kb_present_rows(KB_SB, 90); }
-        while (cur_down && read_pkt(&p, 3000)) {}
-        if (le_hot) { le_hot = 0; kb_out(was); return 0; }       /* Cancelar */
-        if (y >= le_fy && y < le_fy + 44) {                      /* colocar el cursor */
-            int best = 0, bd = 1 << 30;
-            for (int i = 0; i <= e.len; i++) {
-                if (i < e.len && ((unsigned char)buf[i] & 0xC0) == 0x80) continue;
-                int d = abs(24 + tw_n(buf, 16, i) - x); if (d < bd) { bd = d; best = i; }
-            }
-            e.cur = best; kb_autoshift(&e); blink = now_ms();
-            if (kb_off) kb_reveal(fr0, le_redraw); else { le_redraw(fr0, -1); present(); }
-        }
+        if (p.y >= YB(456)) { if (bar_up(p.y) > 0 && home_page(p.x, p.y)) { kb_out(was); return 0; } continue; }      /* the keyboard is away: the bar */
+        if (p.y >= le_fy && p.y < le_fy + 44) { tf_touch(&e, 0, le_redraw); continue; }      /* colocar el cursor */
+        if (le_press(&le_hot, p.y >= KB_SB && p.y < 90 && p.x < 100, 0, le_redraw)) { kb_out(was); return 0; }       /* Cancelar */
     }
+}
+
+/* ------------------------------------------------------------------ a page over the one that is writing */
+/* What the keyboard knows of the text that is being written. A page that comes over it (own_top_gesture: the player's, with its editors) may
+ * ask for a text of its own: kb_keep() before it, kb_back() after it, and the text below goes on where it was */
+#define KB_KEPT(X) X(kb_e) X(kb_dst) X(kb_rd) X(kb_ml) X(kb_off) X(kb_hpad) X(kb_hadj) X(kb_sheet) X(kb_sheet_h) X(kb_menu) X(kb_menu_sel) \
+    X(kb_menu_scroll) X(kb_pg) X(kb_vy) X(kb_fy0) X(kb_fy1) X(kb_area) X(kb_vmove) X(kb_layer) X(kb_shift) X(kb_caps) X(kb_shift_auto) \
+    X(kb_enter_lbl) X(kb_latin_only) X(kb_lay_tmp) X(tf_e) X(tf_off) X(tf_x) X(tf_size) X(tf_cur) X(tf_len) X(tf_was) X(tf_t0) \
+    X(le_title) X(le_hint) X(le_buf) X(le_accepted)
+struct kb_kept {
+#define X(v) __typeof__(v) v##_;
+    KB_KEPT(X)
+#undef X
+};
+static void kb_keep(struct kb_kept *k)
+{
+    if (kb_e && ime_active()) { kbi_commit(kb_e, kb_cur_lay()); kb_autoshift(kb_e); kb_full(); }      /* what was being composed stays written */
+#define X(v) k->v##_ = v;
+    KB_KEPT(X)
+#undef X
+}
+static void kb_back(const struct kb_kept *k)
+{
+#define X(v) v = k->v##_;
+    KB_KEPT(X)
+#undef X
+    if (!kb_e) return;
+    kb_relayout(); if (kb_sheet) kb_list_build();
+    if (k->kb_off_) { kb_off = KB_H; kb_pg = 0; } else kb_pg = kb_need();      /* (the keys may be others now, and of another height) */
 }

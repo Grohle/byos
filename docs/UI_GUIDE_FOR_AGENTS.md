@@ -42,12 +42,20 @@ Every animation or screen goes through this loop **until it is impressive**, not
 | Notices of the system | `src/syspop.inc.c` | one `struct notice` per kind; never a window of its own |
 | App windows, home gesture, app switcher | `src/window.inc.c`, `src/deck.inc.c` | `app_zoom()`, `win_home()`; `win_present()` when the status bar of the frame is already as it must be. An app that opens out of a picture that is not its icon (a widget): put it in `win_src` before `launch_app()` |
 | One page over another | `src/gestures.inc.c`, `src/files.inc.c` | `ride_go()`: a page that comes or goes with the finger, from any side. `fs_modal()`: one that asks for one thing and closes, from the bottom. `page_slide(..., fs_slide_frame)`: the next page of an app. In all of them the pages pass under the icons of the status bar, which stay |
+| A line of text being written | `src/textfield.inc.c` | `tf_use()` before its page is drawn, `tf_draw()` in it, `tf_touch()` for a finger on it: a long text moves so that the caret is always in view, and the caret goes where the finger is. The bar over it, `le_press()` |
 | Volume | `src/volpill.inc.c` | drawn on the frame that is being made, whatever is below |
 | Lock screen | `src/lock.inc.c` (state, code), `src/lock_ui.inc.c` (look), `src/lockclock.inc.c` (figures) | the border between them is at the top of `lock.inc.c` |
 
 - **Interruptible**: a finger that comes down is attended in the next frame, whatever is moving; what it lets go
   keeps its speed.
 - **Text**: `text_fit()` lowers the size to 13 px before cutting; look at the page in the 13 languages.
+- **The status bar belongs to no page.** The clock, the volume and the battery never move, fade or flicker: over anything in
+  motion, `win_bars()`/`pgv_*` (`src/window.inc.c`) take them out of the pages and put them back on top, as they are at that
+  moment. A page never animates its first `HM_SB_H` rows, and one that stays open redraws them when `sbl_sample()` changes `sbl_gen`.
+- **The panel can go off with a finger on it.** The lock screen runs inside `read_pkt()`, and then the loop that had the finger
+  gets a made-up end of that touch, with `touch_cut` set (`src/motion.inc.c`): 1, nothing is pressed and nothing moves any more;
+  2, the page the finger had grabbed (`GRABBED(on, read_pkt(...))`) is taken back to where it was. A loop that acts when the
+  finger lifts looks at it before acting; `TOUCH_GONE()` waits until that finger has left.
 - **Rows of the status bar**: `HM_SB_H` (30, R1 33), and `W`, `H`, `YB()`, `YM()`: never 30, 480 or 533.
 - **Greys** through `rgb()`, which keeps them neutral: cut to 5-6-5 channel by channel, a dark grey is seen green. For a grey
   that fades in, whole steps of (8, 8, 8); anything between them has a colour.
@@ -72,7 +80,8 @@ least one more copy.
 (44.3 Hz), touch and clock; `python tests/ui_sim_view.py OUT_DIR` makes the pictures and contact sheets
 (`NAME.rec sheet STEP`). `SIM_LANG`, `SIM_MODEL=r1`, `SIM_ASAN=1` (memory checks), `SIM_K=60` (charges roughly
 the player's CPU), `SIM_FILES`, `SIM_BUILD` (a build folder of its own, for runs at the same time). The commands
-are at the top of `tests/ui_sim.c`. New behaviour comes with its script in `tests/ui/`, clean under ASAN on both
+are at the top of `tests/ui_sim.c`: `bar` watches the status bar in every frame, `round` goes to the app switcher and back, and
+`cuts` turns the panel off with a finger at every point of a grid (`SIM_CUTS` does it at every shot of any script, and with `SIM_CUTS_TAP=1` the same place is tapped afterwards: that tap has to do what it always does). New behaviour comes with its script in `tests/ui/`, clean under ASAN on both
 players. It does not replace the gauntlet on the device.
 
 ## Technical rules learned (do not repeat mistakes)

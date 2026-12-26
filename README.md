@@ -352,7 +352,8 @@ The player applies the command once and renames the file to `<name>.done`.
   behind them. What moves, moves on springs and follows your finger: the Control Center comes
   down control by control and stretches if you pull further, apps open out of their icon and go
   back into it, lists give and bounce back at either end, and the volume indicator gives like
-  rubber at its limit. A finger can catch any animation half way.
+  rubber at its limit. A finger can catch any animation half way. The status bar belongs to no
+  page: the clock, the volume and the battery stay still while everything else moves under them.
 - **Lock screen** (new in 1.2.8, Settings › Lock Screen; off until you turn it on). When the screen
   comes back on you see the date, a large clock and what is playing, with its controls; swipe up
   and everything is as you left it.
@@ -509,6 +510,7 @@ The player applies the command once and renames the file to `<name>.done`.
   - a keyboard for each of the 13 interface languages: Latin, Cyrillic, Korean (Hangul),
     Thai, Japanese (romaji to kana) and Chinese (pinyin, simplified and traditional);
     the globe key switches between the ones you turn on ([guide](docs/KEYBOARD.md));
+  - long texts move so that the cursor is always in view; place it with a tap or by dragging;
   - adjustable height (drag its top edge) and an always-visible close key;
   - long-press accents and cursor movement on the space bar;
   - its settings are reachable from the keyboard itself.
@@ -939,10 +941,6 @@ This is a work in progress, tested on one player. What is known not to work well
   album grid in Music (while covers load) and Books runs at about 25-30 fps instead of 44.
 
 **Apps and screens**
-- **Multitasking in 1.2.8:** if you hold the home gesture to see the open apps, the card of the
-  app you were in can stay too high, beside the other one instead of level with it; and the DAC
-  app's picture can come back garbled from there or from the Control Center (close the app and
-  open it again). Both are already fixed for the next version.
 - **Tidal and Qobuz** keep HiBy's look (typing in them uses the ByOS keyboard), and so do
   HiBy's USB connection screen and the "loading" and "delete song/folder" dialogs. Tidal and
   Qobuz plays cannot be scrobbled: ByOS does not see what they play.

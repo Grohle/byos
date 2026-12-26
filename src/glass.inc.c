@@ -226,8 +226,7 @@ static void glass_blur(const uint16_t *src, uint16_t *dst, int light, int sat, i
  * Smooth in place and size (bilinear), with clean edges; at its own size it is a plain copy. */
 #define PX_X(p) ((((uint32_t)(p) << 16) | (p)) & PX_A)
 static int layer_top;                    /* the picture's first rows (above this one) are a status bar: this row is seen there instead (window.inc.c)... */
-static const uint16_t *layer_bar;        /* ...and over it these ones, layer_bark of 32 gone (0: not at all) */
-static int layer_bark;
+static const uint16_t *layer_bar;        /* ...or these ones, if they are given (and one more) */
 static int layer_pitch = W;              /* pixels from one of its rows to the next (even) */
 /* A row between the rows a and b of a picture (wy: quarters of the way to b), twice as fine: out[2i] is pixel i and
  * out[2i + 1] is half way to the next one. Only averages of two pairs of pixels at a time, no products: on the
@@ -272,19 +271,14 @@ static void layer_blit(uint16_t *d, const uint16_t *src, int sx, int sy, int w, 
         int ca = xa < 0 ? 0 : xa, cb = xb > W ? W : xb; if (ca >= cb) continue;
         /* the row of the picture */
         const uint16_t *p;
-        if (one) { int v = sy + y - top; p = src + (v < layer_top ? layer_top : v) * layer_pitch + sx - left; }
+        if (one) { int v = sy + y - top; p = v < layer_top && layer_bar ? layer_bar + v * W + sx - left : src + (v < layer_top ? layer_top : v) * layer_pitch + sx - left; }
         else {
             float v = (y + .5f - cy) / ky + h / 2.f - .5f; if (v < 0) v = 0; if (v > h - 1) v = (float)(h - 1);
-            int v4 = (int)(v * 4 + .5f), v0 = v4 >> 2, wy = v4 & 3, bar = -1; if (sy + v0 < layer_top) { if (layer_bar && layer_bark < 32) bar = v0 * 4 + wy; v0 = layer_top - sy; wy = 0; }
+            int v4 = (int)(v * 4 + .5f), v0 = v4 >> 2, wy = v4 & 3, bar = sy + v0 < layer_top && layer_bar; if (sy + v0 < layer_top && !bar) { v0 = layer_top - sy; wy = 0; }
             if (v0 > h - 1) v0 = h - 1; if (v0 == h - 1) wy = 0;
             /* the pairs of pixels of this row that are needed, from an even column */
-            const uint16_t *a = src + (sy + v0) * layer_pitch + sx - odd;
-            if (sy + v0 != fine_y || wy != fine_wy) { fine_row(fine, (const px2 *)(const void *)a, (const px2 *)(const void *)(a + layer_pitch), wy, (w + odd + 1) / 2); fine_y = sy + v0; fine_wy = wy; }
-            if (bar >= 0) {
-                static uint32_t fb[W + 4]; int n = (w + odd + 1) / 2; const uint16_t *q = layer_bar + (sy + (bar >> 2)) * W + sx - odd;
-                fine_row(fb, (const px2 *)(const void *)q, (const px2 *)(const void *)(q + W), bar & 3, n);
-                mix_row((uint16_t *)(void *)fine, (uint16_t *)(void *)fb, (uint16_t *)(void *)fine, n * 4, layer_bark); fine_y = -1;
-            }
+            const int pitch = bar ? W : layer_pitch; const uint16_t *a = (bar ? layer_bar : src) + (sy + v0) * pitch + sx - odd;
+            if (sy + v0 != fine_y || wy != fine_wy) { fine_row(fine, (const px2 *)(const void *)a, (const px2 *)(const void *)(a + pitch), wy, (w + odd + 1) / 2); fine_y = sy + v0; fine_wy = wy; }
             const uint16_t *f = (const uint16_t *)(const void *)fine;
             int u = (int)(((ca + .5f - cx) / kx + w / 2.f - .5f + odd) * 65536) + 0x4000, u0 = odd << 16, u1 = ((w + odd - 1) << 16) + 0x7FFF, x = ca;
             for (; x < cb && u < u0; x++, u += du) ln[x] = f[odd * 2];

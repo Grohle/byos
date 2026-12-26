@@ -227,6 +227,7 @@ static void perf_frame(double t_in, double t_out, int rows)
  * encima de lo que presente la app; la app no la dibuja. hb_apps: apps propias abiertas
  * (launch_app); hb_block: gesto o panel del sistema en curso. */
 static int hb_apps, hb_block; static double hb_k, hb_lt, hb_after;
+static int hb_self = -1;                 /* the app that is open (launch_app) */
 static void homebar_layer(uint16_t *shm_dst, const uint16_t *src, int *dy0, int *dy1);
 #define TOAST_ROWS 112                   /* the rows the short message (alert.inc.c) can touch, with its shadow */
 static int toast_state(void);            /* 0 none, 1 still, 2 moving */
@@ -234,17 +235,19 @@ static void toast_over(uint16_t *d, const uint16_t *src), toast_tick(void);
 static int homebar_moving(void);
 static void buds_sb_draw(uint16_t *bar);   /* buds.inc.c: headphone battery in the bar */
 static int sb_raw;                       /* this frame's first rows are not a bar: windows in motion (window.inc.c) */
-static void statusbar_tint(uint16_t *d)
+/* returns what the first rows were: 0, something of the page's own; the player's plain bar, 1 on a black page (it stays as it is),
+ * 2 on a dark one, 3 on a light one (black icons) */
+static int statusbar_tint(uint16_t *d)
 {
     int dark = 0;
     for (int y = 2; y < HM_SB_H; y += 3) for (int x = 1; x < W; x += 5) { uint16_t q = d[y * W + x]; if ((q >> 11) < 2 && ((q >> 5) & 63) < 4 && (q & 31) < 2) dark++; }
-    if (dark < 10 * 64 * 80 / 100) return;                      /* no es la barra negra del reproductor */
+    if (dark < 10 * 64 * 80 / 100) return 0;                    /* no es la barra negra del reproductor */
     buds_sb_draw(d);                                            /* bateria de los auriculares (hueco del codec) */
     const uint16_t *ref = d + (HM_SB_H + 1) * W;
     int lum = 0; for (int x = 0; x < W; x += 8) { uint16_t q = ref[x]; lum += (q >> 11) * 2 + ((q >> 5) & 63) + (q & 31) * 2 / 2; }
     lum /= W / 8;                                               /* ~0..157 */
     int any = 0; for (int x = 0; x < W; x += 8) if (ref[x] > 0x0841) { any = 1; break; }
-    if (!any) return;                                           /* la app tambien es negra: nada que hacer */
+    if (!any) return 1;                                         /* la app tambien es negra: nada que hacer */
     int light = lum > 90;
     for (int y = 0; y < HM_SB_H; y++) {
         uint16_t *row = d + y * W;
@@ -261,6 +264,7 @@ static void statusbar_tint(uint16_t *d)
             row[x] = (uint16_t)(br << 11 | bgc << 5 | b2);
         }
     }
+    return 2 + light;
 }
 /* ------------------------------------------------------------------ barra de estado viva
  * 19-12 (owner, 1.2.5: the volume number in the bar stayed old inside apps). The apps take
@@ -681,6 +685,9 @@ static int is_home(const uint16_t *img)
 #define SK_LOGIN_CANCEL_X 80
 #define SK_LOGIN_CANCEL_Y 165
 #endif
+#ifndef HM_MODEL_R1
+#include "topbar_batt.h"
+#endif
 static int has_statusbar(const uint16_t *img)
 {
     int bright = 0;
@@ -692,6 +699,9 @@ static int has_statusbar(const uint16_t *img)
     for (int y = SK_BATT_Y0; y < SK_BATT_Y1; y++) for (int x = SK_BATT_X0; x < 318; x++) {
         uint16_t p = img[y * W + x]; if ((p >> 11) >= 26 && ((p >> 5) & 63) < 20 && (p & 31) < 10) bright++;
     }
+#endif
+#ifndef HM_MODEL_R1
+    if (bright <= SK_BATT_MIN) return topbar_battery(img, W);      /* below 32 % the fill does not reach this box: the outline does */
 #endif
     return bright > SK_BATT_MIN;
 }
@@ -1032,22 +1042,24 @@ static void touch_resync(void)
  * propio gesto de inicio (read_pkt devuelve un deslizamiento hacia arriba desde la barra) y el
  * bucle principal abre la pedida (pend_*). */
 static int fake_home_req, fk_step;
+static int home_left;                    /* > 0: something open over the app's page took the finger home (home_over): the app below is closing and nobody sees it */
 static int pend_kind, pend_start; static char pend_id[24];   /* 1 app por id, 2 Ajustes en una pagina */
 static int fake_pkt(struct pkt *p)
 {
     /* 16 puntos con aceleracion suave (476 -> 160 en ~250 ms): con 9 puntos en ~100 ms la tarjeta
      * de cierre salia de golpe 100 px arriba en el primer fotograma (revisor, 12-11) */
     static const int ys[] = { YB(476), YB(474), YB(470), YB(463), YB(453), YB(440), YB(424), YB(405), YB(383), YB(358), YB(330), YB(299), YB(266), YB(232), YB(197), YB(160) };
-    enum { NFK = (int)(sizeof ys / sizeof ys[0]) };
+    static const int yq[] = { YB(476), YB(440), YB(383), YB(266), YB(160) };      /* home_left: only to be understood */
+    const int quick = home_left > 0, nfk = quick ? (int)(sizeof yq / sizeof yq[0]) : (int)(sizeof ys / sizeof ys[0]);
     int n = 0, k = fk_step++; fl_at = 0;
-    if (k < NFK) {
-        cur_down = 1; cur_x = 160; cur_y = ys[k];
+    if (k < nfk) {
+        cur_down = 1; cur_x = 160; cur_y = quick ? yq[k] : ys[k];
         if (k == 0) n += mkev(&p->ev[n], EV_KEY, BTN_TOUCH, 1);
         n += mkev(&p->ev[n], EV_ABS, ABS_MT_POSITION_X, TS_OUT(cur_x));
         n += mkev(&p->ev[n], EV_ABS, ABS_MT_POSITION_Y, TS_OUT(cur_y));
         n += mkev(&p->ev[n], EV_SYN, SYN_MT_REPORT, 0);
         n += mkev(&p->ev[n], EV_SYN, SYN_REPORT, 0);
-        msleep(16);
+        if (!quick) msleep(16);
     } else {
         cur_down = 0; fake_home_req = 0; fk_step = 0;
         n += mkev(&p->ev[n], EV_KEY, BTN_TOUCH, 0);
@@ -1063,10 +1075,12 @@ static double last_pkt_ms;            /* ultimo paquete tactil leido (dedo quiet
 static double kb_now_real(void);
 #define TS_NOW_MS() kb_now_real()
 #endif
+static int ts_was;                    /* the packet before had the finger down (down_x, down_y: where it came down) */
 static int read_pkt(struct pkt *p, int timeout_ms)
 {
     p->n = 0;
     if (lk_syn) { fl_at = 0; return lk_syn_pkt(p, timeout_ms); }
+    touch_cut = 0;
     if (fake_home_req) return fake_pkt(p);
 #ifdef HM_MODEL_R1
     int pos = 0;                          /* hyn_ts: a position arrived in this packet */
@@ -1144,8 +1158,8 @@ static int read_pkt(struct pkt *p, int timeout_ms)
             p->x = cur_x; p->y = cur_y; p->down = cur_down; fl_point(TS_NOW_MS() - (e.input_event_sec * 1e3 + e.input_event_usec / 1e3), cur_down);
             /* v10: every packet is user activity, wherever it goes next (ByOS, HiBy, a Store
              * app, a card): 'A' at most every 2 s (user_activity) */
-            { static int was; last_pkt_ms = now_ms();
-              user_activity(!p->down ? "touch: lift" : !was ? "touch: press" : "touch: move"); if (!was) { down_x = p->x; down_y = p->y; } was = p->down; }
+            last_pkt_ms = now_ms();
+            user_activity(!p->down ? "touch: lift" : !ts_was ? "touch: press" : "touch: move"); if (!ts_was) { down_x = p->x; down_y = p->y; } ts_was = p->down;
             if (lk_on && p->down && !lk_screen_on()) { p->n = 0; return 0; }      /* the panel is off: a touch in the pocket is nobody's */
             if (sp_on && syspop_touch(p)) { p->n = 0; return 0; }      /* el toque era del aviso */
             /* Las apps propias y las hojas leen el tactil con sus propios bucles y nunca pasan
@@ -1173,7 +1187,7 @@ static int touch_more(int timeout_ms)
     }
     if (!any && cur_down && t - seen > 3000 && t - last_pkt_ms > 3000) { seen = t; touch_resync(); }      /* a lift the kernel lost */
     if (cur_down && st->lk_arm && !lk_screen_on()) { cur_down = 0; sp_press = -1; }      /* the panel went off: the gesture is over and has pressed nothing; the lock screen waits for it (lock.inc.c) */
-    if (!cur_down) last_touch_ms = now_ms();
+    if (!cur_down) { last_touch_ms = now_ms(); ts_was = 0; }
     return any;
 }
 static void fwd(const struct pkt *p) { if (p->n) hiby_touch_ms = now_ms(); inj(p->ev, p->n); }
@@ -1230,7 +1244,7 @@ static int same_page(const uint16_t *a, const uint16_t *b)
 static void drain_until_up(void)
 {
     struct pkt p;
-    while (cur_down && read_pkt(&p, 3000)) {}
+    while (cur_down && (read_pkt(&p, 3000) || touch_cut)) {}
 }
 
 /* ------------------------------------------------------------------ hoja de Now Playing */
@@ -1492,7 +1506,7 @@ static void hud_compose_present_ex(const uint16_t *src, int pill)
     /* lo mismo que lleva un fotograma normal, para que nada cambie entre los de la app y los de la
      * pildora (si no: la barra de inicio y la de estado aparecian y desaparecian a cada paso) */
     if (!hud_cap) {
-        statusbar_tint(hud_tmp);
+        if (!sb_raw) statusbar_tint(hud_tmp);
         int a = 0, b = 0; homebar_layer(hud_tmp, src, &a, &b);
         toast_over(hud_tmp, src);
     } else if (cap_ov == &spr_bar && spr_bar.w) blend_sprite(hud_tmp, &spr_bar, (W - spr_bar.w) / 2, BAR_Y);   /* la barra de las pantallas de HiBy */
@@ -1692,9 +1706,11 @@ static int back_zone(int sx, int sy);
 #define G_TOP 48        /* zona de arriba (centro de control / reproductor): el dedo real llega a y 34-39 */
 static int np_card(uint16_t *d);
 static int np_app_run(const uint16_t *home, int ix, int iy);
-static int own_home_gesture(int sx, int sy, int self);
+static int own_home_gesture(int sx, int sy, int self), home_over(int sx, int sy);
+static int (*home_lose)(void);           /* the editor that is open: is there something that is not saved? Then the gesture asks first (home_over) */
+static void lk_shut(void);
 static uint16_t *own_card; static int own_card_app;   /* captura de la ultima app propia (nowui.inc.c) */
-static int app_back_gesture(int sx, int sy);
+static int app_back_gesture(int sx, int sy), app_back_from(int sx, int sy, int field);
 /* ByOS Sync (sync.inc.c): option saved in launcher.conf, row of the Settings root */
 static int sync_wifi_on;
 static void nav_sync(void);
@@ -2904,6 +2920,7 @@ int main(int argc, char **argv)
                 if (dx > 16 || dy < -16) { decided = 1; break; }
                 if (nh < 16) held[nh++] = p; else { decided = 1; break; }
             }
+            if (touch_cut) { drain_until_up(); continue; }             /* the panel went off meanwhile: HiBy does not see this finger */
             if (decided == 3) { lg("Now Playing: arriba -> inicio"); plane_up(sy); drain_until_up(); update_overlay(); continue; }
             if (decided == 4) { lg("Now Playing -> centro de control"); cc_from_player(sx); drain_until_up(); update_overlay(); continue; }
             if (decided == 2) {

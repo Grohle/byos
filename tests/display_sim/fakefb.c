@@ -58,6 +58,7 @@ static FILE *seqf;
 static long long now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000000LL + t.tv_nsec; }
 static void sleep_until(long long t) { struct timespec s = { t / 1000000000LL, t % 1000000000LL }; while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &s, 0) == EINTR) {} }
 
+static int fakefb_ioctl(unsigned long req, void *arg);
 static const char *redir(const char *p, char *buf, size_t n)
 {
     const char *d = getenv("FAKE_DATA");
@@ -147,6 +148,10 @@ __attribute__((constructor)) static void init(void)
     pthread_t t; pthread_create(&t, 0, dpu, 0); pthread_detach(t);
 }
 
+/* for a program that draws in the panel's buffers by itself (player.c, "program"): not through the library's ioctl */
+uint8_t *fakefb_mem(uint32_t *y) { *y = pend_y; return mem; }
+int fakefb_pan(uint32_t y) { struct fb_var_screeninfo v; memset(&v, 0, sizeof v); v.yoffset = y; return fakefb_ioctl(FBIOPAN_DISPLAY, &v); }
+
 static int is_fb(int fd) { return fd >= 0 && fd < 64 && fbfds[fd]; }
 static int fb_open(void) { int fd = dup(memfd); if (fd >= 0 && fd < 64) fbfds[fd] = 1; return fd; }
 
@@ -174,7 +179,10 @@ FILE *fopen64(const char *p, const char *m) { return fopen(p, m); }
 int ioctl(int fd, unsigned long req, ...)
 {
     va_list a; va_start(a, req); void *arg = va_arg(a, void *); va_end(a);
-    if (!is_fb(fd)) return r_ioctl(fd, req, arg);
+    return is_fb(fd) ? fakefb_ioctl(req, arg) : r_ioctl(fd, req, arg);
+}
+static int fakefb_ioctl(unsigned long req, void *arg)
+{
     if (req == FBIOGET_VSCREENINFO) {
         struct fb_var_screeninfo *v = arg; memset(v, 0, sizeof *v);
         v->xres = v->xres_virtual = W; v->yres = H; v->yres_virtual = H * nbuf; v->bits_per_pixel = 16;

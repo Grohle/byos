@@ -10,6 +10,9 @@
 static uint16_t *lu_img, *lu_wall, *lu_blur;
 static int lu_wall_ok, lu_padded;                         /* lu_wall is the wallpaper and lu_blur its blurred copy; lu_wall is the code pad */
 static int lu_bare;                                       /* without the hint (the editor) */
+#define LU_R 44                                           /* corners of the sheet that lifts */
+#define LU_FTB (LU_R * W * 2)
+static uint16_t *lu_ft;                                   /* the last LU_R rows of lu_img without the hint, and room to keep the ones it has; 0: no memory */
 static int lu_lum, lu_dark;                               /* how bright it is behind the clock, 0-255; so bright that white is not read on it */
 #define LU_C(r, g, b) ((uint16_t)(((r) >> 3) << 11 | ((g) >> 2) << 5 | (b) >> 3))
 #define LU_INK LU_C(28, 28, 30)
@@ -21,9 +24,13 @@ static int lu_buffers(void)
     if (!lu_img) lu_img = lazy_alloc((void **)&lu_img, HM_FRAME_BYTES, 0);
     if (lu_img && !lu_wall) { lu_wall = lazy_alloc((void **)&lu_wall, HM_FRAME_BYTES, 0); lu_wall_ok = 0; }
     if (lu_wall && !lu_blur) { lu_blur = lazy_alloc((void **)&lu_blur, HM_FRAME_BYTES, 0); lu_wall_ok = 0; }
+    if (lu_blur && !lu_ft) lu_ft = lazy_alloc((void **)&lu_ft, 2 * LU_FTB, 1);
     return lu_img && lu_wall && lu_blur;
 }
-static void lu_free(void) { free(lu_img); free(lu_wall); free(lu_blur); lu_img = lu_wall = lu_blur = 0; lu_wall_ok = lu_padded = 0; }
+static void lu_free(void) { free(lu_img); free(lu_wall); free(lu_blur); free(lu_ft); lu_img = lu_wall = lu_blur = lu_ft = 0; lu_wall_ok = lu_padded = 0; }
+/* the foot of lu_img (its last LU_R rows) with f of 32 of the other one, the same without the hint and the bar to swipe, until lu_foot_out */
+static void lu_foot_in(int f) { uint16_t *p = lu_img + (H - LU_R) * W; memcpy(lu_ft + LU_R * W, p, LU_FTB); if (f > 0) mix_row(p, p, lu_ft, LU_R * W, f > 32 ? 32 : f); }
+static void lu_foot_out(void) { memcpy(lu_img + (H - LU_R) * W, lu_ft + LU_R * W, LU_FTB); }
 static int lu_lumz(const uint16_t *w, int x0, int y0, int x1, int y1)      /* how bright that part of the picture w is, 0-255 */
 {
     unsigned s = 0, n = 0; if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > W) x1 = W; if (y1 > H) y1 = H;
@@ -36,16 +43,29 @@ static int lu_tk(int l, int to, int tint, int least) { int k = l > to ? (32 * (l
 static uint16_t lu_shade(const uint16_t *w, int x, int y) { return dim565(w[(y < 0 ? 0 : y > H - 1 ? H - 1 : y) * W + x], 19); }      /* the shadow of white letters there */
 /* HiBy's bar over d, without its clock (iOS): in dark ink on a bright wallpaper */
 static uint32_t lu_sbl;                                   /* the bar it was made from */
+static int lu_sbd;                                        /* it is in dark ink */
+static int lu_sbk(int y) { return lu_sbd ? 32 : 22 + y * 10 / 30; }      /* the light, of 32, that white icons leave behind them (compose_statusbar_on) */
+/* the icons t over rows [ya, yb) and columns [xa, xb) of d, k of 32 of them, in dark ink: what has a colour keeps it */
+static void lu_dark_in(uint16_t *d, const uint16_t *t, int ya, int yb, int xa, int xb, int k)
+{
+    for (int y = ya; y < yb; y++) for (int x = xa, i = y * W + xa; x < xb; x++, i++) {
+        const unsigned r = t[i] >> 11 << 1, g = (t[i] >> 5) & 63, b = (t[i] & 31) << 1; unsigned a = r > g ? r : g, lo = r < g ? r : g; if (b > a) a = b; if (b < lo) lo = b;
+        if (a > 2) d[i] = mix565(a - lo > 16 ? t[i] : LU_INK, d[i], a * (unsigned)k * 255 / 63 / 32);
+    }
+}
 static void lu_sb(uint16_t *d)
 {
     uint16_t *t = 0; sbl_sample(); lu_sbl = sbl_gen;
-    if (lu_lumz(d, 0, 2, W, HM_SB_H) < 170 || !(t = malloc(HM_SB_H * W * 2))) { sb_noclock = 1; compose_statusbar_on(d, d); sb_noclock = 0; return; }
-    memcpy(t, sb_source(), HM_SB_H * W * 2); sb_clock_off(t); buds_sb_draw(t);
-    for (int i = 0; i < HM_SB_H * W; i++) {
-        const unsigned r = t[i] >> 11 << 1, g = (t[i] >> 5) & 63, b = (t[i] & 31) << 1; unsigned a = r > g ? r : g, lo = r < g ? r : g; if (b > a) a = b; if (b < lo) lo = b;
-        if (a > 2) d[i] = mix565(a - lo > 16 ? t[i] : LU_INK, d[i], a * 255 / 63);      /* (what has a colour keeps it) */
-    }
-    free(t);
+    lu_sbd = lu_lumz(d, 0, 2, W, HM_SB_H) >= 170 && (t = malloc(HM_SB_H * W * 2)) != 0;
+    if (!lu_sbd) { sb_noclock = 1; compose_statusbar_on(d, d); sb_noclock = 0; return; }
+    memcpy(t, sb_source(), HM_SB_H * W * 2); sb_clock_off(t); buds_sb_draw(t); lu_dark_in(d, t, 0, HM_SB_H, 0, W, 32); free(t);
+}
+/* the same over a frame that moves, where the icons stay where they are (window.inc.c; pgv_load has been called): k of 32 of them, and kc of
+ * the small clock, which is only in what is below */
+static void lu_icons(uint16_t *d, int ya, int yb, int k, int kc, int dark)
+{
+    const int c = sb_clock_w(pgv.px); if (yb <= ya) return;
+    if (dark) { lu_dark_in(d, pgv.px, ya, yb, 0, c, kc); lu_dark_in(d, pgv.px, ya, yb, c, W, k); } else { pgv_icons_in(d, ya, yb, 0, c, kc, 0); pgv_icons_in(d, ya, yb, c, W, k, 0); }
 }
 
 /* ------------------------------------------------------------------ date and clock */
@@ -217,7 +237,9 @@ static void lu_scene(uint16_t *d, int mem, float base, float h, float al)
     if (mem) { lu_base(); memcpy(d, lu_wall, HM_FRAME_BYTES); } else { lk_wall_load(d); lu_cl = 0; }
     lu_light(mem ? lu_blur : d, base, h); lu_geom(&g, base, h, al, lu_lim()); lu_clock(d, &g, mem ? lu_blur : 0);
     if (lu_np) lu_card(d, mem);
-    if (!lu_bare) lu_foot(d);
+    if (lu_bare) return;
+    if (mem && lu_ft && d == lu_img) memcpy(lu_ft, d + (H - LU_R) * W, LU_FTB);
+    lu_foot(d);
 }
 static void lu_paint(uint16_t *d, int mem)
 {
@@ -227,46 +249,76 @@ static void lu_paint(uint16_t *d, int mem)
 static int lu_stale(void) { return lu_min != (int)(time(0) / 60) || npx_changed || lu_chg != lu_charging(); }
 
 /* ------------------------------------------------------------------ the picture in motion */
-#define LU_R 44                                           /* corners of the sheet that lifts */
 #define LU_ZOOM .09f                                      /* what is below comes from this much closer */
 static float lu_at;                                       /* where an animation was when another finger stopped it (px up) */
-static void lu_below(float z, int y0)                     /* what is below, z times its size, from row y0 down (with a code to give it is not shown) */
+/* what is below, z times its size, from row y0 down (with a code to give it is not shown). bar: its first rows without the icons of the bar (0: with them, and they stay where they are) */
+static void lu_below(float z, int y0, const uint16_t *bar)
 {
-    if (lk_needs_pin()) memcpy(fr0 + y0 * W, lu_blur + y0 * W, (size_t)(H - y0) * W * 2);
-    else if (z < 1.001f) memcpy(fr0 + y0 * W, lk_under + y0 * W, (size_t)(H - y0) * W * 2);
+    const uint16_t *b = bar ? bar : lk_under;
+    if (lk_needs_pin()) { memcpy(fr0 + y0 * W, lu_blur + y0 * W, (size_t)(H - y0) * W * 2); return; }
+    if (z < 1.001f) memcpy(fr0 + y0 * W, lk_under + y0 * W, (size_t)(H - y0) * W * 2);
     else {
-        layer_blit(fr0, lk_under, 0, 0, W, H, 0, W / 2.f, H / 2.f, z, z, 255, 0, y0, H);
-        if (y0 < HM_SB_H) memcpy(fr0 + y0 * W, lk_under + y0 * W, (size_t)(HM_SB_H - y0) * W * 2);      /* (its bar stays where it is) */
+        if (bar) { layer_top = HM_SB_H; layer_bar = bar; }
+        layer_blit(fr0, lk_under, 0, 0, W, H, 0, W / 2.f, H / 2.f, z, z, 255, 0, y0, H); layer_top = 0; layer_bar = 0; if (bar) return;
     }
+    if (y0 < HM_SB_H) memcpy(fr0 + y0 * W, b + y0 * W, (size_t)(HM_SB_H - y0) * W * 2);
+}
+#define LU_FADE 16                                        /* rows under the bar where what goes up is lost: only the wallpaper gets to the icons */
+static void lu_row(uint16_t *o, int y, int dy)            /* row y of the lock screen dy px higher, without the icons */
+{
+    int v = y + dy; if (v < 0) v = 0; if (v > H - 1) v = H - 1;
+    const uint16_t *w = lu_wall + v * W; const int e = dy < 0 ? 0 : dy < 12 ? dy : 12;
+    mix_row(o, v < HM_SB_H ? w : lu_img + v * W, w, W, y < HM_SB_H ? 32 : y < HM_SB_H + LU_FADE ? (HM_SB_H + LU_FADE - y) * 32 / LU_FADE * e / 12 : 0);
+    if (y < HM_SB_H && !lu_sbd) dim_buf(o, o, W, lu_sbk(y));
 }
 static void lu_lift(float up, float z)                    /* the lock screen up px higher; z: the size of what is below */
 {
-    int dy = (int)floorf(up + .5f); if (dy > H) dy = H;
+    int dy = (int)floorf(up + .5f), y = 0; if (dy > H) dy = H; if (dy < -12) dy = -12;
+    const int still = lu_wall_ok && pgv_load(), pin = lk_needs_pin();      /* (without memory for them the icons go with the sheet) */
     if (dy <= 0) {                                        /* (a bounce the other way: a few px) */
-        const int n = dy < -12 ? 12 : -dy; for (int y = 0; y < n; y++) memcpy(fr0 + y * W, lu_img, W * 2);
-        memcpy(fr0 + n * W, lu_img, (size_t)(H - n) * W * 2); return;
+        if (still) for (; y < HM_SB_H + 12; y++) lu_row(fr0 + y * W, y, dy); else for (; y < -dy; y++) memcpy(fr0 + y * W, lu_img, W * 2);
+        memcpy(fr0 + y * W, lu_img + (y + dy) * W, (size_t)(H - y) * W * 2); if (still) lu_icons(fr0, 0, HM_SB_H, 32, 0, lu_sbd);
+        return;
     }
     const int cut = H - dy, k = 15 + 17 * dy / H; int r0 = cut - LU_R; if (r0 < 0) r0 = 0;
-    lu_below(z, r0); if (k < 32) dim_buf(fr0 + r0 * W, fr0 + r0 * W, (H - r0) * W, k);
-    if (cut <= 0) return;
-    static const struct glass g = { 0, 0, 215, 16, 20, 0, 0 };
-    glass_shadow(fr0, -8, -90, W + 16, cut + 90, LU_R, 20, 11, r0, H);
-    memcpy(fr0, lu_img + dy * W, (size_t)r0 * W * 2);
-    glass_pane(fr0, lu_img + dy * W, -8, -90, W + 16, cut + 90, LU_R, &g, 255, r0, cut);      /* its edge bends the picture and catches the light */
+    const uint16_t *bar = still && !pin && lk_ctx != LC_EXT ? pgv_strip(0, lk_under) : 0;      /* (a Store app has no bar: the icons go with the sheet) */
+    lu_below(z, r0, bar); if (k < 32) dim_buf(fr0 + r0 * W, fr0 + r0 * W, (H - r0) * W, k);
+    if (cut > 0) {
+        static const struct glass g = { 0, 0, 215, 16, 20, 0, 0 };
+        glass_shadow(fr0, -8, -90, W + 16, cut + 90, LU_R, 20, 11, r0, H);
+        if (still) for (; y < r0 && y < HM_SB_H + LU_FADE; y++) lu_row(fr0 + y * W, y, dy);
+        if (y < r0) memcpy(fr0 + y * W, lu_img + (y + dy) * W, (size_t)(r0 - y) * W * 2);
+        const int foot = still && lu_ft && dy > 24;
+        if (foot) {
+            lu_foot_in((dy - 24) * 32 / 130);
+            for (int v = H - LU_R; v < H && v - dy < HM_SB_H + LU_FADE; v++) mix_row(lu_img + v * W, lu_img + v * W, lu_wall + v * W, W, v - dy < HM_SB_H ? 32 : (HM_SB_H + LU_FADE - v + dy) * 32 / LU_FADE);
+        }
+        glass_pane(fr0, lu_img + dy * W, -8, -90, W + 16, cut + 90, LU_R, &g, 255, r0, cut);      /* its edge bends the picture and catches the light */
+        if (foot) lu_foot_out();
+        if (still && !lu_sbd) for (y = r0; y < cut && y < HM_SB_H; y++) dim_buf(fr0 + y * W, fr0 + y * W, W, lu_sbk(y));
+    }
+    if (!still) return;
+    const float u = (float)dy / H, c = (u - .3f) * 2; const int in = cut < HM_SB_H ? cut < 0 ? 0 : cut : HM_SB_H, has = pin || (bar && pgv.bar[0]), n = has ? 32 : (int)(32 * (1 - u)), nc = pin || !has || c <= 0 ? 0 : c < 1 ? (int)(32 * c) : 32;
+    lu_icons(fr0, 0, in, n, nc, lu_sbd); lu_icons(fr0, in, HM_SB_H, n, nc, !pin && bar && pgv.light[0]);      /* (over the sheet and over what is below) */
+}
+/* the lock screen z times its size, with corners r and k of 32 of its light: the icons do not move */
+static void lu_sized(float z, float r, int k)
+{
+    const int still = lu_wall_ok && pgv_load(), m = z < 1 ? (int)ceilf(H / 2.f * (1 - z)) : 0;
+    if (still) { uint16_t *s = pgv.px + 2 * PGV_ROWS * W; for (int y = 0; y < PGV_ROWS; y++) lu_row(s + y * W, y, 0); pgv.h[1] = 0; layer_top = HM_SB_H; layer_bar = s; }
+    layer_blit(fr0, lu_img, 0, 0, W, H, r, W / 2.f, H / 2.f, z, z, 255, 0, 0, H); layer_top = 0; layer_bar = 0;
+    if (still) { lu_icons(fr0, 0, m < HM_SB_H ? m : HM_SB_H, 32, 0, 0); lu_icons(fr0, m, HM_SB_H, 32, 0, lu_sbd); }      /* (black is left above a smaller one) */
+    if (k < 32) dim_buf(fr0, fr0, W * H, k);
 }
 /* the panel went off, or another finger, in the middle of an animation */
 static int lu_break(int offs) { struct pkt p; return (read_pkt(&p, 0) && p.down) || cur_down || offs != lk_offs; }
-static void lu_asleep(void)                               /* the panel is off: what it shows in the first moment of light */
-{
-    layer_blit(fr0, lu_img, 0, 0, W, H, 0, W / 2.f, H / 2.f, 1.05f, 1.05f, 255, 0, 0, H); dim_buf(fr0, fr0, W * H, 9);
-}
+static void lu_asleep(void) { lu_sized(1.05f, 0, 9); }    /* the panel is off: what it shows in the first moment of light */
 static void lu_wake(int offs)                             /* the panel is on: the picture settles and lights up */
 {
     struct spr s = spr_make(0, 1, .46f, 1); double t = 0; int go = 1;
     while (go && !lu_break(offs)) {
         go = spr_tick(&s, mo_dt(&t), .006f); const float z = 1.05f - .05f * s.x; const int k = 9 + (int)(23 * s.x + .5f); if (!go) break;
-        layer_blit(fr0, lu_img, 0, 0, W, H, 0, W / 2.f, H / 2.f, z, z, 255, 0, 0, H); if (k < 32) dim_buf(fr0, fr0, W * H, k);
-        present();
+        lu_sized(z, 0, k); present();
     }
     if (offs == lk_offs) { memcpy(fr0, lu_img, HM_FRAME_BYTES); present(); }
 }
@@ -371,14 +423,14 @@ static void lu_pad_init(struct lu_pad *p, const char *title, const char *sub, in
  * lock) the lock screen has run on top of it and its pictures are gone. offs: lk_offs before */
 static int lu_pad_run(struct lu_pad *p, char *out, int lock, int offs)
 {
-    int hot = -1, need = 1, res = 0, wait = 0; const int runs = lk_runs; double last = 0, full = 0; struct pkt k;
+    int hot = -1, need = 1, res = 0, wait = 0, run = 0; const int runs = lk_runs; double last = 0, full = 0; struct pkt k;
     for (;;) {
         float dt = mo_dt(&last); int go = spr_tick(&p->shake, dt, .3f);
         for (int i = 0; i < 12; i++) { p->key[i].to = hot == i; spr_kind(&p->key[i], hot == i ? .12f : .34f, 1); go |= spr_tick(&p->key[i], dt, .01f); }
         for (int i = 0; i < p->nd; i++) { p->dot[i].to = i < p->n; go |= spr_tick(&p->dot[i], dt, .01f); }
         if (lock) { int w = lk_wait_s(); if (w != wait) { need = 1; if (w) snprintf(p->sub, sizeof p->sub, "%s", lk_wait_text()); else p->sub[0] = 0; wait = p->wait = w; if (w) p->n = 0; } }
         sbl_sample(); if (lu_psbl != sbl_gen) { need = 1; if (p->mem) { lu_psbl = sbl_gen; memcpy(lu_wall, lu_blur, HM_SB_H * W * 2); compose_statusbar_on(lu_wall, lu_wall); } }
-        if (need || go) { need = 0; lu_pad_frame(p); present(); }
+        need |= run && !go; run = go; if (need || go) { need = 0; lu_pad_frame(p); present(); }
         if (p->n < p->nd) full = 0; else if (!full) full = now_ms();
         if (full && now_ms() - full > 90) {               /* (the last dot has been seen to fill) */
             full = 0; out[p->n] = 0; res = !lock || lk_pin_check(out); if (res) break;
@@ -425,9 +477,9 @@ static void lu_open_pad(const struct lu_pad *p)
     do {
         float dt = mo_dt(&t); go = spr_tick(&s, dt, .01f); go |= spr_tick(&z, dt, .0012f); if (go && s.x > .87f && lu_enough()) go = 0;
         const int a = (int)(32 * s.x / .42f), b = (int)(32 * (s.x - .26f) / .60f), up = (int)(70 * s.x);      /* the pad is gone by so much; what is below has come by so much */
-        if (b >= 32 || !p->mem) lu_below(z.x, 0);
+        if (b >= 32 || !p->mem) lu_below(z.x, 0, 0);
         else {
-            if (b > 0) lu_below(z.x, 0);
+            if (b > 0) lu_below(z.x, 0, 0);
             for (int y = 0; y < H; y++) {
                 uint16_t *o = fr0 + y * W; const uint16_t *back = lu_blur + y * W; const int v = y < HM_SB_H ? y : y + up;
                 if (y < HM_SB_H) { if (b > 0) mix_row(o, lu_img + y * W, o, W, b); else memcpy(o, lu_img + y * W, W * 2); continue; }      /* (the bar is in both) */
@@ -476,8 +528,8 @@ enum { LEZ_NO, LEZ_CANCEL, LEZ_OK, LEZ_GRIP, LEZ_CLOCK, LEZ_TABS, LEZ_STYLE, LEZ
 enum { LED_CLOCK = 1, LED_PANE = 2, LED_ALL = 4, LED_FRAME = 8 };
 static const char *const LE_TAB[4] = { "Reloj", "Color", "Fondo", "Más" };
 static struct {
-    int on, locked, tab, hot, hoti, guide, dirty, kept;   /* hot: what the finger is on. kept: 1 the picture of before is aside, 2 there was none */
-    struct spr pan, box, y, h, al, seg, mat, side, sw[2]; /* pan: px the panel is down; box: the outline and the buttons; y, h, al: the clock as it is on the screen */
+    int on, locked, tab, hot, hoti, guide, dirty, kept, foot, nobar;      /* hot: what the finger is on. kept: 1 the picture of before is aside, 2 there was none. foot: lu_ft has the hint, which goes. nobar: the bar's icons are gone already (after the code pad) */
+    struct spr pan, box, y, h, al, seg, mat, side, sw[2], sink;      /* pan: px the panel is down; box: the outline and the buttons; y, h, al: the clock as it is on the screen; sink: how much smaller the picture is */
     struct fling st;                                      /* the row of styles */
     uint16_t *pane, *th[3]; char cust[sizeof LK.wall];    /* the panel, painted (rows LE_Y to H); small wallpapers; the picture LK_RAW was made from */
     struct lu_geo g; int y0, y1, wc, wo, tx[5];           /* rows the clock takes in lu_img; widths of the buttons; edges of the tabs */
@@ -583,8 +635,16 @@ static void le_btn(uint16_t *d, int x, int y, int w, const char *s, int blue, in
 }
 static void le_frame(void)
 {
-    const float u = le.box.x; const int by = LE_TOP - (int)((LE_BH + 24) * (1 - u)), py = (int)floorf(le.pan.x + .5f); int x0, y0, x1, y1;
-    memcpy(fr0, lu_img, HM_FRAME_BYTES);
+    const float u = le.box.x, z = 1 - le.sink.x; const int by = LE_TOP - (int)((LE_BH + 24) * (1 - u)), py = (int)floorf(le.pan.x + .5f); int x0, y0, x1, y1;
+    if (u > .98f) le.nobar = 0;
+    const int bar = !le.locked || le.nobar || u > .98f || !pgv_load() ? 0 : u > 0 ? (int)(32 * (1 - u) + .5f) : 32, foot = le.foot && bar && lu_ft, m = z < 1 ? (int)ceilf(H / 2.f * (1 - z)) : 0;
+    if (foot) lu_foot_in(bar);
+    if (z < .9994f) { memset(fr0, 0, HM_FRAME_BYTES); layer_blit(fr0, lu_img, 0, 0, W, H, LU_R, W / 2.f, H / 2.f, z, z, 255, 0, 0, H); } else memcpy(fr0, lu_img, HM_FRAME_BYTES);
+    if (foot) lu_foot_out(); if (!bar) le.foot = 0;
+    if (bar) {                                            /* the lock screen's bar goes while the buttons come, and back */
+        if (!lu_sbd) for (int y = 0; y < HM_SB_H; y++) dim_buf(fr0 + y * W, fr0 + y * W, W, 32 - (32 - lu_sbk(y)) * bar / 32);
+        lu_icons(fr0, 0, m < HM_SB_H ? m : HM_SB_H, bar, 0, 0); lu_icons(fr0, m, HM_SB_H, bar, 0, lu_sbd);
+    }
     if (le.guide) fill_rrect(fr0, W / 2, 50, 1, H - 100, 0, LU_C(255, 204, 0), 210);
     if (u > .02f) {
         const int a = (int)(255 * (u > 1 ? 1 : u)); const uint16_t c = lu_dark ? LU_INK : 0xFFFF; le_rect(&x0, &y0, &x1, &y1); lu_frame(fr0, x0, y0, x1, y1, 22, 2, c, a * 190 / 255);
@@ -651,7 +711,7 @@ static void le_pop(void) { le.h.x = le.h.to * .93f; le.h.v = 0; spr_kind(&le.h, 
 static void le_pick(void)                                 /* the chooser of pictures (Settings): what it takes is saved at once, so the one of before goes aside */
 {
     if (!le.kept) { unlink(LK_RAW ".old"); le.kept = link(LK_RAW, LK_RAW ".old") ? 2 : 1; }
-    hb_block--; lk_row_pick(); hb_block++; have_under = 0; if (sp_gone || !lu_buffers()) return;
+    hb_block--; home_no++; lk_row_pick(); home_no--; hb_block++; have_under = 0; if (sp_gone || !lu_buffers()) return;
     lu_wall_ok = 0; le_thumbs(); le.dirty |= LED_ALL;
 }
 /* the finger has left; tap: it did not move */
@@ -686,7 +746,7 @@ static void le_lift(int x, int y, int tap, int low)
 }
 static int le_tick(float dt)                              /* everything that moves; 1 = there is a frame to draw */
 {
-    int go = spr_tick(&le.pan, dt, .4f) | spr_tick(&le.box, dt, .006f), c = spr_tick(&le.y, dt, .2f) | spr_tick(&le.h, dt, .2f) | spr_tick(&le.al, dt, .004f);
+    int go = spr_tick(&le.pan, dt, .4f) | spr_tick(&le.box, dt, .006f) | spr_tick(&le.sink, dt, .0004f), c = spr_tick(&le.y, dt, .2f) | spr_tick(&le.h, dt, .2f) | spr_tick(&le.al, dt, .004f);
     int p = spr_tick(&le.seg, dt, .008f) | spr_tick(&le.mat, dt, .008f) | spr_tick(&le.side, dt, .008f) | spr_tick(&le.sw[0], dt, .008f) | spr_tick(&le.sw[1], dt, .008f); if (le.tab == 0 && fl_step(&le.st)) p = 1;
     if (le.dirty & LED_ALL) le_all(); else { if (c || le.dirty & LED_CLOCK) le_clock(); if (p || le.dirty & LED_PANE) le_pane(); }
     go |= c | p | le.dirty; le.dirty = 0; return go != 0;
@@ -699,12 +759,14 @@ static void le_zoom(const uint16_t *page, int in)         /* between the preview
         dim_buf(fr0, page, W * H, 32 - (int)(20 * q)); layer_blit(fr0, lu_img, 0, 0, W, H, q > .98f ? 0 : 40, W / 2.f, hy + (H / 2.f - hy) * u, k, k, 255, 0, 0, H); win_present();
     } while (go);
 }
-static int lu_edit(int locked)                            /* 1 = something has been kept */
+/* sq: how much the lock screen has sunk under the finger. 1 = something has been kept */
+static int lu_edit(int locked, float sq)
 {
     const struct lk_conf old = LK; struct pkt p; const int offs = lk_offs, had = lu_img != 0; int runs = lk_runs, res = -1, sx = 0, sy = 0, moved = 0, low = 0, gone = 0; double last = 0; float y0 = 0, h0 = 0, a0 = 0; uint16_t *page = 0;
     if (le.on) return 0;
     if (!lu_buffers() || (!le.pane && !(le.pane = lazy_alloc((void **)&le.pane, (size_t)(H - LE_Y) * W * 2, 0)))) { toast(tr("No disponible ahora")); return 0; }
-    { uint16_t *pn = le.pane; memset(&le, 0, sizeof le); le.pane = pn; } le.on = lu_bare = 1; le.locked = locked;
+    { uint16_t *pn = le.pane; memset(&le, 0, sizeof le); le.pane = pn; } le.on = lu_bare = 1; le.locked = locked; le.nobar = locked && sq <= 0;
+    le.sink = spr_make(sq, 0, .34f, .72f); if ((le.foot = sq > 0 && lu_ft)) memcpy(lu_ft, lu_img + (H - LU_R) * W, LU_FTB);
     if (!locked && (page = malloc(HM_FRAME_BYTES))) memcpy(page, fr0, HM_FRAME_BYTES);
     if (!locked) lu_wall_ok = 0; le_thumbs(); lu_np_read(); lu_light(lu_blur, 0, 0);
     lu_geom(&le.g, (float)LK.clock_y, (float)LK.clock_h, (float)LK.align, lu_lim()); float b0 = le.g.base < LE_MINB ? LE_MINB : (float)le.g.base;
@@ -714,15 +776,16 @@ static int lu_edit(int locked)                            /* 1 = something has b
     le.st.lo = 0; le.st.hi = CK_N * LE_STEP - 8 - LE_CW; le.st.dim = LE_CW; le.st.pos = (float)(LK.font * LE_STEP - (LE_CW - LE_TILE) / 2); if (le.st.pos > le.st.hi) le.st.pos = le.st.hi; if (le.st.pos < 0) le.st.pos = 0;
     { const char *a = tr("Cancelar"), *b = tr("Listo"); le.wc = tw_n(a, 16, -1) + 30; le.wo = tw_n(b, 16, -1) + 34; if (le.wo < 62) le.wo = 62; }
     { int w[4], s = 0; for (int i = 0; i < 4; i++) { const char *t = wgt(LE_TAB[i]); w[i] = tw_n(t, 14, -1); s += w[i]; } const int pad = LE_CW + 8 - s; le.tx[0] = LE_IN - 4; for (int i = 0, q = 0; i < 4; i++) { q += w[i]; le.tx[i + 1] = le.tx[0] + q + pad * (i + 1) / 4; } }
-    le_all(); hb_block++; if (page) le_zoom(page, 1);
-    drain_until_up();
+    le_all(); hb_block++; if (page) le_zoom(page, 1); else if (locked && sq <= 0) lu_fade(offs);
+    int held = cur_down; if (!locked) { drain_until_up(); held = 0; }      /* (the finger that has opened it touches nothing here) */
     while (res < 0) {
         const int go = le_tick(mo_dt(&last)); if (go) { le_frame(); present(); } else last = 0;
         const int was = cur_down, r = read_pkt(&p, go ? 0 : 250);
         if (locked ? offs != lk_offs : sp_gone) { gone = 1; res = 0; break; }
-        if (runs != lk_runs) { runs = lk_runs; if (!lu_buffers()) { gone = 1; res = 0; break; } lu_wall_ok = 0; lu_np_read(); le.hot = 0; le.dirty |= LED_ALL; continue; }      /* the lock screen has run on top */
+        if (runs != lk_runs) { runs = lk_runs; if (!lu_buffers()) { gone = 1; res = 0; break; } lu_wall_ok = 0; lu_np_read(); if (moved || le.hot == LEZ_STYLE) le_lift(cur_x, cur_y, 0, low); le.hot = 0; le.dirty |= LED_ALL; continue; }      /* the lock screen has run on top: what the finger had moved stays there */
         if (!cur_down && !r && lu_min != (int)(time(0) / 60)) le.dirty |= LED_CLOCK;
         if (!r) continue;
+        if (held) { held = cur_down; continue; }
         while (cur_down && was && read_pkt(&p, 0)) {}     /* the last place of the finger, not every one */
         const int x = cur_x, y = cur_y;
         if (cur_down && !was) {
@@ -740,14 +803,14 @@ static int lu_edit(int locked)                            /* 1 = something has b
         }
     }
     drain_until_up();
-    if (!gone) { le_go(&le.pan, LE_OUT, .34f, 1); le_go(&le.box, 0, .30f, 1); last = 0; while (le_tick(mo_dt(&last))) { le_frame(); present(); } }
-    if (res) {                                            /* it stays */
-        if (memcmp(&old, &LK, sizeof LK) && !lk_save()) { toast(tr("No se pudo guardar")); LK = old; res = 0; }
-        if (le.kept == 1) unlink(LK_RAW ".old");
-    } else {
+    if (!gone) { le_go(&le.pan, LE_OUT, .34f, 1); le_go(&le.box, 0, .30f, 1); last = 0; le.foot = le.nobar = 0; lu_sbd = lu_wall_ok && lu_lumz(lu_wall, 0, 2, W, HM_SB_H) >= 170; while (le_tick(mo_dt(&last))) { le_frame(); present(); } }
+    if (res && memcmp(&old, &LK, sizeof LK) && !lk_save()) { toast(tr("No se pudo guardar")); res = 0; }      /* (as if it had been cancelled) */
+    if (res) { if (le.kept == 1) unlink(LK_RAW ".old"); }      /* it stays */
+    else {
         const int wall = strcmp(old.wall, LK.wall) || le.kept; if (le.kept == 1) rename(LK_RAW ".old", LK_RAW);
         LK = old; if (le.kept) lk_save();
-        if (!gone && (wall || !locked)) { if (wall) lu_wall_ok = 0; lu_np_read(); lu_scene(lu_img, 1, (float)LK.clock_y, (float)LK.clock_h, (float)LK.align); }
+        if (wall) lu_wall_ok = 0;                         /* (also when the panel went off: the lock screen that comes does not load it again otherwise) */
+        if (!gone && (wall || !locked)) { lu_np_read(); lu_scene(lu_img, 1, (float)LK.clock_y, (float)LK.clock_h, (float)LK.align); }
     }
     if (page && !gone) le_zoom(page, 0);
     hb_block--;
@@ -755,7 +818,7 @@ static int lu_edit(int locked)                            /* 1 = something has b
     memset(le.th, 0, sizeof le.th); free(le.pane); le.pane = 0; le.on = lu_bare = 0; if (!locked && !had) lu_free();
     return res;
 }
-static void lk_ui_edit(void) { lu_edit(0); }
+static void lk_ui_edit(void) { lu_edit(0, 0); }
 
 /* ------------------------------------------------------------------ the first page and the finger on it */
 #define LU_HOLD 520                                       /* ms: the editor */
@@ -810,10 +873,10 @@ static int lu_touch(struct pkt *p, int offs, int mem)
         if (hot && (go = spr_tick(&k, mo_dt(&last), .02f))) lu_low(lu_np_px(), lu_ni.position_ms, 0, hot, k.x);
         if (!zone && mem && held > 200) {                 /* a long press: it sinks, and the editor opens */
             float u = (float)((held - 200) / (LU_HOLD - 200)); if (u > 1) u = 1; sq = .045f * u * u * (3 - 2 * u); go = 1;
-            memset(fr0, 0, HM_FRAME_BYTES); layer_blit(fr0, lu_img, 0, 0, W, H, LU_R, W / 2.f, H / 2.f, 1 - sq, 1 - sq, 255, 0, 0, H); win_present();
+            memset(fr0, 0, HM_FRAME_BYTES); lu_sized(1 - sq, LU_R, 32); win_present();
             if (held > LU_HOLD) {
-                if (lk_needs_pin()) { if (!lu_ask(&pad, 0, 0, offs)) return -1; lu_wall_ok = 0; }
-                lu_edit(1); return -1;
+                if (lk_needs_pin()) { if (!lu_ask(&pad, 0, 0, offs)) return -1; lu_wall_ok = 0; sq = 0; }
+                lu_edit(1, sq); return -1;
             }
         }
         if (!read_pkt(p, go ? 0 : 20)) continue;
@@ -827,7 +890,7 @@ static int lu_touch(struct pkt *p, int offs, int mem)
         lu_low(lu_np_px(), lu_ni.position_ms, 0, 0, 0); if (!moved) return 0;
     }
     if (!cur_down && !moved) {
-        if (sq > 0) { struct spr s = spr_make(sq, 0, .30f, .6f); double t = 0; while (spr_tick(&s, mo_dt(&t), .001f)) { memset(fr0, 0, HM_FRAME_BYTES); layer_blit(fr0, lu_img, 0, 0, W, H, LU_R, W / 2.f, H / 2.f, 1 - s.x, 1 - s.x, 255, 0, 0, H); win_present(); } return 0; }
+        if (sq > 0) { struct spr s = spr_make(sq, 0, .30f, .6f); double t = 0; while (spr_tick(&s, mo_dt(&t), .001f)) { memset(fr0, 0, HM_FRAME_BYTES); lu_sized(1 - s.x, LU_R, 32); win_present(); } memcpy(fr0, lu_img, HM_FRAME_BYTES); win_present(); return 0; }
         if (zone >= 1 && zone <= 3) { lu_send(zone); return -1; }
         if (zone == 5) { lk_want.kind = 1; lk_want.start = 0; strcpy(lk_want.id, "nowplaying"); int r = lu_leave(&pad, 0, 0, offs, mem, 1); if (r < 1) lk_want.kind = 0; return r; }
         if (!zone && mem) lu_nudge(offs);
@@ -849,8 +912,8 @@ static int lu_touch(struct pkt *p, int offs, int mem)
     if (v > -250 && (dy > 90 || (dy > 26 && v > 330))) return lu_leave(&pad, dy, v, offs, mem, 0);
     if (!mem) return 0;
     if (!pin) { lu_back(dy, v, offs); return 0; }
-    struct spr s = spr_make(dy / LU_PUP, 0, .34f, 1); double t = 0; s.v = v / LU_PUP;
-    while (spr_tick(&s, mo_dt(&t), .006f)) { lu_pad_mix(&pad, s.x); present(); if (lu_break(offs)) { lu_at = s.x > 0 ? s.x * LU_PUP : 0; break; } }
+    struct spr s = spr_make(dy / LU_PUP, 0, .34f, 1); double t = 0; int go; s.v = v / LU_PUP;
+    do { go = spr_tick(&s, mo_dt(&t), .006f); lu_pad_mix(&pad, s.x); present(); if (go && lu_break(offs)) { lu_at = s.x > 0 ? s.x * LU_PUP : 0; break; } } while (go);
     return 0;
 }
 /* until a finger comes down (1) or something in the picture has changed, the panel included (0). dark: the picture is the one lu_asleep left */
@@ -883,7 +946,9 @@ static int lu_wait(struct pkt *p, int offs, int mem, int dark)
         }
     }
 }
-static int lk_ui_run(int why)
+static int lk_ui_run_body(int why);
+static int lk_ui_run(int why) { const int bare = lu_bare; lu_bare = 0; const int r = lk_ui_run_body(why); lu_bare = bare; return r; }      /* (over the editor, that draws it without the hint) */
+static int lk_ui_run_body(int why)
 {
     struct pkt p; const int mem = lu_buffers(); int need = 1, first = 1, r;
     lu_wall_ok = lu_padded = 0; lu_at = 0; lu_queued = 0; lu_keep_pos = 0;
@@ -896,6 +961,7 @@ static int lk_ui_run(int why)
         }
         first = 0; need = 1; if (!lu_wait(&p, offs, mem, dark)) continue;
         r = lu_touch(&p, offs, mem); if (r > 0) return r;
+        if (offs != lk_offs) lu_at = 0;                   /* the panel went off: the page that comes starts in its place */
         need = lu_at <= 0 && (r < 0 || offs != lk_offs || (mem && !lu_wall_ok) || lu_stale());
     }
 }

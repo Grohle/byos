@@ -499,25 +499,27 @@ static int lk_cc(int sx, int sy)
 
 /* ------------------------------------------------------------------ the finger that was down when the panel went off
  * The app's loop is in the middle of a touch and its lift was lost (or taken by the lock screen). It has to end as if the
- * finger had never pressed anything, in loops that do not know of touches that are cancelled. They get, one by one:
- *  - a move away, that is no tap nor long press any more (sideways at the top and at the bottom: up and down are gestures
- *    there), and to where a list counts its drag from (ls_touch), so that it does not move. A finger that was already
- *    dragging something stays where it was; on a question (alert.inc.c) it goes off all the buttons;
+ * finger had never pressed anything. The loops look at touch_cut (motion.inc.c) before they take it for something, and what
+ * they get is no tap nor long press for one that does not look, either. One by one:
+ *  - a move away (sideways at the top and at the bottom: up and down are gestures there) and back to its place. A finger that
+ *    was already dragging something stays where it was, but if what it had was a whole page (GRABBED), or it was on its way up
+ *    from the bar, it goes back to where it came down; on a question (alert.inc.c) it goes off all the buttons;
  *  - nothing, for a moment: waits that end at once. The loops that give a lift up for lost after a few of them (ls_touch,
  *    bt_touch, the sliders) end there, with nothing pressed and nothing thrown;
  *  - the lift.
  * After each point a read that does not wait finds nothing: most loops look only at the last one of all that have come, and
  * they have to see them all. Nothing of it goes to the panel (lk_mutes); then the picture, whole (lk_syn_end).
  * lk_syn: packets left, the lift included. lk_tick closes the Control Centre with a tap made the same way. */
-static struct { int x[2], y[2], gap, quiet; double t; } lk_sy;      /* [0]: the last point, [1]: the one before */
+static struct { int x[2], y[2], gap, quiet, cut; double t; } lk_sy;      /* [0]: the last point, [1]: the one before; cut: touch_cut */
 static int lk_syn_show; static double lk_syn_ms;
 static void lk_syn_tap(int x, int y) { memset(&lk_sy, 0, sizeof lk_sy); lk_sy.x[0] = x; lk_sy.y[0] = y; lk_syn = 2; }
-static void lk_syn_cancel(int x, int y, int moved)
+static void lk_syn_cancel(int x, int y, int dx, int dy, int moved, int grab, int ext)      /* (dx, dy): where it had come down; ext: it is for a Store app, that knows nothing of this: it does not come back */
 {
     const int s = y < H / 2 ? 1 : -1;
-    lk_syn_tap(x, y); lk_sy.x[1] = x; lk_sy.y[1] = y; lk_sy.quiet = 5; lk_syn_ms = now_ms();
-    if (al_deep > 0) lk_sy.y[0] = 4;
-    else if (!moved) { lk_syn = 3; if (y < G_TOP || y >= YB(440)) lk_sy.x[1] += x < W / 2 ? 30 : -30; else { lk_sy.y[1] += 18 * s; lk_sy.y[0] += 8 * s; } }
+    lk_syn_tap(x, y); lk_sy.x[1] = x; lk_sy.y[1] = y; lk_sy.quiet = 5; lk_sy.cut = 1; lk_syn_ms = now_ms();
+    if (grab || (dy >= YB(456) && (moved || al_deep > 0))) { lk_sy.cut = 2; lk_sy.x[0] = al_deep > 0 ? 0 : dx; lk_sy.y[0] = dy; }      /* it was going up from the bar, with the page or the question: back to it, and nothing is left */
+    else if (al_deep > 0) lk_sy.y[0] = 4;
+    else if (!moved) { lk_syn = 3; if (y < G_TOP || y >= YB(440)) lk_sy.x[1] += x < W / 2 ? 30 : -30; else lk_sy.y[1] += 18 * s; if (ext) { lk_sy.x[0] = lk_sy.x[1]; lk_sy.y[0] = lk_sy.y[1]; } }
 }
 static int lk_syn_pkt(struct pkt *p, int timeout_ms)
 {
@@ -525,7 +527,8 @@ static int lk_syn_pkt(struct pkt *p, int timeout_ms)
     if (lk_sy.gap) { lk_sy.gap = 0; if (!timeout_ms) return 0; }
     if (lk_syn == 1 && lk_sy.quiet > 0 && since < 150) { if (timeout_ms < 200) msleep(timeout_ms > 10 ? 10 : 2); else { lk_sy.quiet--; if (since < 70) msleep((int)(71 - since)); } return 0; }
     const int k = lk_syn--, i = k > 2; cur_down = k > 1; cur_x = lk_sy.x[i]; cur_y = lk_sy.y[i]; lk_sy.gap = cur_down;
-    if (cur_down) msleep(i ? 1 : 20); else { if (since < 100) msleep((int)(100 - since)); if (!lk_on) lk_syn_show = 1; }      /* (fl_lift: a finger that has been still for 60 ms throws nothing) */
+    if (!lk_on) { touch_cut = lk_sy.cut; if (!cur_down) lk_syn_show = 1; }
+    if (cur_down) msleep(i ? 1 : 20); else if (since < 100) msleep((int)(100 - since));      /* (fl_lift: a finger that has been still for 60 ms throws nothing) */
     lk_sy.t = now_ms();
     if (cur_down) { n += mkev(&p->ev[n], EV_ABS, ABS_MT_POSITION_X, TS_OUT(cur_x)); n += mkev(&p->ev[n], EV_ABS, ABS_MT_POSITION_Y, TS_OUT(cur_y)); }
     else n += mkev(&p->ev[n], EV_KEY, BTN_TOUCH, 0);
@@ -582,13 +585,15 @@ static void lk_mark_locked(void) { lkm.off = lk_off_t; lkm.force = lk_force; lkm
  * something) its screen is shown after 3 s. */
 static double lk_home_ms;
 static void lk_home_go(void) { lk_home_ms = now_ms(); fake_home_req = 1; fk_step = 0; }
+static void lk_shut(void) { lk_mute_ms = now_ms(); lk_home_go(); }      /* the same for home_over (nowui.inc.c): the home is on the screen already */
+static void lk_stays(void) { if (home_left) lg("home: the app below stays: its page again"); lk_mute_ms = 0; home_left = 0; hb_after = 0; }
 
 /* locks, stays until it is unlocked and puts everything back. nested: called from read_pkt */
 static int lk_run(int nested)
 {
-    const int froze = !launcher_on && (hd_held || st->dlg_holds != hd_holds_seen), direct = present_direct, finger = cur_down, fx = cur_x, fy = cur_y, moved = abs(fx - down_x) > 10 || abs(fy - down_y) > 10; int r;
+    const int froze = !launcher_on && (hd_held || st->dlg_holds != hd_holds_seen), direct = present_direct, finger = cur_down, fx = cur_x, fy = cur_y, dx = down_x, dy = down_y, moved = abs(fx - dx) > 10 || abs(fy - dy) > 10, grab = grab_on; int r;
     double t0 = now_ms(); static double tried;
-    int ctx = direct || (ext_app_pid > 0 && st->held) ? LC_EXT : nested && st->capture && !hud_cap && !(sp_on && sp_cap) && !froze ? LC_APP : !nested && launcher_on ? LC_HOME : LC_HIBY;
+    int ctx = direct || ext_app_pid > 0 ? LC_EXT : nested && st->capture && !hud_cap && !(sp_on && sp_cap) && !froze ? LC_APP : !nested && launcher_on ? LC_HOME : LC_HIBY;
     if (ctx == LC_HIBY) {
         if (t0 - tried < 60) return 0;
         tried = t0;
@@ -598,15 +603,17 @@ static int lk_run(int nested)
         }
     }
     lk_ctx = ctx; lk_nested = nested; lk_pend = 0; lk_cover_on = 0; lk_go_home = 0; lk_want.kind = 0; lk_t0 = t0;
-    /* a finger that was HiBy's is lifted there */
+    /* a finger that was HiBy's is lifted there, and that is its end: a made-up one would be another press for HiBy */
+    const int syn = finger && !hiby_down && nested;
     if (finger && hiby_down) inj_up();
-    const int syn = finger && !hiby_down && nested; cur_down = 0;
+    cur_down = 0;
     const int dlg = lk_cards_off();
     if (froze && ctx == LC_HIBY && !lk_below && (lk_below = malloc(HM_FRAME_BYTES))) memcpy(lk_below, fr0_shm, HM_FRAME_BYTES);      /* (dlg_holds: what was on the panel when the library froze it) */
     struct fb_var_screeninfo fv; const int fok = ctx == LC_EXT && !ioctl(fb_fd, FBIOGET_VSCREENINFO, &fv); const uint32_t yo = fok ? fv.yoffset : 0;
     if (ctx == LC_EXT && !direct) { kill(ext_app_pid, SIGSTOP); msleep(30); }
     if (ctx == LC_HOME) lazy_release();                   /* what the home screen does not need goes back first */
     lk_make_under();
+    struct pgv_kept strips = { 0 }; if (nested) pgv_keep(&strips);
     if (ctx == LC_EXT) present_direct = 1;
     const int s_modal = hiby_modal, s_hd = hd_off, s_sy = SY.modal, d0 = dirty_y0, d1 = dirty_y1, s_fake = fake_home_req, s_fk = fk_step; const double s_hb = hb_k;
     lk_hb0 = hb_block; hb_block++; hb_k = 0; hiby_modal = 0; hd_off = 1; SY.modal = 1; dirty_y0 = dirty_y1 = 0; fake_home_req = 0;
@@ -668,7 +675,8 @@ static int lk_run(int nested)
         else lk_release();
     }
     free(lk_own); free(lk_raw); lk_own = lk_raw = 0; lk_under = 0;
-    if (syn) lk_syn_cancel(fx, fy, moved);
+    if (nested) pgv_return(&strips);
+    if (syn) lk_syn_cancel(fx, fy, dx, dy, moved, grab, ctx == LC_EXT && !direct);
     cur_down = 0; poke_at = 0; last_touch_ms = now_ms(); lk_runs++;
     lg("lock: open after %.1f s%s", (now_ms() - t0) / 1000, r == 2 ? ", to the home screen" : "");
     return 1;
@@ -684,7 +692,7 @@ static int lk_mutes(void)
 {
     if (lk_on) return 0;
     if (lk_syn && now_ms() - lk_syn_ms < 400) { msleep(1); return 1; }
-    if (lk_mute_ms > 0) { if (now_ms() - lk_mute_ms < 3000) { msleep(4); return 1; } lk_mute_ms = 0; }
+    if (lk_mute_ms > 0) { if (now_ms() - lk_mute_ms < 3000) { msleep(home_left ? 1 : 4); return 1; } lk_stays(); }
     /* the panel went off in the middle of something long that paints but does not get to read_pkt (covers, tags, a
      * copy...). It goes on, and the panel cannot stay black for minutes nor show it: the lock screen's picture, until
      * the real one can run */
@@ -711,12 +719,14 @@ static int lk_tick(void)
 {
     static int lit = 1;
     if (lk_syn_show) lk_syn_end();
-    if (lk_mute_ms > 0 && !lk_on && !fake_home_req && now_ms() - lk_home_ms > 900) { lk_home_go(); return 1; }      /* something over the app took the swipe: another one */
+    if (lk_mute_ms > 0 && !lk_on && !fake_home_req && (home_left || now_ms() - lk_home_ms > 900)) {      /* something over the app took the swipe: another one */
+        if (home_left && ++home_left > 60) { lk_stays(); present(); } else { lk_home_go(); return 1; }
+    }
     if (!lk_ready || (!lk_on && (!LK.on || lk_dis))) return 0;
     if (!lk_on) { if (lk_poll()) lk_ask(LKW_OFF); return lk_pend ? lk_run(1) : 0; }
     int off = lk_poll(), on = lk_screen_on(), ch = on != lit; lit = on;
     if (off || (st->lk_veil && !lk_drop)) {               /* off again: the first page, and the Control Centre closes */
-        lk_offs++; lk_off_ms = now_ms(); lk_drop = 1; cur_down = 0; if (lk_cc_on) { lk_cc_shut = 2; lk_cc_ms = -1e9; }
+        lk_offs++; lk_off_ms = now_ms(); lk_drop = 1; if (cur_down) touch_cut = 1; cur_down = 0; if (lk_cc_on) { lk_cc_shut = 2; lk_cc_ms = -1e9; }
         if (lk_given) { lk_given = 0; lk_off_t = LK_NOW_S(); lk_force = 0; lk_mark_locked(); }
         return 1;
     }
@@ -730,8 +740,9 @@ static int lk_main(void)
 {
     static double veil_t;
     if (!lk_ready) { lk_ready = 1; if (!lk_pend) lk_poll(); }
-    const int show = lk_syn || lk_syn_show; lk_go_home = lk_syn = lk_syn_show = 0;
-    if (lk_mute_ms > 0) { lk_mute_ms = 0; hb_k = 0; fake_home_req = 0; fk_step = 0; if (launcher_on) launcher_present(); }      /* home at last (and without the bar of the app that nobody saw) */
+    const int show = lk_syn || lk_syn_show; if (lk_syn) cur_down = 0;      /* (a loop that did not wait for its lift) */
+    lk_go_home = lk_syn = lk_syn_show = 0;
+    if (lk_mute_ms > 0 || home_left) { lk_mute_ms = 0; home_left = 0; hb_k = 0; fake_home_req = 0; fk_step = 0; if (launcher_on) launcher_present(); }      /* home at last (and without the bar of the app that nobody saw) */
     else if (show && launcher_on) launcher_present();
     if (!LK.on) return 0;
     if (lk_dis == 1 && !starts_pending) { lk_dis = 0; lk_apply(); lg("lock: this start is good: the lock screen is back in use"); }

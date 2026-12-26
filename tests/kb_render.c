@@ -27,6 +27,11 @@
 struct sprite { int w, h; uint16_t *rgb; uint8_t *a; };
 #include "hm_shared.h"
 static inline uint16_t rgb(int r, int g, int b) { return (uint16_t)((r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)); }
+static inline uint16_t mix565(uint16_t c, uint16_t d, unsigned a)
+{
+    unsigned na = 255 - a;
+    return (uint16_t)((((c >> 11) * a + (d >> 11) * na) / 255) << 11 | (((((c >> 5) & 63) * a + ((d >> 5) & 63) * na) / 255) << 5) | (((c & 31) * a + (d & 31) * na) / 255));
+}
 static double ease_out(double t) { return 1 - (1 - t) * (1 - t) * (1 - t); }
 static void lg(const char *f, ...) { (void)f; }
 /* ---------------------------------------------------------------- virtual clock and scripted touch */
@@ -58,6 +63,13 @@ static void present(void)
     if (snap_when && snap_when()) { save(fr0, snap_name); snap_when = 0; }
 }
 static void present_rows(int y0, int y1) { (void)y0; (void)y1; present(); }
+/* leaving with the home gesture (gestures.inc.c, alert.inc.c): nobody leaves here */
+static int home_left;
+static int home_page(int sx, int sy) { (void)sx; (void)sy; return 0; }
+static int bar_up(int sy) { (void)sy; return 0; }
+static int back_zone(int sx, int sy) { (void)sx; (void)sy; return 0; }
+static int app_back_gesture(int sx, int sy) { (void)sx; (void)sy; return 0; }
+#include "motion.inc.c"
 static int lconf_saves;
 static void lconf_save(void) { lconf_saves++; }
 #include "i18n.inc.c"
@@ -114,7 +126,7 @@ static void session(int l, const char *title, const char *t)
 {
     buf[0] = 0; E = (struct ebuf){ buf, 0, sizeof buf, 0 };
     kb_cfg_layout = l; kb_layer = 0; kb_shift = 0; kb_caps = 0; qn = qi = 0; cur_down = 0;
-    le_title = title; le_hint = 0; le_buf = &E; le_caret = 1;
+    le_title = title; le_hint = 0; le_buf = &E; tf_use(&E);
     kb_layout(tr("Aceptar"));
     kb_begin_ex(&E, fr0, le_redraw, le_fy, le_fy + 44);
     for (const char *s = t; *s; ) { int c = utf8_next(&s); kbi_char(&E, l, c); }

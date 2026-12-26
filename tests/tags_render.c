@@ -48,7 +48,13 @@ static void present_rows(int y0, int y1) { (void)y0; (void)y1; }
 static void toast(const char *m) { (void)m; }
 static double te_last_draw;
 static void progress_card(const char *t, const char *s, double f) { (void)t; (void)s; (void)f; }
+/* leaving with the home gesture (gestures.inc.c, alert.inc.c): nobody leaves here */
+static int home_left; static int (*home_lose)(void);
+static int home_page(int sx, int sy) { (void)sx; (void)sy; return 0; }
 static int own_home_gesture(int sx, int sy, int self) { (void)sx; (void)sy; (void)self; return 0; }
+static void drain_until_up(void) {}
+static int ask_lose(void) { return 1; }
+static void kb_present_rows(int y0, int y1) { (void)y0; (void)y1; }
 static int back_zone(int sx, int sy) { (void)sx; (void)sy; return 0; }
 static int app_back_gesture(int sx, int sy) { (void)sx; (void)sy; return 0; }
 static int confirm(const char *t, const char *b) { (void)t; (void)b; return 0; }
@@ -67,11 +73,16 @@ static void fs_slide_frame(const uint16_t *u, const uint16_t *t, int off) { (voi
 static void fs_modal(const uint16_t *u, const uint16_t *t, int dir) { (void)u; (void)t; (void)dir; }
 /* teclado de pega (oculto) */
 struct ebuf { char *b; int len, cap, cur; };
-enum { K_ENTER = -5 };
-static int kb_off, kb_layer, kb_shift, kb_vy, le_caret, le_hot;
+enum { K_ENTER = -5, K_HOME = -6 };
+static int kb_off, kb_layer, kb_shift, kb_vy, kb_hx, kb_hy, le_hot;
 #define KB_Y (H + kb_off)
+#define KB_SB 30
+static int le_press(int *hot, int on, int off, void (*r)(uint16_t *, int)) { (void)hot; (void)on; (void)off; (void)r; return 0; }
 static const char *le_title, *le_hint; static struct ebuf *le_buf;
 static void le_page(uint16_t *d) { (void)d; }
+static void tf_use(struct ebuf *e) { (void)e; }
+static int tf_blink(void) { return 0; }
+static void tf_touch(struct ebuf *e, const char *s, void (*r)(uint16_t *, int)) { (void)e; (void)s; (void)r; }
 static int le_fy = 96;                         /* top of the text field, as in keyboard.inc.c */
 static void kb_layout(const char *l) { (void)l; }
 static uint16_t *kb_in(struct ebuf *e, void (*r)(uint16_t *, int), int y0, int y1) { (void)e; (void)r; (void)y0; (void)y1; return 0; }

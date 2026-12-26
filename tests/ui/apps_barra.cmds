@@ -1,0 +1,98 @@
+# The status bar while windows move: its icons stay still and whole over the wallpaper, a page that opens or closes, the
+# switcher and its cards. (Not the pages that play: with no player here their notice comes down over the bar)
+wait 500
+# a dark page, from its icon and back to it with the home gesture; then from its card
+bar libros_abre
+tap 88 419b
+wait 1200
+bar libros_cierra
+down 160 476b
+move 160 200 120
+up
+wait 1200
+bar tarjetas
+down 160 476b
+move 160 190 200
+hold 60
+up
+wait 900
+bar tarjeta_abre
+tap 160 240
+wait 1200
+bar libros_atras
+down 3 250
+move 210 254 140
+up
+wait 1200
+# the DAC and amplifier page: the switcher with the finger still, and its card thrown away
+bar dac_abre
+tap 53 256
+wait 1300
+bar dac_multitarea
+down 160 476b
+move 172 290b 260
+hold 900
+up
+wait 900
+bar dac_vuelve
+tap 160 240
+wait 1300
+bar dac_a_medias
+down 160 476b
+move 166 440b 200
+wait 60
+move 164 466b 100
+up
+wait 900
+bar dac_multitarea2
+down 160 476b
+move 172 290b 260
+hold 300
+up
+wait 900
+bar dac_fuera
+down 160 250
+move 160 40 90
+up
+wait 1300
+bar tarjetas_fuera
+tap 300 90
+wait 900
+# a page that has been scrolled: something else is behind the icons
+bar musica_abre
+tap 232 419b
+wait 1300
+bar off
+down 160 400
+move 160 120 90
+up
+wait 900
+bar musica_cierra
+down 160 476b
+move 160 200 120
+up
+wait 1300
+bar off
+# a book with its controls: a light page, so dark icons; to the switcher, back, and home
+tap 88 419b
+wait 1200
+tap 100 200
+wait 1200
+tap 160 240
+wait 600
+bar libro_multitarea
+down 160 476b
+move 172 290b 260
+hold 600
+up
+wait 900
+bar libro_vuelve
+tap 160 240
+wait 1300
+bar libro_cierra
+down 160 476b
+move 160 200 120
+up
+wait 1300
+bar off
+shot 01_inicio

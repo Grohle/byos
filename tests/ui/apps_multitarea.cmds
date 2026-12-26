@@ -1,0 +1,81 @@
+# The app switcher with the finger held still: the card goes to its place and waits there (it does not stay stuck to the
+# finger), and the app comes back as it was. With the DAC and amplifier page, which has a page of its own, and another app
+wait 400
+tap 53 256
+# (its valves take a while to warm up)
+wait 3500
+shot 01_dac
+rec dac_suelta
+down 160 476b
+move 172 300b 260
+wait 900
+shot 02_dac_dedo_quieto
+up
+wait 1200
+shot 03_dac_sin_dedo
+stop
+same 02_dac_dedo_quieto 03_dac_sin_dedo
+rec dac_vuelve
+tap 160 260
+wait 1500
+stop
+shot 04_dac_de_vuelta
+same 01_dac 04_dac_de_vuelta
+# the gesture given up half way, and the Control Centre over it
+down 160 476b
+move 166 440b 200
+wait 60
+move 164 466b 100
+up
+wait 1200
+shot 05_dac_a_medias
+same 01_dac 05_dac_a_medias
+down 60 6
+move 60 300 200
+up
+wait 1200
+down 160 470b
+move 160 60 160
+up
+wait 1200
+shot 06_dac_tras_el_centro
+same 01_dac 06_dac_tras_el_centro
+down 160 476b
+move 160 200 120
+up
+wait 1200
+tap 88 419b
+wait 1600
+shot 07_libros
+down 160 476b
+move 172 300b 260
+wait 900
+shot 08_libros_dedo_quieto
+up
+wait 1200
+shot 09_libros_sin_dedo
+same 08_libros_dedo_quieto 09_libros_sin_dedo
+tap 160 260
+wait 1500
+shot 10_libros_de_vuelta
+same 07_libros 10_libros_de_vuelta
+# the card is always in the same place, whether the finger stopped low or very high
+down 160 476b
+move 160 400b 160
+move 160 330b 160
+hold 350
+up
+wait 1500
+shot 11_libros_bajo
+same 09_libros_sin_dedo 11_libros_bajo
+tap 160 260
+wait 1500
+down 160 476b
+move 160 120 500
+wait 1200
+shot 12_libros_muy_arriba
+same 09_libros_sin_dedo 12_libros_muy_arriba
+up
+wait 900
+shot 13_libros_sin_dedo
+same 09_libros_sin_dedo 13_libros_sin_dedo

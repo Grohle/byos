@@ -1670,7 +1670,7 @@ static void fm_render_root(uint16_t *d)
 {
     int top = fm_list_y(), y = top - fl_px(&fm_f[FP_ROOT]), y0 = y;
     for (int i = 30 * W; i < W * H; i++) d[i] = 0;
-    double t = now_ms(); fm_hit_top = top;
+    fm_hit_top = top;
     fm_draw_ptr(d, FP_ROOT, top);
     const struct fm_source *one = fm_sel >= 0 && fm_sel < fm_nsrc ? &fm_srcs[fm_sel] : 0;
     if (one && one->type == FST_JM && !fm_jm_ready()) {
@@ -1753,12 +1753,9 @@ static void fm_render_root(uint16_t *d)
     fill_rrect(d, 16, by, bx1 - 16, 36, 10, FMC_FIELD, 255);
     fm_glyph_search(d, 32, by + 18, FMC_GREY);
     const char *q = fm_q_text;
-    if (q[0]) draw_text(d, 46, by + 24, q, 16, 0xFFFF, bx1 - 46 - 34, 0, H);
-    else draw_text(d, 46, by + 24, tr("Artistas, álbumes, conciertos"), 16, FMC_GREY, bx1 - 46 - 14, 0, H);
-    if (fm_editing && ((int)(t / 530) & 1) == 0) {
-        int cx = 46 + tw_n(q, 16, -1); if (cx > bx1 - 34) cx = bx1 - 34;
-        for (int yy = by + 8; yy < by + 28; yy++) for (int xx = cx; xx < cx + 2; xx++) d[yy * W + xx] = FMC_BLUE;
-    }
+    if (!q[0]) draw_text(d, 46, by + 24, tr("Artistas, álbumes, conciertos"), 16, FMC_GREY, bx1 - 46 - 14, 0, H);
+    if (fm_editing) tf_draw(d, 46, by + 24, bx1 - 46 - 34, q, -1, 16, FMC_BLUE, 0, H);
+    else if (q[0]) draw_text(d, 46, by + 24, q, 16, 0xFFFF, bx1 - 46 - 34, 0, H);
     fm_hit(16, by - 4, bx1 - 30, by + 40, FH_BAR, 0);
     if (q[0]) { fill_circle(d, bx1 - 16, by + 18, 8, rgb(99, 99, 104), 255); fm_glyph_x(d, bx1 - 16, by + 18, 3, FMC_FIELD); fm_hit(bx1 - 34, by - 4, bx1 + 2, by + 40, FH_CLEAR, 0); }
     if (e > 0.01f) {
@@ -2366,19 +2363,17 @@ static void fm_head_out(float k) { int y = fm_list_y(); fm_edit_e = k; ls_shift(
  * Returns the row (list << 16 | index) tapped, -1 otherwise. */
 static int fm_search_edit(void)
 {
-    struct ebuf e = { fm_q_text, (int)strlen(fm_q_text), sizeof fm_q_text - 1, (int)strlen(fm_q_text) };
+    struct ebuf e = { fm_q_text, (int)strlen(fm_q_text), sizeof fm_q_text - 1, (int)strlen(fm_q_text) }; tf_use(&e);
     fm_editing = 1; ls_zero(&fm_chip_f); ls_rest(&fm_f[FP_ROOT]);
     fm_edit_go(1);
     kb_layer = 0; kb_shift = 0; kb_layout(tr("Buscar"));
     kb_begin_with(&e, fm_edit_redraw, fm_edit_frame);
     struct pkt p; int res = -1, last_len = e.len, out = 0; char last[96]; fm_cpy(last, sizeof last, fm_q_text);
-    double blink = now_ms();
     for (;;) {
         int dirty = fm_poll();
         if (strcmp(last, fm_q_text)) { fm_cpy(last, sizeof last, fm_q_text); fm_q_typed = now_ms(); dirty = 1; }
         if (fm_q_typed > 0 && now_ms() - fm_q_typed > 450) { fm_q_typed = 0; fm_search_now(); dirty = 1; }
-        if (now_ms() - blink > 530) { blink = now_ms(); dirty = 1; }
-        int spin = fm_l[L_SEARCH].state == 1;
+        int spin = fm_l[L_SEARCH].state == 1; dirty |= tf_blink();
         if (dirty || spin) { fm_edit_redraw(fr0, -1); present(); }
         if (!read_pkt(&p, spin ? 40 : 120)) continue;
         if (!p.down) continue;
@@ -2386,20 +2381,23 @@ static int fm_search_edit(void)
             int r = kb_touch(&p, &e, fr0, fm_edit_redraw, 0);
             if (e.len != last_len) { last_len = e.len; fm_q_typed = now_ms(); }
             if (r == K_ENTER) { fm_q_typed = 0; fm_search_now(); break; }
+            if (r == K_HOME && home_page(kb_hx, kb_hy)) break;
             continue;
         }
         int x = p.x, y = p.y, moved = 0;
-        const int bk = back_zone(x, y) ? app_back_gesture(x, y) : 0;      /* from a side: out of the search, like Cancel */
-        if (bk < 0) { fm_edit_redraw(fr0, -1); present(); continue; }
-        int idx = -1, k = bk ? FH_CANCEL : fm_hit_at(x, y, &idx);
+        int idx = -1, k = fm_hit_at(x, y, &idx); const int home = kb_bar(x, y), bk = home ? 0 : app_back_from(x, y, k == FH_BAR);      /* from a side: out of the search, like Cancel */
+        if (home > 0) break;
+        if (home < 0 || bk < 0) { fm_edit_redraw(fr0, -1); present(); continue; }
+        if (bk) k = FH_CANCEL;
+        if (k == FH_BAR) { tf_touch(&e, 0, fm_edit_redraw); continue; }
         const int list = y >= fm_list_y();
         if (list) fl_press(fm_lim(FP_ROOT), y);
         while (cur_down && !(moved && list) && read_pkt(&p, 3000)) if (abs(cur_y - y) > (list ? 8 : 12)) moved = 1;
+        if (touch_cut) { fl_stop(&fm_f[FP_ROOT]); TOUCH_GONE(); fm_edit_redraw(fr0, -1); present(); continue; }
         if (list && !moved) fl_stop(&fm_f[FP_ROOT]);
         if (moved && list) { if (fm_q_typed) { fm_q_typed = 0; fm_search_now(); fl_press(fm_lim(FP_ROOT), y); } out = cur_y > y ? y + 8 : y - 8; break; }    /* scrolling hides the keyboard (iOS) */
         if (k == FH_CANCEL) { fm_q_text[0] = 0; e.len = e.cur = 0; fm_q_typed = 0; fm_search_now(); break; }
         if (k == FH_CLEAR) { fm_q_text[0] = 0; e.len = e.cur = 0; last_len = 0; fm_q_typed = now_ms(); kb_autoshift(&e); if (kb_off) kb_reveal(fr0, fm_edit_redraw); continue; }
-        if (k == FH_BAR) { if (kb_off) kb_reveal(fr0, fm_edit_redraw); continue; }
         if (k == FH_ROW && y < KB_Y && !moved) { res = idx; break; }      /* (what was typed last is searched after that: it empties the list) */
     }
     kb_dst = fr0; kb_rd = fm_edit_redraw;
@@ -2634,7 +2632,7 @@ static void fm_set_action(int r)
 {
     if (r == 0) {
         char k[100]; fm_cpy(k, sizeof k, fm_key);
-        if (fm_edit_plain(tr("Clave de Jamendo"), "client_id", k, sizeof k) || !k[0]) {
+        if (fm_edit_plain(tr("Clave de Jamendo"), "client_id", k, sizeof k) || (le_accepted && !k[0])) {      /* (an empty one, accepted, removes it) */
             /* client ids are lower-case hex: the keyboard capitalises the first letter */
             int n = 0; char c[100]; for (char *s = k; *s && n < 99; s++) if (isalnum((unsigned char)*s) || *s == '_' || *s == '-') c[n++] = (char)tolower((unsigned char)*s); c[n] = 0;
             if (strcmp(c, fm_key)) {

@@ -434,12 +434,9 @@ static void ym_render_search(uint16_t *d)
     fm_hit(0, 30, 86, 74, FH_BACK, 0);
     int bx = 88;
     fill_rrect(d, bx, 37, W - bx - 12, 32, 10, YMC_FIELD, 255);
-    if (ym_search.q[0]) draw_text(d, bx + 10, 58, ym_search.q, 15, 0xFFFF, W - bx - 12 - 34, 0, H);
-    else draw_text(d, bx + 10, 58, tr("Buscar música"), 15, YMC_GREY, W - bx - 12 - 18, 0, H);
-    if (ym_editing && ((int)(now_ms() / 530) & 1) == 0) {
-        int cx = bx + 10 + tw_n(ym_search.q, 15, -1); if (cx > W - 42) cx = W - 42;
-        for (int yy = 42; yy < 64; yy++) { d[yy * W + cx] = YMC_BLUE; d[yy * W + cx + 1] = YMC_BLUE; }
-    }
+    if (!ym_search.q[0]) draw_text(d, bx + 10, 58, tr("Buscar música"), 15, YMC_GREY, W - bx - 12 - 18, 0, H);
+    if (ym_editing) tf_draw(d, bx + 10, 58, W - 42 - bx - 10, ym_search.q, -1, 15, YMC_BLUE, 0, H);
+    else if (ym_search.q[0]) draw_text(d, bx + 10, 58, ym_search.q, 15, 0xFFFF, W - bx - 12 - 34, 0, H);
     fm_hit(bx, 33, W - 12, 73, FH_BAR, 0);
     if (ym_search.q[0]) {
         fill_circle(d, W - 28, 53, 8, rgb(99, 99, 104), 255);

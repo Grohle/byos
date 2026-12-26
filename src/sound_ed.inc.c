@@ -781,6 +781,7 @@ static int se_grab(struct seview *v, int sx, int sy)
     const struct se_hit *h = &v->at; int own = !back_zone(sx, sy);
     sw_held = &se_key[h->id]; v->u->drag(h, sx, sy, 0);
     do {
+        if (touch_cut) continue;
         if (!own && ls_edge(sx, sy)) {
             v->u->drag(h, cur_x, cur_y, 1); v->u->drag(h, cur_x, cur_y, 2); sl_iv = sw_held = 0; se_show(v);     /* as it was */
             int bk = app_back_gesture(sx, sy); return bk > 0 ? LT_BACK : LT_NONE;

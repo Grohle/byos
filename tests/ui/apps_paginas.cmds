@@ -1,0 +1,113 @@
+# The pages that open from the player's menu: the cover, the tags of the song, its lyrics and their timing. From the last one of each the home gesture:
+# the bar keeps still, and the home is as it was
+wait 500
+shot 00_inicio
+# caratula
+tap 160 419b
+wait 1200
+tap 280 317
+wait 900
+tap 100 457b
+wait 3500
+shot caratula_01_caratulas
+tap 60 150
+wait 1200
+shot caratula_02
+tap 160 436b
+wait 900
+tap 290 62
+wait 1200
+shot caratula_03_buscar
+tap 40 62
+wait 900
+tap 160 440b
+wait 1200
+shot caratula_04_sd
+tap 290 62
+wait 1200
+shot caratula_05
+bar caratula_fuera
+down 160 476b
+move 160 200 120
+up
+wait 1500
+bar off
+shot caratula_inicio
+same 00_inicio caratula_inicio
+# etiqueta
+tap 160 419b
+wait 1200
+tap 280 317
+wait 900
+tap 100 287
+wait 1500
+shot etiqueta_01_editar
+tap 200 240
+wait 1200
+shot etiqueta_02_campo
+tap 100 300
+wait 400
+shot etiqueta_03_escrito
+tap 40 62
+wait 900
+shot etiqueta_04_editar
+bar etiqueta_fuera
+down 160 476b
+move 160 200 120
+up
+wait 1500
+bar off
+shot etiqueta_inicio
+same 00_inicio etiqueta_inicio
+# letra
+tap 160 419b
+wait 1200
+tap 280 317
+wait 900
+tap 100 373
+wait 1500
+shot letra_01_lista
+tap 25 135
+wait 1200
+shot letra_02_titulo
+tap 100 300
+wait 300
+tap 270 424b
+wait 1200
+shot letra_03_artista
+tap 40 62
+wait 900
+shot letra_04
+tap 160 230
+wait 1500
+shot letra_05_previa
+tap 40 334
+wait 900
+shot letra_06
+bar letra_fuera
+down 160 476b
+move 160 200 120
+up
+wait 1500
+bar off
+shot letra_inicio
+same 00_inicio letra_inicio
+# sincro
+tap 160 419b
+wait 1200
+tap 280 317
+wait 900
+tap 100 415b
+wait 1500
+shot sincro_01_ajustar
+tap 220 380
+wait 700
+shot sincro_02
+bar sincro_fuera
+down 160 476b
+move 160 200 120
+up
+wait 1500
+bar off
+shot sincro_inicio
+same 00_inicio sincro_inicio

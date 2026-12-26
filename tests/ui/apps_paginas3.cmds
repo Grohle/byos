@@ -1,0 +1,149 @@
+# Pages of Music, the online music, Podcasts, Radio and the store that no other script opens. From the last one of each the home gesture:
+# the bar keeps still, and the home is as it was
+wait 500
+shot 00_inicio
+# musica
+tap 232 419b
+wait 1500
+tap 160 288
+wait 900
+down 160 250
+hold 600
+up
+wait 900
+shot musica_01_menu
+tap 160 60
+wait 900
+tap 100 440b
+wait 1200
+shot musica_02_np
+tap 280 317
+wait 900
+shot musica_03_np_menu
+tap 100 373
+wait 1500
+shot musica_04_np_letra
+tap 25 135
+wait 1200
+shot musica_05_titulo
+tap 40 62
+wait 900
+tap 288 135
+wait 900
+shot musica_06
+bar musica_fuera
+down 160 476b
+move 160 200 120
+up
+wait 1500
+bar off
+shot musica_inicio
+same 00_inicio musica_inicio
+# online
+tap 195 256
+wait 2500
+tap 296 52
+wait 1200
+tap 230 100
+wait 1200
+shot online_01_relay
+tap 100 300
+wait 300
+shot online_02_escrito
+tap 40 62
+wait 900
+tap 230 205
+wait 900
+shot online_03_cache
+bar online_fuera
+down 160 476b
+move 160 200 120
+up
+wait 1500
+bar off
+shot online_inicio
+same 00_inicio online_inicio
+# podcasts
+tap 124 256
+wait 2500
+tap 160 284
+wait 1200
+tap 100 147
+wait 1200
+shot podcasts_01_direccion
+tap 100 300
+wait 300
+tap 40 62
+wait 900
+shot podcasts_02
+tap 30 62
+wait 900
+tap 120 420b
+wait 1500
+tap 228 180
+wait 900
+shot podcasts_03_menu
+bar podcasts_fuera
+down 160 476b
+move 160 200 120
+up
+wait 1500
+bar off
+shot podcasts_inicio
+same 00_inicio podcasts_inicio
+# radio
+tap 195 73
+wait 1500
+tap 160 276
+wait 1200
+tap 100 270
+wait 1200
+shot radio_01_fuente
+tap 100 300
+wait 300
+shot radio_02_escrito
+tap 270 424b
+wait 1200
+shot radio_03
+bar radio_fuera
+down 160 476b
+move 160 200 120
+up
+wait 1500
+bar off
+shot radio_inicio
+same 00_inicio radio_inicio
+# tienda
+tap 266 73
+wait 2500
+tap 280 440b
+wait 1200
+tap 100 150
+wait 1200
+shot tienda_01_app
+tap 40 62
+wait 900
+down 160 400
+move 160 120 200
+hold 100
+up
+wait 900
+tap 100 396
+wait 1200
+shot tienda_02_repo
+tap 100 300
+wait 300
+shot tienda_03_escrito
+tap 40 62
+wait 900
+tap 100 345
+wait 900
+shot tienda_04_hoja
+bar tienda_fuera
+down 160 476b
+move 160 200 120
+up
+wait 1500
+bar off
+shot tienda_inicio
+same 00_inicio tienda_inicio

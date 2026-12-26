@@ -513,7 +513,7 @@ static int cc_to_player(const uint16_t *panel, int sx)
     if (npimg && np_card(npimg)) {
         struct pkt p; double vel = 0, lt = now_ms() - 16; int lx = cur_x, o = 0;
         while (cur_down) {
-            int got = read_pkt(&p, 0); while (got && p.down && read_pkt(&p, 0)) {}
+            int got = GRABBED(1, read_pkt(&p, 0)); while (got && p.down && GRABBED(1, read_pkt(&p, 0))) {}
             double t = now_ms(); if (t > lt) { vel = 0.6 * vel + 0.4 * (cur_x - lx) / (t - lt); lx = cur_x; lt = t; }
             o = cur_x - sx; if (o > 0) o = 0; cc_hpage(panel, npimg, o); present();
             if (got && !p.down) break;
@@ -536,7 +536,7 @@ static int cc_to_player(const uint16_t *panel, int sx)
     if (!cc_player_right) nav_start(NAV_TO_PLANE);       /* se adelanta mientras se arrastra */
     struct pkt p; double vel = 0, lt = now_ms() - 16; int lx = cur_x, o = 0;
     while (cur_down) {
-        int got = read_pkt(&p, 0); while (got && p.down && read_pkt(&p, 0)) {}
+        int got = GRABBED(1, read_pkt(&p, 0)); while (got && p.down && GRABBED(1, read_pkt(&p, 0))) {}
         double t = now_ms(); if (t > lt) { vel = 0.6 * vel + 0.4 * (cur_x - lx) / (t - lt); lx = cur_x; lt = t; }
         o = cur_x - sx; cc_hpage(panel, nav_done && nav_ok && !cc_player_right ? fr1 : pl, o); present();
         if (got && !p.down) break;
@@ -578,7 +578,7 @@ static int panel_up_home(const uint16_t *top, int sy, int from_launcher)
     if (!from_launcher) nav_start(NAV_HOME);
     struct pkt p; double vel = 0, lt = now_ms(); int ly = sy, off = 0;
     while (cur_down) {
-        int got = read_pkt(&p, 0); while (got && p.down && read_pkt(&p, 0)) {}
+        int got = GRABBED(1, read_pkt(&p, 0)); while (got && p.down && GRABBED(1, read_pkt(&p, 0))) {}
         double t = now_ms(); if (t > lt) { vel = 0.6 * vel + 0.4 * (cur_y - ly) / (t - lt); ly = cur_y; lt = t; }
         off = sy - cur_y; hpanel_frame(home, top, off); present();
         if (got && !p.down) break;
@@ -724,7 +724,7 @@ static int cc_pkt(struct pkt *p, int tmo)
     for (;;) {
         int mv = cc_tick(), was = cur_down; double left = tmo - (now_ms() - t0);
         if (read_pkt(p, mv || left <= 0 ? 0 : (int)left)) { struct pkt q; while (was && p->down && read_pkt(&q, 0)) *p = q; return 1; }
-        if (left <= 0) return 0;
+        if (left <= 0 || (was && !cur_down)) return 0;      /* (over the lock screen, the panel goes off: the finger is not there any more) */
     }
 }
 /* every module towards its place (1) or away (0) */
@@ -832,7 +832,7 @@ static void cc_from_player(int sx)
     uint16_t *under = img_under, *panel = img_base;
     struct pkt p; double vel = 0, lt = now_ms() - 16; int lx = cur_x, o = 0;
     while (cur_down) {
-        int got = read_pkt(&p, 0); while (got && p.down && read_pkt(&p, 0)) {}
+        int got = GRABBED(1, read_pkt(&p, 0)); while (got && p.down && GRABBED(1, read_pkt(&p, 0))) {}
         double t = now_ms(); if (t > lt) { vel = 0.6 * vel + 0.4 * (cur_x - lx) / (t - lt); lx = cur_x; lt = t; }
         o = cur_x - sx; if (o < 0) o = 0;
         cc_hpage(panel, under, o - W); present();
@@ -855,6 +855,7 @@ static int cc_brightness_drag(int sy)
     cc_press(m);
     while (cur_down) {
         cc_pkt(&p, 40);
+        if (touch_cut) continue;
         if (!moved && abs(cur_y - sy) > 6) moved = 1;
         if (!moved && now_ms() - t0 > 550) { held = 1; break; }
         float raw = lv0 + (sy - cur_y) / (float)BR_H, top = pw_mode == PW_SAVE ? 40 / 101.f : 1, lv = raw < 0 ? 0 : raw > top ? top : raw;
@@ -879,7 +880,7 @@ static int cc_close_drag(int sy, int from_launcher)
     cs.cap.x = cs.cap.to = cs.cap.v = 0; cs.under = home; cs.full = 1; (void)fades;
     double vel = 0, lt = now_ms(); int ly = sy; float px = CC_PULL;
     while (cur_down) {
-        cc_pkt(&p, 40);
+        grab_on = 1; cc_pkt(&p, 40); grab_on = 0;
         double t = now_ms(); if (t > lt) { vel = 0.6 * vel + 0.4 * (cur_y - ly) / (t - lt); ly = cur_y; lt = t; }
         px = CC_PULL - (sy - cur_y); cc_follow(px);
     }
@@ -928,7 +929,7 @@ static void cc_session_body(uint16_t *under, uint16_t *panel, uint16_t *blur, in
     if (start_y >= 0) {                                      /* tirar hacia abajo */
         double vel = 0, lt = now_ms(); int ly = start_y;
         while (cur_down) {
-            cc_pkt(&p, 40);
+            grab_on = 1; cc_pkt(&p, 40); grab_on = 0;
             double t = now_ms(); if (t > lt) { vel = 0.6 * vel + 0.4 * (cur_y - ly) / (t - lt); ly = cur_y; lt = t; }
             cc_follow((float)(cur_y - start_y));
         }
@@ -953,7 +954,7 @@ static void cc_session_body(uint16_t *under, uint16_t *panel, uint16_t *blur, in
         if (!p.down) continue;
         const int sx = p.x, sy = p.y, hit = cc_hit(sx, sy);
         if (hit == 101) {                                    /* brillo (iOS); mantener: sus ajustes */
-            if (cc_brightness_drag(sy) && !cc_in_app) { cc_lift(&p); cc_go_settings(SET_DISPLAY); return; }
+            if (cc_brightness_drag(sy) && !cc_in_app) { cc_lift(&p); if (touch_cut) continue; cc_go_settings(SET_DISPLAY); return; }
             continue;
         }
         /* un boton del modulo de reproduccion: solo se marca su circulo (no toda la tarjeta) */
@@ -966,12 +967,14 @@ static void cc_session_body(uint16_t *under, uint16_t *panel, uint16_t *blur, in
         while (cur_down) {
             if (!dir && hit >= 0 && now_ms() - t_down > 550) { dir = hit == 100 ? 5 : 4; break; }   /* mantener pulsado (el reproductor: cambia de tamano) */
             if (!cc_pkt(&p, 30)) continue;
+            if (touch_cut) { dir = 3; continue; }
             int dx = cur_x - sx, dy = cur_y - sy;
             if (dir != 3 && dx < -14 && -dx > abs(dy)) { dir = 1; break; }        /* izquierda: reproductor */
             if (dir != 3 && dy < -14 && -dy > abs(dx)) { dir = 2; break; }        /* arriba: inicio */
             if (abs(dx) > 14 || dy > 14) dir = 3;
             if (pm && !npd) { pm->ox.to = rb_give((float)dx, 34); pm->oy.to = rb_give((float)dy, 34); spr_kind(&pm->ox, .16f, .85f); spr_kind(&pm->oy, .16f, .85f); }   /* el cristal cede hacia el dedo */
         }
+        if (touch_cut) dir = 3;
         if (npd) { cc_np_pressed = 0; cc_mod_change(CM_NP); }
         if (pm && !npd) cc_unpress(pm);
         if (dir == 5) { cc_np_resize(); cc_lift(&p); idle = now_ms(); continue; }
@@ -979,7 +982,7 @@ static void cc_session_body(uint16_t *under, uint16_t *panel, uint16_t *blur, in
             /* mantener pulsado: la pagina de Ajustes de ese control (como en iOS) */
             const int tl = cc_tiles[mi - CM_TILE];
             lg("cc: mantener pulsado %d", tl);
-            cc_lift(&p);
+            cc_lift(&p); if (touch_cut) continue;
             switch (tl) {
             /* Bluetooth: its settings page only (19-12, owner: like every other control; the noise
              * modes of the headphones have their own control, CT_NOISE) */
@@ -1088,6 +1091,7 @@ static void own_top_gesture(int sx, int sy)
 {
     static uint16_t *keep; if (!keep) keep = lazy_alloc((void **)&keep, HM_FRAME_BYTES, 0);
     if (!keep) { drain_until_up(); return; }
+    struct kb_kept kb; kb_keep(&kb);                      /* the app may be asking for a text */
     memcpy(keep, fr0, HM_FRAME_BYTES);
     int act = sx < W / 2 ? G.top : G.top_r;
     lg("gesto de arriba en app: %s", act == GA_CC ? "centro de control" : act == GA_PLAYER ? "reproductor" : "nada");
@@ -1099,7 +1103,7 @@ static void own_top_gesture(int sx, int sy)
         /* la hoja del reproductor baja siguiendo al dedo (nowui.inc.c) */
         np_from_edge(keep, PGV_TOP, sy);
     } else drain_until_up();
-    drain_until_up();
+    drain_until_up(); kb_back(&kb);
     memcpy(fr0, keep, HM_FRAME_BYTES); present();
 }
 

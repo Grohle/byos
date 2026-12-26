@@ -316,12 +316,9 @@ static void ra_render_root(uint16_t *d)
     int bx1 = W - 16 - (int)(fm_cancel_w() * e);
     fill_rrect(d, 16, by, bx1 - 16, 36, 10, FMC_FIELD, 255);
     fm_glyph_search(d, 32, by + 18, FMC_GREY);
-    if (ra_q[0]) draw_text(d, 46, by + 24, ra_q, 16, 0xFFFF, bx1 - 46 - 34, 0, H);
-    else draw_text(d, 46, by + 24, tr("Buscar emisoras"), 16, FMC_GREY, bx1 - 46 - 14, 0, H);
-    if (ra_editing && ((int)(now_ms() / 530) & 1) == 0) {
-        int cx = 46 + tw_n(ra_q, 16, -1); if (cx > bx1 - 34) cx = bx1 - 34;
-        for (int yy = by + 8; yy < by + 28; yy++) { d[yy * W + cx] = FMC_BLUE; d[yy * W + cx + 1] = FMC_BLUE; }
-    }
+    if (!ra_q[0]) draw_text(d, 46, by + 24, tr("Buscar emisoras"), 16, FMC_GREY, bx1 - 46 - 14, 0, H);
+    if (ra_editing) tf_draw(d, 46, by + 24, bx1 - 46 - 34, ra_q, -1, 16, FMC_BLUE, 0, H);
+    else if (ra_q[0]) draw_text(d, 46, by + 24, ra_q, 16, 0xFFFF, bx1 - 46 - 34, 0, H);
     fm_hit(16, by - 4, bx1 - 30, by + 40, FH_BAR, 0);
     if (ra_q[0]) { fill_circle(d, bx1 - 16, by + 18, 8, rgb(99, 99, 104), 255); fm_glyph_x(d, bx1 - 16, by + 18, 3, FMC_FIELD); fm_hit(bx1 - 34, by - 4, bx1 + 2, by + 40, FH_CLEAR, 0); }
     if (e > 0.01f) {

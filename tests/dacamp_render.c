@@ -56,6 +56,20 @@ static const char *cur_lang = "";
 static int nfail;
 static void on_trunc(const char *t, int size, int maxw) { nfail++; printf("CUT [%s] \"%s\" (%d px in %d px)\n", cur_lang, t, size, maxw); }
 static double worst_compose, worst_dyn, worst_vu;
+/* the parts that the app paints by themselves (the header, the nixies, the needles, the controls): painted once more over
+ * their own rows nothing may change. What sticks out of them would pile up, frame after frame */
+static void again(const struct da_in *in)
+{
+    static const struct { const char *name; int y0, y1; } P[] = { { "header", DA_HEAD_Y0, DA_HEAD_Y1 }, { "nixies", DA_NX_Y, DA_NX_Y + DA_NX_H }, { "needles", DA_VU_Y, DA_VU_Y + DA_VU_H }, { "controls", DA_CTL_Y0, H } };
+    static uint16_t was[W * H]; memcpy(was, frame, sizeof was);
+    for (int k = 0; k < 4; k++) {
+        memcpy(frame + P[k].y0 * W, lit + P[k].y0 * W, (size_t)(P[k].y1 - P[k].y0) * W * 2);
+        if (k == 0) da_draw_head(frame, in); else if (k == 1) da_draw_nixies(frame, in, DA.wt); else if (k == 3) da_draw_controls(frame, in, DA.wt);
+        else { da_vu_needle(frame, 0, DA.nl, DA.pk_l, DA.wl); da_vu_needle(frame, 1, DA.nr, DA.pk_r, DA.wl); }
+        int n = 0, a = H, b = 0; for (int i = 0; i < W * H; i++) if (frame[i] != was[i]) { n++; if (i / W < a) a = i / W; b = i / W; }
+        if (n) { nfail++; printf("FAIL [%s] the %s painted again: %d px are different (rows %d to %d)\n", cur_lang, P[k].name, n, a, b); memcpy(frame, was, sizeof frame); }
+    }
+}
 /* one frame exactly like the app: lit = cold + light when the warmth changed, then the moving parts */
 static void render(const struct da_in *in)
 {
@@ -68,6 +82,7 @@ static void render(const struct da_in *in)
     double t2 = now_ms();
     if (t1 - t0 > worst_compose) worst_compose = t1 - t0;
     if (t2 - t1 > worst_dyn) worst_dyn = t2 - t1;
+    again(in);
 }
 /* a needle-only frame (what the app repaints while music plays): restore both VU + redraw */
 static void vu_frame(const struct da_in *in)
@@ -123,7 +138,7 @@ int main(int argc, char **argv)
     }
     da_cold = cold; da_lit = lit;
     da_light = calloc((size_t)(DA_L1 - DA_L0), W);
-    double tb = now_ms(); da_build_cold(cold); double t_cold = now_ms() - tb;
+    double tb = now_ms(); da_build_cold(); double t_cold = now_ms() - tb;
     struct da_in in = { 0 };
     in.gain = 1; in.nfilt = 7; in.filt = 0; in.filt_name = tr("DAC_FILT_0"); in.api = 1;
     float t = 0;
@@ -190,6 +205,6 @@ int main(int argc, char **argv)
     }
     printf("static scene: %.1f ms on the PC (once per open)\n", t_cold);
     printf("worst: compose (warm-up frame) %.2f ms, full dynamic draw %.2f ms, needle-only frame %.2f ms (PC)\n", worst_compose, worst_dyn, worst_vu);
-    printf("%s: %d cut interface texts\n", nfail ? "FAIL" : "OK", nfail);
+    printf("%s: %d problems\n", nfail ? "FAIL" : "OK", nfail);
     return nfail ? 1 : 0;
 }

@@ -1,0 +1,62 @@
+# The panel goes off with a finger where ByOS had already taken it for something: on an icon of the dock that has come up (it goes down again, a touch
+# on an empty place does nothing and its next tap opens it), and on one of HiBy's screens, that must know that its finger has gone (if not, the run
+# fails by itself: tests/ui_sim.c)
+set lock 1
+set music 0
+set hiby 0
+wait 500
+shot 00_inicio
+# an icon of the dock, held by its lower edge
+down 88 446b
+hold 600
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1500
+shot 01_icono
+same 00_inicio 01_icono
+tap 14 419b
+wait 1500
+shot 02_hueco
+same 00_inicio 02_hueco
+tap 88 419b
+wait 2500
+shot 02_app
+down 160 476b
+move 160 200 120
+up
+wait 1500
+shot 02_vuelta
+same 00_inicio 02_vuelta
+differ 00_inicio 02_app
+# HiBy's screen
+set hiby 1
+wait 300
+shot 03_hiby
+down 160 200
+hold 300
+set blank 1
+wait 900
+up
+wait 100
+set blank 0
+wait 900
+down 160 440
+move 160 250 130
+up
+wait 1500
+shot 04_hiby
+same 03_hiby 04_hiby
+down 100 300
+move 100 200 200
+up
+wait 300
+shot 05_hiby
+set hiby 0
+wait 500

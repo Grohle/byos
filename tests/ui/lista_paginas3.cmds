@@ -1,0 +1,40 @@
+# The editor of the lock screen from its page in Settings: the photographs of the card, one of them chosen, and out with the
+# home gesture, that closes what is on top each time
+wait 300
+set lock 1
+tap 52 92
+wait 900
+down 160 400
+moves 160 250 300
+hold 80
+up
+wait 700
+tap 160 380
+wait 700
+tap 160 378
+wait 1300
+shot editor_01_editor
+tap 199 312
+wait 700
+shot editor_02_fondos
+tap 254 380
+wait 1500
+shot editor_03_fotos
+tap 60 140
+wait 2500
+shot editor_04_elegida
+down 160 476b
+move 160 200 120
+up
+wait 1500
+shot editor_fuera1
+down 160 476b
+move 160 200 120
+up
+wait 1500
+shot editor_fuera2
+down 160 476b
+move 160 200 120
+up
+wait 1500
+shot editor_fuera3

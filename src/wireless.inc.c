@@ -1321,7 +1321,7 @@ static int wl_hit(const struct wpage *pg, int y)
     return -1;
 }
 /* ------------------------------------------------------------------ contrasena (teclado propio) */
-static const char *wpw_title, *wpw_err; static struct ebuf *wpw_buf; static int wpw_show, wpw_caret = 1, wpw_hot;      /* wpw_hot, under the finger: 1 Cancel, 2 Join */
+static const char *wpw_title, *wpw_err; static struct ebuf *wpw_buf; static char wpw_seen[260]; static int wpw_show, wpw_hot;      /* wpw_hot, under the finger: 1 Cancel, 2 Join */
 static void wpw_redraw(uint16_t *dst, int pressed)
 {
     int top = KB_Y; if (top > H) top = H; if (top < 0) top = 0;
@@ -1337,16 +1337,11 @@ static void wpw_redraw(uint16_t *dst, int pressed)
     int fy = ty + 8;
     if (fy + 44 <= top) {
         wl_card(dst, 12, fy, W - 24, 44, 10, rgb(44, 44, 48), 0);
-        char shown[260]; int n = 0;
-        if (wpw_show) wlp_cpy(shown, sizeof shown, wpw_buf->b);
-        else { for (const char *p = wpw_buf->b; *p && n < 200; ) { utf8_next(&p); memcpy(shown + n, "\xe2\x80\xa2", 3); n += 3; } shown[n] = 0; }
-        int base = fy + 28, maxw = W - 24 - 52;
-        const char *vis = shown;                  /* el final siempre visible: se recorta el principio */
-        while (*vis && tw_n(vis, 16, -1) > maxw) utf8_next(&vis);
-        int sw = draw_text(dst, 24, base, vis, 16, 0xFFFF, 0, fy + 4, fy + 40);
-        if (!wpw_buf->len) draw_text(dst, 24, base, tr("Obligatoria"), 16, rgb(110, 110, 116), 0, 0, H);
-        int cx = 24 + sw;
-        if (wpw_caret && cx < W - 52) { for (int y = fy + 10; y < fy + 34; y++) for (int x = cx; x < cx + 2; x++) dst[y * W + x] = WC_BLUE; kb_caret(cx, fy + 10, fy + 34); }
+        int n = 0;
+        if (wpw_show) wlp_cpy(wpw_seen, sizeof wpw_seen, wpw_buf->b);
+        else { for (const char *p = wpw_buf->b; *p && n < 200; ) { utf8_next(&p); memcpy(wpw_seen + n, "\xe2\x80\xa2", 3); n += 3; } wpw_seen[n] = 0; }
+        if (!wpw_buf->len) draw_text(dst, 24, fy + 28, tr("Obligatoria"), 16, rgb(110, 110, 116), W - 24 - 54, 0, H);
+        tf_draw(dst, 24, fy + 28, W - 24 - 54, wpw_seen, tf_same(wpw_buf->b, wpw_buf->cur, wpw_seen), 16, WC_BLUE, 0, top);
         /* ojo: mostrar / ocultar */
         float ex = W - 36, ey = fy + 22;
         wl_arc(dst, ex, ey + 6, 9, 1.5f, -1.0f, 1.0f, WC_GRAY, 0); wl_arc(dst, ex, ey - 6, 9, 1.5f, 2.14f, 3.15f, WC_GRAY, 0);
@@ -1364,46 +1359,43 @@ static int wl_password(const char *ssid, const char *err, char *buf, int cap, in
     char title[200], disp[72]; wlp_display(ssid, disp, sizeof disp);
     snprintf(title, sizeof title, tr("Introduce la contraseña de «%s»"), disp);
     struct ebuf e = { buf, (int)strlen(buf), cap, (int)strlen(buf) };
-    wpw_title = title; wpw_err = err; wpw_buf = &e; wpw_caret = 1; wpw_show = 0;
+    wpw_title = title; wpw_err = err; wpw_buf = &e; wpw_show = 0; tf_use(&e);
     int ac = kb_cfg_autocap, pe = kb_cfg_period;
     kb_cfg_autocap = 0; kb_cfg_period = 0;            /* contrasenas: sin mayuscula ni ". " automaticos */
     kb_latin_only = 1;                                /* contrasena: teclado latino (kb_end lo quita) */
     kb_layer = 0; kb_shift = 0; kb_caps = 0; kb_layout(tr("Unirse"));
     uint16_t *was = kb_in(&e, wpw_redraw, wpw_field_y(), wpw_field_y() + 44);   /* el campo nunca queda bajo el teclado */
-    struct pkt p; double blink = now_ms(); int ok = 0;
+    struct pkt p; int ok = 0;
     for (;;) {
-        int wait = (int)(blink + 530 - now_ms()); if (wait < 1) wait = 1;
-        if (!read_pkt(&p, wait)) {
-            if (now_ms() - blink >= 530) { wpw_caret = !wpw_caret; blink = now_ms(); wpw_redraw(fr0, -1); kb_present_rows(wpw_field_y(), wpw_field_y() + 44); }
+        if (!read_pkt(&p, tf_wait())) {
+            if (tf_blink()) { wpw_redraw(fr0, -1); kb_present_rows(wpw_field_y(), wpw_field_y() + 44); }
             continue;
         }
         if (!p.down) continue;
         kb_map(&p);
-        wpw_caret = 1;
         if (p.y >= KB_Y) {
             const int l0 = e.len, r = kb_touch(&p, &e, fr0, wpw_redraw, 0);
-            blink = now_ms();
             if (wpw_err && e.len != l0) { wpw_err = 0; wpw_redraw(fr0, -1); present(); }      /* what was wrong is being changed */
             if (r == K_ENTER) {
                 if (e.len >= min) { ok = 1; break; }
                 wpw_err = tr("La contraseña es demasiado corta"); wpw_redraw(fr0, -1); present();
             }
+            if (r == K_HOME && home_page(kb_hx, kb_hy)) break;
             continue;
         }
-        int x = p.x, y = p.y;
-        wpw_hot = y >= 90 ? 0 : x < 110 ? 1 : x > W - 110 && e.len >= min ? 2 : 0;
-        if (wpw_hot) { wpw_redraw(fr0, -1); kb_present_rows(KB_SB, 90); }
-        while (cur_down && read_pkt(&p, 3000)) {}
-        if (wpw_hot) { ok = wpw_hot == 2; wpw_hot = 0; break; }          /* Cancelar, Unirse */
-        int fy = wpw_field_y();
-        if (y >= fy && y < fy + 44) {
-            if (x > W - 60) wpw_show = !wpw_show;
+        int x = p.x, y = p.y, fy = wpw_field_y();
+        if (y >= YB(456)) { if (bar_up(y) > 0 && home_page(x, y)) break; continue; }      /* the keyboard is away: the bar */
+        if (y >= fy && y < fy + 44 && x <= W - 60) { tf_touch(&e, wpw_seen, wpw_redraw); continue; }
+        const int hot = y < KB_SB || y >= 90 ? 0 : x < 110 ? 1 : x > W - 110 && e.len >= min ? 2 : 0;
+        if (le_press(&wpw_hot, hot, 0, wpw_redraw)) { ok = hot == 2; break; }          /* Cancelar, Unirse */
+        if (!touch_cut && y >= fy && y < fy + 44 && abs(cur_x - x) < 40 && abs(cur_y - y) < 40) {      /* the eye */
+            wpw_show = !wpw_show;
             if (kb_off) kb_reveal(fr0, wpw_redraw); else { wpw_redraw(fr0, -1); present(); }
         }
     }
     kb_out(was);
     kb_cfg_autocap = ac; kb_cfg_period = pe;
-    wpw_buf = 0;
+    wpw_buf = 0; memset(wpw_seen, 0, sizeof wpw_seen);
     return ok;
 }
 
@@ -1602,8 +1594,8 @@ static int wl_drag_sw(struct wlview *v, int sx)
     const struct wrow *r = &v->pg->r[v->sel]; struct pkt p; int far = sx;
     wl_flip = r->id; wl_flip_on = r->on; sw_held = &wl_sw[r->id];
     while (cur_down) {
-        if (wl_flip_on ? cur_x > far : cur_x < far) far = cur_x;
-        if (abs(cur_x - far) > 9) { wl_flip_on = !wl_flip_on; far = cur_x; }
+        if (!touch_cut && (wl_flip_on ? cur_x > far : cur_x < far)) far = cur_x;
+        if (!touch_cut && abs(cur_x - far) > 9) { wl_flip_on = !wl_flip_on; far = cur_x; }
         wl_view(fr0, v, -1); present();
         if (read_pkt(&p, sw_busy() ? 0 : 3000)) while (cur_down && read_pkt(&p, 0)) {}
         else if (!sw_busy()) break;

@@ -1183,13 +1183,9 @@ static void ab_searchbar(uint16_t *d, int y, int c0, int c1)
         fill_rrect(d, 16, y, fw, 36, 10, bg, 255);
         ab_glyph_search(d, 34, y + 18, AB_GRAY, bg);
         const char *txt = ab_searching ? ab_eb.b : ab_q;
-        if (txt && txt[0]) draw_text(d, 50, y + 24, txt, 15, 0xFFFF, fw - 64, c0, c1);
-        else draw_text(d, 50, y + 24, tr("Buscar"), 15, AB_GRAY, fw - 64, c0, c1);
-        if (ab_searching && ab_eb.len && !kb_off) {   /* cursor */
-            int cx = 50 + tw_n(ab_eb.b, 15, ab_eb.cur); if (cx > 16 + fw - 30) cx = 16 + fw - 30;
-            for (int yy = y + 8; yy < y + 28; yy++) for (int xx = cx; xx < cx + 2; xx++) d[yy * W + xx] = AB_BLUE;
-            kb_caret(cx, y + 8, y + 28);
-        } else if (ab_searching && !kb_off) { for (int yy = y + 8; yy < y + 28; yy++) for (int xx = 50; xx < 52; xx++) d[yy * W + xx] = AB_BLUE; kb_caret(50, y + 8, y + 28); }
+        if (!txt || !txt[0]) draw_text(d, 50, y + 24, tr("Buscar"), 15, AB_GRAY, fw - 64, c0, c1);
+        if (ab_searching && !kb_off) tf_draw(d, 50, y + 24, fw - 64, ab_eb.b, -1, 15, AB_BLUE, c0, c1);
+        else if (txt && txt[0]) draw_text(d, 50, y + 24, txt, 15, 0xFFFF, fw - 64, c0, c1);
         if (txt && txt[0]) {   /* borrar */
             int cx = 16 + fw - 18; fill_circle(d, cx, y + 18, 8, AB_GRAY, 255);
             for (int k = -3; k <= 3; k++) { fill_circle(d, cx + k, y + 18 + k, 0.9f, bg, 255); fill_circle(d, cx + k, y + 18 - k, 0.9f, bg, 255); }
@@ -1957,7 +1953,7 @@ static void ab_search_begin(void)
     if (ab_searching) { if (kb_off) kb_reveal(fr0, ab_kb_redraw); return; }
     ab_nobar = 1; ab_render(img_base); ab_mo_y0 = ab_bar_y; ab_mo_on = 1; ab_mo_pos = AB_PG->f.pos;
     static char buf[128]; snprintf(buf, sizeof buf, "%s", ab_q);
-    ab_eb = (struct ebuf){ buf, (int)strlen(buf), (int)sizeof buf, (int)strlen(buf) };
+    ab_eb = (struct ebuf){ buf, (int)strlen(buf), (int)sizeof buf, (int)strlen(buf) }; tf_use(&ab_eb);
     ab_searching = 1; snprintf(ab_qsent, sizeof ab_qsent, "%s", ab_q); ls_zero(&AB_PG->f);
     if (ab_qsent[0]) ab_list_want(ab_qsent);
     kb_layer = 0; kb_shift = 0; kb_layout(tr("Buscar")); kb_off = KB_H;
@@ -2404,9 +2400,9 @@ static int ab_run(void)
         if (ab_deb_t && now_ms() >= ab_deb_t) { ab_search_fire(); ch = 1; }
         const int keys = ab_searching && !kb_off, spin = ab_spins(), busy = ab_jl.pid || ab_jm.pid || ab_jt.pid || ab_deb_t || ab_res_state == 1 || ab_cur_state == 1 || (ab_ds.alive && !strcmp(ab_ds.state, "dl"));
         struct fling *f = ab_lim(); const int roll = fl_step(f) | (now_ms() < ab_fading);
-        if (ch || dirty || roll || (spin && now_ms() - drawn > 70) || (!keys && sb_active(f) && !sb_fade(fr0, f))) { ab_present(); dirty = 0; drawn = now_ms(); }
+        if (ch || dirty || roll || (spin && now_ms() - drawn > 70) || (keys ? tf_blink() : sb_active(f) && !sb_fade(fr0, f))) { ab_present(); dirty = 0; drawn = now_ms(); }
         const int tmo = spin ? 80 : busy ? 100 : 400;
-        if (!read_pkt(&p, roll ? 0 : keys ? tmo : sb_wait(f, tmo))) continue;
+        if (!read_pkt(&p, roll ? 0 : !keys ? sb_wait(f, tmo) : tf_wait() < tmo ? tf_wait() : tmo)) continue;
         if (!p.down || old) { old = p.down; continue; }
         if (ab_searching) kb_map(&p);
         const int sx = p.x, sy = p.y; int idx = -1, k, r = LT_TAP;
@@ -2415,15 +2411,17 @@ static int ab_run(void)
             r = kb_touch(&p, &ab_eb, fr0, ab_kb_redraw, 0);
             if (strcmp(before, ab_eb.b)) { ab_deb_t = now_ms() + 400; dirty = 1; }
             if (r == K_ENTER) { kb_hide(); ab_search_fire(); dirty = 1; }
-            if (r == K_HOME) { const int hy = sy - kb_pg; kb_hide(); ab_render(fr0); if (own_home_gesture(sx, hy, self)) return 1; dirty = 1; old = cur_down; }   /* inicio con el teclado abierto */
+            if (r == K_HOME) { if (own_home_gesture(kb_hx, kb_hy, self)) return 1; dirty = 1; old = cur_down; }      /* (with its keyboard and all; ab_close puts it away) */
             continue;
         }
         dirty = 1; k = ab_hit_at(sx, sy, &idx);
         if (keys) {                               /* the results over the keyboard: a drag takes them, and it leaves while they follow the finger (iOS) */
-            const int list = sy >= ab_top(), bk = back_zone(sx, sy) ? app_back_gesture(sx, sy) : 0; int mv;
+            const int list = sy >= ab_top(), bk = app_back_from(sx, sy, k == H_SEARCH); int mv;
+            if (!bk && k == H_SEARCH) { tf_touch(&ab_eb, 0, ab_kb_redraw); old = cur_down; continue; }
             if (bk) { if (bk > 0) ab_search_end(); old = cur_down; continue; }
             fl_press(f, sy);
             while (!(mv = abs(cur_y - sy) > 8) && cur_down && read_pkt(&p, 3000)) {}
+            if (touch_cut) { fl_stop(f); TOUCH_GONE(); old = cur_down; continue; }
             if (mv && list) {
                 if (ab_deb_t) { ab_search_fire(); ab_render(fr0); fl_press(ab_lim(), sy); }
                 struct ltouch lt = { .f = f, .draw = ab_lit, .anim = ab_held_anim }; ab_down_k = H_NONE; ls_drag_kb(&lt, cur_y > sy ? sy + 8 : sy - 8, 0);
@@ -2432,9 +2430,9 @@ static int ab_run(void)
             if (k != H_NONE) { ab_press_k = k; ab_press_i = idx; ab_present(); msleep(40); }
         } else if (sy >= AB_TABY) {               /* la barra de pestanas: cambia al bajar el dedo (iOS) */
             if (sy >= YB(456)) {                  /* in its lower strip the finger may be going home: first see that it does not rise */
-                int up = 0; double tw = now_ms();
-                while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); up = sy - cur_y > 12; }
-                if (up) { ab_render(fr0); if (own_home_gesture(sx, sy, self)) return 1; old = cur_down; continue; }
+                const int up = bar_up(sy);
+                if (up > 0) { ab_render(fr0); if (own_home_gesture(sx, sy, self)) return 1; }
+                if (up) { old = cur_down; continue; }
             }
             if (k == H_TAB && idx != bk_tab) {
                 ls_rest(f); bk_tab = idx; if (!bk_tab) return 0;

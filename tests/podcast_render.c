@@ -43,6 +43,7 @@ static void fr1_copy(uint16_t *d, int y0, int y1) { memcpy(d + (size_t)y0 * W, f
 static char toast_msg[160];
 static void draw_toast(uint16_t *d);
 static void kb_draw(uint16_t *d, int pressed) { (void)d; (void)pressed; }
+static void tf_draw(uint16_t *d, int x, int base, int w, const char *s, int cur, int size, uint16_t acc, int c0, int c1) { (void)d; (void)x; (void)base; (void)w; (void)s; (void)cur; (void)size; (void)acc; (void)c0; (void)c1; }
 static int cur_y;
 #include "motion.inc.c"
 static void sb_draw(uint16_t *d, const struct fling *f, int y0, int y1, uint16_t c) { (void)d; (void)f; (void)y0; (void)y1; (void)c; }   /* still: no indicator */

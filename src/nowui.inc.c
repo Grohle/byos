@@ -40,7 +40,7 @@
 #define NU_LY0 108
 #define NU_LY1 YB(354)
 #define NU_PB1 YB(392)                  /* the bar and its times */
-#define NU_CB1 YB(451)                  /* the controls; from there down, the button of the lyrics */
+#define NU_CB1 YB(449)                  /* the controls; from there down, the button of the lyrics, also when it swells under the finger */
 enum { NB_STAT = 1, NB_ART = 2, NB_LYR = 4, NB_PROG = 8, NB_CTL = 16, NB_FOOT = 32, NB_MID = NB_ART | NB_LYR, NB_ALL = 63 };
 enum { NH_PREV, NH_PLAY, NH_NEXT, NH_DOTS, NH_LYR, NH_HEAD, NH_TEXT, NH_FIND, NH_SHUF, NH_REP, NH_BAR, NH_N };      /* what can be under a finger */
 
@@ -360,8 +360,8 @@ static void nu_lyr_btn(uint16_t *d)
 {
     const float t = nu_clampf(nu.lt.x, 0, 1), p = nu_press(NH_LYR); const uint16_t on = nu.bg[NU_LBY * W + NU_LBX];
     if (nu.nofoot) return;
-    if (p > .02f) nu_disc(d, NU_LBX, NU_LBY, 14 + 2.5f * nu.pr[NH_LYR].x, 0xFFFF, (int)(38 * p * (1 - t)), 0, H);
-    nu_disc(d, NU_LBX, NU_LBY, 9 + 5 * nu.lt.x + 1.5f * nu.pr[NH_LYR].x, blend565(0xFFFF, on, (int)(8 * p)), (int)(235 * t), 0, H);
+    if (p > .02f) nu_disc(d, NU_LBX, NU_LBY, 14 + 2.5f * nu.pr[NH_LYR].x, 0xFFFF, (int)(38 * p * (1 - t)), NU_CB1, H);
+    nu_disc(d, NU_LBX, NU_LBY, 9 + 5 * nu.lt.x + 1.5f * nu.pr[NH_LYR].x, blend565(0xFFFF, on, (int)(8 * p)), (int)(235 * t), NU_CB1, H);
     const uint16_t c0 = blend565(nu.c_trk, 0xFFFF, (int)(32 * nu_clampf(nu.li.x, 0, 1)));
     nu_quote_icon(d, NU_LBX, NU_LBY, mix565(nu.avg, c0, (unsigned)(255 * t)), d[NU_LBY * W + NU_LBX]);
 }
@@ -485,7 +485,7 @@ static void nu_draw_ctl(uint16_t *d)
     nu_tile(d, W - 24, &nu.rp, NH_REP); nu_repeat_icon(d, W - 24, NU_CY, blend565(nu.c_sub, 0xFFFF, (int)(32 * nu_clampf(nu.rp.x, 0, 1))), pm == 1);
     for (int i = 0; i < 3; i++) {
         const float cx = 80 + i * 80.f, cy = NU_CY, q = nu.pr[i].x, k = 1 - .14f * q;
-        if (q > .02f) nu_disc(d, cx, cy, 20 + 8 * q, 0xFFFF, (int)(40 * nu_press(i)), NU_PB1, NU_CB1);
+        if (q > .02f) nu_disc(d, cx, cy, 20 + 7 * q, 0xFFFF, (int)(40 * nu_press(i)), NU_PB1, NU_CB1);
         if (i == NH_PLAY) { nu_play_shape(d, cx, cy, k, nu_clampf(nu.pp.x, -.04f, 1.12f), 0xFFFF); continue; }
         /* the arrows: at each touch they go one place on; the first goes away as it gets there and another one is born behind */
         const int dir = i ? 1 : -1; const float w = 15 * k, h = 19 * k, g = nu.go[i > 0].x, t = g - floorf(g), x = cx - dir * w;
@@ -833,16 +833,23 @@ static int nu_turn(void)
  * It is a sheet over what was there, which goes back a little (cover_frame). With a mini player beneath, the sheet grows out of it:
  * its rows turn into the page's first ones, and its cover flies to its place. */
 static struct {
-    int mini, music, home;               /* there is a mini player beneath; Music opened the page; what is beneath is the home */
-    uint16_t *strip; uint32_t key;       /* the mini player without its cover; what it was showing (nu_beneath) */
+    int mini, music, home, hb;           /* there is a mini player beneath; Music opened the page; what is beneath is the home; hb_block when it opened */
+    uint16_t *strip; uint32_t key, gen;  /* the mini player without its cover; what it was showing (nu_beneath), and with which bar */
     double bub;                          /* since when the bubble of the back gesture goes away (0: there is none) */
     struct nu_prof pr;
 } nuw;
 /* what is beneath, as it is now: Music (its mini player apart, in nuw.strip) or the home. Any other screen stays as the caller gave it */
+static uint32_t nuw_key(void) { return nu.ni.track_id * 2 + nu.playing + 1; }
 static void nu_beneath(int force)
 {
-    const uint32_t key = nu.ni.track_id * 2 + nu.playing + 1; if (!force && key == nuw.key) return;
-    nuw.key = key; have_under = 0;
+    const uint32_t key = nuw_key(); sbl_sample(); const int old = nuw.gen != sbl_gen;
+    if (!force && key == nuw.key && !(old && nuw.home)) {
+        if (!old) return;
+        nuw.gen = sbl_gen; have_under = 0;                /* the same picture, and its bar as it is now */
+        if (nuw.music) mu_statusbar(img_under); else sbl_rebind(img_under);
+        return;
+    }
+    nuw.key = key; nuw.gen = sbl_gen; have_under = 0;
     if (nuw.home) { render_launcher(img_under, now_ms()); return; }
     if (!nuw.music) return;
     const void *lib = ML; npx_changed = 1; mu_poll(); mu_cov_new = 1; if (ML != lib) nu_lookup();      /* (its poll takes the news of the covers that the page waits for) */
@@ -902,18 +909,22 @@ static int nu_back_out(void)
     return !nu_ride((struct ride){ .from = bk_end.right ? PGV_LEFT : PGV_RIGHT, .v = bk_end.v > 0 ? bk_end.v : 0 });
 }
 static void nu_unpress(void) { nu.press = -1; for (int i = 0; i < NH_N; i++) nu.pr[i].x = nu.pr[i].to = nu.pr[i].v = 0; }      /* the finger was for something else: the button goes off at once */
-/* up from the bar when what is beneath is the home, or Music: like any app, in the hands of deck.inc.c. 1: the home is on the screen */
-static int nu_home(int sx, int sy)
+/* up from the bar when what is beneath is the home, or Music: like any app, in the hands of deck.inc.c. over: with what there is on
+ * the screen, something of ours open over the page (home_over). 1: the home is on the screen */
+static int nu_home(int sx, int sy, int over)
 {
+    if (home_left) { fake_home_req = fk_step = cur_down = 0; return 1; }
     uint16_t *home = img_base, *soft = img_under, *page = img_sheet; const int me = app_by_id(nuw.music ? "music" : "nowplaying"), hand = nuw.music || launcher_on, hid = V.hidden_app; int out = 1, closed = 0;
     hb_block++; nu_unpress();
-    nu_paint(page, NB_ALL, 1); V.hidden_app = me; render_launcher(home, now_ms()); glass_blur(home, soft, DK_LIGHT, 256, 0, H); have_under = 0;
+    if (over) memcpy(page, fr0, HM_FRAME_BYTES); else nu_paint(page, NB_ALL, 1);
+    V.hidden_app = me; render_launcher(home, now_ms()); dk_soft(home, soft);
     dk_begin(home, soft, page, me); dk.player_first = 1;            /* (it is the player's own card: there is no other one beside it) */
     int r = dk_drag(sx, sy);
     if (r == DK_DECK) { r = dk_run(1); if (r == SW_HOME) dk_home(hand); else if (r == SW_CLOSED) closed = 1; else out = 0; }
     else if (r == DK_HOME) dk_home(hand); else { dk_back(); out = 0; }
     if (closed) { V.hidden_app = -1; render_launcher(home, now_ms()); home_reveal(home, soft, 0); }
     V.hidden_app = hid; hb_block--; mu_busy = 0;
+    if (!out && over) { memcpy(fr0, page, HM_FRAME_BYTES); return 0; }
     if (!out) { nu_beneath(1); nu_paint(fr0, NB_ALL, 1); present(); nu.last = now_ms() - 16; return 0; }
     if (nuw.music) {                                                 /* Music ends here: its card is its own page */
         mu_gone = 1; last_app = own_card_app = closed ? -1 : me;
@@ -925,7 +936,7 @@ static int nu_home(int sx, int sy)
 /* up from the bar: the home; over any other screen the page only goes up, and that screen is there again */
 static int nu_up(int sx, int sy)
 {
-    if (nuw.home || nuw.music) return nu_home(sx, sy) ? NU_HOME : NU_NONE;
+    if (nuw.home || nuw.music) return nu_home(sx, sy, 0) ? NU_HOME : NU_NONE;
     const int made = fake_home_req; const float d = sy - cur_y > 0 ? sy - cur_y : 0;
     if (nu_ride((struct ride){ .from = PGV_TOP, .open = 1, .held = 1, .off = d, .lag = -d, .thr = H * .25f })) return NU_NONE;
     lg("reproduciendo (suelto): cerrado hacia arriba");
@@ -986,7 +997,7 @@ static void nu_scrub(int x0)
     }
     nu.scrub = 0; nu.sk.to = 0; spr_kind(&nu.sk, .34f, .60f); nu.so.to = 0; nu.need |= NB_PROG;
     if (nu.ni.track_id != id) { nu_wait_up(); return; }
-    if (on) nu_seek((int)(nu.sf * nu.ni.duration_ms));
+    if (on && !touch_cut) nu_seek((int)(nu.sf * nu.ni.duration_ms));
 }
 static void nu_toggle(void)                             /* the cover to its corner and the lyrics in, or back; it can turn round half way */
 {
@@ -1014,6 +1025,7 @@ static int nu_touch(int *arg)
     if (h == NH_TEXT && nu.lfree > 0 && fl_moving(&nu.lf)) { nu_lyrics_finger(sy); return NU_NONE; }      /* it stops them where they are */
     if (h == NH_BAR) { nu_scrub(sx); return NU_NONE; }
     while (cur_down) {
+        if (touch_cut) { nu.press = -1; nu_wait_up(); return NU_NONE; }
         const int dx = cur_x - sx, dy = cur_y - sy;
         if (abs(dx) > 10 || abs(dy) > 10) still = 0;
         nu.press = button && nu_in(h, cur_x, cur_y, 26) ? h : -1;
@@ -1032,7 +1044,7 @@ static int nu_touch(int *arg)
         if (h == NH_DOTS && still && now_ms() - t0 > 260) { nu.press = -1; return nu_act(h, arg); }       /* held: the menu, under the finger, that can go on to an option (iOS) */
         nu_wait(&p, (h == NH_TEXT || h == NH_DOTS) && still ? 40 : 100);
     }
-    const int b = nu.press; nu.press = -1;
+    const int b = touch_cut ? -1 : nu.press; nu.press = -1;
     return b >= 0 ? nu_act(b, arg) : NU_NONE;
 }
 static int nu_loop(int *arg)
@@ -1047,13 +1059,14 @@ static int nu_open(int sx, int sy, int *arg)
 {
     const double t0 = now_ms(); struct pkt p; int drag = 0, r = NU_NONE;
     if (!nu_init()) { nu_free(); toast(tr("No se pudo abrir")); return NU_NONE; }
-    nuw.music = 1; nuw.home = 0; nuw.strip = malloc(MU_MINI_H * W * 2); nuw.mini = mu_mini_on() && nuw.strip; nu_beneath(1);
+    nuw.music = 1; nuw.home = 0; nuw.hb = hb_block; nuw.strip = malloc(MU_MINI_H * W * 2); nuw.mini = mu_mini_on() && nuw.strip; nu_beneath(1);
     lg("np: preparar %.1f ms", now_ms() - t0);
     while (cur_down) {
-        if (read_pkt(&p, 20) && !p.down) break;
+        if ((read_pkt(&p, 20) && !p.down) || touch_cut) break;
         if (sy - cur_y > 6) { drag = 1; break; }
         if (abs(cur_x - sx) > 30) { drain_until_up(); goto out; }
     }
+    if (touch_cut) { drain_until_up(); goto out; }
     const int sp = nuw.mini ? NU_HM : H; const float up = sy - cur_y;
     if (nu_ride(drag ? (struct ride){ .from = PGV_BOTTOM, .open = 1, .held = 1, .off = sp - up, .lag = up, .thr = sp * .7f } : (struct ride){ .from = PGV_BOTTOM, .open = 1, .off = sp })) {
         lg("musica -> Reproduciendo propio (%.0f ms)", now_ms() - t0);
@@ -1114,6 +1127,7 @@ static int nu_menu(const struct nu_mi *it, int n, const char *t1, const char *t2
     /* the page as it is, the same out of focus, and the two panes with what is written on them */
     uint16_t *under = img_base, *soft = img_sheet, *lay = img_app; have_under = 0;
     memcpy(under, fr0, HM_FRAME_BYTES); glass_blur(under, soft, NM_LIGHT, 256, 0, H);
+    memcpy(lay + cy * W, soft + cy * W, (size_t)total * W * 2);      /* (what the soft edge of the panes lets through at their corners: not what was left there) */
     glass_pane(lay, soft, m.c.x, m.c.y, m.c.w, m.c.h, m.c.r, &CARD_G, 255, 0, H); glass_pane(lay, soft, m.l.x, m.l.y, m.l.w, m.l.h, m.l.r, &CARD_G, 255, 0, H);
     double tc; int none = 1; const uint16_t *cs = alb >= 0 ? mu_cover(alb, MC_S, &tc, &none) : 0; int late = !cs && !none;      /* late: it is being read; it comes in when it is there */
     if (cs) mu_blit(lay, cs, MU_SS, m.c.x + 8, cy + 8, 13, 255); else if (cov128) npx_blit_cover(lay, cov128, m.c.x + 8, cy + 8, 48, 13); else mu_placeholder(lay, m.c.x + 8, cy + 8, MU_SS, 13);
@@ -1127,12 +1141,13 @@ static int nu_menu(const struct nu_mi *it, int n, const char *t1, const char *t2
     const int icons = pgv_load();
     lg("np: menu preparado en %.1f ms", now_ms() - tp);
     struct nu_prof pr = { 0, 0, 0, 0 }; struct spr s = spr_make(0, 1, .38f, .74f), lit[12]; for (int i = 0; i < 12; i++) lit[i] = spr_make(0, 0, .10f, 1);
-    double last = now_ms() - 16; struct pkt p; int res = -2, at = -1, held = cur_down, drag = held, in = 0, out = 0, fresh = 0, gx = cur_x, gy = cur_y; mu_busy = 1;      /* held: a finger is on it; drag: the one of the long press, which still has to move */
+    double last = now_ms() - 16; struct pkt p; int res = -2, at = -1, held = cur_down, drag = held, in = 0, out = 0, fresh = 0, run = 0, gx = cur_x, gy = cur_y; mu_busy = 1;      /* held: a finger is on it; drag: the one of the long press, which still has to move */
     const float ox = nu_clampf(cur_x - m.l.x, 22, mw - 22);         /* where the list grows from: the button, or where the row was held */
     for (int need = 1;;) {
         float dt = mo_dt(&last); int go = spr_tick(&s, dt, .002f);
         for (int i = 0; i < m.n; i++) { const float to = i == at; if (lit[i].to != to) { lit[i].to = to; spr_kind(&lit[i], to ? .10f : .26f, 1); } if (lit[i].x != lit[i].to) go |= spr_tick(&lit[i], dt, .02f) | 1; }
         if (late) { cs = mu_cover(alb, MC_S, &tc, &none); late = !cs && !none; if (cs) { mu_blit(lay, cs, MU_SS, m.c.x + 8, cy + 8, 13, 255); need = 1; } }
+        need |= run && !go; run = go;                     /* (the last one: at rest, and sharp) */
         if (need || go) {
             const double t0 = now_ms(); const float u = s.x, a = nu_clampf(u, 0, 1), k = .30f + .70f * u; const int kb = (int)(32 * a + .5f); need = 0;
             mix_row(fr0, under, soft, W * H, kb); if (icons) pgv_icons(fr0, 0, W, kb, 0);
@@ -1153,12 +1168,16 @@ static int nu_menu(const struct nu_mi *it, int n, const char *t1, const char *t2
         if (res != -2) { if (cur_down && res == -1 && !out && nu.page && !fresh) { fresh = 1; spr_kind(&s, .10f, 1); } continue; }      /* it is on its way out, and a finger comes: it is for the page */
         if (!cur_down) {
             if (dn && !held) { held = 1; at = nm_at(&m, cur_x, cur_y); in = at >= 0 || (cur_x >= m.l.x && cur_x < m.l.x + mw && cur_y >= m.l.y && cur_y < m.l.y + mh); }      /* it came and went within a frame */
-            if (held) { if (at >= 0) res = at; else if (!drag && !in) res = -1; }      /* let go on one of them, or a touch outside (the long press alone leaves it open) */
+            if (held && !touch_cut) { if (at >= 0) res = at; else if (!drag && !in) res = -1; }      /* let go on one of them, or a touch outside (the long press alone leaves it open) */
             held = drag = 0; if (res != -2) { spr_kind(&s, res < 0 ? .26f : .20f, 1); s.to = 0; if (s.v > 0) s.v = 0; } else at = -1;
             continue;
         }
         if (!held) { held = 1; drag = 0; gx = cur_x; gy = cur_y; in = cur_x >= m.l.x && cur_x < m.l.x + mw && cur_y >= m.l.y && cur_y < m.l.y + mh; }
-        if (al_home(gy) && !drag) { res = -1; out = 1; at = -1; spr_kind(&s, .28f, 1); s.to = 0; continue; }
+        if (al_home(gy) && !drag) {
+            at = -1; const int r = home_over(gx, gy); if (!r) { held = 0; need = 1; last = 0; mu_busy = 1; continue; }
+            res = -1; if (r > 0) break;
+            out = 1; spr_kind(&s, .28f, 1); s.to = 0; continue;
+        }
         if (drag && abs(cur_x - gx) < 12 && abs(cur_y - gy) < 12) continue;      /* the menu came up under it: it has not chosen anything yet */
         drag = 0; if (nm_at(&m, cur_x, cur_y) >= 0) in = 1;
         at = nm_at(&m, cur_x, cur_y);
@@ -1307,6 +1326,7 @@ static int nlx_at(int x, int y)
 static void nu_lx(int adjust)
 {
     if (adjust && (!nu.nl || !nu.synced)) return;
+    if (ed_open) { toast(tr("No disponible ahora")); return; }      /* an editor is open below (files.inc.c, tageditor.inc.c): they share the search */
     int want = nu.ni.duration_ms > 0 ? (nu.ni.duration_ms + 500) / 1000 : lx_dur_s(nu.ni.path);
     char a[128], t[160], b[128], path[460];
     snprintf(path, sizeof path, "%s", nu.ni.path);
@@ -1335,7 +1355,7 @@ static void nu_lx(int adjust)
                 else { nu_lyrics_from(&L); nu_lyrics_snap(); nlx.ci = i; restore = 0; nlx_go(NLX_PREV); }
             }
         }
-        int got = read_pkt(&p, w); const int dn = got && p.down; while (got && p.down && !fake_home_req && read_pkt(&p, 0)) {}
+        int got = GRABBED(nlx.hold, read_pkt(&p, w)); const int dn = got && p.down; while (got && p.down && !fake_home_req && GRABBED(nlx.hold, read_pkt(&p, 0))) {}
         if (!got) continue;
         if (dn && held == -99) {                       /* it lands */
             mu_last_input = now_ms(); sx = cur_x; sy = cur_y; held = nlx_at(sx, sy); moved = 0; base = nlx.top.x; offd = nu.loff;
@@ -1343,9 +1363,10 @@ static void nu_lx(int adjust)
             if (closing && (held == -3 || saved)) { if (held == -3) { fresh = 1; spr_kind(&nlx.top, .16f, 1); } held = -9; }
             if (held == 7) {                                 /* the list and its rows */
                 const int ly = (int)nlx.top.x + NLX_HDR, q = sy - ly + fl_px(&nlx.lf); nlx.row = sy >= ly && q >= 0 && q / LX_ROW < nlc ? q / LX_ROW : -9;
-                struct ltouch lt = { .f = &nlx.lf, .draw = nlx_lit, .top = (int)nlx.top.x + 56, .self = -1, .back = 1, .press = nlx.row >= 0 };
+                struct ltouch lt = { .f = &nlx.lf, .draw = nlx_lit, .top = (int)nlx.top.x + 56, .self = LT_OVER, .back = 1, .press = nlx.row >= 0 };
                 const int row = nlx.row, r = ls_touch(&lt, sx, sy); held = -99; nlx.row = -9; nlx.need = 1; nlx.last = nu.last = now_ms() - 16;
-                if (r == LT_BACK) NLX_CLOSE(0); else if (r == LT_TAP && row >= 0) nlx.loading = row;
+                if (r == LT_HOME) { NLX_CLOSE(0); if (home_left) nlx.top.x = nlx.top.to; else { out = 1; fake_home_req = 0; } }      /* (the page below gets it when the sheet has gone) */
+                else if (r == LT_BACK) NLX_CLOSE(0); else if (r == LT_TAP && row >= 0) nlx.loading = row;
                 continue;
             }
             if (held != -9) fl_press(&tr_, sy);
@@ -1354,8 +1375,13 @@ static void nu_lx(int adjust)
         if (cur_down) {
             const int dx = cur_x - sx, dy = cur_y - sy;
             if (held == -9) continue;
+            if (touch_cut == 1) { nlx.press = -1; nlx.need = 1; continue; }
             if (nlx.hold) { fl_drag(&tr_, cur_y); const float d = cur_y - sy; nlx.top.x = base + (d > 0 ? d : rb_give(d, 90)); nlx.top.v = 0; nlx.need = 1; continue; }
-            if (al_home(sy)) { out = 1; held = -9; nlx.press = -1; NLX_CLOSE(0); continue; }
+            if (al_home(sy)) {
+                nlx.press = -1; const int r = home_over(sx, sy); nlx.need = 1; nlx.last = nu.last = now_ms() - 16; held = cur_down ? -9 : -99;
+                if (r) { NLX_CLOSE(0); if (r > 0) nlx.top.x = nlx.top.to; else out = 1; }
+                continue;
+            }
             if (!moved && ls_edge(sx, sy)) {
                 nlx.press = -1; const int k = app_back_gesture(sx, sy); nlx.last = nu.last = now_ms() - 16; nlx.need = 1; held = cur_down ? -9 : -99;
                 if (k > 0) { if (nlx.mode == NLX_PREV) { nlx_go(NLX_LIST); restore = 1; } else { nu.loff = off0; NLX_CLOSE(0); } }
@@ -1379,6 +1405,7 @@ static void nu_lx(int adjust)
             else { nlx.top.to = nlx.mode == NLX_LIST ? NLX_LT : NLX_PT; spr_kind(&nlx.top, .42f, .82f); nlx.top.v = v; spr_soft(&nlx.top, 12); }
             continue;
         }
+        if (touch_cut) continue;
         if (h == -3 && !moved && nlx.mode == NLX_LIST) { NLX_CLOSE(0); continue; }
         if (on != h || closing) continue;
         switch (h) {
@@ -1401,7 +1428,7 @@ static void nu_lx(int adjust)
     lc_cancel();
     const int back = restore || (nlx.mode == NLX_PREV && !saved); if (back) { nu_lyrics_load(); nu_lyrics_snap(); }
     if (nlx.mode == NLX_ADJ && !saved) nu.loff = off0;
-    nu.nofoot = nu.need = 0; if (back) nu_crossfade(); else { nu_paint(fr0, NB_ALL, 1); present(); }
+    nu.nofoot = nu.need = 0; if (back && !home_left) nu_crossfade(); else { nu_paint(fr0, NB_ALL, 1); present(); }
     mu_busy = 0; nu.last = now_ms() - 16;
     if (out) al_home_go(); else if (cur_down && !fresh) nu_wait_up();
 }
@@ -1410,7 +1437,7 @@ static void nu_lx(int adjust)
 static int nu_song_menu(int *arg)
 {
     struct nu_mi it[8]; int n = 0; const int trk = nu.trk;
-    if (!nu.ni.path[0]) { toast(tr("No disponible ahora")); return NU_NONE; }      /* nothing plays: all of it is about a file */
+    if (!nu.ni.path[0] || ed_open) { toast(tr("No disponible ahora")); return NU_NONE; }      /* nothing plays: all of it is about a file. Or this page is over an editor: one at a time */
     if (trk >= 0 && nuw.music) {                             /* (they are pages of Music: only if it is there beneath) */
         it[n++] = (struct nu_mi){ tr("Crear radio"), NI_RADIO, 0 };
         it[n++] = (struct nu_mi){ tr("Ir al álbum"), NI_ALB, 1 };
@@ -1470,10 +1497,10 @@ static int np_run(void)
 /* what is beneath (home: the caller's picture of it) goes to img_under, where it stays while the page is open */
 static void np_under(const uint16_t *home)
 {
-    memset(&nuw, 0, sizeof nuw); nuw.home = launcher_enabled && (home == img_base || (launcher_on && !hb_apps)); have_under = 0;
+    memset(&nuw, 0, sizeof nuw); nuw.home = launcher_enabled && (home == img_base || (launcher_on && !hb_apps)); nuw.hb = hb_block; have_under = 0;
     if (nuw.home && V.hidden_app >= 0) { V.hidden_app = -1; render_launcher(img_under, now_ms()); }      /* (an app that closes for the page to come up: its icon is there again) */
     else if (home != img_under) memcpy(img_under, home, HM_FRAME_BYTES);
-    nuw.key = nu.ni.track_id * 2 + nu.playing + 1;
+    nuw.key = nuw_key(); nuw.gen = sbl_gen;
 }
 /* home: what is beneath. ix -2: the page comes up from the bottom, -1: the screen shows it already (its card has just filled it, or it
  * came in with the finger), >= 0: it grows out of the icon there. NU_* */
@@ -1495,10 +1522,13 @@ static int np_app_run(const uint16_t *home, int ix, int iy)
  * que seguir en la app (la app repinta) o 1 si la app debe salir SIN su animacion de salida
  * (el inicio ya esta en pantalla). self: indice de la app en apps[]. */
 static uint16_t *own_card; static int own_card_app = -1;
+static uint16_t *home_sv[4];            /* home_over: the pictures of whoever is below, while the gesture uses them */
+static void home_drop(void) { for (int i = 0; i < 4; i++) { free(home_sv[i]); home_sv[i] = 0; } }
 static int own_home_gesture_body(int sx, int sy, int self);
 /* durante el gesto la barra de inicio se va (la pinta present encima de todo) */
 static int own_home_gesture(int sx, int sy, int self)
 {
+    if (home_left) { fake_home_req = fk_step = cur_down = 0; hb_after = now_ms() + 1e9; return 1; }      /* it is on the screen already (home_over) */
     hb_block++; int r = own_home_gesture_body(sx, sy, self); hb_block--;
     if (r) hb_after = now_ms() + 1e9;   /* se va al inicio: la barra no vuelve mientras la app termina de cerrarse */
     return r;
@@ -1511,7 +1541,7 @@ static int own_home_gesture_body(int sx, int sy, int self)
     memcpy(own_card, fr0, HM_FRAME_BYTES); own_card_app = self; last_app = self;
     uint16_t *home = img_base, *soft = img_under;
     V.hidden_app = self; render_launcher(home, now_ms()); double t1 = now_ms();
-    glass_blur(home, soft, DK_LIGHT, 256, 0, H); have_under = 0;
+    dk_soft(home, soft);
     lg("gesto inicio (app propia): preparar %.0f ms (inicio %.0f)", now_ms() - t0, t1 - t0);
     dk_begin(home, soft, own_card, self);
     int r = dk_drag(sx, sy);
@@ -1521,7 +1551,30 @@ static int own_home_gesture_body(int sx, int sy, int self)
     if (r == SW_APP) { memcpy(fr0, own_card, HM_FRAME_BYTES); return 0; }
     if (r == SW_HOME) { dk_home(1); return 1; }
     if (r == SW_CLOSED) { V.hidden_app = -1; render_launcher(home, now_ms()); home_reveal(home, soft, 0); last_app = -1; own_card_app = -1; return 1; }
-    np_app_run(home, -1, -1);           /* Now Playing: the app closes (one at a time) */
+    home_drop(); np_app_run(home, -1, -1);           /* Now Playing: the app closes (one at a time) */
+    return 1;
+}
+/* ---- The same gesture with something open over the app's page: a question, a menu, a page that asks for a text. All of it goes with
+ * the finger as one page, and it comes back as it was. sx, sy: where the finger landed.
+ *  0  it stays: fr0 is on the panel again, and so are the pictures (img_*) of whoever is below
+ *  1  the home is on the screen. The caller closes at once and asks nothing, and so does everything below it: the loop of each one
+ *     gets a swipe from the bar, that own_home_gesture and nu_home answer with a 1, and nothing of theirs is shown (lk_mutes) until
+ *     the main loop (lk_main)
+ * -1  there is no app to leave, or something would be lost, or no memory: the finger may still be down */
+static int home_over(int sx, int sy)
+{
+    if (home_left) { fake_home_req = fk_step = cur_down = 0; return 1; }
+    if (nu.page ? (!nuw.home && !nuw.music) || hb_block != nuw.hb : hb_apps <= 0 || hb_block) return -1;      /* (a panel of the system over it, or a page that belongs to another screen) */
+    if (home_no || (home_lose && home_lose())) return -1;
+    { const int room = mem_room_kb(0); if (room >= 0 && room < 5000) { lg("home: %d KB free: not with what is open", room); return -1; } }
+    uint16_t *im[4] = { img_base, img_under, img_app, img_sheet }; int ok = 1; const int hu = have_under;
+    for (int i = 0; i < 4 && ok; i++) if (!(home_sv[i] = malloc(HM_FRAME_BYTES))) ok = 0; else memcpy(home_sv[i], im[i], HM_FRAME_BYTES);
+    if (!ok) { home_drop(); lg("home: no memory to go with what is open"); return -1; }
+    const int gone = nu.page ? nu_home(sx, sy, 1) : own_home_gesture(sx, sy, hb_self);
+    if (!gone) { for (int i = 0; i < 4; i++) memcpy(im[i], home_sv[i], HM_FRAME_BYTES); have_under = hu; }
+    home_drop();
+    if (!gone) { present(); return 0; }
+    lg("home: with what was open over the app"); home_left = 1; lk_shut();
     return 1;
 }
 

@@ -1,0 +1,121 @@
+# The charge goes down and the minutes pass with an app open: its bar says so at once, at any charge (below 32 % the only thing left of HiBy's
+# battery is its outline, red at the end), in every kind of page: with HiBy's bar, with a bar of its own (Music), light (a book). And the bar
+# stays whole and up to date while the app goes to the switcher, comes back and closes
+wait 500
+set batt 60
+wait 600
+shot 00_inicio
+# Settings: HiBy's bar as it is
+tap 53 74
+wait 1500
+shot 01_60
+bar ajustes_31
+set batt 31
+set sbar 42
+wait 1500
+shot 01_31
+differ 01_60 01_31 0 30
+same 01_60 01_31
+bar ajustes_19
+set batt 19
+set sbar 43
+wait 1500
+shot 01_19
+differ 01_31 01_19 0 30
+bar ajustes_4
+set batt 4
+set sbar 44
+wait 1500
+shot 01_04
+differ 01_19 01_04 0 30
+bar ajustes_multitarea
+round deck
+bar ajustes_a_medias
+round half
+bar off
+wait 900
+shot 01_vuelta
+same 01_04 01_vuelta 0
+bar ajustes_fuera
+down 160 476b
+move 160 200 120
+up
+wait 1300
+bar off
+shot 01_inicio
+differ 00_inicio 01_inicio 0 30
+same 00_inicio 01_inicio
+# Music: its bar is made from HiBy's, over the colour of its page
+set batt 32
+set sbar 45
+wait 500
+tap 232 419b
+wait 1500
+shot 02_32
+bar musica_31
+set batt 31
+set sbar 46
+wait 1500
+shot 02_31
+differ 02_32 02_31 0 30
+same 02_32 02_31
+bar musica_0
+set batt 0
+set sbar 47
+wait 1500
+shot 02_00
+differ 02_31 02_00 0 30
+same 02_31 02_00
+bar musica_100
+set batt 100
+set sbar 48
+wait 1500
+shot 02_100
+differ 02_00 02_100 0 30
+bar musica_fuera
+set batt 12
+wait 600
+down 160 476b
+move 160 200 120
+up
+wait 1300
+bar off
+shot 02_inicio
+same 00_inicio 02_inicio
+# a book with its controls: a light page, dark icons
+set batt 25
+set sbar 49
+wait 500
+tap 88 419b
+wait 1200
+tap 100 200
+wait 1200
+tap 160 240
+wait 900
+shot 03_25
+bar libro_24
+set batt 24
+set sbar 50
+wait 1500
+shot 03_24
+differ 03_25 03_24 0 30
+# (without its foot: the pages are counted meanwhile, "0 %" and then "1 of 327")
+same 03_25 03_24 30 400b
+bar libro_10
+set batt 10
+set sbar 51
+wait 1500
+shot 03_10
+differ 03_24 03_10 0 30
+bar libro_fuera
+down 160 476b
+move 160 200 120
+up
+wait 1300
+bar en_casa
+set batt 9
+set sbar 52
+wait 1500
+bar off
+shot 03_inicio
+same 00_inicio 03_inicio
