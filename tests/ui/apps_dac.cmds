@@ -1,0 +1,22 @@
+# The DAC and amplifier page: its window opens from the icon and goes back to it. Any library will do
+wait 400
+rec abrir
+tap 53 256
+wait 1000
+stop
+shot 01_dac
+rec cerrar
+down 160 476b
+move 160 200 200
+up
+wait 1000
+stop
+tap 53 256
+wait 1000
+rec cerrar2
+down 4 250
+move 130 252 140
+up
+wait 1000
+stop
+shot 02_inicio

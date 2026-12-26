@@ -20,6 +20,7 @@
 #include <unistd.h>
 #define W 320
 #define H 480
+#define HM_SB_H 30
 struct sprite { int w, h; uint16_t *rgb; uint8_t *a; };
 static inline uint16_t rgb(int r, int g, int b) { return (uint16_t)((r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)); }
 static uint16_t fr0[W * H], status[W * H], *fr1 = status;
@@ -28,6 +29,7 @@ static void draw_toast(uint16_t *d) { (void)d; }
 static void present(void) {}
 static double now_ms(void) { return 100000; }              /* fijo: los indicadores no se mueven */
 static double ease_out(double t) { return 1 - (1 - t) * (1 - t) * (1 - t); }
+#include "motion.inc.c"
 #include "i18n.inc.c"
 #include "text.inc.c"
 static int ncut; static const char *cur_lang = "", *cur_screen = "";
@@ -92,8 +94,8 @@ static void shot(const char *name, int kind, const char *param, const char *back
     memset(&pg, 0, sizeof pg);
     wl_build(&pg, kind, param); pg.back = back;
     float maxs = wl_content_h(&pg) - (H - WL_TOP); if (maxs < 0) maxs = 0;
-    wl_scroll = at_end ? maxs : 0; wl_pull = 0;
-    memset(fr0, 0, sizeof fr0);
+    wl_scroll = at_end ? maxs : 0;
+    memset(fr0, 0, sizeof fr0); memset(sw_a, 0, sizeof sw_a);      /* a page never seen: its knobs are where they go */
     wl_render(fr0, &pg, -1);
     save(name);
 }

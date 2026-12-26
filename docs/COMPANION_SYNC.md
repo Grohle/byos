@@ -43,7 +43,7 @@ Plain UTF-8 text: a person can read a backup, and the device parser stays small.
 @meta from ByOS Desktop · ANA-PC
 @meta created 2026-12-15T13:00:00Z
 @section control_center
-cc v2 npwide airplane noise bt
+cc v2 v3 npwide airplane noise bt
 @section sound
 gain 1
 eqbands -20,0,10,0,0,0,0,10,20,30
@@ -64,6 +64,11 @@ Filter 1: ON LSC Fc 105 Hz Gain 6.4 dB Q 0.70
 | `mseb_presets` (or `@file mseb/*.txt`) | `name<TAB>range<TAB>v0,...,v9` | merged by name into `mseb_presets.txt` (24 at most) |
 | `peq_presets` (`@file peq/NAME.peq`) | Equalizer APO / AutoEq text | `/usr/data/peq/NAME.peq` (the PEQ editor and HiBy read the text) |
 | `spotify` | `client_id`, `refresh_token`, `account`, `scope`, optional `link CODE` | `/usr/data/hibymod/spotify/token.conf`, mode 0600 (§4.4) |
+
+In the `cc` line, `v3` (since 1.2.8) means that the `noise` control was already checked. ByOS
+1.2.7 saved layouts without it; when a later version reads one (no `v3`, no `noise`, and no
+`headphones` app in the file, which 1.2.6 and earlier always name), it puts the control back
+once, after `airplane`.
 
 Rules, checked by both sides:
 - the first line is exactly the magic and a known version;
@@ -230,12 +235,16 @@ What `data/` may hold (`BAK_ITEMS` in `src/backup_core.inc.c`, `ByosBackup.ITEMS
 player, gestures, language, keyboards, wallpaper choice), `shell/keyboard.conf`,
 `shell/wall_custom.raw` (own wallpaper), `power.conf`, `audio.conf`, `vlim.state`, `override/`,
 `mseb_presets.txt`, `store_repos.conf` (app-store repositories), `history.tsv`, `listen.dat`,
-`scrobble.q`, `backup.conf`, `appdata/` (free-music sources and settings,
+`scrobble.q`, `backup.conf`, `buds/` (headphones), `appdata/` (free-music sources and settings,
 radio stations and sources, podcast subscriptions and sources, book positions, installed apps'
 data), `fondos/`, and `/usr/data/peq` (PEQ and AutoEq presets). Never: binaries, caches, `*.tmp`,
-`*.log`, links, files over 2 MB; at most 16 MB and 800 entries in all. A backup made before the
-Headphones app was removed also holds `buds/`: it is still accepted, and that folder is skipped
-on restore.
+`*.log`, links, files over 2 MB; at most 16 MB and 800 entries in all. Only ByOS 1.2.7 left
+`buds/` out: its backups do not hold it.
+
+The lock screen (`shell/lock.conf`, `shell/lock_wall.raw`) travels as
+`appdata/byos-lockscreen/lock.conf` and `lock_wall.raw`, names that every released app and ByOS
+accept. Its unlock code never does: the HiBy writes the file without it, drops any `code` line of an
+archive, and a restore keeps the code the player has at that moment (none on an empty one).
 
 **Accounts.** Last.fm/ListenBrainz sessions (`scrobble.conf`), the user's API keys
 (`lastfm_api.txt`, the Jamendo key), saved passwords of music sources (`appdata/freemusic/pw_*`) and

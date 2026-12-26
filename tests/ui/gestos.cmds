@@ -1,0 +1,59 @@
+# the home gesture and the app switcher: a slow swipe that comes back, a pause (the switcher), sideways, open, throw away, from the home
+wait 300
+tap 195 90
+wait 1200
+rec vuelve
+down 160 476
+move 170 420 260
+wait 60
+move 168 440 120
+up
+wait 700
+stop
+rec multitarea
+down 160 476
+move 175 330 260
+wait 700
+up
+wait 700
+down 90 250
+move 230 256 120
+up
+wait 700
+down 230 250
+move 90 256 120
+up
+wait 700
+stop
+shot 01_multitarea
+rec abre
+tap 160 260
+wait 900
+stop
+rec lanza
+down 160 476
+move 190 300 110
+up
+wait 900
+stop
+shot 02_inicio
+rec desde_inicio
+down 160 476
+move 162 300 200
+up
+wait 900
+tap 160 260
+wait 1300
+stop
+rec cierra
+down 160 476
+move 170 340 220
+wait 500
+up
+wait 500
+down 160 300
+move 166 120 90
+up
+wait 1200
+stop
+shot 03_cerrada

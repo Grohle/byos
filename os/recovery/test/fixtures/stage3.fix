@@ -1,0 +1,4 @@
+# Stage 3 adds: the list of kernel images, trials, "always use" and the way back.
+[state]
+caps=kimages,ktrial,kalways,kprev
+prev_kernel=byos-7.4.0

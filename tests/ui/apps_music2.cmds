@@ -1,0 +1,83 @@
+# Music, the other pages: the songs (SIM_SONGS=30000: a list of thousands), an album pulled and scrolled, the search. With tests/ui_apps.sh
+wait 300
+tap 232 419b
+wait 1300
+# songs: thrown four times in a row, then to the top with the status bar
+tap 160 288
+wait 900
+rec canciones
+down 160 390
+move 160 110 80
+up
+wait 160
+down 160 390
+move 160 110 80
+up
+wait 160
+down 160 390
+move 160 110 80
+up
+wait 500
+shot 01_canciones
+wait 1800
+tap 200 12
+wait 1300
+stop
+shot 02_arriba
+# held still in the middle of a drag, then let go: nothing moves on its own
+rec quieto
+down 160 380
+move 160 200 200
+hold 400
+up
+wait 500
+stop
+tap 40 58
+wait 900
+# an album: pulled, scrolled until its small title is up, back with a slow gesture
+tap 160 238
+wait 900
+tap 80 200
+wait 1000
+shot 03_album
+rec album
+down 160 200
+move 160 400 250
+up
+wait 800
+down 160 380
+move 160 120 160
+up
+wait 1400
+stop
+shot 04_album_abajo
+rec lento
+down 6 240
+move 100 240 500
+hold 150
+up
+wait 900
+stop
+tap 40 58
+wait 900
+# search: letters, then a drag over the results hides the keyboard and goes on scrolling
+tap 292 50
+wait 1200
+shot 05_buscar
+tap 264 274b
+wait 700
+shot 06_resultados
+rec arrastrar
+down 160 230
+move 160 100 500
+hold 80
+up
+wait 900
+stop
+shot 07_tras_arrastrar
+# leave with the finger from the bottom
+down 160 476b
+move 160 200 160
+up
+wait 1000
+shot 08_inicio

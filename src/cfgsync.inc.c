@@ -232,7 +232,7 @@ static int cf_apply_power(void)
     for (int i = 1; i < CB.nl; i++) {
         if (CB.sec_of[i] != CS_POWER) continue;
         int v = atoi(strchr(CB.ln[i], ' ') + 1);
-        if (!strncmp(CB.ln[i], "mode", 4)) { pw_mode = v; pw_apply(); } else pw_set_nocharge(v != 0);
+        if (!strncmp(CB.ln[i], "mode", 4)) { pw_mode = pw_mode_ok(v); pw_apply(); } else pw_set_nocharge(v != 0);
     }
     return 1;
 }
@@ -406,7 +406,7 @@ static int cf_export_text(char *b, size_t cap)
     size_t n = 0; char l[600];
     time_t now = time(0); struct tm tm; gmtime_r(&now, &tm);
 #define CFP(...) do { if (n < cap) n += (size_t)snprintf(b + n, cap - n, __VA_ARGS__); } while (0)
-    CFP("#BYOS-SETTINGS 1\n@meta from HiBy R3 II\n@meta created %04d-%02d-%02dT%02d:%02d:%02dZ\n", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+    CFP("#BYOS-SETTINGS 1\n@meta from " HM_MODEL_NAME "\n@meta created %04d-%02d-%02dT%02d:%02d:%02dZ\n", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
     for (int s = 0; s <= CS_UI; s++) {             /* launcher.conf, grouped by section */
         FILE *f = fopen(LCONF, "r"); int head = 0;
         while (f && fgets(l, sizeof l, f)) {

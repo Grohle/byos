@@ -1,0 +1,15 @@
+dma: ingenic: forget the cyclic descriptor in terminate_all
+
+The virt-dma tasklet still followed vc.cyclic after the descriptors were freed.
+---
+--- a/module_drivers/drivers/dma/ingenic/ingenic_dma.c
++++ b/module_drivers/drivers/dma/ingenic/ingenic_dma.c
+@@ -916,6 +916,8 @@
+ 		writel(0, dmac->iomem + CH_DCS);
+ 	}
+ done:
++	/* the descriptors are freed: the tasklet must not look at one of them */
++	dmac->vc.cyclic = NULL;
+ 	vchan_get_all_descriptors(&dmac->vc, &head);
+ 
+ 	spin_unlock_irqrestore(&dmac->vc.lock, flags);

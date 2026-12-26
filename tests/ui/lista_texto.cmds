@@ -1,0 +1,109 @@
+# Files, the text viewer and editor: thrown, caught, pulled past both ends; Edit in the middle of it (the text does not jump), scrolling with the keyboard up, a tap puts the caret, typing brings it into view, back with changes asks, Save
+# SIM_FILES needs usr/data/hibymod/archivos/Notas with corto.txt and largo.txt (400 lines, less than 48 KB so that it can be edited)
+wait 300
+tap 124 74
+wait 900
+tap 160 200
+wait 900
+tap 160 172
+wait 900
+rec 01_abrir
+tap 160 172
+wait 900
+stop
+shot 01_texto
+rec 02_lanzar
+down 160 400
+move 160 200 80
+up
+wait 300
+down 160 300
+wait 150
+up
+wait 200
+stop
+shot 02_parado
+rec 03_editar
+tap 290 60
+wait 900
+stop
+shot 03_editar
+rec 04_mover_editando
+down 160 230
+move 160 120 90
+up
+wait 2600
+stop
+shot 04_lejos_del_cursor
+tap 100 150
+wait 400
+shot 05_cursor
+tap 100 300
+wait 200
+tap 130 300
+wait 300
+shot 06_escrito
+down 160 120
+move 160 230 90
+up
+wait 900
+shot 07_lejos_otra_vez
+tap 160 300
+wait 400
+shot 08_vuelve_al_cursor
+rec 08_ocultar_teclado
+tap 294 466
+wait 700
+stop
+shot 08_sin_teclado
+down 160 200
+move 160 420 120
+up
+wait 2600
+rec 08_vuelve_teclado
+tap 200 400
+wait 800
+stop
+shot 08_con_teclado
+tap 30 60
+wait 900
+shot 09_pregunta
+tap 160 442
+wait 800
+shot 10_sigue
+rec 11_guardar
+tap 290 60
+wait 1200
+stop
+shot 11_guardado
+rec 12_arriba
+tap 160 12
+wait 1200
+stop
+shot 12_arriba
+rec 13_pasado
+down 160 150
+move 160 330 200
+wait 150
+shot 13_pasado
+up
+wait 700
+stop
+rec 14_volver
+down 4 300
+move 150 306 160
+up
+wait 900
+stop
+shot 14_lista
+tap 160 118
+wait 900
+shot 15_corto
+rec 16_corto_tirado
+down 160 200
+move 160 330 200
+wait 100
+shot 16_corto_tirado
+up
+wait 700
+stop

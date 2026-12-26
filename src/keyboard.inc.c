@@ -540,6 +540,7 @@ static void kb_draw_key(uint16_t *d, int i, int pressed, int y0, int cy0, int sh
     int size = k->code > 0 ? (h >= 38 ? 21 : 19) : (k->code == K_SPACE ? 14 : 15);
     if (k->code > 0 && kb_lbl_mark(l)) size = size * 3 / 2;   /* marca tailandesa sola: mas grande */
     if (k->code > 0 && w < 24 && size > 19) size = 19;      /* teclas estrechas (11-12 por fila) */
+    if (k->code == K_ENTER) while (size > 10 && tw_n(l, size, -1) > w - 8) size--;      /* "Join" is a long word in Russian: it ran out of its key */
     draw_text(d, kb_lbl_x(l, size, x, w), kb_lbl_base(l, size, y + h / 2 + size * 7 / 20, y + h / 2), l, size, fg, 0, cy0, H);
 }
 
@@ -1071,15 +1072,15 @@ static void kb_open(void)
     kb_pgbuf_free();
     kb_full();
 }
-/* entrada del teclado deslizandose desde abajo (llamar tras kb_layout) */
-static void kb_begin(struct ebuf *e, uint16_t *dst, void (*redraw)(uint16_t *, int))
+static void kb_fresh(struct ebuf *e, uint16_t *dst, void (*redraw)(uint16_t *, int))      /* nothing left of the last time */
 {
     kb_ctx(e, dst, redraw);
     kb_sheet = kb_sheet_h = kb_menu = kb_hadj = kb_hpad = kb_trackpad = kb_bar_press = 0; kb_pressed = -1;
     kb_tp_t = 0; kb_tpmode = 0;
     kb_autoshift(e);
-    kb_open();
 }
+/* entrada del teclado deslizandose desde abajo (llamar tras kb_layout) */
+static void kb_begin(struct ebuf *e, uint16_t *dst, void (*redraw)(uint16_t *, int)) { kb_fresh(e, dst, redraw); kb_open(); }
 /* igual, con el rect del campo con el foco (y0..y1, coordenadas de pagina): si el teclado lo
  * taparia, la pagina sube lo justo (y el llamante debe pasar sus toques por kb_map) */
 static void kb_begin_ex(struct ebuf *e, uint16_t *dst, void (*redraw)(uint16_t *, int), int field_y0, int field_y1)
@@ -1147,6 +1148,29 @@ static void kb_end(void)
     kb_spr_free(); kb_pgbuf_free();
     kb_pg = 0; kb_fy0 = kb_fy1 = -1; kb_area = 0; kb_vmove = 0; kb_tpmode = 0; kb_tp_t = 0; kb_trackpad = 0;
     kbi_drop(); kb_latin_only = 0; kb_lay_tmp = -1;
+}
+/* A page that only asks for a text (Cancel, a title, the field), like the modal ones of iOS: kb_in instead of kb_begin_ex,
+ * it comes up from the bottom with its keyboard over what is on the screen; kb_out instead of kb_end, it goes back down and
+ * leaves in fr0 the picture kb_in returned, the one that was there (the caller may paint it again meanwhile, with what has
+ * changed). 0: no memory for it, the page just appears, as with kb_begin. */
+static void fs_modal(const uint16_t *under, const uint16_t *top, int dir);      /* files.inc.c */
+static uint16_t *kb_in(struct ebuf *e, void (*redraw)(uint16_t *, int), int field_y0, int field_y1)
+{
+    uint16_t *was = malloc(HM_FRAME_BYTES), *pg = was ? kb_pgbuf_get() : 0;
+    if (!pg) { free(was); kb_begin_ex(e, fr0, redraw, field_y0, field_y1); return 0; }
+    memcpy(was, fr0, HM_FRAME_BYTES);
+    kb_field(field_y0, field_y1); kb_fresh(e, fr0, redraw); kb_off = 0; kb_pg = kb_need();
+    redraw(pg, -1); fs_modal(was, pg, 1);
+    kb_pgbuf_free(); kb_full();
+    return was;
+}
+static void kb_out(uint16_t *was)
+{
+    if (was) {
+        uint16_t *pg = kb_pgbuf_get(); if (pg) { memcpy(pg, fr0, HM_FRAME_BYTES); fs_modal(was, pg, -1); }
+        memcpy(fr0, was, HM_FRAME_BYTES);
+    }
+    kb_end(); free(was);
 }
 
 /* cambia de teclado: lo que se componia se confirma; si cambia el alto (barra de candidatos,
@@ -1567,7 +1591,7 @@ static int kb_touch(struct pkt *p, struct ebuf *e, uint16_t *dst, void (*redraw)
 /* ------------------------------------------------------------------ editor de una linea */
 static const char *le_title, *le_hint;
 static struct ebuf *le_buf;
-static int le_caret = 1;
+static int le_caret = 1, le_hot;              /* le_hot: "Cancel" is under the finger */
 #ifndef KB_TEST_FIELD_Y
 #define KB_TEST_FIELD_Y 96
 #endif
@@ -1577,10 +1601,10 @@ static void le_page(uint16_t *dst)
 {
     int top = KB_Y; if (top > H) top = H; if (top < 0) top = 0;
     for (int i = 0; i < W * top; i++) dst[i] = rgb(0, 0, 0);
-    memcpy(dst, fr1, 30 * W * 2);
+    memcpy(dst, fr1, HM_SB_H * W * 2);
     int tw = tw_n(le_title, 17, -1);
     draw_text(dst, (W - tw) / 2, 64, le_title, 17, 0xFFFF, 0, 0, top);
-    draw_text(dst, 14, 64, tr("Cancelar"), 15, rgb(10, 132, 255), 0, 0, top);
+    draw_text(dst, 14, 64, tr("Cancelar"), 15, le_hot ? rgb(4, 53, 103) : rgb(10, 132, 255), 0, 0, top);
     kb_blit(dst, 12, le_fy, W - 24, 44, 10, rgb(44, 44, 48), 255, 0, top);
     int base = le_fy + 28;
     draw_text(dst, 24, base, le_buf->b, 16, 0xFFFF, 0, 0, top);
@@ -1600,7 +1624,7 @@ static int line_edit(const char *title, const char *hint, char *buf, int cap)
     struct ebuf e = { buf, (int)strlen(buf), cap, (int)strlen(buf) };
     le_title = title; le_hint = hint; le_buf = &e; le_caret = 1;
     kb_layer = 0; kb_shift = 0; kb_layout(tr("Aceptar"));
-    kb_begin_ex(&e, fr0, le_redraw, le_fy, le_fy + 44);
+    uint16_t *was = kb_in(&e, le_redraw, le_fy, le_fy + 44);
     struct pkt p; double blink = now_ms();
     for (;;) {
         int wait = (int)(blink + 530 - now_ms()); if (wait < 1) wait = 1;
@@ -1614,12 +1638,13 @@ static int line_edit(const char *title, const char *hint, char *buf, int cap)
         if (p.y >= KB_Y) {
             int r = kb_touch(&p, &e, fr0, le_redraw, 0);
             blink = now_ms();
-            if (r == K_ENTER) { kb_end(); le_accepted = 1; return e.len > 0; }
+            if (r == K_ENTER) { kb_out(was); le_accepted = 1; return e.len > 0; }
             continue;
         }
         int x = p.x, y = p.y;
+        if (y < 90 && x < 100) { le_hot = 1; le_redraw(fr0, -1); kb_present_rows(KB_SB, 90); }
         while (cur_down && read_pkt(&p, 3000)) {}
-        if (y < 90 && x < 100) { kb_end(); return 0; }          /* Cancelar */
+        if (le_hot) { le_hot = 0; kb_out(was); return 0; }       /* Cancelar */
         if (y >= le_fy && y < le_fy + 44) {                      /* colocar el cursor */
             int best = 0, bd = 1 << 30;
             for (int i = 0; i <= e.len; i++) {

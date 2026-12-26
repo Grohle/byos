@@ -1,0 +1,14 @@
+# The touch panel, when recovery.sh asks for it: a tap chooses the row under the finger.
+use stage1
+decision boot
+lang es
+[state]
+touch=1
+[keys]
+tap 160 170
+expect status
+tap 160 20
+expect status
+key prev
+expect main status
+tap 160 90

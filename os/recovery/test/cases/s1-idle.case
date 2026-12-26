@@ -1,0 +1,11 @@
+# Opened with the key and then left alone: after 60 s it leaves, and that start stays on HiBy's
+# kernel (the key was held for a reason).
+use stage1
+decision idle timeout
+ends-at 60000
+[keys]
+sleep 30500
+expect main boot
+shot 07-principal-cuenta-atras
+sleep 40000
+shot 92-nadie-pulso-nada

@@ -29,6 +29,8 @@ usb_on() {
     # se mantiene la marca de Wi-Fi como respaldo: al arrancar, si el USB no esta listo, adbd va por Wi-Fi
     echo usb > /data/.hibymod_adbmode; touch /data/.hibymod_adbwifi; sync
     stop_adbd; usb_down
+    # HiBy's player makes the gadget when it starts, and an installation from the card can hold it back
+    i=0; while [ $i -lt 120 ] && [ ! -d $G/functions ]; do sleep 0.5; i=$((i + 1)); done
     mkdir $G/functions/ffs.adb || { echo "sin functionfs"; wifi_on; return 1; }
     mkdir -p /dev/usb-ffs/adb
     mount -t functionfs adb /dev/usb-ffs/adb || { echo "no se pudo montar functionfs"; wifi_on; return 1; }

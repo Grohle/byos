@@ -1,0 +1,9 @@
+main boot
+main hiby
+main kernel
+main rom
+main repair
+main status
+main log
+log savelog
+= action savelog

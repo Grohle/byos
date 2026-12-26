@@ -1,0 +1,18 @@
+# The card is pulled out while the page of an image on it is open: back to the list.
+use all
+use card
+decision boot
+[keys]
+key down 2
+key play
+key down 2
+key play
+expect kimg ktrial
+drop recovery.kernels
+state card=0
+sleep 1500
+expect kernel zram
+shot 48-kernel-sin-imagenes
+key next
+key up 2
+key play

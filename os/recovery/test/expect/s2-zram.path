@@ -1,0 +1,5 @@
+main boot
+main hiby
+main kernel
+kernel zram
+= action zram 32

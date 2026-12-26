@@ -19,7 +19,6 @@
 
 #define TAGBIN ASSETS "/hibytag"
 #define N_(s) s                  /* texto para tr() guardado en una tabla */
-static int confirm(const char *title, const char *button);
 static int action_sheet(const char *title, const char **opts, int n, int destructive_idx);
 static int draw_wrapped(uint16_t *dst, int x, int y, int w, const char *s, int size, uint16_t col, int lh, int draw);
 static void cover_search(char *const *paths, int n, const char *artist, const char *album);
@@ -78,7 +77,7 @@ static int run_status(char *const argv[], char *buf, int cap)
 }
 
 /* ------------------------------------------------------------------ edicion con sugerencias */
-static char sg[5][128]; static int nsg;
+static char sg[5][128]; static int nsg, sg_hot = -1;
 static const char *sg_field;
 static void sg_fetch(const char *prefix)
 {
@@ -89,65 +88,43 @@ static void sg_fetch(const char *prefix)
     char *s = out, *nl;
     while (nsg < 5 && (nl = strchr(s, '\n'))) { *nl = 0; if (*s) snprintf(sg[nsg++], 128, "%s", s); s = nl + 1; }
 }
+static int sg_seen(void) { int n = (KB_Y - 4 + 2 - le_fy - 52) / 40; return n < 0 ? 0 : n < nsg ? n : nsg; }      /* those that fit over the keyboard */
 static void sg_redraw(uint16_t *dst, int pressed)
 {
     le_page(dst);
-    int y = le_fy + 52;
-    for (int i = 0; i < nsg && y + 38 <= KB_Y - 4; i++, y += 40) {
-        fill_rrect(dst, 12, y, W - 24, 36, 9, rgb(36, 36, 40), 255);
+    for (int i = 0, y = le_fy + 52; i < sg_seen(); i++, y += 40) {
+        fill_rrect(dst, 12, y, W - 24, 36, 9, i == sg_hot ? rgb(64, 64, 68) : rgb(36, 36, 40), 255);
         draw_text(dst, 26, y + 24, sg[i], 15, 0xFFFF, W - 52, 0, H);
     }
     kb_draw(dst, pressed);
 }
+/* The pages that ask for a text come up over the form with their keyboard (kb_in). They are still on the screen when they come
+ * back, whatever the answer was: the caller puts it in the form and te_uncover() makes the page go down over it */
+static uint16_t *te_over;
 static int line_edit_suggest(const char *title, const char *hint, char *buf, int cap, const char *field)
 {
     struct ebuf e = { buf, (int)strlen(buf), cap, (int)strlen(buf) };
-    le_title = title; le_hint = hint; le_buf = &e; sg_field = field; nsg = 0;
+    le_title = title; le_hint = hint; le_buf = &e; le_caret = 1; sg_field = field; nsg = 0; sg_hot = -1;
     kb_layer = 0; kb_shift = 0; kb_layout(tr("Aceptar"));
     char last[128] = "\x01"; double typed = 0;
-    kb_begin_ex(&e, fr0, sg_redraw, le_fy, le_fy + 44);
+    te_over = kb_in(&e, sg_redraw, le_fy, le_fy + 44);
     struct pkt p;
     for (;;) {
         /* sugerencias tras una pausa al escribir (no en cada tecla) */
         if (field && strcmp(last, buf) && now_ms() - typed > 140) { snprintf(last, sizeof last, "%s", buf); sg_fetch(buf); sg_redraw(fr0, -1); present(); }
         if (!read_pkt(&p, 60) || !p.down) continue;
         kb_map(&p);
-        if (p.y >= KB_Y) { int r = kb_touch(&p, &e, fr0, sg_redraw, 0); typed = now_ms(); if (r == K_ENTER) { kb_end(); return 1; } continue; }
-        int x = p.x, y = p.y;
+        if (p.y >= KB_Y) { int r = kb_touch(&p, &e, fr0, sg_redraw, 0); typed = now_ms(); if (r == K_ENTER) return 1; continue; }
+        const int y = p.y, i = y >= le_fy + 52 ? (y - le_fy - 52) / 40 : -1;
+        le_hot = y < 90 && p.x < 100; sg_hot = i < sg_seen() ? i : -1;
+        if (le_hot || sg_hot >= 0) { sg_redraw(fr0, -1); present(); }
         while (cur_down && read_pkt(&p, 3000)) {}
-        if (y < 90 && x < 100) { kb_end(); return 0; }
-        if (y >= le_fy + 52 && nsg) {
-            int i = (y - le_fy - 52) / 40;
-            if (i >= 0 && i < nsg) { snprintf(buf, cap, "%s", sg[i]); kb_end(); return 1; }
-        }
+        if (le_hot) { le_hot = 0; return 0; }
+        if (sg_hot >= 0) { snprintf(buf, cap, "%s", sg[sg_hot]); sg_hot = -1; return 1; }
         if (y >= le_fy && y < le_fy + 44) { e.cur = e.len; if (kb_off) kb_reveal(fr0, sg_redraw); else { sg_redraw(fr0, -1); present(); } }
     }
 }
 
-/* tarjeta de progreso: barra que avanza con un brillo que la recorre */
-static double te_last_draw;
-static uint16_t pc_base[W * H]; static int pc_have;   /* fondo de la tarjeta de progreso */
-static void progress_card(const char *title, const char *sub, double frac)
-{
-    uint16_t *base = pc_base;
-    if (frac < 0) { memcpy(base, fr0, sizeof pc_base); dim_buf(base, base, W * H, 14); pc_have = 1; return; }
-    int have = pc_have;
-    if (!have) return;
-    memcpy(fr0, base, sizeof pc_base);
-    int cw = 250, ch = 120, cx = (W - cw) / 2, cy = (H - ch) / 2;
-    fill_rrect(fr0, cx, cy, cw, ch, 16, rgb(38, 38, 42), 245);
-    int tw = tw_n(title, 16, -1); draw_text(fr0, cx + (cw - tw) / 2, cy + 36, title, 16, 0xFFFF, cw - 20, 0, H);
-    if (sub) { int sw = tw_n(sub, 12, -1); draw_text(fr0, cx + (cw - sw) / 2, cy + 98, sub, 12, rgb(152, 152, 159), cw - 20, 0, H); }
-    int bx = cx + 24, by = cy + 62, bw = cw - 48;
-    fill_rrect(fr0, bx, by, bw, 8, 4, rgb(70, 70, 76), 255);
-    if (frac > 1) frac = 1;
-    int fw = (int)(bw * frac); if (fw < 8) fw = 8;
-    fill_rrect(fr0, bx, by, fw, 8, 4, rgb(10, 132, 255), 255);
-    int gx = bx + (int)fmod(now_ms() / 4.0, bw + 60) - 30;            /* brillo */
-    for (int x = gx; x < gx + 30; x++) if (x >= bx && x < bx + fw) for (int y = by + 1; y < by + 7; y++) fr0[y * W + x] = mix565(rgb(160, 205, 255), fr0[y * W + x], (unsigned)(120 * (1 - fabs((x - gx - 15) / 15.0))));
-    present();
-    te_last_draw = now_ms();
-}
 static int te_batch_cb(void *ud, int idx, int n, uint64_t done, uint64_t total)
 {
     (void)ud; st->shell_beat++;
@@ -330,20 +307,20 @@ static void te_check(uint16_t *d, int x, int cy, uint16_t col, int y0, int y1)
     for (int i = 0; i < 5; i++) for (int t = 0; t < 2; t++) { int y = cy + i - t; if (y >= y0 && y < y1) d[y * W + x + i] = col; }
     for (int i = 0; i < 10; i++) for (int t = 0; t < 2; t++) { int y = cy + 4 - i - t; if (y >= y0 && y < y1) d[y * W + x + 4 + i] = col; }
 }
+static int te_hot;                       /* under the finger: 1 the button at the left, 2 the one at the right, 3 and 4 the two of a row */
 static void te_nav(uint16_t *d, const char *left, const char *title, const char *right, int right_on, int sep)
 {
-    memcpy(d, fr1, 30 * W * 2);
-    for (int yy = 30; yy < TE_TOP; yy++) for (int x = 0; x < W; x++) d[yy * W + x] = rgb(12, 12, 13);
+    memcpy(d, fr1, HM_SB_H * W * 2);
+    for (int yy = HM_SB_H; yy < TE_TOP; yy++) for (int x = 0; x < W; x++) d[yy * W + x] = rgb(12, 12, 13);
     if (sep) for (int x = 0; x < W; x++) d[(TE_TOP - 1) * W + x] = rgb(38, 38, 40);
-    /* el titulo se centra en el hueco que dejan los dos botones (idiomas con textos largos) */
+    /* the title in the middle; where a button is in its way (long words in some languages), beside it */
     int lw = left ? tw_n(left, 16, -1) : 0, rw = right ? tw_n(right, 16, -1) : 0;
     if (lw > 100) lw = 100; if (rw > 100) rw = 100;
-    int side = (lw > rw ? lw : rw) + 14 + 8, tmax = W - 2 * side;
-    if (tmax < 96) tmax = 96;
-    if (left) draw_text(d, 14, 68, left, 16, C_BLUE, 100, 0, H);
-    int tw = tw_n(title, 17, -1); if (tw > tmax) tw = tmax;
-    draw_text(d, (W - tw) / 2, 68, title, 17, 0xFFFF, tmax, 0, H);
-    if (right) draw_text(d, W - 14 - rw, 68, right, 16, right_on ? C_BLUE : rgb(70, 70, 76), 100, 0, H);
+    const int a = 14 + lw + 10, b = W - 14 - rw - 10;
+    if (left) draw_text(d, 14, 68, left, 16, te_hot == 1 ? dim565(C_BLUE, 13) : C_BLUE, 100, 0, H);
+    int tw = tw_n(title, 17, -1), x = (W - tw) / 2; if (x + tw > b) x = b - tw; if (x < a) x = a;
+    draw_text(d, x, 68, title, 17, 0xFFFF, b - x, 0, H);
+    if (right) draw_text(d, W - 14 - rw, 68, right, 16, !right_on ? rgb(70, 70, 76) : te_hot == 2 ? dim565(C_BLUE, 13) : C_BLUE, 100, 0, H);
 }
 
 /* ------------------------------------------------------------------ pantalla con lista que se desplaza */
@@ -351,7 +328,7 @@ enum { R_GAP, R_CAPTION, R_FIELD, R_BTNS, R_HDR, R_ADD, R_FILE, R_RENAME, R_NOTE
 struct te_row { unsigned char type, grp, sel, bad; short idx; int y, h; const char *txt, *sub; };
 struct te_scr {
     const char *left, *title, *right; int right_on;
-    struct te_row *r; int n, cap, ch; float sc;
+    struct te_row *r; int n, cap, ch; struct fling f;     /* the rows, under the header */
     void (*draw)(uint16_t *d, const struct te_row *r, int sy, int pressed);
 };
 static struct te_row *te_row_add(struct te_scr *s, int type, int grp, int h)
@@ -359,16 +336,14 @@ static struct te_row *te_row_add(struct te_scr *s, int type, int grp, int h)
     if (s->n >= s->cap) { int nc = s->cap ? s->cap * 2 : 64; struct te_row *q = realloc(s->r, nc * sizeof *q); if (!q) return 0; s->r = q; s->cap = nc; }
     struct te_row *r = &s->r[s->n++]; memset(r, 0, sizeof *r);
     r->type = (unsigned char)type; r->grp = (unsigned char)grp; r->h = h; r->y = s->ch; r->idx = -1;
-    s->ch += h;
+    s->ch += h; s->f.dim = H - TE_TOP; s->f.hi = s->ch - s->f.dim;
     return r;
 }
 static int te_tappable(int t) { return t == R_FIELD || t == R_ADD || t == R_FILE || t == R_RENAME || t == R_OPT || t == R_PICK || t == R_BTNS; }
-static float te_maxsc(const struct te_scr *s) { float m = s->ch - (H - TE_TOP); return m > 0 ? m : 0; }
-static void te_render(const struct te_scr *s, int pressed)
+static void te_render(uint16_t *d, const struct te_scr *s, int pressed)
 {
-    uint16_t *d = fr0;
     for (int i = TE_TOP * W; i < W * H; i++) d[i] = 0;
-    int off = TE_TOP - (int)lroundf(s->sc);
+    int off = TE_TOP - fl_px(&s->f);
     for (int i = 0; i < s->n; i++) {
         const struct te_row *r = &s->r[i];
         int sy = off + r->y;
@@ -380,223 +355,216 @@ static void te_render(const struct te_scr *s, int pressed)
         }
         s->draw(d, r, sy, i == pressed);
     }
-    te_nav(d, s->left, s->title, s->right, s->right_on, s->sc > 1);
-    draw_toast(d);
+    te_nav(d, s->left, s->title, s->right, s->right_on, s->f.pos > 1);
 }
-static void te_paint(const struct te_scr *s, int pressed) { te_render(s, pressed); present(); }
+static void te_paint(const struct te_scr *s, int pressed) { te_render(fr0, s, pressed); sb_draw(fr0, &s->f, TE_TOP, H, 0xFFFF); present(); }
 static int te_row_at(const struct te_scr *s, int y)
 {
-    int cy = y - TE_TOP + (int)lroundf(s->sc);
+    int cy = y - TE_TOP + fl_px(&s->f);
     for (int i = 0; i < s->n; i++) if (cy >= s->r[i].y && cy < s->r[i].y + s->r[i].h) return i;
     return -1;
 }
-/* transicion de pila (dir > 0 entra la nueva por la derecha) */
-static void te_slide(const uint16_t *from, const uint16_t *to, int dir)
-{
-    double t0 = now_ms(); int dur = 300;
-    for (;;) {
-        double t = (now_ms() - t0) / dur; if (t > 1) t = 1;
-        float e = (float)ease_out(t);
-        int o = (int)(W * e);
-        const uint16_t *top = dir > 0 ? to : from, *bot = dir > 0 ? from : to;
-        int tx = dir > 0 ? W - o : o, bx = dir > 0 ? -o / 3 : -(W - o) / 3;
-        int k = dir > 0 ? 32 - (int)(10 * e) : 22 + (int)(10 * e);
-        memcpy(fr0, to, 30 * W * 2);
-        for (int y = 30; y < H; y++) {
-            uint16_t *dr = fr0 + y * W; const uint16_t *tr0 = top + y * W, *br = bot + y * W;
-            for (int x = 0; x < W; x++) {
-                if (x >= tx) dr[x] = tr0[x - tx];
-                else { int sx = x - bx; dr[x] = sx >= 0 && sx < W ? dim565(br[sx], k) : 0; }
-            }
-        }
-        present();
-        if (t >= 1) break;
-    }
-}
-/* entra/sale una pantalla: from = lo que hay ahora en fr0, to = s ya construida */
+/* ---- how its pages come and go. They use memory of their own, for the length of the animation: those of whoever called
+ * (Files, Music, Now Playing) keep theirs in the img_* ones */
+static void fs_slide_frame(const uint16_t *bot, const uint16_t *top, int off);
+static void page_slide(const uint16_t *under, const uint16_t *top, int from, int to, void (*frame)(const uint16_t *, const uint16_t *, int));   /* gestures.inc.c */
+/* the page s in from the right over what is on the screen (dir > 0), or under it, which goes */
 static void te_push(const struct te_scr *s, int dir)
 {
-    uint16_t *a = malloc(W * H * 2), *b = malloc(W * H * 2);
-    if (a && b) { memcpy(a, fr0, W * H * 2); te_render(s, -1); memcpy(b, fr0, W * H * 2); te_slide(a, b, dir); }
-    free(a); free(b);
-    te_paint(s, -1);
+    uint16_t *a = malloc(HM_FRAME_BYTES), *b = a ? malloc(HM_FRAME_BYTES) : 0;
+    if (b) { memcpy(a, fr0, HM_FRAME_BYTES); te_render(b, s, -1); if (dir > 0) page_slide(a, b, W, 0, fs_slide_frame); else page_slide(b, a, 0, W, fs_slide_frame); }
+    free(a); free(b); sb_flash(&s->f);
 }
-enum { EV_LEFT = 1, EV_RIGHT, EV_ROW, EV_LONG };
-/* bucle de una pantalla: desplazamiento 1:1 con inercia y rebote, fila pulsada, pulsacion larga,
- * gesto de atras desde el borde y deslizar desde abajo (= atras) */
+/* the whole editor over the page it was called from (was, a copy of it): up from the bottom (1), back down (-1) or, with the
+ * back gesture, off by the side (0). It leaves that page in fr0: whoever called finds the screen as it was */
+static void te_show(const struct te_scr *s, const uint16_t *was, int dir)
+{
+    uint16_t *pg = was ? malloc(HM_FRAME_BYTES) : 0;
+    if (pg) { te_render(pg, s, -1); if (dir) fs_modal(was, pg, dir); else page_slide(was, pg, 0, W, fs_slide_frame); }
+    if (was && dir <= 0) memcpy(fr0, was, HM_FRAME_BYTES);
+    free(pg); sb_flash(&s->f);
+}
+static void te_uncover(const struct te_scr *s)              /* the page that asked for a text goes; under it, s as it is now */
+{
+    if (te_over) te_render(te_over, s, -1);
+    kb_out(te_over); te_over = 0;
+}
+enum { EV_LEFT = 1, EV_RIGHT, EV_ROW, EV_LONG, EV_BACK };
+static struct { const struct te_scr *s; int row, hot; } te_on;      /* what the finger came down on */
+static void te_touched(void *u, int lit) { (void)u; te_hot = lit ? te_on.hot : 0; te_render(fr0, te_on.s, lit ? te_on.row : -1); sb_draw(fr0, &te_on.s->f, TE_TOP, H, 0xFFFF); te_hot = 0; }      /* ls_touch */
+/* a page until something is asked of it: one of its two buttons, a row, a field held down, the back gesture, or the swipe up
+ * from the bottom, which here closes, like the button at the left (its callers do not know how to be left behind) */
 static int te_loop(struct te_scr *s, int *row, int *tx)
 {
-    float vel = 0; double lt = 0;
-    float mx = te_maxsc(s); if (s->sc > mx) s->sc = mx; if (s->sc < 0) s->sc = 0;
-    te_paint(s, -1);
-    struct pkt p;
+    struct pkt p; int need = 1;
+    struct ltouch lt = { .f = &s->f, .draw = te_touched, .top = TE_TOP, .self = -1, .back = 1 };
     for (;;) {
-        if (fabsf(vel) > 0.02f) {                              /* inercia */
-            double t = now_ms(); if (!lt || t - lt > 100) lt = t - 16;
-            float dt = (float)(t - lt); lt = t;
-            s->sc -= vel * dt; vel *= powf(0.9972f, dt);
-            if (s->sc < 0) { s->sc = 0; vel = 0; } if (s->sc > mx) { s->sc = mx; vel = 0; }
-            te_paint(s, -1);
-            if (!read_pkt(&p, 0)) continue;
-            vel = 0;
-            if (!p.down) continue;
-        } else if (!read_pkt(&p, now_ms() < toast_until + 40 ? 30 : 400)) { if (now_ms() < toast_until + 40) te_paint(s, -1); continue; }
-        if (!p.down) continue;
-        int sx = p.x, sy = p.y;
-        if (sy >= YB(456)) {                                        /* deslizar desde abajo: cerrar */
+        const int mv = fl_step(&s->f);
+        if (need || mv || (sb_active(&s->f) && !sb_fade(fr0, &s->f))) te_paint(s, -1);
+        need = 0;
+        if (!read_pkt(&p, mv ? 0 : sb_wait(&s->f, 400)) || !p.down) continue;
+        const int sx = p.x, sy = p.y; need = 1;
+        if (sy >= YB(456)) {
             int up = 0; double tw = now_ms();
             while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); if (sy - cur_y > 12) up = 1; }
             while (cur_down && read_pkt(&p, 1000)) {}
             if (up) return EV_LEFT;
             continue;
         }
-        if (back_zone(sx, sy)) { int bk = app_back_gesture(sx, sy); if (bk > 0) return EV_LEFT; if (bk < 0) { te_paint(s, -1); continue; } }
-        if (sy < TE_TOP) {
-            while (cur_down && read_pkt(&p, 3000)) {}
-            if (sx < 100) return EV_LEFT;
-            if (sx > W - 100 && s->right && s->right_on) return EV_RIGHT;
-            continue;
-        }
-        int r = te_row_at(s, sy);
-        int pr = r >= 0 && te_tappable(s->r[r].type) && s->r[r].type != R_BTNS ? r : -1;
-        if (pr >= 0) te_paint(s, pr);
-        int moved = 0, ly = sy; float s0 = s->sc; double t0 = now_ms(); lt = t0; vel = 0;
-        while (cur_down) {
-            read_pkt(&p, 30);
-            if (!moved && abs(cur_y - sy) > 8) { moved = 1; if (pr >= 0) pr = -1; }
-            if (moved) {
-                double t = now_ms(); if (t > lt) { vel = 0.6f * vel + 0.4f * (cur_y - ly) / (float)(t - lt); ly = cur_y; lt = t; }
-                float raw = s0 - (cur_y - sy);
-                s->sc = raw < 0 ? raw / 3 : raw > mx ? mx + (raw - mx) / 3 : raw;     /* rebote al pasarse */
-                te_paint(s, -1);
-            } else if (r >= 0 && s->r[r].type == R_FIELD && now_ms() - t0 > 480) {
-                *row = r; *tx = cur_x;                         /* pulsacion larga */
-                te_paint(s, -1);
-                return EV_LONG;
-            }
-        }
-        if (moved) {
-            if (now_ms() - lt > 60) vel = 0;
-            if (s->sc < 0 || s->sc > mx) {                     /* vuelve a su sitio */
-                float a = s->sc, b = s->sc < 0 ? 0 : mx; double tb = now_ms();
-                for (;;) { double t = (now_ms() - tb) / 260; if (t > 1) t = 1; s->sc = a + (b - a) * (float)ease_out(t); te_paint(s, -1); if (t >= 1) break; }
-                vel = 0;
-            }
-            lt = 0;
-            continue;
-        }
-        if (r < 0 || !te_tappable(s->r[r].type)) { te_paint(s, -1); continue; }
+        const int r = sy >= TE_TOP ? te_row_at(s, sy) : -1, t = r >= 0 && te_tappable(s->r[r].type) ? s->r[r].type : R_GAP;
+        te_on.s = s; te_on.row = t != R_GAP && t != R_BTNS ? r : -1;
+        te_on.hot = t == R_BTNS ? (sx < W / 2 ? 3 : 4) : sy < 30 || sy >= TE_TOP ? 0 : sx < 100 ? 1 : sx > W - 100 && s->right && s->right_on ? 2 : 0;
+        lt.press = te_on.row >= 0 || te_on.hot; lt.hold = t == R_FIELD ? 480 : 0;
+        const int q = ls_touch(&lt, sx, sy);
+        if (q == LT_BACK) return EV_BACK;
         *row = r; *tx = sx;
-        return EV_ROW;
+        if (q == LT_HOLD) { te_paint(s, -1); return EV_LONG; }
+        if (q != LT_TAP) continue;
+        if (te_on.hot == 1 || te_on.hot == 2) return te_on.hot == 1 ? EV_LEFT : EV_RIGHT;
+        if (t != R_GAP) return EV_ROW;
     }
 }
 
-/* ------------------------------------------------------------------ editor de varias lineas */
-#define TT_LINES 4096
-static struct ebuf tt; static int tt_top, tt_ln[TT_LINES], tt_nl, tt_sc; static const char *tt_title;
-static void tt_layout(int maxw)
+/* ------------------------------------------------------------------ text of several lines: that of the long tags (here) and the files of Files.
+ * It moves with the finger like any list (mt.f, in px) and, while it is edited, lives with the keyboard: the caret is brought
+ * into view only when it is it that moves (a key, the trackpad) or the keyboard that comes up, so that the finger may take
+ * the text anywhere. One at a time. */
+#define MT_LINES 8192
+static struct {
+    struct ebuf e; struct fling f;
+    int y, x, size, lh, pad; uint16_t col;                  /* the first row it is seen in; margin, letter, height of a line, air over the first one */
+    int edit;                                               /* it has the keyboard */
+    int ln[MT_LINES], n;                                    /* where each line of the screen begins */
+    uint32_t sum; int len, cur, foot;                       /* what was drawn last: the lines are made again only when the text changes */
+} mt;
+static void mt_open(char *buf, int len, int cap, int cur)
 {
-    tt_nl = 0; int i = 0;
-    while (i <= tt.len && tt_nl < TT_LINES) {
-        tt_ln[tt_nl++] = i;
+    mt.e = (struct ebuf){ buf, len, cap, cur }; memset(&mt.f, 0, sizeof mt.f); mt.n = mt.edit = 0; mt.len = -1; mt.foot = H;
+}
+static int mt_foot(void) { int y = mt.edit ? KB_Y : H; return y > H ? H : y < mt.y ? mt.y : y; }
+static void mt_layout(void)
+{
+    const int maxw = W - 2 * mt.x; int i = 0; mt.n = 0;
+    while (i <= mt.e.len && mt.n < MT_LINES) {
+        mt.ln[mt.n++] = i;
         int w = 0, last_sp = -1, j = i;
-        while (j < tt.len && tt.b[j] != '\n') {
-            const char *s = tt.b + j; int c = utf8_next(&s);
-            struct glyph *g = glyph_get(c, 15); int gw = g ? g->adv : 7 << 6;   /* 26.6, como draw_text */
-            if ((w + gw) >> 6 > maxw) break;
-            if (c == ' ') last_sp = (int)(s - tt.b);
-            w += gw; j = (int)(s - tt.b);
+        while (j < mt.e.len && mt.e.b[j] != '\n') {
+            const char *s = mt.e.b + j; int c = utf8_next(&s);
+            struct glyph *g = glyph_get(c, mt.size); int gw = g ? g->adv : 7 << 6;   /* 26.6, como draw_text */
+            if ((w + gw) >> 6 > maxw) break;                /* (antes: >>6 por glifo, las lineas largas se salian) */
+            if (c == ' ') last_sp = (int)(s - mt.e.b);
+            w += gw; j = (int)(s - mt.e.b);
         }
-        if (j >= tt.len) break;
-        if (tt.b[j] == '\n') i = j + 1;
+        if (j >= mt.e.len) break;
+        if (mt.e.b[j] == '\n') i = j + 1;
         else i = last_sp > i ? last_sp : j;
     }
 }
-static int tt_line_of(int pos) { int l = 0; for (int k = 0; k < tt_nl; k++) if (tt_ln[k] <= pos) l = k; else break; return l; }
-#define TT_LH 21
-static void tt_redraw(uint16_t *d, int pressed)
+static int mt_line(int pos) { int l = 0; while (l + 1 < mt.n && mt.ln[l + 1] <= pos) l++; return l; }
+static void mt_prep(void)                                   /* before drawing: its lines, how far it goes, and the caret in view if it is time */
 {
-    int bottom = KB_Y < H ? KB_Y : H;
-    for (int i = TE_TOP * W; i < W * H; i++) d[i] = 0;
-    tt_layout(W - 28);
-    int vis = (bottom - TE_TOP - 8) / TT_LH;
-    if (tt_sc) tt_sc = 0;
-    else { int cl = tt_line_of(tt.cur); if (cl < tt_top) tt_top = cl; if (cl >= tt_top + vis) tt_top = cl - vis + 1; }
-    if (tt_top > tt_nl - 1) tt_top = tt_nl - 1; if (tt_top < 0) tt_top = 0;
-    char line[1024];
-    for (int l = tt_top; l < tt_nl && l <= tt_top + vis; l++) {
-        int a = tt_ln[l], b = l + 1 < tt_nl ? tt_ln[l + 1] : tt.len;
+    const int foot = mt_foot(), n = mt.e.len, away = kb_vy != 0; uint32_t h = mt.sum; int neu = !mt.n;
+    if (mt.edit || neu) {
+        h = 2166136261u;
+        for (int i = 0; i + 4 <= n; i += 4) { uint32_t v; memcpy(&v, mt.e.b + i, 4); h = (h ^ v) * 16777619u; }
+        for (int i = n & ~3; i < n; i++) h = (h ^ (uint8_t)mt.e.b[i]) * 16777619u;
+        neu |= n != mt.len || h != mt.sum;
+    }
+    if (neu) mt_layout();
+    mt.f.dim = foot - mt.y; mt.f.hi = mt.pad + mt.n * mt.lh + 12 - mt.f.dim;
+    if (mt.edit && !away && (neu || mt.e.cur != mt.cur || foot < mt.foot)) {
+        const float y = mt_line(mt.e.cur) * mt.lh, b = y + mt.pad + mt.lh + 4, to = y < mt.f.pos ? y : b > mt.f.pos + mt.f.dim ? b - mt.f.dim : mt.f.pos;
+        if (to != mt.f.pos) { fl_stop(&mt.f); mt.f.pos = to; }
+    }
+    mt.sum = h; mt.len = n; if (!away) { mt.cur = mt.e.cur; mt.foot = foot; }   /* (away: the keyboard only asks how it would be without it) */
+}
+static void mt_text(uint16_t *d)
+{
+    const int foot = mt_foot(), top = mt.y + mt.pad - fl_px(&mt.f); char line[1024];
+    memset(d + mt.y * W, 0, (size_t)(foot - mt.y) * W * 2);
+    for (int l = top < mt.y ? (mt.y - top) / mt.lh : 0; l < mt.n && top + l * mt.lh < foot; l++) {
+        const int a = mt.ln[l], b = l + 1 < mt.n ? mt.ln[l + 1] : mt.e.len, base = top + l * mt.lh + 15;
         int n = b - a; if (n > (int)sizeof line - 1) n = sizeof line - 1;
-        memcpy(line, tt.b + a, n); line[n] = 0;
+        memcpy(line, mt.e.b + a, n); line[n] = 0;
         for (int k = 0; k < n; k++) if (line[k] == '\n' || line[k] == '\r' || line[k] == '\t') line[k] = line[k] == '\t' ? ' ' : 0;
-        int base = TE_TOP + 8 + (l - tt_top) * TT_LH + 15;
-        draw_text(d, 14, base, line, 15, rgb(235, 235, 240), 0, TE_TOP, bottom);
-        if (tt.cur >= a && (tt.cur < b || l == tt_nl - 1)) {
-            int cx = 14 + tw_n(tt.b + a, 15, tt.cur - a);
-            for (int y = base - 15; y < base + 4; y++) if (y >= TE_TOP && y < bottom) for (int x = cx; x < cx + 2 && x < W; x++) d[y * W + x] = C_BLUE;
-            kb_caret(cx, base - 15, base + 4);
+        draw_text(d, mt.x, base, line, mt.size, mt.col, 0, mt.y, foot);
+        if (mt.edit && mt.e.cur >= a && (mt.e.cur < b || l == mt.n - 1)) {
+            const int cx = mt.x + tw_n(mt.e.b + a, mt.size, mt.e.cur - a), up = mt.size;
+            for (int y = base - up; y < base + 4; y++) if (y >= mt.y && y < foot) for (int x = cx; x < cx + 2 && x < W; x++) d[y * W + x] = C_BLUE;
+            if (base + 4 > mt.y && base - up < foot) kb_caret(cx, base - up, base + 4);
         }
     }
-    te_nav(d, tr("Cancelar"), tt_title, tr("Aceptar"), 1, 1);
-    kb_draw(d, pressed);
+}
+static void mt_moved(void)                                  /* only the text has: its rows, over fr0 */
+{
+    const int foot = mt_foot(); mt_text(fr0); sb_draw(fr0, &mt.f, mt.y, foot, 0xFFFF); dirty_y0 = mt.y; dirty_y1 = foot;
+}
+static int mt_at(int l, int x)                              /* the place of the text at x on line l */
+{
+    const int a = mt.ln[l], b = l + 1 < mt.n ? mt.ln[l + 1] : mt.e.len; int best = a, bd = 1 << 30;
+    for (int i = a; i <= b; i++) {
+        if (i < mt.e.len && ((unsigned char)mt.e.b[i] & 0xC0) == 0x80) continue;
+        int d = abs(tw_n(mt.e.b + a, mt.size, i - a) - x); if (d < bd) { bd = d; best = i; }
+    }
+    return best > a && best == b && b < mt.e.len && mt.e.b[b - 1] == '\n' ? best - 1 : best;
+}
+static void mt_tap(int x, int y)                            /* the caret, where the finger has tapped */
+{
+    int l = (y - mt.y - mt.pad + fl_px(&mt.f)) / mt.lh; if (l >= mt.n) l = mt.n - 1; if (l < 0) l = 0;
+    mt.e.cur = mt_at(l, x - mt.x);
 }
 /* trackpad del teclado: linea visual arriba/abajo con la misma x */
-static int tt_vmove(int cur, int dir)
+static int mt_vmove(int cur, int dir)
 {
-    int l = tt_line_of(cur), nl = l + dir;
-    if (nl < 0 || nl >= tt_nl) return cur;
-    int x = tw_n(tt.b + tt_ln[l], 15, cur - tt_ln[l]);
-    int a = tt_ln[nl], b = nl + 1 < tt_nl ? tt_ln[nl + 1] : tt.len, best = a, bd = 1 << 30;
-    for (int i = a; i <= b; i++) {
-        if (i < tt.len && ((unsigned char)tt.b[i] & 0xC0) == 0x80) continue;
-        int dd = abs(tw_n(tt.b + a, 15, i - a) - x); if (dd < bd) { bd = dd; best = i; }
-    }
-    if (best > a && best == b && b < tt.len && tt.b[b - 1] == '\n') best = b - 1;
-    return best;
+    const int l = mt_line(cur), nl = l + dir;
+    return nl < 0 || nl >= mt.n ? cur : mt_at(nl, tw_n(mt.e.b + mt.ln[l], mt.size, cur - mt.ln[l]));
 }
-/* 1 si se acepto (texto en buf) */
+
+/* ------------------------------------------------------------------ editor de varias lineas */
+static const char *tt_title;
+static void tt_head(uint16_t *d) { te_nav(d, tr("Cancelar"), tt_title, tr("Aceptar"), 1, 1); }
+static void tt_redraw(uint16_t *d, int pressed)
+{
+    mt_prep(); tt_head(d); mt_text(d);
+    const int foot = mt_foot(); if (foot < H) memset(d + foot * W, 0, (size_t)(H - foot) * W * 2);
+    kb_draw(d, pressed);
+}
+static void tt_touched(void *u, int lit)                    /* ls_touch: the keyboard stays as it is */
+{
+    const int hot = *(int *)u; mt_moved();
+    if (hot) { te_hot = lit ? hot : 0; tt_head(fr0); te_hot = 0; dirty_y0 = 0; }
+}
+/* 1 si se acepto (texto en buf). Its page is still there when it comes back, like that of line_edit_suggest */
 static int te_text_edit(const char *title, char *buf, int cap)
 {
     /* \r\n -> \n */
     int o = 0; for (int i = 0; buf[i]; i++) if (!(buf[i] == '\r' && buf[i + 1] == '\n')) buf[o++] = buf[i] == '\r' ? '\n' : buf[i];
     buf[o] = 0;
     char *orig = strdup(buf);
-    tt = (struct ebuf){ buf, o, cap, o }; tt_title = title; tt_top = 0; tt_sc = 0;
+    mt_open(buf, o, cap, o); mt.y = TE_TOP; mt.x = 14; mt.size = 15; mt.lh = 21; mt.pad = 8; mt.col = rgb(235, 235, 240); mt.edit = 1; tt_title = title;
     kb_layer = 0; kb_shift = 0; kb_layout(tr("intro"));
-    kb_scroll_area(TE_TOP); kb_set_vmove(tt_vmove);   /* el texto sigue al cursor (se desplaza solo) */
-    kb_begin(&tt, fr0, tt_redraw);
-    struct pkt p; int r = 0;
-    for (;;) {
-        if (!read_pkt(&p, 400) || !p.down) continue;
+    kb_scroll_area(TE_TOP); kb_set_vmove(mt_vmove);   /* el texto sigue al cursor (se desplaza solo) */
+    te_over = kb_in(&mt.e, tt_redraw, -1, -1); sb_flash(&mt.f);
+    struct pkt p; int r = -1, need = 1, hot = 0;
+    struct ltouch lt = { .f = &mt.f, .draw = tt_touched, .u = &hot, .top = TE_TOP, .self = -1, .back = 1 };
+    while (r < 0) {
+        const int mv = fl_step(&mt.f);
+        if (need == 1) { tt_redraw(fr0, -1); sb_draw(fr0, &mt.f, TE_TOP, mt_foot(), 0xFFFF); present(); }
+        else if (need || mv || (sb_active(&mt.f) && !sb_fade(fr0, &mt.f))) { if (need) tt_head(fr0); mt_moved(); if (need) dirty_y0 = 0; present(); }
+        need = 0;
+        if (!read_pkt(&p, mv ? 0 : sb_wait(&mt.f, 400)) || !p.down) continue;
         kb_map(&p);
-        if (p.y >= KB_Y) { kb_touch(&p, &tt, fr0, tt_redraw, 1); continue; }
-        int sx = p.x, sy = p.y, top0 = tt_top, moved = 0;
-        while (cur_down && read_pkt(&p, 3000)) {   /* hasta soltar: una pausa del dedo no es un toque */
-            if (abs(cur_y - sy) > 8) moved = 1;
-            if (moved && sy >= TE_TOP) {
-                int nt = top0 - (cur_y - sy) / TT_LH; if (nt < 0) nt = 0; if (nt > tt_nl - 1) nt = tt_nl - 1;
-                if (nt != tt_top) { tt_top = nt; tt_sc = 1; tt_redraw(fr0, -1); present(); }
-            }
-        }
-        if (moved) continue;
-        if (sy < TE_TOP && sx < 100) {
-            if (strcmp(orig, buf) && !confirm(tr("Hay cambios sin guardar"), tr("Descartar cambios"))) { tt_redraw(fr0, -1); present(); continue; }
-            r = 0; break;
-        }
-        if (sy < TE_TOP && sx > W - 100) { r = 1; break; }
-        if (sy >= TE_TOP) {                                     /* colocar el cursor */
-            int l = tt_top + (sy - TE_TOP - 8) / TT_LH; if (l >= tt_nl) l = tt_nl - 1; if (l < 0) l = 0;
-            int a = tt_ln[l], b = l + 1 < tt_nl ? tt_ln[l + 1] : tt.len, best = a, bd = 1 << 30;
-            for (int i = a; i <= b; i++) {
-                if (i < tt.len && ((unsigned char)tt.b[i] & 0xC0) == 0x80) continue;
-                int d = abs(14 + tw_n(tt.b + a, 15, i - a) - sx); if (d < bd) { bd = d; best = i; }
-            }
-            if (best > a && best == b && b < tt.len && tt.b[b - 1] == '\n') best = b - 1;
-            tt.cur = best; tt_sc = 1;
-            if (kb_off) kb_reveal(fr0, tt_redraw); else { tt_redraw(fr0, -1); present(); }
-        }
+        const int sx = p.x, sy = p.y;
+        if (sy >= KB_Y) { kb_touch(&p, &mt.e, fr0, tt_redraw, 1); mt_prep(); continue; }
+        hot = sy < 30 || sy >= TE_TOP ? 0 : sx < 100 ? 1 : sx > W - 100 ? 2 : 0;
+        lt.press = hot != 0; lt.bot = mt_foot() < H ? mt_foot() : 0;
+        const int q = ls_touch(&lt, sx, sy);
+        if (q == LT_NONE) { need = 2; continue; }
+        need = 1;
+        if (q == LT_BACK || hot == 1) { if (!orig || !strcmp(orig, buf) || confirm(tr("Hay cambios sin guardar"), tr("Descartar cambios"))) r = 0; }
+        else if (hot == 2) r = 1;
+        else if (sy >= TE_TOP) { mt_tap(sx, sy); if (kb_off) kb_reveal(fr0, tt_redraw); }
     }
-    kb_end();
     if (!r) snprintf(buf, cap, "%s", orig ? orig : "");
     free(orig);
     return r;
@@ -634,9 +602,9 @@ static void te_draw_main(uint16_t *d, const struct te_row *r, int sy, int presse
     }
     case R_BTNS: {
         int by = sy + 6, bw = (W - 32 - 10) / 2;
-        te_rbox(d, 16, by, bw, 36, 12, 1, 1, rgb(44, 44, 48), TE_TOP, H);
+        te_rbox(d, 16, by, bw, 36, 12, 1, 1, te_hot == 3 ? rgb(72, 72, 76) : rgb(44, 44, 48), TE_TOP, H);
         int w1 = tw_n(tr("Buscar carátula"), 14, -1); draw_text(d, 16 + (bw - w1) / 2, by + 24, tr("Buscar carátula"), 14, C_BLUE, bw - 8, TE_TOP, H);
-        te_rbox(d, 26 + bw, by, bw, 36, 12, 1, 1, rgb(44, 44, 48), TE_TOP, H);
+        te_rbox(d, 26 + bw, by, bw, 36, 12, 1, 1, te_hot == 4 && te_n == 1 ? rgb(72, 72, 76) : rgb(44, 44, 48), TE_TOP, H);
         int w2 = tw_n(tr("Buscar letra"), 14, -1); draw_text(d, 26 + bw + (bw - w2) / 2, by + 24, tr("Buscar letra"), 14, te_n == 1 ? C_BLUE : rgb(70, 70, 76), bw - 8, TE_TOP, H);
         break;
     }
@@ -692,8 +660,8 @@ static void te_build_main(struct te_scr *s)
     te_row_add(s, R_GAP, 0, 24);
 }
 
-/* edita el campo i */
-static void te_edit_field(int i)
+/* edita el campo i, de la pantalla s */
+static void te_edit_field(struct te_scr *s, int i)
 {
     struct te_f *f = &te_fs[i];
     int b = ht_key_base(f->key);
@@ -704,11 +672,13 @@ static void te_edit_field(int i)
     if (te_multiline(f)) {
         static char big[HT_LONGMAX + 8];
         snprintf(big, sizeof big, "%s", f->dirty ? f->nv : f->multi ? "" : f->val);
-        if (te_text_edit(nm, big, sizeof big)) te_set(i, big);
-        return;
+        if (te_text_edit(nm, big, sizeof big)) te_set(i, big); else if (f->added && !f->dirty) te_set(i, "");      /* one just added and not filled in: out */
+    } else {
+        char buf[512]; snprintf(buf, sizeof buf, "%s", f->dirty ? f->nv : f->multi ? "" : f->val);
+        if (line_edit_suggest(nm, f->multi ? tr("Varios valores") : "", buf, sizeof buf, b >= 0 ? TE_SUGG[b] : 0)) te_set(i, buf);
+        else if (f->added && !f->dirty) te_set(i, "");
     }
-    char buf[512]; snprintf(buf, sizeof buf, "%s", f->dirty ? f->nv : f->multi ? "" : f->val);
-    if (line_edit_suggest(nm, f->multi ? tr("Varios valores") : "", buf, sizeof buf, b >= 0 ? TE_SUGG[b] : 0)) te_set(i, buf);
+    te_build_main(s); te_uncover(s);
 }
 
 /* ------------------------------------------------------------------ anadir campo */
@@ -722,7 +692,6 @@ static void te_draw_pick(uint16_t *d, const struct te_row *r, int sy, int presse
     draw_text(d, 32, cy, r->txt, 15, r->idx < 0 ? C_BLUE : 0xFFFF, W - 80, TE_TOP, H);
     te_chev(d, W - 30, sy + r->h / 2, rgb(90, 90, 96), TE_TOP, H);
 }
-static void te_build_main(struct te_scr *s);
 static void te_add_field(struct te_scr *main)
 {
     struct te_scr s; memset(&s, 0, sizeof s);
@@ -740,30 +709,26 @@ static void te_add_field(struct te_scr *main)
     r = te_row_add(&s, R_PICK, 1, 44); if (r) { r->txt = tr("Campo personalizado…"); r->idx = -1; }
     te_row_add(&s, R_GAP, 0, 24);
     te_push(&s, 1);
-    char key[128] = "";
+    char key[128] = ""; int named = 0;
     for (;;) {
         int row, x, ev = te_loop(&s, &row, &x);
-        if (ev == EV_LEFT) break;
+        if (ev == EV_LEFT || ev == EV_BACK) break;
         if (ev != EV_ROW || s.r[row].type != R_PICK) continue;
         if (s.r[row].idx >= 0) { snprintf(key, sizeof key, "%s", te_pick_key[s.r[row].idx]); break; }
         char kb[100] = "";
-        if (!line_edit_suggest(tr("Nombre del campo"), tr("p. ej. MOOD"), kb, sizeof kb, 0) || !kb[0]) { te_paint(&s, -1); continue; }
+        if (!line_edit_suggest(tr("Nombre del campo"), tr("p. ej. MOOD"), kb, sizeof kb, 0) || !kb[0]) { te_uncover(&s); continue; }
         char c[128]; ht_key_canon(kb, c, sizeof c);
-        if (!ht_key_valid(kb) || ht_key_base(c) >= 0 || !strcmp(c, "METADATA_BLOCK_PICTURE")) { toast(tr("Nombre de campo no válido")); te_paint(&s, -1); continue; }
-        if (te_find(c) >= 0) { toast(tr("Ese campo ya existe")); te_paint(&s, -1); continue; }
-        snprintf(key, sizeof key, "%s", c);
+        const char *no = !ht_key_valid(kb) || ht_key_base(c) >= 0 || !strcmp(c, "METADATA_BLOCK_PICTURE") ? tr("Nombre de campo no válido") : te_find(c) >= 0 ? tr("Ese campo ya existe") : 0;
+        if (no) { toast(no); te_uncover(&s); continue; }
+        snprintf(key, sizeof key, "%s", c); named = 1;
         break;
     }
     free(s.r);
     int i = key[0] ? te_add(key, key) : -1;
     if (i >= 0) { te_fs[i].added = 1; te_fs[i].val = strdup(""); }
-    { float sc = main->sc; te_build_main(main); main->sc = sc; }   /* vuelta al formulario (con la fila nueva) */
-    te_push(main, -1);
-    if (i < 0) return;
-    te_edit_field(i);
-    if (i < te_nf && !strcmp(te_fs[i].key, key) && !te_fs[i].dirty) {     /* cancelado: fuera */
-        free(te_fs[i].val); memmove(&te_fs[i], &te_fs[i + 1], (te_nf - i - 1) * sizeof *te_fs); te_nf--;
-    }
+    te_build_main(main);                                       /* vuelta al formulario (con la fila nueva) */
+    if (named) te_uncover(main); else te_push(main, -1);       /* named: the page that asked for the name goes, and this one with it */
+    if (i >= 0) te_edit_field(main, i);
 }
 
 /* ------------------------------------------------------------------ nombre del archivo (una cancion) */
@@ -780,21 +745,25 @@ static int te_same(const char *a, const char *b)
     struct stat x, y;
     return !stat(a, &x) && !stat(b, &y) && x.st_dev == y.st_dev && x.st_ino == y.st_ino;
 }
-static void te_edit_fname(void)
+static void te_new_fname(const char *dir, const char *stem, const char *ext)
+{
+    char nn[300]; snprintf(nn, sizeof nn, "%s%s", stem, ext);
+    if (!stem[0] || !ht_name_valid(nn)) { toast(tr("TAGS_BADNAME")); return; }
+    const char *b = strrchr(te_paths[0], '/'); b = b ? b + 1 : te_paths[0];
+    if (!strcmp(nn, b)) { te_fname_on = 0; return; }
+    char full[900]; snprintf(full, sizeof full, "%s/%s", dir, nn);
+    if (!access(full, F_OK) && !te_same(full, te_paths[0])) { toast(tr("Ya existe un archivo con ese nombre")); return; }
+    snprintf(te_fname, sizeof te_fname, "%s", nn); te_fname_on = 1;
+}
+static void te_edit_fname(struct te_scr *s)
 {
     char dir[600], stem[300], ext[32];
     te_split(te_paths[0], dir, sizeof dir, stem, sizeof stem, ext, sizeof ext);
     char buf[256];
     if (te_fname_on) { char d2[8], e2[32]; te_split(te_fname, d2, sizeof d2, buf, sizeof buf, e2, sizeof e2); }
     else snprintf(buf, sizeof buf, "%s", stem);
-    if (!line_edit_suggest(tr("Nombre del archivo"), stem, buf, sizeof buf - (int)strlen(ext) - 1, 0)) return;
-    char nn[300]; snprintf(nn, sizeof nn, "%s%s", buf, ext);
-    if (!buf[0] || !ht_name_valid(nn)) { toast(tr("TAGS_BADNAME")); return; }
-    const char *b = strrchr(te_paths[0], '/'); b = b ? b + 1 : te_paths[0];
-    if (!strcmp(nn, b)) { te_fname_on = 0; return; }
-    char full[900]; snprintf(full, sizeof full, "%s/%s", dir, nn);
-    if (!access(full, F_OK) && !te_same(full, te_paths[0])) { toast(tr("Ya existe un archivo con ese nombre")); return; }
-    snprintf(te_fname, sizeof te_fname, "%s", nn); te_fname_on = 1;
+    if (line_edit_suggest(tr("Nombre del archivo"), stem, buf, sizeof buf - (int)strlen(ext) - 1, 0)) te_new_fname(dir, buf, ext);
+    te_build_main(s); te_uncover(s);
 }
 
 /* ------------------------------------------------------------------ renombrar el album */
@@ -977,12 +946,12 @@ static void te_rename_screen(void)
     te_push(&s, 1);
     for (;;) {
         int row, x, ev = te_loop(&s, &row, &x);
-        if (ev == EV_LEFT) break;
+        if (ev == EV_LEFT || ev == EV_BACK) break;
         if (ev == EV_RIGHT) { te_pat = rn_pat; te_fold = rn_fold; break; }
         if (ev != EV_ROW || s.r[row].type != R_OPT) continue;
         int id = s.r[row].idx;
         if (id >= 100) rn_fold = id - 100; else rn_pat = id;
-        float sc = s.sc; te_build_ren(&s); s.sc = sc;
+        te_build_ren(&s);
     }
     free(s.r);
 }
@@ -1106,17 +1075,21 @@ static int te_save(void)
 static void tag_editor(char **paths, int n)
 {
     if (!n) return;
+    uint16_t *was = malloc(HM_FRAME_BYTES); if (was) memcpy(was, fr0, HM_FRAME_BYTES);      /* the page it is called from: it goes back down over it */
     te_load(paths, n);
-    if (!te_fs) return;
+    if (!te_fs) { free(was); return; }
     struct te_scr s; memset(&s, 0, sizeof s);
-    te_build_main(&s);
+    te_build_main(&s); te_show(&s, was, 1);
+    int side = 0;
     for (;;) {
         int row, x, ev = te_loop(&s, &row, &x);
-        if (ev == EV_LEFT) {
-            if (!te_any_dirty() || confirm(tr("Hay cambios sin guardar"), tr("Descartar cambios"))) break;
+        if (ev == EV_LEFT || ev == EV_BACK) {
+            side = ev == EV_BACK;
+            if (!te_any_dirty()) break;
+            if (confirm(tr("Hay cambios sin guardar"), tr("Descartar cambios"))) { side = 0; break; }
         } else if (ev == EV_RIGHT) {
-            if (te_save()) break;
-        } else if (ev == EV_LONG && s.r[row].type == R_FIELD) {
+            side = 0; if (te_save()) break;
+        } else if (ev == EV_LONG) {
             int i = s.r[row].idx; struct te_f *f = &te_fs[i]; int b = ht_key_base(f->key);
             if (!(f->flags & (HT_ITEM_RO | HT_ITEM_TRUNC)) && te_nm4a < te_n && !(b >= 0 && TE_LOCKED(b, te_n)) && (*te_cur(f) || f->multi)) {
                 char nm[160]; te_name(f->key, f->orig, nm, sizeof nm);
@@ -1125,22 +1098,18 @@ static void tag_editor(char **paths, int n)
             }
         } else if (ev == EV_ROW) {
             const struct te_row *r = &s.r[row];
-            if (r->type == R_FIELD) te_edit_field(r->idx);
+            if (r->type == R_FIELD) te_edit_field(&s, r->idx);
             else if (r->type == R_BTNS) {
                 const char *ar = te_cur(&te_fs[HT_ARTIST]), *al = te_cur(&te_fs[HT_ALBUM]), *ti = te_cur(&te_fs[HT_TITLE]);
                 if (x < W / 2) cover_search(paths, n, ar, al);
                 else if (n == 1) lyrics_search(paths[0], ar, ti, al);
             } else if (r->type == R_ADD) te_add_field(&s);
-            else if (r->type == R_FILE) te_edit_fname();
-            else if (r->type == R_RENAME) {
-                te_rename_screen();
-                float sc = s.sc; te_build_main(&s); s.sc = sc;
-                te_push(&s, -1);
-                continue;
-            }
+            else if (r->type == R_FILE) te_edit_fname(&s);
+            else if (r->type == R_RENAME) { te_rename_screen(); te_build_main(&s); te_push(&s, -1); }
         }
-        float sc = s.sc; te_build_main(&s); s.sc = sc;
+        te_build_main(&s);
     }
+    te_show(&s, was, side ? 0 : -1); free(was);
     free(s.r);
     te_free();
 }

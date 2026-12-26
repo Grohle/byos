@@ -1,0 +1,25 @@
+# What the system says over the home: a short message, the volume limit, the library's card
+wait 300
+rec mensaje
+set toast 1
+wait 3000
+stop
+shot 01_tras_mensaje
+rec volumen_alto
+set limite 1
+wait 1400
+stop
+shot 02_volumen_alto
+rec volumen_mantener
+tap 90 326
+wait 900
+stop
+rec biblioteca
+set scan 1
+wait 2600
+stop
+shot 03_biblioteca
+rec biblioteca_lista
+set scan 0
+wait 4200
+stop

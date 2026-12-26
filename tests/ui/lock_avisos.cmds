@@ -1,0 +1,120 @@
+# the lock screen and what the system says (syspop.inc.c): a notice that was up when the panel went off, and the ones that
+# come while it is locked
+set volui 1
+set lock 1
+# the library's card: it goes with the lock screen and it is there again afterwards
+set scan 1
+wait 900
+shot 01_card
+set blank 1
+wait 600
+set blank 0
+wait 700
+shot 02_locked_without_it
+down 160 440
+move 160 250 160
+up
+wait 1300
+shot 03_card_again
+set scan 0
+wait 4200
+# over the lock screen: the wheel's pill, the volume limit, the power button. A new version waits for the home
+set blank 1
+wait 600
+set blank 0
+wait 300
+set nueva 9
+set vol 41
+vol +
+wait 400
+shot 04_pill
+wait 2200
+set limite 1
+wait 900
+shot 05_volume_limit
+tap 160 342
+wait 700
+shot 06_answered
+set apagar 1
+wait 1200
+shot 07_power
+set apagar 0
+wait 700
+shot 08_still_locked
+down 160 440
+move 160 250 160
+up
+wait 1500
+shot 09_home_and_the_new_version
+wait 7500
+# a HiBy dialog whose sheet is up; and one that HiBy opens while it is locked
+set dlg 0
+wait 900
+shot 10_dialog
+set blank 1
+wait 600
+set blank 0
+wait 500
+shot 11_locked
+down 160 440
+move 160 250 160
+up
+wait 1300
+shot 12_dialog_again
+tap 90 278
+wait 900
+shot 13_answered
+set blank 1
+wait 600
+set blank 0
+wait 300
+set dlg 1
+wait 900
+shot 14_nothing_on_the_lock_screen
+down 160 440
+move 160 250 160
+up
+wait 1300
+shot 15_its_sheet_now
+tap 226 301
+wait 900
+# the same over a HiBy screen
+set hiby 1
+wait 300
+set dlg 0
+wait 900
+shot 16_dialog_over_hiby
+set blank 1
+wait 600
+set blank 0
+wait 500
+shot 17_locked
+rec hiby_dialog
+down 160 440
+move 160 250 160
+up
+wait 1300
+shot 18_dialog_again
+tap 90 278
+wait 900
+stop
+shot 19_hiby
+set hiby 0
+wait 300
+# a finger on a button of a notice when the panel goes off ("Subir el volumen": the log must not say that it was accepted)
+set limite 1
+wait 900
+down 160 290
+wait 120
+set blank 1
+wait 700
+set blank 0
+wait 200
+up
+wait 300
+shot 20_locked
+down 160 440
+move 160 250 160
+up
+wait 900
+shot 21_home

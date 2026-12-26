@@ -152,6 +152,8 @@ static int ab_wrap(uint16_t *d, int x, int y, int w, const char *s, int size, ui
 }
 /* indicador de actividad (el de la Tienda de apps) */
 static void ab_spin(uint16_t *d, int cx, int cy, int c0, int c1) { spn_draw(d, cx, cy, spn_phase(now_ms()), 8, c0, c1); }
+/* some of what goes from y to y + h is in the list: it is drawn whole, and the bars go over it (it used to come and go at once when it touched them) */
+#define AB_SEEN(y, h) ((y) + (h) > c0 && (y) < c1)
 /* anillo de progreso (frac < 0: girando) con el cuadradito de parar */
 static void ab_ring(uint16_t *d, int cx, int cy, float R, float frac, int stop, int c0, int c1)
 {
@@ -168,19 +170,19 @@ static void ab_ring(uint16_t *d, int cx, int cy, float R, float frac, int stop, 
             d[y * W + x] = mix565(on ? AB_BLUE : rgb(58, 58, 62), d[y * W + x], (unsigned)(255 * cov));
         }
     }
-    if (stop && cy - 4 >= c0 && cy + 4 < c1) fill_rrect(d, cx - 4, cy - 4, 8, 8, 1.5f, AB_BLUE, 255);
+    if (stop && AB_SEEN(cy - 4, 8)) fill_rrect(d, cx - 4, cy - 4, 8, 8, 1.5f, AB_BLUE, 255);
 }
 /* flecha de descarga (nube de iOS simplificada: circulo con flecha) */
 static void ab_dl_glyph(uint16_t *d, int cx, int cy, uint16_t col, int c0, int c1)
 {
-    if (cy - 12 < c0 || cy + 12 >= c1) return;
+    if (!AB_SEEN(cy - 12, 24)) return;
     fill_circle(d, cx, cy, 11, col, 255); fill_circle(d, cx, cy, 9.4f, rgb(0, 0, 0), 255);
     fill_rrect(d, cx - 1, cy - 6, 2, 10, 1, col, 255);
     for (int k = 0; k < 5; k++) { fill_circle(d, cx - k, cy + 4 - k, 1.0f, col, 255); fill_circle(d, cx + k, cy + 4 - k, 1.0f, col, 255); }
 }
 static void ab_check_glyph(uint16_t *d, int cx, int cy, uint16_t col, int c0, int c1)
 {
-    if (cy - 8 < c0 || cy + 8 >= c1) return;
+    if (!AB_SEEN(cy - 8, 16)) return;
     for (float k = 0; k <= 1.001f; k += .08f) { fill_circle(d, cx - 6 + 4 * k, cy + 4 * k, 1.2f, col, 255); fill_circle(d, cx - 2 + 9 * k, cy + 4 - 10 * k, 1.2f, col, 255); }
 }
 static void ab_chev_left(uint16_t *d, int x, int y, uint16_t c) { for (float k = -1; k <= 1.001f; k += .1f) fill_circle(d, x + 8 * fabsf(k), y + 9 * k, 1.4f, c, 255); }
@@ -211,7 +213,7 @@ static void ab_img_draw(uint16_t *d, const uint16_t *im, const char *path, int w
     uint64_t k = ab_hash(path) ^ (uint64_t)(w * 1000 + h); double age = AB_FADE;
     for (int i = 0; i < 40; i++) if (ab_im[i].px && ab_im[i].h == k) { age = now_ms() - ab_im[i].t; break; }
     int a = age >= AB_FADE ? 32 : (int)(32 * ease_out(age / AB_FADE));
-    if (a < 32) { if (y >= c0 && y + h <= c1) fill_rrect(d, x, y, w, h, (float)r, rgb(44, 44, 48), 255); ab_fading = now_ms() + 30; }
+    if (a < 32) { if (AB_SEEN(y, h)) fill_rrect(d, x, y, w, h, (float)r, rgb(44, 44, 48), 255); ab_fading = now_ms() + 30; }
     if (a > 0) bk_blit_scaled(d, im, w, h, x, y, w, h, a, r, c0, c1);
 }
 /* a book's cover: its real cover (fading in over the generated one when it has just loaded) or
@@ -331,7 +333,7 @@ static int ab_job_done(struct ab_job *j)
 
 /* ------------------------------------------------------------------ estado */
 enum { AP_MINE, AP_STORE, AP_BOOK, AP_LANG, AP_DL, AP_FEED, AP_CATS };   /* AP_FEED: a folder of a catalog; AP_CATS: the list of catalogs */
-struct ab_pg { int kind; float scroll; char id[96]; int src; char url[OPDS_URL], title[64]; };   /* src: 0 LibriVox, 2 Gutenberg; url, title: AP_FEED */
+struct ab_pg { int kind; struct fling f; char id[96]; int src; char url[OPDS_URL], title[64]; };   /* f: its list (motion.inc.c); src: 0 LibriVox, 2 Gutenberg; url, title: AP_FEED */
 #define AB_DEPTH 12                             /* a catalog can be several folders deep */
 static struct ab_pg ab_stk[4][AB_DEPTH]; static int ab_spn[4];   /* pestanas: 1 audiolibros (Libros) | 2 explorar, 3 descargas (Gutenberg) */
 #define AB_PG (&ab_stk[bk_tab][ab_spn[bk_tab] - 1])
@@ -377,7 +379,7 @@ static void ab_tfail_add(const char *id) { ab_tfail[ab_tfail_n] = ab_hash(id); a
 static int ab_tfail_has(const char *id) { uint64_t h = ab_hash(id); for (int i = 0; i < 48; i++) if (ab_tfail[i] == h) return 1; return 0; }
 static void ab_feed_tick(void);
 static void ab_feed_thumbs(void);
-static float ab_maxscroll(void);
+static struct fling *ab_lim(void);
 /* toques */
 enum { H_NONE, H_TAB, H_BACK, H_SEARCH, H_SCLEAR, H_SCANCEL, H_LANG, H_SORT, H_SRC, H_ROW, H_CELL, H_MAIN, H_MORE, H_SEC, H_ALL, H_DOTS, H_MINI, H_MINIPP, H_LANGROW, H_RETRY, H_GOSTORE, H_DLAB, H_EPUB, H_GOEXP,
        H_CAT, H_FROW, H_CATROW, H_CATADD, H_CATSUG };
@@ -792,7 +794,7 @@ static void ab_add_done(int r)
     if (!c->name[0]) fm_url_host(c->url, c->name, sizeof c->name);
     c->st = 1;
     strcpy(ab_cat_cur, c->url); strcpy(ab_feed_url, c->url); ab_feed_state = 2;   /* it becomes the catalog in use; its first page is already here */
-    ab_add_url[0] = 0; ab_q[0] = 0; ab_stk[2][0].scroll = 0;
+    ab_add_url[0] = 0; ab_q[0] = 0; ls_zero(&ab_stk[2][0].f);
     ab_cats_save();
     ab_cat_note(ab_cat_cur, 1);
 }
@@ -838,7 +840,7 @@ static int ab_feed_poll(void)
     }
     /* near the end of the list: its next page */
     if (!ab_jf.pid && ab_feed_state == 2 && ab_feed.next[0] && !ab_feed.cut && ab_feed.n < OPDS_MAXE - 40 && now_ms() - ab_feed_next_t > 8000
-        && ab_feed_vis() && AB_PG->scroll > ab_maxscroll() - 700 && !access(NETBIN, X_OK)) {
+        && ab_feed_vis() && AB_PG->f.pos > fl_hi(ab_lim()) - 700 && !access(NETBIN, X_OK)) {
         fm_cpy(ab_jf_url, sizeof ab_jf_url, ab_feed.next);
         unlink("/tmp/hibymod/ab_on.xml");
         if (ab_jf_start(1, ab_jf_url, "/tmp/hibymod/ab_on.xml")) ab_feed_next_t = now_ms();
@@ -1064,12 +1066,11 @@ static void ab_minibar(uint16_t *d, int y)
     ab_hit(0, y, W - 56, y + AB_MINIH, H_MINI, 0, 0, H);
     ab_hit(W - 56, y, W, y + AB_MINIH, H_MINIPP, 0, 0, H);
 }
-static int ab_mini_on(void) { return ab_np_ok && ab_np_ours() && !ab_searching; }
+static int ab_mini_on(void) { return ab_np_ok && ab_np_ours() && !(ab_searching && bk_tab == 2); }
 static int ab_bottom(void) { int b = AB_TABY - (ab_mini_on() ? AB_MINIH : 0); if (ab_searching && KB_Y < b) b = KB_Y; return b; }
 
 /* ------------------------------------------------------------------ dibujo: audiolibros */
-static void ab_cell_xy(int i, float scroll, int *x, int *y) { *x = 20 + (i & 1) * (AB_GW + 16); *y = AB_HDR + 14 + (i >> 1) * (AB_GW + 54) - (int)scroll; }
-static float ab_mine_max(void) { float m = ((ab_nmine + 1) / 2) * (AB_GW + 54) + 14 - (ab_bottom() - AB_HDR); return m < 0 ? 0 : m; }
+static void ab_cell_xy(int i, int pos, int *x, int *y) { *x = 20 + (i & 1) * (AB_GW + 16); *y = AB_HDR + 14 + (i >> 1) * (AB_GW + 54) - pos; }
 static float ab_mine_frac(const struct ab_mi *m)
 {
     if (!m->nq) return 1;
@@ -1077,11 +1078,11 @@ static float ab_mine_frac(const struct ab_mi *m)
     if (!strcmp(ab_ds.book, m->id) && ab_ds.total > 0 && !strcmp(ab_ds.state, "dl")) f += (float)ab_ds.got / ab_ds.total / (m->ndone + m->nq);
     return f;
 }
-static void ab_render_mine(uint16_t *d, float scroll)
+static void ab_render_mine(uint16_t *d, int pos)
 {
     int c0 = AB_HDR, c1 = ab_bottom();
     for (int i = 0; i < ab_nmine; i++) {
-        int x, y; ab_cell_xy(i, scroll, &x, &y);
+        int x, y; ab_cell_xy(i, pos, &x, &y);
         if (y + AB_GW + 54 < c0 || y > c1) continue;
         struct ab_mi *m = &ab_mine[i];
         char cp[200]; ab_cov_path(m->id, cp, sizeof cp);
@@ -1090,7 +1091,7 @@ static void ab_render_mine(uint16_t *d, float scroll)
             for (int yy = y; yy < y + AB_GW; yy++) if (yy >= c0 && yy < c1) for (int xx = x; xx < x + AB_GW; xx++) d[yy * W + xx] = dim565(d[yy * W + xx], 14);
             int paused = ab_is_paused(m->id);
             fill_circle(d, x + AB_GW / 2, y + AB_GW / 2, 20, rgb(0, 0, 0), 150);
-            if (y + AB_GW / 2 - 22 > c0 && y + AB_GW / 2 + 22 < c1) {
+            if (AB_SEEN(y + AB_GW / 2 - 22, 44)) {
                 ab_ring(d, x + AB_GW / 2, y + AB_GW / 2, 15, ab_mine_frac(m), !paused, c0, c1);
                 if (paused) ab_play_glyph(d, x + AB_GW / 2 + 1, y + AB_GW / 2, 6, AB_BLUE);
             }
@@ -1106,35 +1107,37 @@ static void ab_render_mine(uint16_t *d, float scroll)
             snprintf(st, sizeof st, "%d %% · %s", pc, tm);
         }
         draw_text(d, x, y + AB_GW + 37, st, 12, sc, AB_GW - 30, c0, c1);
-        for (int k = 0; k < 3; k++) { int cy = y + AB_GW + 33; if (cy > c0 + 3 && cy < c1 - 3) fill_circle(d, x + AB_GW - 16 + k * 6, cy, 1.6f, AB_GRAY, 255); }
+        for (int k = 0; k < 3; k++) { int cy = y + AB_GW + 33; if (AB_SEEN(cy - 3, 6)) fill_circle(d, x + AB_GW - 16 + k * 6, cy, 1.6f, AB_GRAY, 255); }
         ab_hit(x - 6, y, x + AB_GW + 6, y + AB_GW + 44, H_CELL, i, c0, c1);
     }
     if (!ab_nmine) {
-        int cy = 196;
+        int cy = 196 - pos;
         for (int a = 0; a <= 40; a++) { float th = (float)M_PI * a / 40; fill_circle(d, W / 2 - 26 * cosf(th), cy - 26 * sinf(th), 3, rgb(72, 72, 76), 255); }
         fill_rrect(d, W / 2 - 32, cy - 4, 14, 28, 5, rgb(72, 72, 76), 255); fill_rrect(d, W / 2 + 18, cy - 4, 14, 28, 5, rgb(72, 72, 76), 255);
-        const char *t = tr("No hay audiolibros"); draw_text(d, (W - tw_n(t, 20, -1)) / 2, cy + 60, t, 20, 0xFFFF, 0, 0, H);
+        const char *t = tr("No hay audiolibros"); draw_text(d, (W - tw_n(t, 20, -1)) / 2, cy + 60, t, 20, 0xFFFF, 0, c0, c1);
         ab_wrap_c = 1;
-        ab_wrap(d, 28, cy + 84, W - 56, sd_mounted() ? tr("AB_HELP") : tr("La SD está conectada al ordenador"), 14, AB_GRAY, 19, 4, 0, H);
+        ab_wrap(d, 28, cy + 84, W - 56, sd_mounted() ? tr("AB_HELP") : tr("La SD está conectada al ordenador"), 14, AB_GRAY, 19, 4, c0, c1);
         ab_wrap_c = 0;
         if (sd_mounted()) {
             const char *b = tr("Explorar"); int bw = tw_n(b, 15, -1) + 36;
             fill_rrect(d, (W - bw) / 2, cy + 150, bw, 36, 18, ab_pressed(H_GOSTORE, 0) ? rgb(5, 90, 180) : AB_BLUE, 255);
-            draw_text(d, (W - bw) / 2 + 18, cy + 174, b, 15, 0xFFFF, 0, 0, H);
-            ab_hit((W - bw) / 2, cy + 150, (W + bw) / 2, cy + 186, H_GOSTORE, 0, 0, H);
+            draw_text(d, (W - bw) / 2 + 18, cy + 174, b, 15, 0xFFFF, 0, c0, c1);
+            ab_hit((W - bw) / 2, cy + 150, (W + bw) / 2, cy + 186, H_GOSTORE, 0, c0, c1);
         }
     }
 }
 
 /* ------------------------------------------------------------------ dibujo: tienda */
 static void ab_glyph_search(uint16_t *d, int cx, int cy, uint16_t col, uint16_t bg) { st_glyph_search(d, cx, cy, 16, col, bg); }
-/* control segmentado de iOS (n opciones) */
+/* control segmentado de iOS (n opciones): the thumb slides to the one that was tapped */
+static int ab_seg_kind, ab_seg_from; static double ab_seg_t;
 static void ab_segment(uint16_t *d, int x, int y, int w, int h, const char *const *opt, int n, int sel, int kind, int c0, int c1)
 {
-    if (y < c0 || y + h > c1) { ab_hit(x, y, x + w, y + h, kind, -1, c0, c1); return; }
+    if (!AB_SEEN(y, h)) { ab_hit(x, y, x + w, y + h, kind, -1, c0, c1); return; }
     fill_rrect(d, x, y, w, h, 9, rgb(44, 44, 48), 255);
-    int sw = w / n;
-    fill_rrect(d, x + 2 + sel * sw, y + 2, sw - 4, h - 4, 7, rgb(99, 99, 104), 255);
+    int sw = w / n, at = sel * sw; double u = (now_ms() - ab_seg_t) / 220;
+    if (kind == ab_seg_kind && u < 1) { at -= (int)((sel - ab_seg_from) * sw * (1 - ease_out(u))); ab_fading = now_ms() + 30; }
+    fill_rrect(d, x + 2 + at, y + 2, sw - 4, h - 4, 7, rgb(99, 99, 104), 255);
     for (int i = 0; i < n; i++) {
         int tw = tw_n(opt[i], 13, -1); if (tw > sw - 8) tw = sw - 8;
         draw_text(d, x + i * sw + (sw - tw) / 2, y + h / 2 + 5, opt[i], 13, 0xFFFF, sw - 8, c0, c1);
@@ -1152,7 +1155,7 @@ static void ab_store_row(uint16_t *d, int y, int i, int c0, int c1, int last)
     const uint16_t *im = ab_img_get(tp, tw, th);
     int ix = 16 + (56 - tw) / 2, iy = y + (AB_ROW - th) / 2;
     if (im) ab_img_draw(d, im, tp, tw, th, ix, iy, 5, c0, c1);
-    else if (iy >= c0 && iy + th <= c1) fill_rrect(d, ix, iy, tw, th, 5, rgb(44, 44, 48), 255);
+    else if (AB_SEEN(iy, th)) fill_rrect(d, ix, iy, tw, th, 5, rgb(44, 44, 48), 255);
     int x = 84, mw = W - x - 16;
     int local = ab_src == 0 ? ab_mine_find(h->id) >= 0 : gut_ready(h->id);
     if (local) mw -= 24;
@@ -1167,13 +1170,16 @@ static void ab_store_row(uint16_t *d, int y, int i, int c0, int c1, int last)
     ab_hit(0, y, W, y + AB_ROW, H_ROW, i, c0, c1);
 }
 /* barra de busqueda: y = su arriba; con "Cancelar" si se esta buscando */
+static int ab_bar_y, ab_nobar; static float ab_bar_e = -1;     /* while the search opens or closes (ab_search_morph): where the page has it; the page is drawn without it; how much of "Cancel" is in (-1: all or nothing) */
 static void ab_searchbar(uint16_t *d, int y, int c0, int c1)
 {
+    if (ab_nobar) { ab_bar_y = y; return; }
     if (y + 36 < c0 || y > c1) return;
-    int cancel_w = ab_searching ? tw_n(tr("Cancelar"), 16, -1) + 14 : 0;
+    const float ce = ab_bar_e >= 0 ? ab_bar_e : ab_searching;
+    int cancel_w = ce > 0 ? (int)((tw_n(tr("Cancelar"), 16, -1) + 14) * ce) : 0;
     int fw = W - 32 - cancel_w;
     uint16_t bg = ab_pressed(H_SEARCH, 0) ? rgb(44, 44, 48) : rgb(28, 28, 30);
-    if (y >= c0 && y + 36 <= c1) {
+    if (AB_SEEN(y, 36)) {
         fill_rrect(d, 16, y, fw, 36, 10, bg, 255);
         ab_glyph_search(d, 34, y + 18, AB_GRAY, bg);
         const char *txt = ab_searching ? ab_eb.b : ab_q;
@@ -1189,7 +1195,7 @@ static void ab_searchbar(uint16_t *d, int y, int c0, int c1)
             for (int k = -3; k <= 3; k++) { fill_circle(d, cx + k, y + 18 + k, 0.9f, bg, 255); fill_circle(d, cx + k, y + 18 - k, 0.9f, bg, 255); }
             ab_hit(16 + fw - 36, y, 16 + fw, y + 36, H_SCLEAR, 0, c0, c1);
         }
-        if (ab_searching) draw_text(d, W - 16 - cancel_w + 10, y + 24, tr("Cancelar"), 16, ab_pressed(H_SCANCEL, 0) ? rgb(5, 66, 128) : AB_BLUE, 0, c0, c1);
+        if (ce > 0) draw_text(d, W - 16 - cancel_w + 10 + (int)(16 * (1 - ce)), y + 24, tr("Cancelar"), 16, ab_pressed(H_SCANCEL, 0) ? rgb(5, 66, 128) : AB_BLUE, 0, c0, c1);
     }
     ab_hit(16, y, 16 + fw - (ab_searching ? 36 : 0), y + 36, H_SEARCH, 0, c0, c1);
     if (ab_searching) ab_hit(W - 16 - cancel_w, y, W, y + 36, H_SCANCEL, 0, c0, c1);
@@ -1202,7 +1208,7 @@ static void ab_cat_chip(uint16_t *d, int y, int c0, int c1)
     const char *nm = ab_cat_name();
     int nw = tw_n(nm, 13, -1); if (nw > W - 32 - 62) nw = W - 32 - 62;
     int w = nw + 62;
-    if (y >= c0 && y + 30 <= c1) {
+    if (AB_SEEN(y, 30)) {
         fill_rrect(d, 16, y, w, 30, 15, ab_pressed(H_CAT, 0) ? rgb(58, 58, 62) : rgb(44, 44, 48), 255);
         fill_rrect(d, 27, y + 8, 3, 13, 1, AB_BLUE, 255); fill_rrect(d, 32, y + 8, 3, 13, 1, AB_BLUE, 255); fill_rrect(d, 37, y + 10, 3, 11, 1, AB_BLUE, 255);   /* books on a shelf */
         fill_rrect(d, 25, y + 21, 17, 2, 1, AB_BLUE, 255);
@@ -1229,7 +1235,7 @@ static int ab_render_store_body(uint16_t *d, int y0, int c0, int c1)
     {
         char lb[80]; snprintf(lb, sizeof lb, "%s", ab_lang_name(ab_lang_cur()));
         int lw = tw_n(lb, 13, -1) + 60; if (lw > 160) lw = 160;
-        if (y + 4 >= c0 && y + 34 <= c1) {
+        if (AB_SEEN(y + 4, 30)) {
             fill_rrect(d, 16, y + 4, lw, 30, 15, ab_pressed(H_LANG, 0) ? rgb(58, 58, 62) : rgb(44, 44, 48), 255);
             /* globo */
             fill_circle(d, 31, y + 19, 7, AB_BLUE, 255); fill_circle(d, 31, y + 19, 5.6f, rgb(44, 44, 48), 255);
@@ -1297,12 +1303,12 @@ static int ab_render_book(uint16_t *d, int y0, int c0, int c1)
     if (gst == 0) {   /* ya descargado: la portada del propio libro (la misma que usa el lector) */
         int bi = gut_bl_path(gdest);
         if (bi >= 0) { pthread_mutex_lock(&bk_mu); im = bk_cover(&bl[bi]); if (im) bk_blit_scaled(d, im, BK_CW, BK_CHT, 16, y, cw, ch, 32, 6, c0, c1); pthread_mutex_unlock(&bk_mu); }
-        if (gut_focus_h && y >= c0 && y + ch <= c1) { bk_host_x = 16; bk_host_y = y; bk_host_w = cw; bk_host_h = ch; bk_host_c0 = c0; }
+        if (gut_focus_h && y >= c0 && y + ch <= c1) { bk_host_x = 16; bk_host_y = y; bk_host_w = cw; bk_host_h = ch; }
     }
     int k = gut ? -1 : ab_mine_find(ab_cur_id);
     if (k >= 0) { ab_cov_path(ab_cur_id, tp, sizeof tp); im = ab_img_get(tp, AB_CS, AB_CS); if (im) bk_blit_scaled(d, im, AB_CS, AB_CS, 16, y, cw, ch, 32, 6, c0, c1); }
     if (!im) { ab_thumb_path(ab_cur_id, gut, cw, ch, tp, sizeof tp); im = ab_img_get(tp, cw, ch); if (im) bk_blit_scaled(d, im, cw, ch, 16, y, cw, ch, 32, 6, c0, c1); }
-    if (!im) { if (gut) { if (y >= c0 && y + ch <= c1) fill_rrect(d, 16, y, cw, ch, 6, rgb(44, 44, 48), 255); } else bk_blit_scaled(d, ab_gen_cover(title, author), AB_CS, AB_CS, 16, y, cw, ch, 32, 6, c0, c1); }
+    if (!im) { if (gut) { if (AB_SEEN(y, ch)) fill_rrect(d, 16, y, cw, ch, 6, rgb(44, 44, 48), 255); } else bk_blit_scaled(d, ab_gen_cover(title, author), AB_CS, AB_CS, 16, y, cw, ch, 32, 6, c0, c1); }
     int tx = 16 + cw + 14, tw = W - tx - 16;
     int th = ab_wrap(d, tx, y + 18, tw, title, 17, 0xFFFF, 22, 4, c0, c1);
     draw_text(d, tx, y + 18 + th + 2, author[0] ? author : tr("Anónimo"), 14, AB_BLUE, tw, c0, c1);
@@ -1336,7 +1342,7 @@ static int ab_render_book(uint16_t *d, int y0, int c0, int c1)
             if (has) snprintf(lb, sizeof lb, tr("Reanudar · Capítulo %d"), p.ch + 1); else snprintf(lb, sizeof lb, "%s", tr("Escuchar"));
         } else { char sz[24]; ab_fmt_size(ab_cur.total, sz, sizeof sz); snprintf(lb, sizeof lb, tr("Descargar · %s"), sz); }
         int bx = 16, bw = W - 32, bh = 44;
-        if (y >= c0 && y + bh <= c1) {
+        if (AB_SEEN(y, bh)) {
             int pr = ab_pressed(H_MAIN, 0);
             if (frac > -1) {   /* barra de progreso dentro del boton */
                 fill_rrect(d, bx, y, bw, bh, 12, rgb(44, 44, 48), 255);
@@ -1395,10 +1401,10 @@ static int ab_render_book(uint16_t *d, int y0, int c0, int c1)
         if (haspos && pos.ch == i && pos.pos > 0 && ab_cur.sec[i].dur > 0) { char rest[40]; ab_fmt_dur(ab_cur.sec[i].dur - pos.pos / 1000, rest, sizeof rest); snprintf(du, sizeof du, tr("Quedan %s"), rest); }
         draw_text(d, 52, y + 41, du, 12, AB_GRAY, W - 52 - 50, c0, c1);
         int cx = W - 30, cy = y + AB_SROW / 2;
-        if (ab_sst[i] == 2) { float f = ab_ds.total > 0 ? (float)ab_ds.got / ab_ds.total : 0; if (cy - 14 > c0 && cy + 14 < c1) ab_ring(d, cx, cy, 11, f, 1, c0, c1); }
-        else if (ab_sst[i] == 1) { if (cy - 14 > c0 && cy + 14 < c1) { if (ab_paused) ab_ring(d, cx, cy, 11, 0, 1, c0, c1); else ab_ring(d, cx, cy, 11, -1, 0, c0, c1); } }
+        if (ab_sst[i] == 2) { float f = ab_ds.total > 0 ? (float)ab_ds.got / ab_ds.total : 0; if (AB_SEEN(cy - 14, 28)) ab_ring(d, cx, cy, 11, f, 1, c0, c1); }
+        else if (ab_sst[i] == 1) { if (AB_SEEN(cy - 14, 28)) { if (ab_paused) ab_ring(d, cx, cy, 11, 0, 1, c0, c1); else ab_ring(d, cx, cy, 11, -1, 0, c0, c1); } }
         else if (ab_sst[i] == 0) ab_dl_glyph(d, cx, cy, AB_BLUE, c0, c1);
-        else if (i == playing && ab_np.playing && cy - 8 > c0 && cy + 8 < c1) { for (int b = 0; b < 3; b++) { int hb = 4 + (int)(6 * fabs(sin(now_ms() / 180.0 + b * 1.7))); fill_rrect(d, cx - 7 + b * 5, cy + 6 - hb, 3, hb, 1, AB_BLUE, 255); } }
+        else if (i == playing && ab_np.playing && AB_SEEN(cy - 8, 16)) { for (int b = 0; b < 3; b++) { int hb = 4 + (int)(6 * fabs(sin(now_ms() / 180.0 + b * 1.7))); fill_rrect(d, cx - 7 + b * 5, cy + 6 - hb, 3, hb, 1, AB_BLUE, 255); } }
         ab_hline(d, 52, W, y + AB_SROW - 1, AB_SEP, c0, c1);
         ab_hit(0, y, W, y + AB_SROW, H_SEC, i, c0, c1);
     }
@@ -1408,7 +1414,7 @@ static int ab_render_book(uint16_t *d, int y0, int c0, int c1)
 /* ------------------------------------------------------------------ dibujo: descargas (Gutenberg) */
 static void ab_chev_right(uint16_t *d, int x, int cy, int c0, int c1)
 {
-    if (cy - 7 < c0 || cy + 7 > c1) return;
+    if (!AB_SEEN(cy - 7, 14)) return;
     for (int k = 0; k <= 10; k++) { float f = k / 2.f; fill_circle(d, x + f, cy - 5 + f, 0.9f, rgb(84, 84, 88), 255); fill_circle(d, x + f, cy + 5 - f, 0.9f, rgb(84, 84, 88), 255); }
 }
 static void ab_row_bg(uint16_t *d, int y, int c0, int c1) { for (int yy = y; yy < y + AB_ROW; yy++) if (yy >= c0 && yy < c1) for (int x = 0; x < W; x++) d[yy * W + x] = rgb(44, 44, 46); }
@@ -1417,18 +1423,18 @@ static int ab_render_dl(uint16_t *d, int y0, int c0, int c1)
 {
     int y = y0; const int mw = W - 84 - 48;
     if (!ab_nmine && !gut_ndl) {
-        int cy = 196; uint16_t g = rgb(72, 72, 76);
+        int cy = 196 + y0 - AB_HDR; uint16_t g = rgb(72, 72, 76);
         fill_rrect(d, W / 2 - 3, cy - 32, 6, 42, 3, g, 255);
         for (int k = 0; k <= 36; k++) { float f = k / 2.f; fill_circle(d, W / 2 - 18 + f, cy - 8 + f, 3, g, 255); fill_circle(d, W / 2 + 18 - f, cy - 8 + f, 3, g, 255); }
         fill_rrect(d, W / 2 - 28, cy + 20, 56, 6, 3, g, 255);
-        const char *t = tr("No hay descargas"); draw_text(d, (W - tw_n(t, 20, -1)) / 2, cy + 60, t, 20, 0xFFFF, 0, 0, H);
+        const char *t = tr("No hay descargas"); draw_text(d, (W - tw_n(t, 20, -1)) / 2, cy + 60, t, 20, 0xFFFF, 0, c0, c1);
         ab_wrap_c = 1;
-        ab_wrap(d, 28, cy + 84, W - 56, sd_mounted() ? tr("GUT_DL_HELP") : tr("La SD está conectada al ordenador"), 14, AB_GRAY, 19, 4, 0, H);
+        ab_wrap(d, 28, cy + 84, W - 56, sd_mounted() ? tr("GUT_DL_HELP") : tr("La SD está conectada al ordenador"), 14, AB_GRAY, 19, 4, c0, c1);
         ab_wrap_c = 0;
         const char *b = tr("Explorar"); int bw = tw_n(b, 15, -1) + 36;
         fill_rrect(d, (W - bw) / 2, cy + 150, bw, 36, 18, ab_pressed(H_GOEXP, 0) ? rgb(5, 90, 180) : AB_BLUE, 255);
-        draw_text(d, (W - bw) / 2 + 18, cy + 174, b, 15, 0xFFFF, 0, 0, H);
-        ab_hit((W - bw) / 2, cy + 150, (W + bw) / 2, cy + 186, H_GOEXP, 0, 0, H);
+        draw_text(d, (W - bw) / 2 + 18, cy + 174, b, 15, 0xFFFF, 0, c0, c1);
+        ab_hit((W - bw) / 2, cy + 150, (W + bw) / 2, cy + 186, H_GOEXP, 0, c0, c1);
         return 0;
     }
     if (gut_ndl) {   /* libros (EPUB): se leen aqui mismo */
@@ -1450,12 +1456,12 @@ static int ab_render_dl(uint16_t *d, int y0, int c0, int c1)
                 const uint16_t *im = ab_img_get(tp, 40, 60);
                 if (im) { ab_img_draw(d, im, tp, 40, 60, tx, ty, 4, c0, c1); drawn = 1; }
             }
-            if (!drawn && ty >= c0 && ty + 60 <= c1) fill_rrect(d, tx, ty, 40, 60, 4, rgb(44, 44, 48), 255);
-            if (!g->st && gut_focus_h && g->h == gut_focus_h && ty >= c0 && ty + 60 <= c1) { bk_host_x = tx; bk_host_y = ty; bk_host_w = 40; bk_host_h = 60; bk_host_c0 = c0; }
+            if (!drawn && AB_SEEN(ty, 60)) fill_rrect(d, tx, ty, 40, 60, 4, rgb(44, 44, 48), 255);
+            if (!g->st && gut_focus_h && g->h == gut_focus_h && ty >= c0 && ty + 60 <= c1) { bk_host_x = tx; bk_host_y = ty; bk_host_w = 40; bk_host_h = 60; }
             draw_text(d, 84, y + 25, g->title, 15, 0xFFFF, mw, c0, c1);
             draw_text(d, 84, y + 44, g->author[0] ? g->author : tr("Anónimo"), 13, AB_GRAY, mw, c0, c1);
             char st[64]; uint16_t sc = rgb(99, 99, 104);
-            int cy = y + AB_ROW / 2, vis = cy - 14 > c0 && cy + 14 < c1;
+            int cy = y + AB_ROW / 2, vis = AB_SEEN(cy - 14, 28);
             if (!g->st) {
                 if (bi >= 0 && bl[bi].done) snprintf(st, sizeof st, "%s", tr("Terminado"));
                 else if (bi >= 0 && bl[bi].opened > 0) { int pc = (int)(bl[bi].pct * 100 + 0.5f); snprintf(st, sizeof st, "%d %%", pc < 1 ? 1 : pc); }
@@ -1497,7 +1503,7 @@ static int ab_render_dl(uint16_t *d, int y0, int c0, int c1)
             int cy = y + AB_ROW / 2;
             if (m->nq) {
                 int paused = ab_is_paused(m->id);
-                if (cy - 14 > c0 && cy + 14 < c1) { ab_ring(d, W - 30, cy, 11, ab_mine_frac(m), !paused, c0, c1); if (paused) ab_play_glyph(d, W - 29, cy, 5, AB_BLUE); }
+                if (AB_SEEN(cy - 14, 28)) { ab_ring(d, W - 30, cy, 11, ab_mine_frac(m), !paused, c0, c1); if (paused) ab_play_glyph(d, W - 29, cy, 5, AB_BLUE); }
             } else ab_chev_right(d, W - 24, cy, c0, c1);
             if (i < ab_nmine - 1) ab_hline(d, 84, W, y + AB_ROW - 1, AB_SEP, c0, c1);
             ab_hit(0, y, W, y + AB_ROW, H_DLAB, i, c0, c1);
@@ -1533,7 +1539,7 @@ static void ab_feed_row(uint16_t *d, int y, int i, int c0, int c1, int last)
     if (ab_pressed(H_FROW, i)) for (int yy = y; yy < y + rh; yy++) if (yy >= c0 && yy < c1) for (int x = 0; x < W; x++) d[yy * W + x] = rgb(44, 44, 46);
     const char *title = opds_s(&ab_feed, e->title), *sum = opds_s(&ab_feed, e->sum);
     if (e->kind == OE_NAV) {   /* a folder */
-        if (y + 12 >= c0 && y + 44 <= c1) {
+        if (AB_SEEN(y + 12, 32)) {
             fill_rrect(d, 16, y + 12, 32, 32, 8, rgb(44, 44, 48), 255);
             fill_rrect(d, 23, y + 21, 9, 5, 2, AB_BLUE, 255); fill_rrect(d, 23, y + 24, 18, 12, 2.5f, AB_BLUE, 255);
         }
@@ -1547,7 +1553,7 @@ static void ab_feed_row(uint16_t *d, int y, int i, int c0, int c1, int last)
         const uint16_t *im = ab_img_get(tp, 40, 60);
         int ix = 24, iy = y + (AB_ROW - 60) / 2;
         if (im) ab_img_draw(d, im, tp, 40, 60, ix, iy, 5, c0, c1);
-        else if (iy >= c0 && iy + 60 <= c1) fill_rrect(d, ix, iy, 40, 60, 5, rgb(44, 44, 48), 255);
+        else if (AB_SEEN(iy, 60)) fill_rrect(d, ix, iy, 40, 60, 5, rgb(44, 44, 48), 255);
         int x = 84, mw = W - x - 16;
         int local = gut_ready(id); if (local) mw -= 24;
         const char *au = opds_s(&ab_feed, e->author);
@@ -1583,7 +1589,7 @@ static int ab_render_feed(uint16_t *d, int y0, int c0, int c1)
     if (!ab_feed.n) { draw_text(d, 24, y + 30, tr("Sin resultados"), 15, AB_GRAY, W - 48, c0, c1); return 50; }
     ab_feed_sy = y;
     for (int i = 0; i < ab_feed.n; i++) { ab_feed_row(d, y, i, c0, c1, i == ab_feed.n - 1); y += ab_feed_row_h(&ab_feed.e[i]); }
-    if (ab_jf.pid && ab_jf_what == 1) { if (y + 12 > c0 && y + 40 < c1) ab_spin(d, W / 2, y + 26, c0, c1); y += 52; }   /* the next page is coming */
+    if (ab_jf.pid && ab_jf_what == 1) { if (AB_SEEN(y + 12, 28)) ab_spin(d, W / 2, y + 26, c0, c1); y += 52; }   /* the next page is coming */
     return y - y0 + 16;
 }
 #define AB_CROW 60
@@ -1592,7 +1598,7 @@ static void ab_cat_row(uint16_t *d, int y, const char *name, const char *sub, ui
 {
     if (y + AB_CROW >= c0 && y <= c1) {
         if (kind && ab_pressed(kind, idx)) for (int yy = y; yy < y + AB_CROW; yy++) if (yy >= c0 && yy < c1) for (int x = 0; x < W; x++) d[yy * W + x] = rgb(44, 44, 46);
-        if (y + 12 >= c0 && y + 48 <= c1) {   /* an open book */
+        if (AB_SEEN(y + 12, 36)) {   /* an open book */
             fill_rrect(d, 16, y + 12, 36, 36, 9, rgb(44, 44, 48), 255);
             fill_rrect(d, 23, y + 22, 10, 16, 2, AB_BLUE, 255); fill_rrect(d, 35, y + 22, 10, 16, 2, AB_BLUE, 255);
         }
@@ -1601,8 +1607,8 @@ static void ab_cat_row(uint16_t *d, int y, const char *name, const char *sub, ui
         draw_text(d, x, y + 46, sub, 12, subc, mw, c0, c1);
         int cy = y + AB_CROW / 2;
         if (mark == 1) ab_check_glyph(d, W - 26, cy, AB_BLUE, c0, c1);
-        else if (mark == 2) { if (cy - 14 > c0 && cy + 14 < c1) ab_spin(d, W - 30, cy, c0, c1); }
-        else if (mark == 3 && cy - 8 >= c0 && cy + 8 <= c1) { fill_rrect(d, W - 37, cy - 1, 14, 2, 1, AB_BLUE, 255); fill_rrect(d, W - 31, cy - 7, 2, 14, 1, AB_BLUE, 255); }
+        else if (mark == 2) { if (AB_SEEN(cy - 14, 28)) ab_spin(d, W - 30, cy, c0, c1); }
+        else if (mark == 3 && AB_SEEN(cy - 8, 16)) { fill_rrect(d, W - 37, cy - 1, 14, 2, 1, AB_BLUE, 255); fill_rrect(d, W - 31, cy - 7, 2, 14, 1, AB_BLUE, 255); }
         ab_hline(d, x, W, y + AB_CROW - 1, AB_SEP, c0, c1);
     }
     if (kind) ab_hit(0, y, W, y + AB_CROW, kind, idx, c0, c1);
@@ -1638,25 +1644,28 @@ static int ab_render_cats(uint16_t *d, int y0, int c0, int c1)
 }
 
 /* ------------------------------------------------------------------ composicion */
+/* the list of the page on top: its first row, and the list itself with the ends it has now */
+static int ab_top(void) { return AB_PG->kind == AP_STORE && ab_searching ? 78 : ab_spn[bk_tab] == 1 ? AB_HDR : AB_NAV; }
+static struct fling *ab_lim(void)
+{
+    const int dim = ab_bottom() - ab_top();
+    return ls_ends(&AB_PG->f, 0, ab_content_h[bk_tab * 2 + (ab_spn[bk_tab] > 1)] - dim, dim);
+}
 static void ab_render(uint16_t *d)
 {
     ab_nht = 0; ab_anim_hint = 0;
-    struct ab_pg *pg = AB_PG;
-    int root = ab_spn[bk_tab] == 1;
-    int searching_hdr = pg->kind == AP_STORE && ab_searching;
-    int top = searching_hdr ? 78 : root ? AB_HDR : AB_NAV;
-    int bot = ab_bottom();
-    for (int i = 30 * W; i < W * H; i++) d[i] = 0;
-    fr1_copy(d, 0, 30);
-    int y0 = top - (int)pg->scroll, h = 0;
+    struct ab_pg *pg = AB_PG; struct fling *f = &pg->f;
+    const int root = ab_spn[bk_tab] == 1, searching_hdr = pg->kind == AP_STORE && ab_searching, top = ab_top(), bot = ab_bottom(), pos = fl_px(f), y0 = top - pos;
+    int h = 0;
+    memset(d + HM_SB_H * W, 0, (size_t)(H - HM_SB_H) * W * 2);
     if (searching_hdr) {   /* la barra de busqueda sube a la cabecera */
-        h = ab_render_store_body(d, top - (int)pg->scroll, top, bot);
-        ab_fill(d, 30, top, 0);
-        ab_searchbar(d, 36, 30, bot);
-        if (pg->scroll > 4) ab_hline(d, 0, W, top - 1, AB_SEP, 0, H);
+        h = ab_render_store_body(d, y0, top, bot);
+        ab_fill(d, HM_SB_H, top, 0); fr1_copy(d, 0, HM_SB_H);
+        ab_searchbar(d, 36, HM_SB_H, bot);
+        if (pos > 4) ab_hline(d, 0, W, top - 1, AB_SEP, 0, H);
     } else {
         switch (pg->kind) {
-        case AP_MINE: ab_render_mine(d, pg->scroll); h = ((ab_nmine + 1) / 2) * (AB_GW + 54) + 30; break;
+        case AP_MINE: ab_render_mine(d, pos); h = ((ab_nmine + 1) / 2) * (AB_GW + 54) + 14; break;
         case AP_STORE: h = ab_render_store_body(d, y0, top, bot); break;
         case AP_BOOK: h = ab_render_book(d, y0, top, bot); break;
         case AP_LANG: h = ab_render_lang(d, y0, top, bot); break;
@@ -1665,12 +1674,12 @@ static void ab_render(uint16_t *d)
         case AP_CATS: h = ab_render_cats(d, y0, top, bot); break;
         }
         /* cabecera */
-        ab_fill(d, 30, top, 0);
+        ab_fill(d, HM_SB_H, top, 0); fr1_copy(d, 0, HM_SB_H);
         if (root) {
             draw_text(d, 16, 76, bk_tab == 1 ? tr("Audiolibros") : bk_tab == 3 ? tr("Descargas") : bk_gut ? "Gutenberg" : tr("Explorar"), 28, 0xFFFF, W - 32, 0, H);
         } else {
             const struct ab_pg *prev = &ab_stk[bk_tab][ab_spn[bk_tab] - 2];
-            const char *bt = prev->kind == AP_MINE ? tr("Audiolibros") : prev->kind == AP_STORE ? "Gutenberg" : prev->kind == AP_DL ? tr("Descargas") : tr("Atrás");
+            const char *bt = prev->kind == AP_MINE ? tr("Audiolibros") : prev->kind == AP_STORE ? (bk_gut ? "Gutenberg" : tr("Explorar")) : prev->kind == AP_DL ? tr("Descargas") : tr("Atrás");
             int ocat = pg->kind == AP_FEED || pg->kind == AP_CATS || (pg->kind == AP_BOOK && opds_is_book_id(pg->id));
             if (prev->kind == AP_FEED && prev->title[0]) bt = prev->title;
             else if (prev->kind == AP_STORE && ocat) bt = tr("Explorar");
@@ -1687,25 +1696,15 @@ static void ab_render(uint16_t *d)
                 for (int k = -1; k <= 1; k++) fill_circle(d, W - 30 + k * 6, 53, 1.7f, AB_BLUE, 255);
                 ab_hit(W - 60, 30, W, AB_NAV, H_DOTS, 0, 0, H);
             }
-            if (pg->scroll > 4) ab_hline(d, 0, W, top - 1, AB_SEP, 0, H);
+            if (pos > 4) ab_hline(d, 0, W, top - 1, AB_SEP, 0, H);
         }
         if (root) ab_hline(d, 0, W, AB_HDR - 1, AB_SEP, 0, H);
     }
-    ab_content_h[bk_tab * 2 + (root ? 0 : 1)] = (float)h;
-    if (pg->kind == AP_FEED || pg->kind == AP_CATS || (pg->kind == AP_STORE && ab_cat_on())) {   /* a list that got shorter (another page, a removed catalog) */
-        float mx = ab_maxscroll(); if (pg->scroll > mx + 0.5f) { pg->scroll = mx; ab_anim_hint = 1; }
-    }
+    ab_content_h[bk_tab * 2 + (root ? 0 : 1)] = (float)h; ab_lim();
+    if (f->pos > fl_hi(f) + f->dim * .6f) { ls_rest(f); ab_render(d); return; }      /* another list, much shorter (a folder that loads): its end at once, not a flight over nothing (a little shorter: it springs back) */
     if (ab_mini_on()) ab_minibar(d, AB_TABY - AB_MINIH);
     ab_tabbar(d, bk_tab, 1);
-    draw_toast(d);
-}
-static float ab_maxscroll(void)
-{
-    struct ab_pg *pg = AB_PG; int root = ab_spn[bk_tab] == 1;
-    if (pg->kind == AP_MINE) return ab_mine_max();
-    int top = pg->kind == AP_STORE && ab_searching ? 78 : root ? AB_HDR : AB_NAV;
-    float m = ab_content_h[bk_tab * 2 + (root ? 0 : 1)] - (ab_bottom() - top);
-    return m < 0 ? 0 : m;
+    if (d == fr0 && !(searching_hdr && !kb_off)) sb_draw(d, f, top, bot, 0xFFFF);
 }
 static void ab_kb_redraw(uint16_t *dst, int pressed) { ab_render(dst); if (ab_searching) kb_draw(dst, pressed); }
 static void ab_present(void) { ab_kb_redraw(fr0, -1); present(); }
@@ -1891,45 +1890,31 @@ static void ab_delete_book(int k)
 }
 
 /* ------------------------------------------------------------------ navegacion */
-/* transicion de pila de iOS (como fs_transition) pero la barra de pestanas (y el mini
- * reproductor) quedan quietos: solo se desliza el contenido entre la barra de estado y ellos */
-static void ab_transition(const uint16_t *from, const uint16_t *to, int dir)
+/* the page that comes in or leaves (page_slide); the status bar, the tab bar and the mini player stay where they are */
+static int ab_still;
+static void ab_slide_frame(const uint16_t *under, const uint16_t *top, int off)
 {
-    int y1 = AB_TABY - (ab_mini_on() ? AB_MINIH : 0);
-    memcpy(fr0 + y1 * W, to + y1 * W, (H - y1) * W * 2);
-    memcpy(fr0, from, 30 * W * 2);
-    double t0 = now_ms();
-    for (;;) {
-        double t = (now_ms() - t0) / 300; if (t > 1) t = 1;
-        float e = (float)ease_out(t);
-        int off = (int)(W * e);
-        const uint16_t *top = dir > 0 ? to : from, *bot = dir > 0 ? from : to;
-        int tx = dir > 0 ? W - off : off, bx = dir > 0 ? -off / 3 : -(W - off) / 3;
-        int k = dir > 0 ? 32 - (int)(10 * e) : 22 + (int)(10 * e);
-        for (int y = 30; y < y1; y++) {
-            uint16_t *dr = fr0 + y * W; const uint16_t *tr_ = top + y * W, *br = bot + y * W;
-            for (int x = 0; x < W; x++) {
-                if (x >= tx) dr[x] = tr_[x - tx];
-                else { int sx = x - bx; dr[x] = sx >= 0 && sx < W ? dim565(br[sx], k) : 0; if (x >= tx - 6) dr[x] = dim565(dr[x], 24 + (x - tx + 6)); }
-            }
-        }
-        present();
-        if (t >= 1) break;
-    }
+    fs_slide_frame(under, top, off);
+    memcpy(fr0 + ab_still * W, top + ab_still * W, (size_t)(H - ab_still) * W * 2);
+}
+static void ab_slide(const uint16_t *under, const uint16_t *top, int from, int to)
+{
+    ab_still = AB_TABY - (ab_mini_on() ? AB_MINIH : 0); page_slide(under, top, from, to, ab_slide_frame);
 }
 static void ab_push(int kind, const char *id, int src)
 {
     if (ab_spn[bk_tab] >= AB_DEPTH) return;
-    ab_render(img_base);
+    const int ko = kb_off; if (kb_stays) kb_off = KB_H;                   /* (the keyboard leaves meanwhile: what is under it is drawn too) */
+    ls_rest(ab_lim()); ab_render(img_base);       /* (the row that opens it stays lit) */
     struct ab_pg *pg = &ab_stk[bk_tab][ab_spn[bk_tab]++];
     memset(pg, 0, sizeof *pg); pg->kind = kind; if (id) snprintf(pg->id, sizeof pg->id, "%s", id); pg->src = src;
     if (kind == AP_FEED) { fm_cpy(pg->url, sizeof pg->url, ab_pend_url); fm_cpy(pg->title, sizeof pg->title, ab_pend_title); }
     if (kind == AP_BOOK) ab_cur_open(id, src);
     ab_feed_tick();
     ab_press_k = H_NONE; ab_press_i = -1;
-    ab_render(img_app);
-    ab_transition(img_base, img_app, 1);
-    ab_present();
+    ab_render(img_app); kb_off = ko;
+    ab_slide(img_base, img_app, W, 0);
+    ab_present(); sb_flash(&AB_PG->f);
 }
 static void ab_pop(int animate)
 {
@@ -1942,8 +1927,8 @@ static void ab_pop(int animate)
     if (pg->kind == AP_MINE || pg->kind == AP_DL) ab_mine_scan();
     if (pg->kind == AP_DL) gut_dl_scan();
     ab_press_k = H_NONE; ab_press_i = -1;
-    if (animate) { ab_render(img_app); ab_transition(img_base, img_app, -1); }
-    ab_present();
+    if (animate) { ab_render(img_app); ab_slide(img_app, img_base, 0, W); }
+    ab_present(); sb_flash(&AB_PG->f);
 }
 static int ab_open_player(void)
 {
@@ -1956,24 +1941,37 @@ static int ab_open_player(void)
     ab_np_t = 0; ab_np_tick(1);
     return 0;
 }
-/* busqueda: entrar / salir */
+/* busqueda: entrar / salir. The page (pg) goes up in one piece with its bar (y0: its place there), that ends under the status bar, and
+ * on the way it turns into the results (se); and the other way round. Both are drawn without the bar */
+static int ab_mo_y0, ab_mo_on; static float ab_mo_pos;                    /* that place; opening or closing; where the page was scrolled to */
+static void ab_search_morph(float k)                                      /* one frame, k of the way done, with pg in img_base and se in img_app: with the keyboard (kb_ride) */
+{
+    static const uint16_t none[W]; const uint16_t *pg = img_base, *se = img_app; const int y0 = ab_mo_y0, dy = y0 - 32;
+    const float e = ab_mo_on ? k : 1 - k; const int up = (int)(dy * e + .5f), a = (int)(32 * e + .5f);
+    memcpy(fr0, se, 32 * W * 2); memcpy(fr0 + AB_TABY * W, se + AB_TABY * W, (size_t)(H - AB_TABY) * W * 2);      /* (32: the row that gives the status bar its colour stays black) */
+    for (int y = 32; y < AB_TABY; y++) mix_row(fr0 + y * W, y + up < AB_TABY ? pg + (y + up) * W : none, y - dy + up >= 32 ? se + (y - dy + up) * W : none, W, a);
+    ab_bar_e = e; ab_searchbar(fr0, y0 - (int)((y0 - 36) * e + .5f), HM_SB_H, H); ab_bar_e = -1;
+}
 static void ab_search_begin(void)
 {
     if (ab_searching) { if (kb_off) kb_reveal(fr0, ab_kb_redraw); return; }
+    ab_nobar = 1; ab_render(img_base); ab_mo_y0 = ab_bar_y; ab_mo_on = 1; ab_mo_pos = AB_PG->f.pos;
     static char buf[128]; snprintf(buf, sizeof buf, "%s", ab_q);
     ab_eb = (struct ebuf){ buf, (int)strlen(buf), (int)sizeof buf, (int)strlen(buf) };
-    ab_searching = 1; snprintf(ab_qsent, sizeof ab_qsent, "%s", ab_q); AB_PG->scroll = 0;
+    ab_searching = 1; snprintf(ab_qsent, sizeof ab_qsent, "%s", ab_q); ls_zero(&AB_PG->f);
     if (ab_qsent[0]) ab_list_want(ab_qsent);
-    kb_layer = 0; kb_shift = 0; kb_layout(tr("Buscar"));
-    kb_begin_ex(&ab_eb, fr0, ab_kb_redraw, 36, 72);   /* la barra de busqueda sube a la cabecera */
+    kb_layer = 0; kb_shift = 0; kb_layout(tr("Buscar")); kb_off = KB_H;
+    ab_render(img_app); ab_nobar = 0;
+    kb_begin_with(&ab_eb, ab_kb_redraw, ab_search_morph);   /* la barra de busqueda sube a la cabecera */
 }
 static void ab_search_end(void)
 {
     if (!ab_searching) return;
-    if (!kb_off) kb_hide();
-    kb_end();
-    ab_searching = 0; ab_q[0] = 0; ab_qsent[0] = 0; ab_deb_t = 0; AB_PG->scroll = 0;
+    ab_nobar = 1; const int up = kb_off; kb_off = KB_H; ab_render(img_app); kb_off = up;
+    ab_searching = 0; ab_q[0] = 0; ab_qsent[0] = 0; ab_deb_t = 0; ls_zero(&AB_PG->f); AB_PG->f.pos = ab_mo_pos;
     ab_list_want(0);
+    ab_render(img_base); ab_nobar = 0; ab_mo_y0 = ab_bar_y; ab_mo_on = 0;
+    kb_end_with(ab_search_morph); kb_end();
     ab_present();
 }
 static void ab_search_fire(void)
@@ -1982,7 +1980,7 @@ static void ab_search_fire(void)
     char q[128]; snprintf(q, sizeof q, "%s", ab_eb.b); ab_trim(q);
     if (!strcmp(q, ab_qsent)) return;
     snprintf(ab_qsent, sizeof ab_qsent, "%s", q); snprintf(ab_q, sizeof ab_q, "%s", q);
-    AB_PG->scroll = 0;
+    ls_zero(&AB_PG->f);
     if (q[0]) ab_list_want(q); else { ab_job_kill(&ab_jl); ab_res.n = 0; ab_res_state = 0; ab_want_key[0] = 0; }
 }
 
@@ -2033,9 +2031,9 @@ static int ab_poll(void)
         }
         for (int i = 0; i < ab_nmine && loaded < 4; i++) {   /* solo las portadas que se ven */
             int vis = i == ab_np_mine;
-            if (pg->kind == AP_MINE) { int x, y; ab_cell_xy(i, pg->scroll, &x, &y); vis |= y + AB_GW > AB_HDR && y < AB_TABY; (void)x; }
+            if (pg->kind == AP_MINE) { int x, y; ab_cell_xy(i, fl_px(&pg->f), &x, &y); vis |= y + AB_GW > AB_HDR && y < AB_TABY; (void)x; }
             if (pg->kind == AP_BOOK) vis |= !strcmp(ab_mine[i].id, ab_cur_id);
-            if (pg->kind == AP_DL) { int y = AB_HDR + (gut_ndl ? AB_DLH + gut_ndl * AB_ROW + 6 : 0) + AB_DLH + i * AB_ROW - (int)pg->scroll; vis |= y + AB_ROW > AB_HDR && y < AB_TABY; }
+            if (pg->kind == AP_DL) { int y = AB_HDR + (gut_ndl ? AB_DLH + gut_ndl * AB_ROW + 6 : 0) + AB_DLH + i * AB_ROW - fl_px(&pg->f); vis |= y + AB_ROW > AB_HDR && y < AB_TABY; }
             if (!vis) continue;
             char cp[200]; ab_cov_path(ab_mine[i].id, cp, sizeof cp);
             if (!ab_img_known(cp, AB_CS, AB_CS) && !access(cp, R_OK)) { ab_img_load(cp, AB_CS, AB_CS); loaded++; }
@@ -2069,7 +2067,7 @@ static int ab_poll(void)
  * (fila de Descargas o ficha) y, si no se ve, del centro */
 static void gut_host_render(uint16_t *d)
 {
-    bk_host_w = 40; bk_host_h = 60; bk_host_x = (W - 40) / 2; bk_host_y = (AB_HDR + AB_TABY) / 2 - 30; bk_host_c0 = 30;
+    bk_host_w = 40; bk_host_h = 60; bk_host_x = (W - 40) / 2; bk_host_y = (AB_HDR + AB_TABY) / 2 - 30;
     ab_render(d);
 }
 /* abre el EPUB en el lector de Libros sin salir de Gutenberg */
@@ -2125,7 +2123,7 @@ static void ab_feed_open(int idx)
 {
     if (idx < 0 || idx >= ab_feed.n || !ab_feed_vis()) return;
     const struct opds_e *e = &ab_feed.e[idx];
-    if (ab_searching && !kb_off) kb_hide();
+    if (ab_searching && !kb_off) { if (e->kind == OE_NAV) kb_stay(); else kb_hide(); }     /* (a page that comes takes the keyboard with it) */
     if (e->kind == OE_NAV) {
         const char *u = opds_s(&ab_feed, e->href); if (!u[0]) return;
         fm_cpy(ab_pend_url, sizeof ab_pend_url, u); fm_cpy(ab_pend_title, sizeof ab_pend_title, opds_s(&ab_feed, e->title));
@@ -2152,7 +2150,7 @@ static void ab_cat_pick(int idx)
     const char *u = idx ? ab_cats[idx - 1].url : "";
     if (strcmp(u, ab_cat_cur)) {
         fm_cpy(ab_cat_cur, sizeof ab_cat_cur, u); ab_cats_save();
-        ab_feed_drop(); ab_q[0] = 0; ab_stk[2][0].scroll = 0;
+        ab_feed_drop(); ab_q[0] = 0; ls_zero(&ab_stk[2][0].f);
         if (!idx) { ab_want_key[0] = 0; ab_res_state = 0; ab_list_want(0); }
     }
     ab_pop(1);
@@ -2190,7 +2188,7 @@ static void ab_cat_menu(int i)
     if (action_sheet(nm, o, 1, 0) == 0) {
         int cur = !strcmp(ab_cats[i - 1].url, ab_cat_cur);
         memmove(&ab_cats[i - 1], &ab_cats[i], (size_t)(ab_ncat - i) * sizeof ab_cats[0]); ab_ncat--;
-        if (cur) { ab_cat_cur[0] = 0; ab_feed_drop(); ab_q[0] = 0; ab_stk[2][0].scroll = 0; ab_want_key[0] = 0; ab_res_state = 0; }   /* back to Project Gutenberg */
+        if (cur) { ab_cat_cur[0] = 0; ab_feed_drop(); ab_q[0] = 0; ls_zero(&ab_stk[2][0].f); ab_want_key[0] = 0; ab_res_state = 0; }   /* back to Project Gutenberg */
         ab_cats_save();
     }
     ab_present();
@@ -2222,13 +2220,13 @@ static void ab_tap(int kind, int idx)
         if (ab_searching) { ab_eb.b[0] = 0; ab_eb.len = ab_eb.cur = 0; ab_deb_t = 0; ab_search_fire(); if (kb_off) kb_reveal(fr0, ab_kb_redraw); else ab_present(); }
         else { ab_q[0] = 0; ab_present(); }
         break;
-    case H_SRC: if (idx >= 0 && idx != ab_src) { ab_src = idx; pg->scroll = 0; ab_list_want(0); ab_present(); } break;
-    case H_SORT: if (idx >= 0 && idx != ab_sort) { ab_sort = idx; pg->scroll = 0; ab_list_want(0); ab_present(); } break;
-    case H_LANG: if (ab_searching && !kb_off) kb_hide(); ab_push(AP_LANG, 0, 0); break;
+    case H_SRC: if (idx >= 0 && idx != ab_src) { ab_seg_kind = kind; ab_seg_from = ab_src; ab_seg_t = now_ms() - 16; ab_src = idx; ls_zero(&pg->f); ab_list_want(0); ab_present(); } break;
+    case H_SORT: if (idx >= 0 && idx != ab_sort) { ab_seg_kind = kind; ab_seg_from = ab_sort; ab_seg_t = now_ms() - 16; ab_sort = idx; ls_zero(&pg->f); ab_list_want(0); ab_present(); } break;
+    case H_LANG: if (ab_searching && !kb_off) kb_stay(); ab_push(AP_LANG, 0, 0); break;
     case H_LANGROW:
         snprintf(ab_langc, sizeof ab_langc, "%s", ab_langs[idx].code); bk_conf_save();
         ab_pop(1);
-        AB_PG->scroll = 0; ab_want_key[0] = 0; ab_res_state = 0; ab_list_want(ab_searching ? ab_qsent : 0); ab_present();
+        ls_zero(&AB_PG->f); ab_want_key[0] = 0; ab_res_state = 0; ab_list_want(ab_searching ? ab_qsent : 0); ab_present();
         break;
     case H_RETRY: if (pg->kind == AP_BOOK) { char id[96]; snprintf(id, sizeof id, "%s", pg->id); ab_cur_reset(); ab_cur_open(id, pg->src); }
         else if (pg->kind == AP_FEED || (pg->kind == AP_STORE && ab_cat_on())) { ab_feed_url[0] = 0; ab_feed_state = 0; ab_feed_tick(); }
@@ -2241,7 +2239,7 @@ static void ab_tap(int kind, int idx)
     case H_CATSUG: if (idx >= 0 && idx < OPDS_NSUGGEST) ab_cat_add_start(OPDS_SUGGEST[idx].url, OPDS_SUGGEST[idx].name); ab_present(); break;
     case H_ROW:
         if (idx < 0 || idx >= ab_res.n) break;
-        if (ab_searching && !kb_off) kb_hide();
+        if (ab_searching && !kb_off) kb_stay();
         if (ab_src == 1) { ab_gcur = ab_res.h[idx]; ab_cur_reset(); }
         ab_push(AP_BOOK, ab_res.h[idx].id, ab_src == 1 ? 2 : 0);
         break;
@@ -2366,107 +2364,110 @@ static void ab_close(void)
     free(ab_mine); ab_mine = 0; ab_nmine = 0;
     free(gut_dl); gut_dl = 0; gut_ndl = 0; gut_orph_seen = -1;
     ab_want_key[0] = 0; ab_res_state = 0;
-    for (int t = 1; t < 4; t++) while (ab_spn[t] > 1) ab_spn[t]--;          /* las fichas no se conservan */
+    for (int t = 1; t < 4; t++) { while (ab_spn[t] > 1) ab_spn[t]--; fl_stop(&ab_stk[t][0].f); if (ab_stk[t][0].f.pos < 0) ab_stk[t][0].f.pos = 0; }          /* las fichas no se conservan */
 }
 /* pinta la pestana actual en d (para las transiciones de books.inc.c) */
 static void ab_render_tab(uint16_t *d) { ab_tab_init(bk_tab); ab_render(d); }
+static int ab_down_k, ab_down_i = -1;           /* what is under the finger: ab_press_* only while it is lit */
+static int ab_late;                             /* the player has to open: once the finger has gone */
+static void ab_unpress(void) { ab_press_k = H_NONE; ab_press_i = -1; }
+static void ab_lit(void *u, int lit) { (void)u; ab_press_k = lit ? ab_down_k : H_NONE; ab_press_i = lit ? ab_down_i : -1; ab_render(fr0); }
+/* which book, folder or catalog that is: a list may be read again with a finger on it, and then the tap was for another one */
+static uint64_t ab_what(int k, int i)
+{
+    const char *o = "";
+    if (i >= 0) switch (k) {
+    case H_CELL: case H_DLAB: if (i < ab_nmine) o = ab_mine[i].id; break;
+    case H_EPUB: if (i < gut_ndl) o = gut_dl[i].id; break;
+    case H_ROW: if (i < ab_res.n) o = ab_res.h[i].id; break;
+    case H_FROW: if (i < ab_feed.n) o = opds_s(&ab_feed, ab_feed.e[i].href); break;
+    case H_CATROW: if (i && i <= ab_ncat) o = ab_cats[i - 1].url; break;
+    }
+    return ab_hash(o);
+}
+/* something of the page moves by itself: a ring, the wheel of a search */
+static int ab_spins(void)
+{
+    return (ab_res_state == 1 && AB_PG->kind == AP_STORE) || ab_play_id || (ab_nqueued && AB_PG->kind == AP_BOOK && !ab_paused) || (ab_np_ok && ab_np.playing && AB_PG->kind == AP_BOOK) || (ab_cur_state == 1 && AB_PG->kind == AP_BOOK) || ab_anim_hint;
+}
+static int ab_held_anim(void) { int r = ab_poll(); if (r == 2) ab_late = 1; ab_lim(); return r | ab_spins() | (now_ms() < ab_fading); }
 /* bucle de las pestanas 1 (Libros), 2 y 3 (Gutenberg). Devuelve 0 si se vuelve a la Biblioteca
- * (bk_tab = 0) o 1 si se sale de la app (el inicio ya esta en pantalla) */
+ * (bk_tab = 0), 1 si se sale de la app (el inicio ya esta en pantalla) o 2 si se cierra (atras en la raiz) */
 static int ab_run(void)
 {
-    ab_tab_init(bk_tab);
-    ab_present();
-    float vel = 0; struct pkt p; double lt_fl = 0;
+    struct pkt p; int dirty = 0, old = cur_down; const int self = app_by_id(BK_APPID); double drawn = now_ms();
+    ab_unpress(); ab_late = 0; ab_tab_init(bk_tab); ab_present(); sb_flash(&AB_PG->f);
     for (;;) {
         if (!bk_tab) return 0;
         int ch = ab_poll();
-        if (ch == 2) { nu_start_playing_t = now_ms(); ab_open_player(); ch = 1; }
+        if (ch == 2 || ab_late) { ab_late = 0; nu_start_playing_t = now_ms(); ab_open_player(); ch = 1; }
         if (ab_deb_t && now_ms() >= ab_deb_t) { ab_search_fire(); ch = 1; }
-        if (fabsf(vel) > 0.03f) {
-            double t = now_ms(); if (!lt_fl || t - lt_fl > 100) lt_fl = t - 16;
-            float dt = (float)(t - lt_fl); lt_fl = t; struct ab_pg *pg = AB_PG; pg->scroll -= vel * dt; vel *= powf(0.9975f, dt);
-            float mx = ab_maxscroll(); if (pg->scroll < 0) { pg->scroll = 0; vel = 0; } if (pg->scroll > mx) { pg->scroll = mx; vel = 0; }
-            ab_present();
-            if (!read_pkt(&p, 0)) continue;
-            vel = 0; if (p.down) { drain_until_up(); continue; }
-        } else {
-            int busy = ab_jl.pid || ab_jm.pid || ab_jt.pid || ab_play_id || ab_deb_t || ab_res_state == 1 || ab_cur_state == 1 || (ab_ds.alive && !strcmp(ab_ds.state, "dl"));
-            int anim = (ab_res_state == 1 && AB_PG->kind == AP_STORE) || ab_play_id || (ab_nqueued && AB_PG->kind == AP_BOOK && !ab_paused) || (ab_np_ok && ab_np.playing && AB_PG->kind == AP_BOOK) || ab_anim_hint || now_ms() < ab_fading;
-            if (ch || anim || now_ms() < toast_until + 40) { ab_present(); }
-            if (!read_pkt(&p, now_ms() < ab_fading ? 16 : anim ? 80 : busy ? 100 : 400)) continue;
-        }
-        if (!p.down) continue;
+        const int keys = ab_searching && !kb_off, spin = ab_spins(), busy = ab_jl.pid || ab_jm.pid || ab_jt.pid || ab_deb_t || ab_res_state == 1 || ab_cur_state == 1 || (ab_ds.alive && !strcmp(ab_ds.state, "dl"));
+        struct fling *f = ab_lim(); const int roll = fl_step(f) | (now_ms() < ab_fading);
+        if (ch || dirty || roll || (spin && now_ms() - drawn > 70) || (!keys && sb_active(f) && !sb_fade(fr0, f))) { ab_present(); dirty = 0; drawn = now_ms(); }
+        const int tmo = spin ? 80 : busy ? 100 : 400;
+        if (!read_pkt(&p, roll ? 0 : keys ? tmo : sb_wait(f, tmo))) continue;
+        if (!p.down || old) { old = p.down; continue; }
         if (ab_searching) kb_map(&p);
-        int sx = p.x, sy = p.y; double ts = now_ms();
-        /* teclado de la busqueda */
-        if (ab_searching && !kb_off && sy >= KB_Y) {
+        const int sx = p.x, sy = p.y; int idx = -1, k, r = LT_TAP;
+        if (keys && sy >= KB_Y) {                 /* teclado de la busqueda */
             char before[128]; snprintf(before, sizeof before, "%s", ab_eb.b);
-            int r = kb_touch(&p, &ab_eb, fr0, ab_kb_redraw, 0);
-            if (strcmp(before, ab_eb.b)) { ab_deb_t = now_ms() + 400; ab_present(); }
-            if (r == K_ENTER) { kb_hide(); ab_search_fire(); ab_present(); }
-            if (r == K_HOME) { sy -= kb_pg; kb_hide(); ab_render(fr0); if (own_home_gesture(sx, sy, app_by_id(BK_APPID))) return 1; ab_present(); }   /* inicio con el teclado abierto */
+            r = kb_touch(&p, &ab_eb, fr0, ab_kb_redraw, 0);
+            if (strcmp(before, ab_eb.b)) { ab_deb_t = now_ms() + 400; dirty = 1; }
+            if (r == K_ENTER) { kb_hide(); ab_search_fire(); dirty = 1; }
+            if (r == K_HOME) { const int hy = sy - kb_pg; kb_hide(); ab_render(fr0); if (own_home_gesture(sx, hy, self)) return 1; dirty = 1; old = cur_down; }   /* inicio con el teclado abierto */
             continue;
         }
-        int tabhit = -1, idx = -1, k = H_NONE;
-        if (sy >= YB(456)) {   /* desde abajo: inicio; si no sube, es un toque en la barra de pestanas */
-            int up = 0; double tw = now_ms();
-            while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); if (sy - cur_y > 12) up = 1; }
-            if (up) { if (ab_searching && !kb_off) kb_hide(); ab_render(fr0); if (own_home_gesture(sx, sy, app_by_id(BK_APPID))) return 1; ab_present(); continue; }
-            while (cur_down && read_pkt(&p, 1000)) {}
-            int i2; if (ab_hit_at(sx, sy, &i2) == H_TAB) tabhit = i2; else continue;
-        }
-        if (tabhit < 0 && back_zone(sx, sy)) {        /* en la raiz de la pestana: salir de la app */
-            ab_render(fr0);
-            int bk = app_back_gesture(sx, sy);
-            if (bk > 0 && ab_spn[bk_tab] <= 1) return 2;
-            if (bk > 0) { ab_pop(1); continue; }
-            if (bk < 0) continue;
-        }
-        if (tabhit < 0) {
-            k = ab_hit_at(sx, sy, &idx);
-            if (k == H_TAB) { while (cur_down && read_pkt(&p, 3000)) {} tabhit = idx; }
-        }
-        if (tabhit >= 0) {
-            if (tabhit == bk_tab) {   /* otra vez la misma pestana: al principio */
+        dirty = 1; k = ab_hit_at(sx, sy, &idx);
+        if (keys) {                               /* the results over the keyboard: a drag takes them, and it leaves while they follow the finger (iOS) */
+            const int list = sy >= ab_top(), bk = back_zone(sx, sy) ? app_back_gesture(sx, sy) : 0; int mv;
+            if (bk) { if (bk > 0) ab_search_end(); old = cur_down; continue; }
+            fl_press(f, sy);
+            while (!(mv = abs(cur_y - sy) > 8) && cur_down && read_pkt(&p, 3000)) {}
+            if (mv && list) {
+                if (ab_deb_t) { ab_search_fire(); ab_render(fr0); fl_press(ab_lim(), sy); }
+                struct ltouch lt = { .f = f, .draw = ab_lit, .anim = ab_held_anim }; ab_down_k = H_NONE; ls_drag_kb(&lt, cur_y > sy ? sy + 8 : sy - 8, 0);
+            } else fl_stop(f);
+            old = cur_down; if (mv || cur_down) continue;
+            if (k != H_NONE) { ab_press_k = k; ab_press_i = idx; ab_present(); msleep(40); }
+        } else if (sy >= AB_TABY) {               /* la barra de pestanas: cambia al bajar el dedo (iOS) */
+            if (sy >= YB(456)) {                  /* in its lower strip the finger may be going home: first see that it does not rise */
+                int up = 0; double tw = now_ms();
+                while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); up = sy - cur_y > 12; }
+                if (up) { ab_render(fr0); if (own_home_gesture(sx, sy, self)) return 1; old = cur_down; continue; }
+            }
+            if (k == H_TAB && idx != bk_tab) {
+                ls_rest(f); bk_tab = idx; if (!bk_tab) return 0;
+                ab_tab_init(bk_tab); ab_present(); sb_flash(&AB_PG->f);
+            } else if (k == H_TAB) {              /* otra vez la misma pestana: a su raiz, y alli al principio */
                 if (ab_spn[bk_tab] > 1) { while (ab_spn[bk_tab] > 2) ab_spn[bk_tab]--; ab_pop(1); }
-                else { AB_PG->scroll = 0; ab_present(); }
+                else if (f->pos > f->lo) fl_to(f, f->lo);
+            }
+            old = cur_down; continue;
+        } else {
+            const uint64_t what = ab_what(k, idx); ab_down_k = k; ab_down_i = idx;
+            const int held = k == H_CELL || k == H_DLAB || k == H_EPUB || (k == H_CATROW && idx > 0);
+            struct ltouch lt = { .f = f, .draw = ab_lit, .anim = ab_held_anim, .top = ab_top(), .bot = ab_bottom(), .self = self, .back = 1, .press = k != H_NONE, .hold = held ? 450 : 0 };
+            r = ls_touch(&lt, sx, sy); old = cur_down;
+            if (r == LT_HOME) return 1;
+            if (r == LT_BACK) {
+                ab_unpress();
+                if (AB_PG->kind == AP_STORE && ab_searching) ab_search_end();         /* out of the search */
+                else if (ab_spn[bk_tab] <= 1) return 2;                               /* en la raiz de la pestana: salir de la app */
+                else ab_pop(1);
                 continue;
             }
-            if (ab_searching && !kb_off) kb_hide();
-            bk_tab = tabhit;
-            if (!bk_tab) return 0;
-            ab_tab_init(bk_tab); ab_press_k = H_NONE; ab_present();
-            continue;
-        }
-        ab_press_k = k; ab_press_i = idx;
-        if (k != H_NONE) ab_present();
-        int moved = 0, ly = sy, longp = 0; double lt = ts; struct ab_pg *pg = AB_PG; float s0 = pg->scroll; vel = 0;
-        while (cur_down) {
-            int got = read_pkt(&p, 30);
-            if (got && !p.down) break;
-            if (abs(cur_y - sy) > 8 || abs(cur_x - sx) > 12) {
-                if (!moved && ab_searching && !kb_off) { ab_press_k = H_NONE; kb_hide(); }
-                moved = 1;
+            if ((r != LT_TAP && r != LT_HOLD) || what != ab_what(k, idx)) { ab_unpress(); continue; }
+            if (k == H_CELL && r == LT_TAP) {     /* los tres puntos de la celda: menu */
+                int x, y; ab_cell_xy(idx, fl_px(f), &x, &y);
+                if (sy > y + AB_GW + 14 && sx > x + AB_GW - 34) r = LT_HOLD;
             }
-            if (moved) {
-                ab_press_k = H_NONE;
-                double t = now_ms(); if (t > lt) { vel = 0.6f * vel + 0.4f * (cur_y - ly) / (float)(t - lt); ly = cur_y; lt = t; }
-                float mx = ab_maxscroll(); pg->scroll = s0 - (cur_y - sy); if (pg->scroll < 0) pg->scroll = 0; if (pg->scroll > mx) pg->scroll = mx;
-                ab_present();
-            } else if ((k == H_CELL || k == H_DLAB || k == H_EPUB || k == H_CATROW) && now_ms() - ts > 450) { longp = 1; break; }
+            if (r == LT_HOLD) { ab_unpress(); if (k == H_EPUB) gut_row_menu(idx); else ab_cell_menu(idx); old = cur_down; continue; }
+            if (k == H_NONE && sy < ab_top() && f->pos > f->lo) fl_to(f, f->lo);      /* the title, like the status bar: to the top */
         }
-        if (moved) { if (now_ms() - lt > 60) vel = 0; lt_fl = 0; continue; }
-        vel = 0;
-        ab_press_k = H_NONE; ab_press_i = -1;
-        if (longp) { while (cur_down && read_pkt(&p, 3000)) {} if (k == H_EPUB) gut_row_menu(idx); else ab_cell_menu(idx); continue; }
-        if (k == H_CELL) {   /* los tres puntos de la celda: menu */
-            int x, y; ab_cell_xy(idx, pg->scroll, &x, &y);
-            if (sy > y + AB_GW + 14 && sx > x + AB_GW - 34) { ab_cell_menu(idx); continue; }
-        }
-        if (k == H_NONE) { ab_present(); continue; }
-        ab_tap(k, idx);
+        if (k == H_NONE) continue;
+        if (!(k == H_ROW || k == H_CELL || k == H_DLAB || k == H_FROW || k == H_LANG || k == H_CAT)) ab_unpress();       /* what opens another page leaves its row lit under it */
+        ab_tap(k, idx); ab_unpress(); old = cur_down;
         if (ab_gone) { ab_gone = 0; return 1; }   /* se salio al inicio desde el lector */
-        if (!bk_tab) return 0;
-        ab_present();
     }
 }

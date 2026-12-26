@@ -123,7 +123,7 @@ Last.fm/ListenBrainz scrobbling and Podcasts are being built in parallel tracks.
 | Bluetooth pair/connect/rename/forget, codecs, codec colours | have | `wireless.inc.c`, status bar codec pill |
 | BT volume sync | have (HiBy) | HiBy's AVRCP |
 | Bluetooth receiver (sink) | partial | HiBy has `hiby_bt_input.view`; no ByOS page found |
-| AirPods battery / noise modes | have (more brands) | Headphones app (`buds*.inc.c`: Apple, Samsung, Sony, Nothing, Soundcore, …) |
+| AirPods battery / noise modes | have (more brands) | Settings > Headphones (`buds*.inc.c`: Apple, Samsung, Sony, Nothing, Soundcore, …) |
 | AirPlay receiver | have | `'S'` `airplay` |
 | DLNA renderer | have | `'S'` `dlna` |
 | Wi-Fi transfer (browser file manager) | missing (feasible, L) | Rank 7; ByOS Sync covers desktop transfer |
@@ -176,7 +176,7 @@ Last.fm/ListenBrainz scrobbling and Podcasts are being built in parallel tracks.
   It is reused for 30 days and searched line by line, so it is never loaded into memory.
 - **Matching.** Matching ignores case and spaces ("hd600" finds "Sennheiser HD 600"). Ranking:
   exact name first, then oratory1990, crinacle, Rtings, then shorter names.
-- **Starting query.** The search starts from the connected headphones' model (Headphones app),
+- **Starting query.** The search starts from the connected headphones' model (Settings > Headphones),
   or from the BlueZ device name.
 - **Picking a profile.**
   1. `…/Name%20ParametricEQ.txt` is downloaded.

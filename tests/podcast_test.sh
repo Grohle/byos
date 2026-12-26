@@ -25,5 +25,5 @@ gcc $CF -Isrc -o $B/podcast_e2e tests/podcast_e2e.c -lpthread
 PORT=$((20000 + RANDOM % 20000))
 python3 tests/podcast_server.py $PORT & SRV=$!
 trap 'kill $SRV 2>/dev/null || true' EXIT
-sleep 0.7
+for i in $(seq 1 100); do (exec 3<>/dev/tcp/127.0.0.1/$PORT) 2>/dev/null && break; sleep 0.1; done      # the server is up (a busy PC needs more than a moment)
 PD_NETBIN=$B/hibynet PD_BASE=http://127.0.0.1:$PORT $B/podcast_e2e

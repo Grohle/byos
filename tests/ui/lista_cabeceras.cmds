@@ -1,0 +1,109 @@
+# Settings pages whose head is drawn by a function of theirs, or that have none: pulled as far as the finger goes past both
+# ends (the QR of a link, Software Update, Back up, Scrobbling and its two services, ByOS Sync)
+wait 300
+tap 53 74
+wait 900
+tap 160 390
+wait 900
+tap 160 142
+wait 900
+down 160 420
+move 160 100 80
+up
+wait 1900
+tap 160 262
+wait 900
+rec qr
+down 160 100
+move 160 470 200
+wait 150
+shot 01_qr_arriba
+up
+wait 700
+down 160 440
+move 160 96 200
+wait 150
+shot 02_qr_abajo
+up
+wait 700
+stop
+tap 40 62
+wait 800
+tap 40 62
+wait 800
+tap 160 186
+wait 900
+down 160 100
+move 160 470 160
+wait 100
+shot 03_actualizar
+up
+wait 700
+tap 40 62
+wait 800
+down 160 420
+move 160 100 80
+up
+wait 1900
+tap 160 400
+wait 900
+down 160 100
+move 160 470 160
+wait 100
+shot 04_copia
+up
+wait 700
+tap 40 62
+wait 800
+tap 40 62
+wait 800
+down 160 420
+move 160 100 60
+up
+wait 2200
+tap 160 328
+wait 900
+rec scrobbling
+down 160 100
+move 160 470 200
+wait 100
+shot 05_scrobbling
+up
+wait 700
+down 160 440
+move 160 96 100
+wait 100
+up
+wait 1200
+stop
+shot 06_scrobbling_fin
+tap 160 288
+wait 900
+down 160 100
+move 160 470 160
+wait 100
+shot 07_listenbrainz
+up
+wait 700
+down 160 440
+move 160 96 100
+up
+wait 1300
+shot 08_listenbrainz_fin
+tap 40 62
+wait 800
+tap 40 62
+wait 800
+tap 160 372
+wait 900
+down 160 100
+move 160 470 160
+wait 100
+shot 09_sync
+up
+wait 700
+down 160 440
+move 160 96 100
+up
+wait 1300
+shot 10_sync_fin

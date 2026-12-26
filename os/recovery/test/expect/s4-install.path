@@ -1,0 +1,10 @@
+main boot
+main hiby
+main kernel
+main rom
+rom rom:ByOS/payload
+rom rom:ByOS/payload.alpha4
+rimg rinstall
+confirm-rinstall cancel
+confirm-rinstall yes
+= action rinstall ByOS/payload.alpha4

@@ -1,0 +1,37 @@
+# The card is lent to the computer, which does not let it go; a phone asks to be paired inside an app (sync.inc.c)
+wait 300
+tap 53 90
+wait 2000
+rec emparejar
+set sas 482913
+wait 900
+shot 01_emparejar
+set sas 0
+wait 900
+stop
+set sas 105577
+wait 900
+rec permitir
+tap 226 332
+wait 900
+stop
+shot 02_en_app
+rec volver
+down 160 476b
+move 160 200b 120
+up
+wait 1500
+stop
+shot 03_inicio
+set hiby 1
+wait 400
+set usb 1
+wait 700
+rec usb
+set usb 2
+wait 900
+shot 04_usb
+tap 160 330
+wait 900
+stop
+shot 05_usb_fuera

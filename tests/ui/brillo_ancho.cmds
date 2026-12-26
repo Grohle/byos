@@ -1,0 +1,21 @@
+# Control Centre with the wide player: the brightness slider is at the right edge, over the Bluetooth module
+set wide 1
+wait 300
+down 80 4
+move 80 260 260
+up
+wait 700
+shot 01_abierto
+rec brillo
+down 274 150
+move 274 100 300
+shot 02_arrastre_medio
+move 274 40 200
+shot 03_arrastre_arriba
+move 274 260 500
+shot 04_arrastre_abajo
+move 274 150 300
+up
+wait 500
+stop
+shot 05_suelto

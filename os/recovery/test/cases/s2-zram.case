@@ -1,0 +1,15 @@
+# Stage 2 only: Kernel has no image list yet. "play" on the compressed memory row asks for the
+# next size; the menu reopens on the same row.
+use stage1
+use stage2
+decision action zram 32
+[keys]
+key down 2
+expect main kernel
+key play
+expect kernel zram
+shot 20-kernel-etapa-2
+key play
+[pos-after]
+0||kernel|0
+3||zram|0

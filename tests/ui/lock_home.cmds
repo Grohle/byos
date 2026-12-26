@@ -1,0 +1,62 @@
+# the lock screen from the home screen: off, on, a swipe that is not enough, open (no code); then with a code: wrong, right
+set lock 1
+wait 300
+shot 00_home
+set blank 1
+wait 1500
+shot 01_dark
+set blank 0
+shot 02_first_light
+wait 400
+shot 03_locked
+rec 04_short_swipe
+down 160 440
+move 160 395 120
+hold 80
+shot 05_dragging
+move 160 420 60
+up
+wait 500
+stop
+shot 06_back
+rec 07_open
+down 160 440
+move 160 250 160
+up
+wait 700
+stop
+shot 08_home_again
+# a code
+set pin 1234
+set blank 1
+wait 700
+set blank 0
+wait 400
+down 160 440
+move 160 250 160
+up
+wait 500
+shot 10_pad
+tap 70 178
+wait 120
+shot 11_one_digit
+tap 160 178
+wait 100
+tap 250 178
+wait 100
+tap 250 178
+wait 60
+shot 12_wrong
+wait 500
+shot 13_wrong_rest
+tap 70 178
+wait 100
+tap 160 178
+wait 100
+tap 250 178
+wait 100
+rec 14_right
+tap 70 250
+wait 900
+stop
+shot 15_open

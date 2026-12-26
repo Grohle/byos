@@ -1,0 +1,8 @@
+use all
+use card
+decision action verify
+[keys]
+key down 4
+key play
+expect repair verify
+key play

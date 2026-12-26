@@ -1,0 +1,88 @@
+# Settings > Pantalla de bloqueo: the switch, a code (first two that do not match), the panel goes off in the middle
+# of that page (it comes back pixel by pixel), when the code is asked, the wallpaper page, and the code taken away
+tap 52 92
+wait 900
+down 160 400
+moves 160 250 300
+hold 80
+up
+wait 700
+shot 01_root
+tap 160 380
+wait 700
+shot 02_page
+tap 270 334
+wait 500
+shot 03_on
+down 160 400
+moves 160 180 300
+hold 80
+up
+wait 700
+shot 04_page_end
+# the code: 4 digits
+tap 160 338
+wait 600
+shot 05_sheet
+tap 160 346
+wait 500
+shot 06_new
+tap 70 178
+wait 80
+tap 70 178
+wait 80
+tap 70 178
+wait 80
+tap 70 178
+wait 1000
+shot 07_again
+tap 70 178
+wait 80
+tap 70 178
+wait 80
+tap 70 178
+wait 80
+tap 160 178
+wait 1000
+shot 08_do_not_match
+tap 70 178
+wait 80
+tap 160 178
+wait 80
+tap 250 178
+wait 80
+tap 70 250
+wait 1000
+tap 70 178
+wait 80
+tap 160 178
+wait 80
+tap 250 178
+wait 80
+tap 70 250
+wait 1000
+shot 09_code_on
+wait 2000
+shot 10_page_before
+set blank 1
+wait 900
+set blank 0
+wait 300
+shot 11_locked
+down 160 440
+move 160 250 160
+up
+wait 400
+tap 70 178
+wait 80
+tap 160 178
+wait 80
+tap 250 178
+wait 80
+rec 12_opening
+tap 70 250
+wait 700
+stop
+shot 13_page_after
+wait 700
+shot 14_page_later

@@ -1,0 +1,21 @@
+# the lock screen with whatever lock.conf says: with music and without, and the code pad
+set play 1
+wait 1200
+set blank 1
+wait 700
+set blank 0
+wait 1000
+shot 01_music
+set play 0
+set pin 1234
+wait 700
+set blank 1
+wait 700
+set blank 0
+wait 1000
+shot 02_paused
+down 160 440
+move 160 240 160
+up
+wait 900
+shot 03_pad

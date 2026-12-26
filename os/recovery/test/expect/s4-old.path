@@ -1,0 +1,14 @@
+main boot
+main hiby
+main kernel
+main rom
+rom rom:ByOS/payload
+rom rom:ByOS/payload.alpha4
+rom rom:ByOS/ota/previous/payload
+rimg -
+main rom
+main kernel
+main hiby
+main boot
+leave-boot -
+= boot

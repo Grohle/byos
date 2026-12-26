@@ -18,10 +18,10 @@
 #include <unistd.h>
 #define W 320
 #define H 480
+#define HM_SB_H 30
 #define NP_COVER 160
 struct sprite { int w, h; uint16_t *rgb; uint8_t *a; };
-static inline uint16_t rgb(int r, int g, int b) { return (uint16_t)((r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)); }
-static inline uint16_t dim565(uint16_t p, int k) { unsigned r = (p >> 11) * k >> 5, g = ((p >> 5) & 63) * k >> 5, b = (p & 31) * k >> 5; return (uint16_t)(r << 11 | g << 5 | b); }
+#include "sx_px.inc"                    /* rgb, dim565, dim_buf: the real ones */
 static inline uint16_t mix565(uint16_t c, uint16_t d, unsigned a)
 {
     unsigned na = 255 - a;
@@ -34,7 +34,9 @@ static int load_sprite(const char *n, struct sprite *s) { (void)n; (void)s; retu
 static void blit(uint16_t *d, const struct sprite *s, int x, int y, int k, int a) { (void)d; (void)s; (void)x; (void)y; (void)k; (void)a; }
 static void draw_toast(uint16_t *d) { (void)d; }
 static void sp_icon(uint16_t *d, int x, int y, int ic) { (void)d; (void)x; (void)y; (void)ic; }
-static float sw_pos(const int *iv) { return *iv ? 1.f : 0.f; }
+static void draw_badge(uint16_t *d, float cx, float cy, float k, int n) { (void)d; (void)cx; (void)cy; (void)k; (void)n; }
+static const char *v_news(void) { return 0; }
+#include "motion.inc.c"
 static int ss_sel_y = -1;
 #include "i18n.inc.c"
 #include "text.inc.c"
@@ -53,7 +55,7 @@ static int draw_text_chk(uint16_t *d, int x, int base, const char *s, int size, 
 #define AEQ_BUNDLE "shell/autoeq"                /* the profiles that ship inside ByOS (tools/autoeq_bundle.py) */
 #include "autoeq.inc.c"
 /* Battery page: the real page_power with its rows; the pw_* it calls are not run here */
-enum { PW_SAVE, PW_NORMAL, PW_PERF };
+enum { PW_SAVE, PW_NORMAL };
 static int pw_mode = PW_NORMAL, pw_nocharge, pw_limit, lcd_hz = 45;
 static void pw_apply(void) {} static void pw_set_nocharge(int v) { (void)v; } static void pw_set_limit(int v) { (void)v; } static void lcd_apply(void) {} static void pw_save(void) {}
 #define ROW(t, ty, iv, op, no, f, v, g) (struct srow){ t, ty, iv, op, no, f, v, g }
@@ -108,7 +110,7 @@ static void save(const char *name)
     static unsigned char px[W * H * 3];
     for (int i = 0; i < W * H; i++) { uint16_t p = fb[i]; px[i * 3] = (unsigned char)((p >> 11) * 255 / 31); px[i * 3 + 1] = (unsigned char)(((p >> 5) & 63) * 255 / 63); px[i * 3 + 2] = (unsigned char)((p & 31) * 255 / 31); }
     char p[300]; snprintf(p, sizeof p, "%s/%s_%s.png", outdir(), cur_lang, name);
-    stbi_write_png(p, W, H, 3, px, W * 3);
+    stbi_write_png(p, W, H, 3, px, W * 3); fake_ms += 2000;      /* the next picture, 2 s later: the knobs are where they go */
 }
 static void fake_status(void)
 {
@@ -168,7 +170,7 @@ static void music_shot(int kind, const char *title, float scroll, const char *na
         pg.kind = kind; snprintf(pg.title, sizeof pg.title, "%s", title); mu_build(&pg); p = &pg;
         mu_st[0] = &lib; mu_st[1] = &pg; mu_sp = 1;
     } else { mu_st[0] = &lib; mu_sp = 0; }
-    p->scroll = scroll;
+    p->f.pos = scroll;
     memset(fb, 0, sizeof fb);
     mu_render(fb, p, 0);
     save(name);

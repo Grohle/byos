@@ -1,0 +1,12 @@
+# Opened by the one-shot marker (a test from the PC): left alone, the normal start goes on.
+use stage1
+decision idle timeout
+ends-at 20000
+[state]
+reason=once
+idle=20
+[keys]
+sleep 5200
+shot 08-principal-entrada-por-marca
+sleep 20000
+shot 93-nadie-pulso-arranque-normal

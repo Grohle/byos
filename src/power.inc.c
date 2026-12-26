@@ -4,7 +4,8 @@
  *
  *  Ahorro:       pantalla a 30 Hz (30 fps), brillo como mucho 40, vm.dirty_expire 60 s
  *  Normal:       44 fps (el maximo del panel), brillo del usuario, 30 s
- *  Rendimiento:  sin topes; con LCD_CLOCK_CHANGES 0 la pantalla sigue a 45 Hz (como Normal)
+ * ("Rendimiento" se quito en la 1.2.8, a peticion del dueno: era igual que Normal desde que el reloj
+ *  del LCD no se toca, y antes de eso solo dio errores. Un modo 2 guardado se lee como Normal.)
  *
  * Solo USB: el AXP2101 deja de cargar (axp_battery/charger = 0) y el aparato se alimenta
  * del USB. El driver vuelve a activar la carga ~5 s despues de cada enchufado, y "cat
@@ -18,7 +19,7 @@
 #define BL_PATH "/sys/class/backlight/backlight_pwm0/brightness"
 #define CHG_PATH "/sys/class/power_supply/axp_battery/charger"
 #define USB_ONLINE "/sys/class/power_supply/usb/online"
-enum { PW_SAVE, PW_NORMAL, PW_PERF };
+enum { PW_SAVE, PW_NORMAL };
 static int pw_mode = PW_NORMAL, pw_nocharge, pw_user_bl = -1;
 static void lcd_apply(void); static int lcd_hz;
 /* refresco en reposo: sin tocar la pantalla 1,5 s se baja al minimo viable; cualquier toque o
@@ -44,6 +45,7 @@ static int sysfs_put(const char *p, int v)
     char b[24]; int n = snprintf(b, sizeof b, "%d\n", v), f = open(p, O_WRONLY); if (f < 0) return -1;
     int r = (int)write(f, b, n); close(f); return r == n ? 0 : -1;
 }
+static int pw_mode_ok(int v) { return v == PW_SAVE ? PW_SAVE : PW_NORMAL; }   /* saved by an older ByOS: 2 = Performance */
 static void pw_save(void)
 {
     FILE *f = fopen(POWER_CONF ".tmp", "w"); if (!f) return;
@@ -52,7 +54,7 @@ static void pw_save(void)
 }
 static void pw_apply(void)
 {
-    lcd_hz = pw_mode == PW_PERF ? 48 : pw_mode == PW_SAVE ? 30 : 45; lcd_apply();      /* Ahorro 30, Normal 45, Rendimiento 48,7 Hz (60 Hz: rayas, fuera de especificacion) */
+    lcd_hz = pw_mode == PW_SAVE ? 30 : 45; lcd_apply();      /* Ahorro 30, Normal 45 Hz (48,7 y 60 Hz: fuera de especificacion) */
     int bl = sysfs_get(BL_PATH, -1);
     if (pw_mode == PW_SAVE) {
         if (bl > 40) { pw_user_bl = bl; sysfs_put(BL_PATH, 40); }
@@ -75,14 +77,14 @@ static void pw_load(void)
 {
     FILE *f = fopen(POWER_CONF, "r"); char k[32]; int v;
     while (f && fscanf(f, "%31s %d", k, &v) == 2) {
-        if (!strcmp(k, "mode") && v >= 0 && v <= 2) pw_mode = v;
+        if (!strcmp(k, "mode")) pw_mode = pw_mode_ok(v);
         else if (!strcmp(k, "nocharge")) pw_nocharge = v != 0;
         else if (!strcmp(k, "user_bl")) pw_user_bl = v;
         else if (!strcmp(k, "limit")) pw_limit = v == 80 || v == 85 || v == 90 ? v : 0;
         else if (!strcmp(k, "lcd_hz")) lcd_hz = v == 60 ? 60 : 45;
     }
     if (f) fclose(f);
-    lcd_hz = pw_mode == PW_PERF ? 48 : pw_mode == PW_SAVE ? 30 : 45;
+    lcd_hz = pw_mode == PW_SAVE ? 30 : 45;
     if (pw_mode == PW_SAVE) pw_apply();
     lcd_apply();
 }
@@ -123,7 +125,7 @@ static void pw_frame_cap(void)
     if (pw_mode == PW_SAVE) { double w = last + 33.3 - now_ms(); if (w > 0 && w < 40) msleep((int)w); }
     last = now_ms();
 }
-static const char *pw_name(int m) { return m == PW_SAVE ? "Ahorro" : m == PW_PERF ? "Rendimiento" : "Normal"; }
+static const char *pw_name(int m) { return m == PW_SAVE ? "Ahorro" : "Normal"; }
 
 /* ------------------------------------------------------------------ frecuencia de la pantalla
  * El panel (ST77903) se barre continuamente desde la DDR; HiBy lo configura a 45 Hz
@@ -132,7 +134,7 @@ static const char *pw_name(int m) { return m == PW_SAVE ? "Ahorro" : m == PW_PER
  * esperar a que BUSY se limpie y quitar CE. El driver puede restaurarlo al encender la
  * pantalla: pw_tick lo comprueba cada segundo y lo reaplica. docs/research_60fps.md */
 #define LPCDR_PHYS 0x10000064u
-static int lcd_hz = 45;                   /* 30 (Ahorro), 45 (de serie) o 60 (Rendimiento) */
+static int lcd_hz = 45;                   /* 30 (Ahorro) o 45 (de serie) */
 static volatile uint32_t *lpcdr;
 static uint32_t hz_div(int hz) { return hz >= 60 ? 0x17 : hz >= 48 ? 0x1d : hz <= 20 ? 0x48 : hz <= 24 ? 0x3c : hz <= 30 ? 0x30 : 0x20; }   /* MPLL/(div+1): 60,9 / 44,3 / 29,8 / 24,0 / 19,8 Hz */
 static int lcd_want_hz(void)

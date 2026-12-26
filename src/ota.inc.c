@@ -110,7 +110,7 @@ static int ota_pm;
 static struct ota_info ota_ui;      /* copy of ota_st.info for this frame (page_ota) */
 static void ota_mb(long long b, char *o, int cap) { snprintf(o, cap, b >= 1 << 20 ? "%.1f MB" : "%.0f KB", b >= 1 << 20 ? b / 1048576.0 : b / 1024.0); }
 static const char *v_ota_inst(void) { return ota_st.installed[0] ? ota_st.installed : v_version(); }
-static const char *v_ota_fw(void) { return ota_st.firmware[0] ? ota_st.firmware : "?"; }
+static const char *v_ota_last(void) { return ota_st.have_info ? ota_ui.version : ota_st.state == OS_CHECKING ? "…" : "—"; }   /* the newest one on GitHub, as of the last check */
 static const char *v_ota_size(void) { ota_mb(ota_ui.size, ota_v[0], sizeof ota_v[0]); return ota_v[0]; }
 static const char *v_ota_prog(void)
 {
@@ -159,13 +159,14 @@ static void ota_changelog_ui(char *o, int cap)
     ota_changelog(ota_st.json, lang_code(), o, cap);
     pthread_mutex_unlock(&ota_st.mu);
 }
-/* the page starts a silent load (re-verifies the saved JSON) when opened: a tap waits for it */
+/* a tap goes before whatever runs in silence (the saved result being read, a check nobody asked for) */
 static int ota_start_ui(int op)
 {
-    for (double t0 = now_ms(); ota_st.busy && ota_op == OTA_OP_LOAD && now_ms() - t0 < 3000; ) { msleep(20); st->shell_beat++; }
+    if (ota_st.busy && ota_st.bg) ota_cancel();
+    for (double t0 = now_ms(); ota_st.busy && ota_st.bg && now_ms() - t0 < 3000; ) { msleep(20); st->shell_beat++; }
     return ota_start(op);
 }
-static void act_ota_check(void) { ota_last_op = OTA_OP_CHECK; ota_st.quiet = 0; ota_start_ui(OTA_OP_CHECK); }
+static void act_ota_check(void) { ota_last_op = OTA_OP_CHECK; ota_start_ui(OTA_OP_CHECK); }
 static int ota_pre_ok(void)   /* lo que se puede decir antes de empezar */
 {
     if (!ota_sd_ok()) { ss_alert(otr("OTA_E_NOSD"), 0, tr("Cerrar"), 0); return 0; }
@@ -200,27 +201,31 @@ static void act_ota_restart(void)
     progress_card(0, 0, -1); progress_card(otr("Reiniciando…"), 0, 1);
     sync();
     if (ota_st.restart == OTA_RS_SHELL) { lg("ota: restarting hibyshell"); exit(0); }   /* hiby_player.sh lo relanza */
-    char *argv[] = { "/sbin/reboot", 0 }; pid_t pid; posix_spawn(&pid, argv[0], 0, 0, argv, environ);
+    restart_now();
 }
-#ifdef OTA_AUTO_TICK_WIRED
-static int ota_auto_ui;
-static void apply_ota_auto(void) { ota_st.auto_on = ota_auto_ui; ota_conf_save(); }
-#endif
+static int ota_daily_ui;
+static void apply_ota_daily(void) { ota_st.daily = ota_daily_ui; ota_conf_save(); }
 
 /* canal beta: cambiarlo vuelve a buscar en el canal nuevo */
 static int ota_beta_ui;
 static void apply_ota_beta(void)
 {
     ota_st.beta = ota_beta_ui; ota_conf_save();
-    if (!ota_st.busy) { ota_last_op = OTA_OP_CHECK; ota_st.quiet = 0; ota_start_ui(OTA_OP_CHECK); }
+    if (!ota_st.busy) { ota_last_op = OTA_OP_CHECK; ota_start_ui(OTA_OP_CHECK); }
 }
 static void page_ota(struct spage *p)
 {
     *p = (struct spage){ otr("OTA_TITLE") };   /* short form: the bar title has 150 px */
-    int n = 0, s = ota_st.state, busy = ota_st.busy && ota_op != OTA_OP_LOAD;   /* the silent load does not block taps */
+    int n = 0, s = ota_st.state, busy = ota_st.busy && !ota_st.bg;   /* what runs in silence does not block taps */
+    if (s == OS_ERROR && ota_st.err == OE_NONET && ota_last_op != OTA_OP_INSTALL && !ota_st.busy) {   /* the Wi-Fi came up with the page open: go on */
+        static double t; if (now_ms() - t > 1500) { t = now_ms(); if (ota_wifi_up()) { ota_open(); s = ota_st.state; } }
+    }
+    if (s == OS_AVAILABLE && strcmp(ota_st.told, ota_st.info.version)) {   /* seen here: no notice later */
+        ota_st.tell = 0; snprintf(ota_st.told, sizeof ota_st.told, "%s", ota_st.info.version); ota_conf_save();
+    }
     pthread_mutex_lock(&ota_st.mu); ota_ui = ota_st.info; pthread_mutex_unlock(&ota_st.mu);   /* the worker may be replacing it */
     p->secs[n++] = (struct ssec){ 0, 0, { ROW("Versión instalada", R_INFO, 0, 0, 0, 0, v_ota_inst, 0),
-                                          ROW(otr("Firmware"), R_INFO, 0, 0, 0, 0, v_ota_fw, 0) }, 2 };
+                                          ROW(otr("Última versión"), R_INFO, 0, 0, 0, 0, v_ota_last, 0) }, 2 };
     struct ssec *o = &p->secs[n++]; *o = (struct ssec){ 0 };
     int with_info = ota_st.have_info && (s == OS_AVAILABLE || s == OS_PAUSED || s == OS_DOWNLOADING || s == OS_VERIFYING ||
                     s == OS_EXTRACTING || s == OS_INSTALLING || (s == OS_ERROR && ota_last_op == OTA_OP_INSTALL));
@@ -280,16 +285,14 @@ static void page_ota(struct spage *p)
         else if (s == OS_NEWER) {
             snprintf(ota_foot[0], sizeof ota_foot[0], otr("OTA_NEWER"), ota_ui.version);
             if (!busy && !ota_needs_fw()) o->rows[o->n++] = ROW(otr("Instalar de todos modos"), R_ACTION, 0, 0, 0, act_ota_downgrade, 0, 0);
-        } else if (s == OS_ERROR && !ota_st.quiet) snprintf(ota_foot[0], sizeof ota_foot[0], "%s", ota_err_text(ota_st.err));
+        } else if (s == OS_ERROR) snprintf(ota_foot[0], sizeof ota_foot[0], "%s", ota_err_text(ota_st.err));
         else snprintf(ota_foot[0], sizeof ota_foot[0], "%s", ck);
         o->footer = ota_foot[0][0] ? ota_foot[0] : 0;
     }
-#ifdef OTA_AUTO_TICK_WIRED
-    ota_auto_ui = ota_st.auto_on;
-    p->secs[n++] = (struct ssec){ 0, otr("OTA_AUTO_HELP"), { ROW(otr("Buscar automáticamente"), R_TOGGLE, &ota_auto_ui, 0, 0, apply_ota_auto, 0, 0) }, 1 };
-#endif
-    ota_beta_ui = ota_st.beta;
-    p->secs[n++] = (struct ssec){ 0, otr("OTA_BETA_HELP"), { ROW(otr("Versiones beta"), R_TOGGLE, &ota_beta_ui, 0, 0, busy ? 0 : apply_ota_beta, 0, 0) }, 1 };
+    ota_daily_ui = ota_st.daily; ota_beta_ui = ota_st.beta;
+    snprintf(ota_foot[2], sizeof ota_foot[2], "%s\n%s", otr("OTA_AUTO_HELP"), otr("OTA_BETA_HELP"));
+    p->secs[n++] = (struct ssec){ 0, ota_foot[2], { ROW(otr("Buscar automáticamente"), R_TOGGLE, &ota_daily_ui, 0, 0, apply_ota_daily, 0, 0),
+                                                    ROW(otr("Versiones beta"), R_TOGGLE, &ota_beta_ui, 0, 0, busy ? 0 : apply_ota_beta, 0, 0) }, 2 };
     if (ota_st.prev[0] && !busy && s != OS_DONE && s != OS_DOWNLOADING && s != OS_PAUSED)
         p->secs[n++] = (struct ssec){ 0, 0, { ROW(otr("Restaurar versión anterior"), R_ACTION, 0, 0, 0, act_ota_rollback, 0, 0) }, 1 };
     /* firmware completo desde la SD */
@@ -301,5 +304,25 @@ static void page_ota(struct spage *p)
     for (int i = 0; i < nfw && i < 5; i++) p->secs[n].rows[p->secs[n].n++] = ROW(fws[i].label, R_ACTION, 0, 0, 0, fw_act[i], 0, 0);
     p->nsec = n + 1;
 }
-static void ota_prep(void) { fw_scan(); ota_init(); }
+static void ota_prep(void) { fw_scan(); ota_open(); }
+static const char *v_news(void) { return ota_st.news ? "1" : 0; }
 static void nav_ota(void) { ota_prep(); open_page(page_ota, "General"); }
+
+/* ------------------------------------------------------------------ the notice "ByOS X available" (syspop.inc.c), from the daily check: once for
+ * each version; a tap opens its page */
+static int ota_note_needed(void) { return ota_st.tell && !lk_on && !ota_st.busy; }
+static char ota_note_ver[24];
+static void ota_note_ack(void)
+{
+    pthread_mutex_lock(&ota_st.mu); snprintf(ota_note_ver, sizeof ota_note_ver, "%s", ota_st.info.version); pthread_mutex_unlock(&ota_st.mu);
+    ota_st.tell = 0; snprintf(ota_st.told, sizeof ota_st.told, "%s", ota_note_ver); ota_conf_save();
+}
+static void ota_note_size(struct gcard *c) { c->w = W - 16; c->h = 68; c->r = 28; }
+static void ota_note_paint(uint16_t *d, const struct gcard *c)
+{
+    int a = app_by_id("settings"), x = c->x + 68, w = c->w - 68 - 18; char t[96]; snprintf(t, sizeof t, otr("ByOS %s disponible"), ota_note_ver);
+    if (a >= 0) blit_scaled(d, &apps[a].icon[2], c->x + 13, c->y + 12, 44, 44, 255);
+    text_bold(d, x, c->y + 31, t, text_fit(t, 16, w), 0xFFFF, w);
+    const char *s = otr("Toca para ver las novedades"); draw_text(d, x, c->y + 51, s, text_fit(s, 13, w), CARD_SUB, w, 0, H);
+}
+static int ota_note_tap(int x, int y) { (void)x; (void)y; sp_go(SET_OTA); return 1; }

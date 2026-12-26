@@ -1,0 +1,73 @@
+# Now Playing from the mini player of Music: a tap, the finger, half way and back, a flick down, caught in the air, sideways, the home gesture
+wait 300
+tap 232 419
+wait 1400
+shot 01_musica
+rec mini_toque
+tap 120 446
+wait 1000
+stop
+rec mini_cierra
+down 160 110
+move 168 300 160
+up
+wait 900
+stop
+shot 02_musica
+rec mini_dedo
+down 120 446
+move 130 300 220
+wait 60
+move 134 150 160
+up
+wait 900
+stop
+rec mini_tira_y_vuelve
+down 160 110
+move 162 220 200
+move 162 190 90
+up
+wait 900
+stop
+rec mini_cierra_despacio
+down 160 110
+move 162 330 520
+wait 120
+up
+wait 900
+stop
+rec mini_no_llega
+down 120 446
+move 124 396 160
+move 124 420 120
+up
+wait 900
+stop
+rec mini_coge
+tap 120 446
+wait 130
+down 160 300
+wait 160
+move 160 380 200
+wait 120
+move 160 440 80
+up
+wait 900
+stop
+shot 03_musica
+rec mini_de_lado
+down 120 446
+move 200 448 160
+up
+wait 500
+stop
+tap 120 446
+wait 1200
+rec mini_al_inicio
+down 160 476
+move 168 380 160
+move 176 300 90
+up
+wait 1200
+stop
+shot 04_inicio

@@ -23,6 +23,8 @@
 #define W 320
 #define H 480
 #define HM_FRAME_BYTES (W * H * 2)
+#define HM_SB_H 30
+#define YB(y) ((y) + (H - 480))
 extern char **environ;
 struct sprite { int w, h; uint16_t *rgb; uint8_t *a; };
 static double fake_now = 100000;
@@ -55,7 +57,19 @@ static void progress_card(const char *t, const char *s, double f) { (void)t; (vo
 static int run_capture(char *const argv[], char *buf, int cap) { (void)argv; (void)buf; (void)cap; return -1; }
 static int action_sheet(const char *t, const char **o, int n, int d) { (void)t; (void)o; (void)n; (void)d; return -1; }
 static int line_edit(const char *t, const char *h, char *b, int c) { (void)t; (void)h; (void)b; (void)c; return 0; }
+static int le_accepted;
 static int image_picker(char *o, int c) { (void)o; (void)c; return 0; }
+/* the lists move with the shell's own modules; nobody touches them here */
+static int dirty_y0, dirty_y1;
+static void present_rows(int y0, int y1) { (void)y0; (void)y1; }
+static int own_home_gesture(int sx, int sy, int self) { (void)sx; (void)sy; (void)self; return 0; }
+static int back_zone(int sx, int sy) { (void)sx; (void)sy; return 0; }
+static int app_back_gesture(int sx, int sy) { (void)sx; (void)sy; return 0; }
+#include "motion.inc.c"
+#include "scrollbar.inc.c"
+static void page_slide(const uint16_t *u, const uint16_t *t, int from, int to, void (*f)(const uint16_t *, const uint16_t *, int)) { (void)u; (void)t; (void)from; (void)to; (void)f; }
+static void fs_slide_frame(const uint16_t *u, const uint16_t *t, int off) { (void)u; (void)t; (void)off; }
+static void fs_modal(const uint16_t *u, const uint16_t *t, int dir) { (void)u; (void)t; (void)dir; }
 #define TAGBIN "/bin/false"
 #include "hibytag.h"
 int ht_read(const char *p, ht_tags *t) { (void)p; memset(t, 0, sizeof *t); return -1; }

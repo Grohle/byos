@@ -15,7 +15,7 @@
  *   runs inside every app, and from the main loop when idle). Requests that need the user (the
  *   pairing code, an update install, a rescan while music plays) open an iOS alert above
  *   whatever is on screen: a shell screen keeps its image under the dimmed alert, a HiBy screen
- *   is frozen ('C') like under the cards of syspop.inc.c and released ('R') afterwards.
+ *   is frozen ('C') like the headphones card of syspop.inc.c and released ('R') afterwards.
  * - RESCAN -> lib_post() (sysset.inc.c); UPDATE -> the OTA install of ota_net.inc.c on the files
  *   the daemon verified and staged in SD/ByOS/ota.
  * The SAS code is never logged and is wiped after the alert. */
@@ -316,7 +316,7 @@ static void sy_io(void)
 static uint16_t *sy_base; static int sy_cap;
 static int sy_ui_ok(void)
 {
-    return st && !cur_down && !present_direct && !hiby_modal && !sp_on && !hud_active && !fake_home_req && !(st->held && !st->capture);
+    return st && !cur_down && !present_direct && !hiby_modal && !(sp_on && (sp_modal || sp_cap)) && !hud_active && !fake_home_req && !(st->held && !st->capture);
 }
 static int sy_grab(void)
 {
@@ -344,67 +344,29 @@ static void sy_release(void)
 }
 /* iOS alert: title, optional big code, message, optional countdown, two buttons (no | yes).
  * Returns 1 yes, 0 no, -1 closed by *end or the deadline, -2 the screen could not be taken. */
+struct sy_al { const char *code; double until; volatile int *end; int left; };
+static void sy_al_extra(uint16_t *d, const struct al *a)      /* the code, large, and what is left to answer */
+{
+    const struct sy_al *u = a->u;
+    if (u->code) { int cw = tw_n(u->code, 40, -1); text_bold(d, a->c.x + (a->c.w - cw) / 2, a->y_mid + 46, u->code, 40, 0xFFFF, a->c.w); }
+    if (u->left > 0) { char b[16]; snprintf(b, sizeof b, "%d:%02d", u->left / 60, u->left % 60); int w = tw_n(b, 13, -1); draw_text(d, a->c.x + (a->c.w - w) / 2, a->y_foot + 18, b, 13, rgb(160, 160, 168), 0, 0, H); }
+}
+static int sy_al_tick(struct al *a)
+{
+    struct sy_al *u = (struct sy_al *)a->u; double t = now_ms();
+    player_poke();                                      /* the player's auto-lock must not turn the screen off */
+    if ((u->end && *u->end) || (u->until > 0 && t > u->until)) return -1;
+    int s = u->until > 0 ? (int)((u->until - t + 999) / 1000) : 0; if (s == u->left) return 0;
+    u->left = s; return 1;
+}
 static int sy_alert(const char *title, const char *code, const char *msg, const char *no, const char *yes, double deadline, volatile int *end)
 {
     if (sy_grab()) return -2;
-    const int aw = 270, bh = 44;
-    int th = draw_wrapped(0, 0, 0, aw - 32, title, 17, 0, 22, 0);
-    int ch = code ? 54 : 0, mh = msg ? draw_wrapped(0, 0, 0, aw - 32, msg, 13, 0, 17, 0) : 0, dh = deadline > 0 ? 20 : 0;
-    int ah = 20 + th + ch + (msg ? 4 + mh : 0) + dh + 18 + bh, ax = (W - aw) / 2, ay = (H - ah) / 2;
-    int sel = -1, res = -1, last_sec = -1, last_sel = -2;
-    double t0 = now_ms(), tc = 0;
-    struct pkt p; while (read_pkt(&p, 0)) {}
-    for (;;) {
-        double t = now_ms();
-        if (!tc && ((end && *end) || (deadline > 0 && t >= deadline))) { res = -1; tc = t; }
-        int anim = tc || t - t0 < 240;
-        int sec = deadline > 0 ? (int)((deadline - t + 999) / 1000) : 0; if (sec < 0) sec = 0;
-        if (anim || sec != last_sec || sel != last_sel) {
-            last_sec = sec; last_sel = sel;
-            float e = tc ? 1 - (float)ease_out((t - tc) / 160.0 > 1 ? 1 : (t - tc) / 160.0) : (float)ease_out((t - t0) / 220.0 > 1 ? 1 : (t - t0) / 220.0);
-            float sc = tc ? 1 : 1.12f - 0.12f * e;
-            dim_buf(fr0, sy_base, W * H, 32 - (int)(13 * e));
-            int w2 = (int)(aw * sc), h2 = (int)(ah * sc), x2 = (W - w2) / 2, y2 = (H - h2) / 2, al = (int)(250 * e);
-            if (al > 8) {
-                fill_rrect(fr0, x2, y2, w2, h2, 14, rgb(44, 44, 46), al);
-                if (e > 0.6f) {
-                    wrap_cw = aw - 32;
-                    int y = ay + 20;
-                    y += draw_wrapped(fr0, ax + 16, y - 4, aw - 32, title, 17, 0xFFFF, 22, 1);
-                    if (code) {                                    /* "815 365": large, grouped 3 + 3 */
-                        int cw = tw_n(code, 40, -1);
-                        draw_text(fr0, (W - cw) / 2, y + 42, code, 40, 0xFFFF, 0, 0, H);
-                        y += ch;
-                    }
-                    if (msg) { y += 4; y += draw_wrapped(fr0, ax + 16, y - 3, aw - 32, msg, 13, rgb(235, 235, 245), 17, 1); }
-                    wrap_cw = 0;
-                    if (dh) { char s[16]; snprintf(s, sizeof s, "%d s", sec); int sw = tw_n(s, 12, -1); draw_text(fr0, (W - sw) / 2, y + 14, s, 12, rgb(142, 142, 147), 0, 0, H); }
-                    int by = ay + ah - bh;
-                    for (int x = ax; x < ax + aw; x++) fr0[by * W + x] = rgb(70, 70, 74);
-                    for (int y3 = by; y3 < ay + ah; y3++) fr0[y3 * W + ax + aw / 2] = rgb(70, 70, 74);
-                    if (sel >= 0) fill_rrect(fr0, ax + (sel ? aw / 2 + 1 : 0), by + 1, aw / 2 - 1, bh - 1, 0, rgb(64, 64, 68), 255);
-                    int nw = tw_n(no, 17, -1); if (nw > aw / 2 - 8) nw = aw / 2 - 8;
-                    draw_text(fr0, ax + aw / 4 - nw / 2, by + 28, no, 17, rgb(10, 132, 255), aw / 2 - 8, 0, H);
-                    int yw = tw_n(yes, 17, -1); if (yw > aw / 2 - 8) yw = aw / 2 - 8;
-                    draw_text(fr0, ax + 3 * aw / 4 - yw / 2, by + 28, yes, 17, rgb(10, 132, 255), aw / 2 - 8, 0, H);
-                    draw_text(fr0, ax + 3 * aw / 4 - yw / 2 + 1, by + 28, yes, 17, rgb(10, 132, 255), aw / 2 - 8, 0, H);   /* default button: bold */
-                }
-            }
-            present();
-        }
-        if (tc && t - tc >= 160) break;
-        if (anim) continue;
-        player_poke();                                     /* the player's auto-lock must not turn the screen off */
-        if (!read_pkt(&p, 100) || !p.down) continue;
-        int x = p.x, y = p.y, by = ay + ah - bh;
-        if (y >= by && y < ay + ah && x >= ax && x < ax + aw) {
-            sel = x >= ax + aw / 2;
-            while (cur_down && read_pkt(&p, 3000)) {}
-            res = sel; tc = now_ms();
-        } else while (cur_down && read_pkt(&p, 3000)) {}
-    }
+    struct sy_al u = { code, deadline, end, 0 };
+    struct al a = { .title = title, .msg = msg, .b = { no, yes }, .nb = 2, .mid = code ? 58 : 0, .foot = deadline > 0 ? 22 : 0, .extra = sy_al_extra, .tick = sy_al_tick, .u = &u };
+    int r = al_ask(&a, sy_base);
     sy_release();
-    return res;
+    return r;
 }
 
 /* ------------------------------------------------------------------ requests from clients */
@@ -463,6 +425,7 @@ static void sy_up_begin(void)
 {
     if (ota_st.busy) {
         if (ota_op == OTA_OP_INSTALL || ota_op == OTA_OP_ROLLBACK) { SY.up_req = 0; sy_send("UPDATE_STATE 5 0 8"); return; }
+        if (ota_st.bg) ota_cancel();
         return;                                            /* a check or a load: wait for it */
     }
     SY.up_req = 0;
@@ -694,7 +657,7 @@ static void apply_sync_wifi(void)
 }
 static void page_sync_pair(struct spage *p);
 static void act_sy_reopen(void) { if (SY.ready && SY.wifi) { sy_send("PAIRING on"); SY.pair_t0 = now_ms(); } }
-static const char *v_sy_name(void) { return "HiBy R3 II"; }
+static const char *v_sy_name(void) { return HM_MODEL_NAME; }
 static const char *v_sy_addr(void) { const char *ip = sy_wlan_ip(); return ip ? ip : tr("Sin conexión Wi-Fi"); }
 static const char *v_sy_pstate(void)
 {

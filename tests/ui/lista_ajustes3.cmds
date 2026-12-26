@@ -1,0 +1,64 @@
+# Settings: a short page pulled at both ends, switches (tap, held, dragged), choice pages and the example of a gesture
+wait 300
+tap 53 74
+wait 3200
+down 160 420
+move 160 200 100
+up
+wait 1500
+tap 160 212
+wait 900
+shot 01_teclado
+rec corta
+down 160 200
+move 160 400 200
+hold 60
+up
+wait 700
+down 160 400
+move 160 200 200
+hold 60
+up
+wait 700
+stop
+rec interruptor
+tap 270 186
+wait 700
+down 270 186
+hold 400
+up
+wait 600
+stop
+rec arrastrar
+down 270 186
+move 225 186 160
+hold 150
+move 285 186 160
+hold 100
+move 225 186 100
+up
+wait 600
+stop
+shot 02_interruptor
+rec eleccion
+tap 160 142
+wait 900
+tap 160 186
+wait 500
+stop
+shot 03_eleccion
+tap 40 62
+wait 700
+tap 40 62
+wait 700
+tap 160 168
+wait 800
+shot 04_gestos
+tap 160 156
+wait 900
+rec gesto
+wait 600
+tap 160 362
+wait 900
+stop
+shot 05_gesto

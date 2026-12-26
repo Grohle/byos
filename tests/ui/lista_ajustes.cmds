@@ -1,0 +1,34 @@
+# Settings: open from its icon, pull past the top, throw to the end, catch it in flight, a short page, switches, choice pages
+wait 300
+rec abrir
+tap 53 74
+wait 900
+stop
+shot 01_raiz
+rec tirar_arriba
+down 160 200
+move 160 420 260
+hold 120
+up
+wait 900
+stop
+rec lanzar_fin
+down 160 400
+move 160 120 90
+up
+wait 2200
+stop
+shot 02_fin
+rec cazar
+down 160 160
+move 160 420 100
+up
+wait 160
+down 160 260
+hold 160
+move 160 210 160
+hold 100
+up
+wait 900
+stop
+shot 03_cazada

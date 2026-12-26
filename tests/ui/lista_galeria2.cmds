@@ -1,0 +1,67 @@
+# every way out of the gallery of widgets: its head pulled down, the cross, the list pulled down from its top, the page of
+# a widget pulled down, the swipe up from the bottom, and a pull that is not enough
+wait 300
+down 60 300
+move 270 306 120
+up
+wait 900
+down 90 110
+wait 700
+up
+wait 500
+tap 36 48
+wait 900
+rec cabeza
+down 160 60
+move 160 300 160
+up
+wait 700
+stop
+shot 01_edicion
+tap 36 48
+wait 900
+rec aspa
+tap 290 70
+wait 700
+stop
+shot 02_edicion
+tap 36 48
+wait 900
+rec lista
+down 160 200
+move 160 380 160
+up
+wait 700
+stop
+shot 03_edicion
+tap 36 48
+wait 900
+tap 160 300
+wait 900
+rec poco
+down 160 200
+move 160 280 200
+wait 100
+up
+wait 700
+stop
+shot 04_detalle
+rec detalle
+down 160 200
+move 160 400 160
+up
+wait 700
+stop
+shot 05_edicion
+tap 36 48
+wait 900
+rec inferior
+down 160 472
+move 160 300 120
+up
+wait 800
+stop
+shot 06_edicion
+tap 290 48
+wait 700
+shot 07_pagina

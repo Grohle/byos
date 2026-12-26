@@ -1,0 +1,112 @@
+# Radio: the page of genres, a list of stations that goes on loading, the search, the countries. With tests/ui_apps.sh
+wait 400
+rec abrir
+tap 195 73
+wait 1500
+stop
+shot 01_radio
+# past the top: the head goes down with the list
+rec arriba
+down 160 220
+move 160 400 200
+hold 100
+up
+wait 900
+stop
+rec final
+down 160 400
+move 160 200 80
+up
+wait 700
+down 160 400
+move 160 200 60
+up
+wait 1600
+stop
+shot 02_final
+rec estado
+tap 160 12
+wait 1200
+stop
+# a genre: the page comes in; more stations arrive while it moves
+rec entrar
+tap 160 372
+wait 1300
+stop
+rec mas
+down 160 400
+move 160 150 60
+up
+wait 1000
+down 160 400
+move 160 150 60
+up
+wait 300
+down 160 300
+hold 200
+up
+wait 800
+stop
+shot 03_emisoras
+rec atras
+down 4 240
+move 150 242 160
+up
+wait 700
+stop
+# the search: in with the keyboard, Cancel, results that follow the finger
+rec buscar
+tap 160 100
+wait 700
+stop
+rec cancelar
+tap 290 55
+wait 700
+stop
+tap 160 100
+wait 700
+tap 20 325b
+wait 100
+tap 60 325b
+wait 1500
+shot 04_resultados
+rec buscar_mover
+down 160 220
+move 160 160 120
+move 160 90 80
+up
+wait 1300
+stop
+# from a side: out of the search, with the keyboard up or without it; then out of the app
+rec gesto
+down 4 200
+move 150 204 140
+up
+wait 800
+stop
+shot 05_radio
+tap 160 100
+wait 700
+rec gesto2
+down 4 200
+move 150 204 140
+up
+wait 800
+stop
+# its sources: a switch
+tap 160 276
+wait 1200
+rec interruptor
+down 270 156
+wait 300
+up
+wait 700
+stop
+shot 05b_fuentes
+tap 30 62
+wait 900
+down 4 240
+move 150 242 120
+up
+wait 900
+shot 06_inicio

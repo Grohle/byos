@@ -1,0 +1,11 @@
+main boot
+main hiby
+main kernel
+main rom
+rom rom:ByOS/payload.alpha4
+main rom
+main kernel
+main hiby
+main boot
+leave-boot -
+= boot

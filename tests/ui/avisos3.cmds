@@ -1,0 +1,54 @@
+# Notices of the player's: headphones connected (SIM_FILES=out/sims/files_buds), HiBy's dialogs over its own screen and over an app, the wheel at the limit
+wait 400
+rec auriculares
+set buds 0
+wait 2200
+shot 01_auriculares
+down 160 330
+move 160 372 160
+hold 80
+move 160 340 120
+up
+wait 700
+down 160 330
+move 160 460 110
+up
+wait 900
+stop
+shot 02_fuera
+set hiby 1
+wait 500
+rec inactividad
+set dlg 1
+wait 2600
+shot 03_inactividad
+tap 230 302
+wait 900
+stop
+shot 04_vuelve_a_hiby
+rec trabajando
+set dlg 5
+wait 1500
+shot 05_trabajando
+set dlg -1
+wait 800
+stop
+rec favoritos
+set dlg 3
+wait 1200
+shot 06_favoritos
+set dlg -1
+wait 800
+stop
+set hiby 0
+wait 500
+tap 53 90
+wait 1300
+rec bateria
+set dlg 4
+wait 1300
+shot 07_no_se_puede
+tap 160 300
+wait 900
+stop
+shot 08_ajustes

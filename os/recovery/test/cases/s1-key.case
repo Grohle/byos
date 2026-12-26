@@ -1,0 +1,40 @@
+# Stage 1, opened with the key: "previous" is ignored until it is released, then it is "back".
+use stage1
+decision boot
+[keys]
+held prev
+sleep 300
+expect main boot
+shot 01-principal-suelta-la-tecla
+key down
+expect main hiby
+key up
+sleep 700
+release prev
+expect main boot
+shot 02-principal
+key prev
+expect main boot
+key down
+expect main hiby
+shot 03-principal-kernel-hiby
+key down
+expect main status
+key play
+expect status -
+shot 04-estado
+key down 6
+shot 05-estado-abajo
+key prev
+expect main status
+key down
+expect main log
+key play
+expect log -
+shot 06-registro
+key next
+expect main log
+key up 3
+expect main boot
+key play
+shot 90-arrancando-byos

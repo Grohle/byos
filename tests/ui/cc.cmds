@@ -1,0 +1,32 @@
+# Control Centre: pulled down with the finger, a control pressed, the wide player, closed with the finger
+set music 1
+wait 400
+rec abrir
+down 80 4
+move 80 230 240
+up
+wait 900
+stop
+shot 01_cc
+rec pulsar
+down 274 100
+wait 160
+up
+wait 700
+stop
+shot 02_boton
+rec cerrar
+down 160 470
+move 160 300 160
+up
+wait 800
+stop
+# only half way, and back
+rec medio
+down 80 4
+move 80 110 200
+wait 200
+move 80 60 160
+up
+wait 700
+stop

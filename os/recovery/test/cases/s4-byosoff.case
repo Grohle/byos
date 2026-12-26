@@ -1,0 +1,13 @@
+use all
+use card
+decision action byos-off
+[keys]
+key down 3
+key play
+key down 4
+expect rom byosoff
+key play
+expect confirm-byos-off cancel
+shot 57-confirmar-desactivar-byos
+key down
+key play

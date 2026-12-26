@@ -1,0 +1,23 @@
+# Thirteen images, one with a long label: the list scrolls and the name is handled.
+use all
+use long
+decision boot
+elided ok
+[keys]
+key down 2
+key play
+expect kernel img:byos-7.4.1
+shot 39-kernel-lista-larga
+key down 9
+expect kernel img:byos-7.4.2-pruebas-de-audio-usb-dac
+shot 39b-kernel-lista-larga-abajo
+key play
+expect kimg ktrial
+shot 39c-imagen-nombre-largo
+key play
+expect confirm-ktrial cancel
+shot 39d-confirmar-nombre-largo
+key next
+expect main kernel
+key up 2
+key play

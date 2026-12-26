@@ -1,0 +1,10 @@
+main boot
+main hiby
+main kernel
+main rom
+main repair
+repair verify
+repair hibyui
+confirm-hibyui cancel
+confirm-hibyui yes
+= action hibyui

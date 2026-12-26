@@ -1,0 +1,60 @@
+# Long lists and long names: every list must scroll and every name must be handled.
+[kernels]
+byos-7.4.1|int|6758|ok|dl|ok
+byos-7.4.0|int|6701|ok|dl|ok
+byos-7.4.2|sd|6791|ok|dl|-
+byos-7.4.2-rc1|sd|6790|ok|dl|failed
+byos-7.4.2-rc2|sd|6790|ok|dl|unconfirmed
+byos-7.4.2-rc3|sd|6792|ok|dl|refused
+byos-7.3.9|sd|6612|ok||-
+byos-7.3.8|sd|6610|ok||-
+byos-7.4.3-dev|sd|6803|bad|dl|-
+byos-7.4.2-pruebas-de-audio-usb-dac|sd|6795|ok|dl|-
+byos-7.5.0-pre1|sd|6901|checking|dl|-
+xImage-prueba|sd|6650|unauth||-
+xImage-otra|sd|6651|unauth||-
+[roms]
+1.2.7-alpha.3|ByOS/payload|372|7|installed
+1.2.7-alpha.4|ByOS/payload.alpha4|375|8|available
+1.2.7-alpha.4+pruebas-de-la-biblioteca-nueva|ByOS/payload.pruebas-biblioteca|375|8|available
+1.2.7-alpha.2|ByOS/payload.alpha2|370|7|available
+1.2.7-alpha.1|ByOS/payload.alpha1|368|7|available
+1.2.6|ByOS/ota/previous/payload|361|6|available
+1.2.5|ByOS/payload.125|355|6|available
+1.2.4|ByOS/payload.124|351|5|available
+1.2.3-beta|ByOS/payload.123beta|340|5|available
+[log]
+2026-12-19 07:31:12 [35.10] ByOS kernel confirmed (player up, 31 modules, swap 24572 kB)
+2026-12-19 07:30:44 [6.40] zram: 24572 kB of swap (24 MB, at most 12 MB of RAM)
+2026-12-19 07:30:42 [5.11] starting /usr/data/hibymod/kernel/xImage (attempt 1 of 2)
+2026-12-18 07:31:12 [35.10] ByOS kernel confirmed (player up, 31 modules, swap 24572 kB)
+2026-12-18 07:30:44 [6.40] zram: 24572 kB of swap (24 MB, at most 12 MB of RAM)
+2026-12-18 07:30:42 [5.11] starting /usr/data/hibymod/kernel/xImage (attempt 1 of 2)
+2026-12-17 07:31:12 [35.10] ByOS kernel confirmed (player up, 31 modules, swap 24572 kB)
+2026-12-17 07:30:44 [6.40] zram: 24572 kB of swap (24 MB, at most 12 MB of RAM)
+2026-12-17 07:30:42 [5.11] starting /usr/data/hibymod/kernel/xImage (attempt 1 of 2)
+2026-12-16 07:31:12 [35.10] ByOS kernel confirmed (player up, 31 modules, swap 24572 kB)
+2026-12-16 07:30:44 [6.40] zram: 24572 kB of swap (24 MB, at most 12 MB of RAM)
+2026-12-16 07:30:42 [5.11] starting /usr/data/hibymod/kernel/xImage (attempt 1 of 2)
+2026-12-15 07:31:12 [35.10] ByOS kernel confirmed (player up, 31 modules, swap 24572 kB)
+2026-12-15 07:30:44 [6.40] zram: 24572 kB of swap (24 MB, at most 12 MB of RAM)
+2026-12-15 07:30:42 [5.11] starting /usr/data/hibymod/kernel/xImage (attempt 1 of 2)
+2026-12-14 07:31:12 [35.10] ByOS kernel confirmed (player up, 31 modules, swap 24572 kB)
+2026-12-14 07:30:44 [6.40] zram: 24572 kB of swap (24 MB, at most 12 MB of RAM)
+2026-12-14 07:30:42 [5.11] starting /usr/data/hibymod/kernel/xImage (attempt 1 of 2)
+2026-12-13 07:31:12 [35.10] ByOS kernel confirmed (player up, 31 modules, swap 24572 kB)
+2026-12-13 07:30:44 [6.40] zram: 24572 kB of swap (24 MB, at most 12 MB of RAM)
+2026-12-13 07:30:42 [5.11] starting /usr/data/hibymod/kernel/xImage (attempt 1 of 2)
+2026-12-12 07:31:12 [35.10] ByOS kernel confirmed (player up, 31 modules, swap 24572 kB)
+2026-12-12 07:30:44 [6.40] zram: 24572 kB of swap (24 MB, at most 12 MB of RAM)
+2026-12-12 07:30:42 [5.11] starting /usr/data/hibymod/kernel/xImage (attempt 1 of 2)
+2026-12-11 07:31:12 [35.10] ByOS kernel confirmed (player up, 31 modules, swap 24572 kB)
+2026-12-11 07:30:44 [6.40] zram: 24572 kB of swap (24 MB, at most 12 MB of RAM)
+2026-12-11 07:30:42 [5.11] starting /usr/data/hibymod/kernel/xImage (attempt 1 of 2)
+2026-12-10 07:31:12 [35.10] ByOS kernel confirmed (player up, 31 modules, swap 24572 kB)
+2026-12-10 07:30:44 [6.40] zram: 24572 kB of swap (24 MB, at most 12 MB of RAM)
+2026-12-10 07:30:42 [5.11] starting /usr/data/hibymod/kernel/xImage (attempt 1 of 2)
+2026-12-09 07:30:42 [5.11] 2 starts of the ByOS kernel were not confirmed: staying on HiBy's kernel (byoskernel.sh on tries again)
+2026-12-09 07:12:00 [5.30] the module refused to start it (rc=-22): byos_ramboot: bad image header
+1970-01-01 00:00:09 [5.20] /mnt/sd_0/ByOS/kernel/xImage does not match SHA256SUMS: HiBy's kernel stays
+a line with no date at all, as a broken log could hold

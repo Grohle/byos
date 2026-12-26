@@ -1,0 +1,108 @@
+# Files, what asks for a name and what leaves half way: new folder, rename (each page comes up with its keyboard and goes back down), a song moved to
+# another folder, home from a picture, back from the side of a picture, home from a text with changes
+# SIM_FILES needs usr/data/hibymod/archivos with a folder of 60 files, one with texts, one with pictures and one with songs
+wait 300
+tap 124 74
+wait 900
+tap 160 200
+wait 900
+rec 01_carpeta
+tap 300 60
+wait 1000
+stop
+shot 01_carpeta
+tap 100 300
+wait 200
+tap 130 300
+wait 200
+rec 02_creada
+tap 270 424
+wait 1500
+stop
+shot 02_creada
+down 160 118
+wait 600
+up
+wait 500
+rec 03_renombrar
+tap 120 452
+wait 1000
+stop
+shot 03_renombrar
+tap 160 300
+wait 200
+rec 04_renombrado
+tap 270 424
+wait 1500
+stop
+shot 04_renombrado
+tap 160 334
+wait 900
+down 160 118
+wait 600
+up
+wait 500
+tap 200 452
+wait 700
+shot 05_mover
+tap 40 60
+wait 900
+tap 160 118
+wait 900
+shot 06_destino
+rec 07_mover_aqui
+tap 270 452
+wait 1500
+stop
+shot 07_movido
+tap 40 60
+wait 900
+tap 160 280
+wait 900
+tap 160 118
+wait 1500
+rec 08_foto_atras
+down 4 300
+move 150 306 160
+up
+wait 900
+stop
+shot 08_fotos
+tap 160 172
+wait 1500
+rec 09_foto_inicio
+down 160 474
+move 160 260 160
+up
+wait 1200
+stop
+shot 09_inicio
+tap 124 74
+wait 900
+tap 160 200
+wait 900
+tap 160 226
+wait 900
+tap 160 172
+wait 900
+tap 290 60
+wait 900
+tap 100 300
+wait 200
+rec 10_texto_inicio
+down 160 474
+move 160 260 160
+up
+wait 900
+stop
+shot 10_pregunta
+tap 160 436
+wait 900
+shot 11_sigue
+down 160 474
+move 160 260 160
+up
+wait 900
+tap 160 378
+wait 1200
+shot 12_descartado

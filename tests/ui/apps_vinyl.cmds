@@ -1,0 +1,173 @@
+# Vinyl (Free Music): its list, the chips, the pull that refreshes, an album, the search with the keyboard up, the settings. With tests/ui_apps.sh
+wait 400
+rec abrir
+tap 266 165
+wait 500
+stop
+wait 2500
+shot 01_lista
+# past the top without reaching the refresh
+rec arriba
+down 160 200
+move 160 300 200
+hold 200
+up
+wait 900
+stop
+# thrown, caught in flight, and to the end
+rec coger
+down 160 400
+move 160 150 90
+up
+wait 350
+down 160 250
+hold 150
+up
+wait 300
+stop
+rec final
+down 160 400
+move 160 100 60
+up
+wait 900
+down 160 400
+move 160 100 60
+up
+wait 2500
+stop
+shot 02_final
+rec estado
+tap 160 12
+wait 1300
+stop
+# the chips, sideways: past their left end, thrown to the right one
+rec fichas
+down 60 140
+move 160 141 120
+hold 100
+up
+wait 500
+down 200 140
+move 60 141 60
+up
+wait 900
+stop
+# pull to refresh
+rec refrescar
+down 160 200
+move 160 440 260
+hold 120
+up
+wait 1500
+stop
+# a row held lights up, dragged goes off; a tap opens the album
+rec fila
+down 160 280
+hold 120
+move 160 330 100
+up
+wait 900
+stop
+rec album
+tap 160 300
+wait 1400
+stop
+shot 03_album
+rec album_final
+down 160 400
+move 160 80 60
+up
+wait 900
+down 160 400
+move 160 80 60
+up
+wait 900
+down 160 400
+move 160 80 60
+up
+wait 2000
+stop
+rec atras
+down 4 240
+move 150 242 160
+up
+wait 700
+stop
+# the search: in with its keyboard, Cancel; results moved with the keyboard up
+rec buscar
+tap 160 98
+wait 700
+stop
+rec cancelar
+tap 290 55
+wait 700
+stop
+tap 160 98
+wait 700
+tap 20 325b
+wait 100
+tap 60 325b
+wait 1500
+shot 04_resultados
+rec buscar_mover
+down 160 240
+move 160 180 120
+move 160 120 80
+up
+wait 1200
+stop
+tap 160 98
+wait 700
+# a result with the keyboard up; the side gesture
+rec resultado
+tap 160 170
+wait 1000
+stop
+shot 05_resultado
+down 4 240
+move 150 242 120
+up
+wait 900
+tap 160 98
+wait 700
+rec gesto
+down 4 200
+move 150 204 140
+up
+wait 800
+stop
+# the settings, a page of its own, and the sources: a switch
+tap 292 62
+wait 900
+tap 160 168
+wait 900
+rec interruptor
+down 270 216
+wait 300
+up
+wait 700
+stop
+tap 30 62
+wait 900
+rec ajustes
+down 160 200
+move 160 330 150
+up
+wait 700
+down 160 400
+move 160 250 60
+up
+wait 1300
+stop
+shot 06_ajustes
+down 4 240
+move 150 242 120
+up
+wait 900
+rec cerrar
+down 4 240
+move 120 242 100
+up
+wait 900
+stop
+shot 07_inicio

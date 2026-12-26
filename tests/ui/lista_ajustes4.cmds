@@ -1,0 +1,35 @@
+# Settings: the brightness slider (dragged, beyond its end, tapped), a page pulled to where its rows go under the bar, the choice of a row fading
+wait 300
+tap 53 74
+wait 3200
+down 160 420
+move 160 212 500
+hold 200
+up
+wait 900
+shot 01_raiz
+tap 160 278
+wait 900
+shot 02_pantalla
+rec deslizador
+down 180 156
+hold 200
+move 300 160 260
+hold 80
+move 200 156 200
+up
+wait 400
+tap 37 156
+wait 600
+stop
+shot 03_brillo
+rec pasar
+down 160 400
+move 160 330 300
+move 160 360 200
+move 160 250 300
+hold 200
+up
+wait 500
+stop
+shot 04_tapadas

@@ -1,0 +1,38 @@
+# The other kinds of image, and the way back to the previous kernel.
+use all
+use card
+decision action kprev byos-7.4.0
+[keys]
+key down 2
+key play
+key play
+expect kimg -
+shot 33-imagen-habitual
+key prev
+expect kernel img:byos-7.4.1
+key down 3
+expect kernel img:byos-7.4.2-rc1
+key play
+expect kimg ktrial
+shot 34-imagen-prueba-fallida
+key prev
+key down
+expect kernel img:byos-7.3.9
+key play
+expect kimg -
+shot 35-imagen-sin-plazo
+key prev
+key down
+expect kernel img:byos-7.4.3-dev
+key play
+expect kimg -
+shot 36-imagen-huella-incorrecta
+key prev
+key down 3
+expect kernel kprev
+shot 37-kernel-opciones
+key play
+expect confirm-kprev cancel
+shot 38-confirmar-kernel-anterior
+key down
+key play

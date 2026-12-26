@@ -894,14 +894,6 @@ static void wl_spinner(uint16_t *d, float cx, float cy, float r, double t, int n
         wl_line(d, cx + sx * r * .48f, cy + sy * r * .48f, cx + sx * r, cy + sy * r, r * .2f, c, ytop);
     }
 }
-static void wl_switch(uint16_t *d, int x, int y, float p, int ytop)
-{
-    if (y < ytop) return;
-    uint16_t off = rgb(57, 57, 61);
-    uint16_t c = mix565(WC_GREEN, off, (unsigned)(p * 255));
-    fill_rrect(d, x, y, 51, 31, 15.5f, c, 255);
-    fill_circle(d, x + 15.5f + 20 * p, y + 15.5f, 13.5f, 0xFFFF, 255);
-}
 /* iconos de la raiz (cuadrado de color con simbolo blanco, como Ajustes de iOS) */
 enum { WI_NONE, WI_WIFI, WI_BT, WI_AIRPLAY, WI_DLNA, WI_LINK };
 static void wl_icon(uint16_t *d, int x, int y, int ic, int ytop)
@@ -1191,8 +1183,16 @@ static void wl_build(struct wpage *pg, int kind, const char *param)
 }
 
 /* ------------------------------------------------------------------ dibujo de la pagina */
-static float wl_scroll, wl_pull;           /* desplazamiento y estirado de "tirar para buscar" */
-static int wl_tog_id; static double wl_tog_t0; static int wl_tog_to;
+static float wl_scroll;                    /* where its list is, in whole px (< 0: pulled past its top) */
+static double wl_ref_t;                    /* "tirar para buscar": since when it searches (0: it does not) */
+#define WL_PTR_ARM 64                      /* pulled this far it starts, without waiting for the finger to leave (like the other lists) */
+#define WL_PTR_GAP 52                      /* and the gap its indicator keeps meanwhile */
+static int wl_ptr(int kind) { return kind == P_ROOT || kind == P_WIFI || kind == P_BT; }
+/* what each switch shows, by its id: the spring of its knob (settings_app.inc.c) knows it by this address (the rows are made
+ * again every time something changes) */
+static int wl_sw[RID_VOLDN + 1];
+static int wl_flip, wl_flip_on;            /* the switch whose knob the finger drags, and the side it has it on */
+static int wl_lit = 32;                    /* light of the row `sel`, 0..32 */
 static double wl_render_ms, wl_render_max; static int wl_render_n;
 static int wl_foot_h(const char *f) { return f[0] ? 8 + draw_wrapped(0, 0, 0, W - 48, f, 12, 0, 16, 0) : 0; }
 static int wl_content_h(const struct wpage *pg)
@@ -1201,11 +1201,10 @@ static int wl_content_h(const struct wpage *pg)
     for (int s = 0; s < pg->ns; s++) h += (pg->s[s].hdr ? 28 : 14) + pg->s[s].n * WL_ROWH + wl_foot_h(pg->s[s].foot) + 14;
     return h + 20;
 }
-/* anima algo? (indicadores de actividad, interruptor moviendose, aviso) */
+/* anima algo? (indicadores de actividad, interruptor moviendose) */
 static int wl_animating(const struct wpage *pg)
 {
-    if (wl_tog_id && now_ms() - wl_tog_t0 < 260) return 1;
-    if (now_ms() < toast_until + 40) return 1;
+    if (wl_ref_t) return 1;
     for (int s = 0; s < pg->ns; s++) if (pg->s[s].spin) return 1;
     for (int i = 0; i < pg->nr; i++) if (pg->r[i].flags & WF_BUSY) return 1;
     return 0;
@@ -1215,11 +1214,10 @@ static void wl_render(uint16_t *d, const struct wpage *pg, int sel)
     double t0 = now_ms();
     int ytop = WL_TOP;
     memset(d + ytop * W, 0, (size_t)(H - ytop) * W * 2);
-    float off = wl_pull > 0 ? wl_pull : -wl_scroll;
-    int y = ytop + 12 + (int)off;
-    if (wl_pull > 2) {                         /* tirar para buscar: aparece el indicador */
-        int nv = (int)(wl_pull / 60 * 12); if (nv > 12) nv = 12;
-        wl_spinner(d, W / 2.f, ytop + wl_pull / 2, 9, wl_pull >= 60 ? t0 : 0, nv, ytop);
+    int y = ytop + 12 - (int)wl_scroll, gap = -(int)wl_scroll;
+    if (gap > 2 && wl_ptr(pg->kind)) {         /* tirar para buscar: its spokes come out one by one, and it turns once it searches */
+        int nv = wl_ref_t ? 12 : gap * 12 / WL_PTR_ARM; if (nv > 12) nv = 12;
+        wl_spinner(d, W / 2.f, ytop + (gap < WL_PTR_GAP ? gap : WL_PTR_GAP) / 2.f + (gap > WL_PTR_GAP ? (gap - WL_PTR_GAP) / 3.f : 0), 9, wl_ref_t ? t0 : 0, nv, ytop);
     }
     for (int s = 0; s < pg->ns; s++) {
         const struct wsec *sc = &pg->s[s];
@@ -1236,8 +1234,11 @@ static void wl_render(uint16_t *d, const struct wpage *pg, int sel)
             int ry = top + k * WL_ROWH, cy = ry + WL_ROWH / 2;
             if (ry >= H) break;
             if (ry + WL_ROWH <= ytop) continue;
-            if (sc->first + k == sel && r->kind != WR_TEXT && r->kind != WR_INFO)
-                wl_card(d, 16, ry, W - 32, WL_ROWH, (k == 0 || k == sc->n - 1) ? 10 : 0, WC_SEL, ytop);
+            if (sc->first + k == sel && r->kind != WR_TEXT && r->kind != WR_INFO) {      /* round only where the card is */
+                const uint16_t hc = mix565(WC_SEL, WC_CARD, (unsigned)(wl_lit * 255 / 32)); const int a = k == 0, b = k == sc->n - 1;
+                wl_card(d, 16, ry, W - 32, WL_ROWH, a || b ? 10 : 0, hc, ytop);
+                if (a != b) wl_card(d, 16, a ? ry + WL_ROWH - 12 : ry, W - 32, 12, 0, hc, ytop);
+            }
             int tx = r->icon ? 68 : r->kind == WR_NET ? 48 : 32;
             if (k && ry >= ytop) for (int x = tx; x < W - 16; x++) d[ry * W + x] = WC_SEP;
             if (r->icon) wl_icon(d, 28, ry + 7, r->icon, ytop);
@@ -1245,9 +1246,8 @@ static void wl_render(uint16_t *d, const struct wpage *pg, int sel)
             int right = W - 28;                    /* borde derecho del contenido */
             switch (r->kind) {
             case WR_TOGGLE: {
-                float p = r->on;
-                if (wl_tog_id == r->id) { double t = (t0 - wl_tog_t0) / 240; if (t < 1) { float e = (float)ease_out(t); p = wl_tog_to ? e : 1 - e; } }
-                wl_switch(d, W - 16 - 12 - 51, ry + 6, p, ytop);
+                int *sw = &wl_sw[r->id <= RID_VOLDN ? r->id : 0]; *sw = wl_flip == r->id ? wl_flip_on : r->on;
+                float p = sw_pos(sw); sp_switch_g(d, W - 16 - 12 - 51, ry + 6, p, 0, sw_grow(sw));      /* (the bar is drawn after it) */
                 if (r->flags & WF_BUSY) wl_spinner(d, W - 16 - 12 - 51 - 18, cy, 8, t0, 12, ytop);
                 right = W - 16 - 12 - 51 - (r->flags & WF_BUSY ? 32 : 8);
                 break;
@@ -1269,7 +1269,9 @@ static void wl_render(uint16_t *d, const struct wpage *pg, int sel)
                 /* fallthrough */
             case WR_INFO:
                 if (r->v[0]) {
-                    int maxv = r->kind == WR_INFO ? 170 : 130, vw = tw_n(r->v, 15, -1); if (vw > maxv) vw = maxv;
+                    int maxv = r->kind == WR_INFO ? 170 : 130, vw = tw_n(r->v, 15, -1), room = right - tx - 14 - tw_n(r->t, 15, -1);
+                    if (room < maxv) maxv = room > 70 ? room : 70;      /* its name first: what gives way is the value */
+                    if (vw > maxv) vw = maxv;
                     draw_text(d, right - vw, cy + 6, r->v, 15, WC_GRAY, maxv, ytop, H); right -= vw + 10;
                 }
                 break;
@@ -1291,18 +1293,18 @@ static void wl_render(uint16_t *d, const struct wpage *pg, int sel)
         y += 14;
     }
     /* barra de navegacion fija (la de estado es la del reproductor) */
-    memcpy(d, fr1, 30 * W * 2);
-    for (int yy = 30; yy < ytop; yy++) for (int x = 0; x < W; x++) d[yy * W + x] = rgb(12, 12, 13);
+    memcpy(d, fr1, HM_SB_H * W * 2);
+    for (int yy = HM_SB_H; yy < ytop; yy++) for (int x = 0; x < W; x++) d[yy * W + x] = rgb(12, 12, 13);
     for (int x = 0; x < W; x++) d[(ytop - 1) * W + x] = rgb(38, 38, 40);
     if (pg->back) {
         wl_line(d, 21, 55, 14.5f, 62, 2.6f, WC_BLUE, 0);   /* "<" de iOS */
         wl_line(d, 14.5f, 62, 21, 69, 2.6f, WC_BLUE, 0);
         int tw = tw_n(pg->title, 17, -1); if (tw > 150) tw = 150;
         int bmax = (W - tw) / 2 - 28 - 8; if (bmax < 24) bmax = 24;
-        draw_text(d, 28, 68, tr(pg->back), 16, WC_BLUE, bmax, 0, H);
+        const char *bk = tr(pg->back); if (tw_n(bk, 16, -1) > bmax) bk = tr("Atrás");      /* it does not fit: "Back", or only the arrow */
+        if (tw_n(bk, 16, -1) <= bmax) draw_text(d, 28, 68, bk, 16, WC_BLUE, bmax, 0, H);
         draw_text(d, (W - tw) / 2, 68, pg->title, 17, 0xFFFF, 150, 0, H);
     } else draw_text(d, 16, 80, pg->title, 26, 0xFFFF, W - 32, 0, H);
-    draw_toast(d);
     double dt = now_ms() - t0; wl_render_ms += dt; wl_render_n++; if (dt > wl_render_max) wl_render_max = dt;
 }
 /* fila bajo (x,y) o -1 */
@@ -1318,21 +1320,19 @@ static int wl_hit(const struct wpage *pg, int y)
     }
     return -1;
 }
-static void wl_present(const struct wpage *pg, int sel) { wl_render(fr0, pg, sel); present(); }
-
 /* ------------------------------------------------------------------ contrasena (teclado propio) */
-static const char *wpw_title, *wpw_err; static struct ebuf *wpw_buf; static int wpw_show, wpw_caret = 1;
+static const char *wpw_title, *wpw_err; static struct ebuf *wpw_buf; static int wpw_show, wpw_caret = 1, wpw_hot;      /* wpw_hot, under the finger: 1 Cancel, 2 Join */
 static void wpw_redraw(uint16_t *dst, int pressed)
 {
     int top = KB_Y; if (top > H) top = H; if (top < 0) top = 0;
     for (int i = 0; i < W * top; i++) dst[i] = 0;
-    memcpy(dst, fr1, 30 * W * 2);
+    memcpy(dst, fr1, HM_SB_H * W * 2);
     const char *tt = tr("Contraseña");
     int tw = tw_n(tt, 17, -1);
     draw_text(dst, (W - tw) / 2, 64, tt, 17, 0xFFFF, 0, 0, top);
-    draw_text(dst, 14, 64, tr("Cancelar"), 15, WC_BLUE, 0, 0, top);
+    draw_text(dst, 14, 64, tr("Cancelar"), 15, wpw_hot == 1 ? dim565(WC_BLUE, 13) : WC_BLUE, 0, 0, top);
     int jw = tw_n(tr("Unirse"), 15, -1);
-    draw_text(dst, W - 14 - jw, 64, tr("Unirse"), 15, wpw_buf->len ? WC_BLUE : rgb(70, 70, 76), 0, 0, top);
+    draw_text(dst, W - 14 - jw, 64, tr("Unirse"), 15, !wpw_buf->len ? rgb(70, 70, 76) : wpw_hot == 2 ? dim565(WC_BLUE, 13) : WC_BLUE, 0, 0, top);
     int ty = 100 + draw_wrapped(dst, 16, 100, W - 32, wpw_title, 13, WC_GRAY, 17, 1);
     int fy = ty + 8;
     if (fy + 44 <= top) {
@@ -1369,7 +1369,7 @@ static int wl_password(const char *ssid, const char *err, char *buf, int cap, in
     kb_cfg_autocap = 0; kb_cfg_period = 0;            /* contrasenas: sin mayuscula ni ". " automaticos */
     kb_latin_only = 1;                                /* contrasena: teclado latino (kb_end lo quita) */
     kb_layer = 0; kb_shift = 0; kb_caps = 0; kb_layout(tr("Unirse"));
-    kb_begin_ex(&e, fr0, wpw_redraw, wpw_field_y(), wpw_field_y() + 44);   /* el campo nunca queda bajo el teclado */
+    uint16_t *was = kb_in(&e, wpw_redraw, wpw_field_y(), wpw_field_y() + 44);   /* el campo nunca queda bajo el teclado */
     struct pkt p; double blink = now_ms(); int ok = 0;
     for (;;) {
         int wait = (int)(blink + 530 - now_ms()); if (wait < 1) wait = 1;
@@ -1381,8 +1381,9 @@ static int wl_password(const char *ssid, const char *err, char *buf, int cap, in
         kb_map(&p);
         wpw_caret = 1;
         if (p.y >= KB_Y) {
-            int r = kb_touch(&p, &e, fr0, wpw_redraw, 0);
+            const int l0 = e.len, r = kb_touch(&p, &e, fr0, wpw_redraw, 0);
             blink = now_ms();
+            if (wpw_err && e.len != l0) { wpw_err = 0; wpw_redraw(fr0, -1); present(); }      /* what was wrong is being changed */
             if (r == K_ENTER) {
                 if (e.len >= min) { ok = 1; break; }
                 wpw_err = tr("La contraseña es demasiado corta"); wpw_redraw(fr0, -1); present();
@@ -1390,16 +1391,17 @@ static int wl_password(const char *ssid, const char *err, char *buf, int cap, in
             continue;
         }
         int x = p.x, y = p.y;
+        wpw_hot = y >= 90 ? 0 : x < 110 ? 1 : x > W - 110 && e.len >= min ? 2 : 0;
+        if (wpw_hot) { wpw_redraw(fr0, -1); kb_present_rows(KB_SB, 90); }
         while (cur_down && read_pkt(&p, 3000)) {}
-        if (y < 90 && x < 110) break;                                    /* Cancelar */
-        if (y < 90 && x > W - 110 && e.len >= min) { ok = 1; break; }    /* Unirse */
+        if (wpw_hot) { ok = wpw_hot == 2; wpw_hot = 0; break; }          /* Cancelar, Unirse */
         int fy = wpw_field_y();
         if (y >= fy && y < fy + 44) {
             if (x > W - 60) wpw_show = !wpw_show;
             if (kb_off) kb_reveal(fr0, wpw_redraw); else { wpw_redraw(fr0, -1); present(); }
         }
     }
-    kb_end();
+    kb_out(was);
     kb_cfg_autocap = ac; kb_cfg_period = pe;
     wpw_buf = 0;
     return ok;
@@ -1440,7 +1442,6 @@ static int wl_adb_wifi(void)
     if (f) { if (!fgets(m, sizeof m, f)) m[0] = 0; fclose(f); } else if (!access("/data/.hibymod_adbwifi", F_OK)) strcpy(m, "wifi");
     return !strncmp(m, "wifi", 4);
 }
-static void wl_toggle_anim(int id, int to) { wl_tog_id = id; wl_tog_to = to; wl_tog_t0 = now_ms(); }
 /* tocar una fila; x para el boton (i). Devuelve 1 si hay que salir de la pagina */
 static int wl_tap(struct wpage *pg, const struct wrow *r, int x)
 {
@@ -1456,7 +1457,6 @@ static int wl_tap(struct wpage *pg, const struct wrow *r, int x)
             pthread_mutex_lock(&wl_mu);                 /* optimista: el hilo lo confirma */
             if (id == RID_AIRPLAY) WS.airplay = v; else if (id == RID_DLNA) WS.dlna = v; else WS.hibylink = v;
             WS.gen++; pthread_mutex_unlock(&wl_mu);
-            wl_toggle_anim(id, v);
             wl_push(&wl_qw, J_HSSET, v, nm, 0);
         }
         break;
@@ -1467,7 +1467,6 @@ static int wl_tap(struct wpage *pg, const struct wrow *r, int x)
             if (!v && wl_adb_wifi() && !confirm(tr("WL_ADB_WARN"), tr("Desactivar Wi-Fi"))) break;
             if (v) cc_air_radio_on();
             pthread_mutex_lock(&wl_mu); WS.wpend = v + 1; WS.gen++; pthread_mutex_unlock(&wl_mu);
-            wl_toggle_anim(id, v);
             wl_push(&wl_qw, J_WTOGGLE, v, 0, 0);
         } else if (id == RID_OTHER) wl_other();
         else if (id == RID_NAV_SAVED) wl_page(P_SAVED, 0, "Wi-Fi");
@@ -1513,7 +1512,6 @@ static int wl_tap(struct wpage *pg, const struct wrow *r, int x)
         if (id == RID_VOLSYNC) {
             int v = !r->on;
             pthread_mutex_lock(&wl_mu); WS.btvolsync = v; WS.gen++; pthread_mutex_unlock(&wl_mu);
-            wl_toggle_anim(id, v);
             wl_push(&wl_qw, J_HSSET, v, "btvolsync", 0);
             break;
         }
@@ -1522,7 +1520,6 @@ static int wl_tap(struct wpage *pg, const struct wrow *r, int x)
             int v = !r->on;
             if (v) cc_air_radio_on();
             pthread_mutex_lock(&wl_mu); WS.bpend = v + 1; WS.gen++; pthread_mutex_unlock(&wl_mu);
-            wl_toggle_anim(id, v);
             wl_push(&wl_qb, J_BTOGGLE, v, 0, 0);
         } else if (id >= RID_DEV0 && id < RID_DEV0 + WL_MAXDEV) {
             const struct wl_dev *dv = &wv.devs[id - RID_DEV0];
@@ -1576,127 +1573,110 @@ static void wl_events(int kind)
 /* ------------------------------------------------------------------ bucle de una pagina */
 static struct wpage wl_pages[5];
 static int wl_depth;
-/* abierta desde Ajustes (wireless_sub): app que somos para el gesto de inicio y la pantalla de
- * Ajustes que hay debajo, para la transicion de vuelta de la primera pagina */
-static int wl_host = -1;
-static uint16_t *wl_host_under;
+static int wl_host = -1;                   /* abierta desde Ajustes (wireless_sub): app que somos para el gesto de inicio */
 static void wl_pull_refresh(int kind)
 {
     if (kind == P_BT) { wl_disc_until = now_ms() + 180000; wl_disc_restarts = 0; wl_push(&wl_qb, J_REFRESH, 0, 0, 0); }
     else { wl_push(&wl_qw, J_WSCAN, 0, 0, 0); if (kind == P_ROOT) wl_push(&wl_qb, J_REFRESH, 0, 0, 0); }
+    lg("wireless: tirar para buscar");
 }
+/* an open page: its list and the row under the finger */
+struct wlview { struct wpage *pg; struct fling f; int sel; };
+static struct wlview *wl_cur;
+static void wl_limits(struct wlview *v)
+{
+    v->f.dim = H - WL_TOP; v->f.hi = wl_content_h(v->pg) - v->f.dim; v->f.lo = wl_ref_t ? -WL_PTR_GAP : 0;
+}
+static void wl_view(uint16_t *d, struct wlview *v, int sel) { wl_scroll = fl_px(&v->f); wl_render(d, v->pg, sel); sb_draw(d, &v->f, WL_TOP, H, 0xFFFF); }
+static int wl_moves(void) { return sw_busy() || wl_animating(wl_cur->pg); }
+static void wl_pressed(void *u, int lit)       /* ls_touch: with the row under the finger lit, or not */
+{
+    struct wlview *v = u; const struct wrow *r = v->sel >= 0 ? &v->pg->r[v->sel] : 0; const int knob = r && r->kind == WR_TOGGLE;
+    if (v->f.held && v->f.pos <= -WL_PTR_ARM && !wl_ref_t && wl_ptr(v->pg->kind)) { wl_ref_t = now_ms(); wl_pull_refresh(v->pg->kind); wl_limits(v); }
+    sw_held = lit && knob ? &wl_sw[r->id] : 0;                   /* a switch does not light its row: its knob stretches (iOS) */
+    wl_view(fr0, v, lit && !knob ? v->sel : -1);
+}
+/* the finger drags the knob of a switch: it goes to the side it is pulled to and counts when the finger leaves (1: changed) */
+static int wl_drag_sw(struct wlview *v, int sx)
+{
+    const struct wrow *r = &v->pg->r[v->sel]; struct pkt p; int far = sx;
+    wl_flip = r->id; wl_flip_on = r->on; sw_held = &wl_sw[r->id];
+    while (cur_down) {
+        if (wl_flip_on ? cur_x > far : cur_x < far) far = cur_x;
+        if (abs(cur_x - far) > 9) { wl_flip_on = !wl_flip_on; far = cur_x; }
+        wl_view(fr0, v, -1); present();
+        if (read_pkt(&p, sw_busy() ? 0 : 3000)) while (cur_down && read_pkt(&p, 0)) {}
+        else if (!sw_busy()) break;
+    }
+    wl_flip = 0; sw_held = 0;
+    return wl_flip_on != r->on;
+}
+/* one page, until it is left. It comes in from the right over the one on screen; when it closes it leaves its last picture
+ * in img_under and the one below shows it going (sp_pop, as every page of Settings) */
 static void wl_page(int kind, const char *param, const char *back)
 {
     if (wl_depth >= 5) return;
     struct wpage *pg = &wl_pages[wl_depth++];
-    int vis0 = wl_vis;
+    int vis0 = wl_vis; const float scroll0 = wl_scroll;
     wl_vis = kind == P_ROOT ? 1 : kind == P_BT || kind == P_DEV ? 3 : kind == P_CODEC ? 4 : 2;   /* 4: sin busqueda de BT */
     if (kind == P_BT) { wl_disc_until = now_ms() + 180000; wl_disc_restarts = 0; wl_push(&wl_qb, J_REFRESH, 0, 0, 0); }
     if (kind == P_WIFI) wl_push(&wl_qw, J_WSCAN, 0, 0, 0);
-    float scroll0 = wl_scroll; wl_scroll = 0; wl_pull = 0;
+    struct wlview v = { .pg = pg, .sel = -1 }; struct fling *f = &v.f;
+    wl_ref_t = 0; wl_lit = 32; wl_cur = &v;
     wl_snap();
-    wl_build(pg, kind, param); pg->back = back;
+    wl_build(pg, kind, param); pg->back = back; wl_limits(&v);
     if (back) {                                 /* entrada: la nueva pagina desde la derecha */
         memcpy(img_under, fr0, HM_FRAME_BYTES); have_under = 0;
-        wl_render(img_base, pg, -1); fs_transition(img_under, img_base, 1, 0);
+        wl_view(img_base, &v, -1); fs_transition(img_under, img_base, 1, 0);
     }
-    float vel = 0; int first = 1, last_step = -1;
+    sb_flash(f);
+    struct ltouch lt = { .f = f, .draw = wl_pressed, .u = &v, .anim = wl_moves, .top = WL_TOP, .self = wl_host >= 0 ? wl_host : app_by_id("wireless") };
+    int need = 1, last_step = -1, at = 0, lit = -1; double lit_t = 0;
     for (;;) {
         int ch = wl_snap();
         if (ch) wl_build(pg, kind, 0);
         unsigned ms0 = wl_msg_seen, js0 = wl_join_seen;
         wl_events(kind);
         if (ms0 != wl_msg_seen || js0 != wl_join_seen) ch = 1;
-        float maxs = wl_content_h(pg) - (H - WL_TOP); if (maxs < 0) maxs = 0;
-        if (wl_scroll > maxs) wl_scroll = maxs;
-        /* se repinta solo si algo cambia: datos, interruptor animandose (cada fotograma) o el
+        double tn = now_ms();
+        if (wl_ref_t && tn - wl_ref_t > (kind == P_BT ? 1500 : 800) && !(kind != P_BT && wv.scanning && tn - wl_ref_t < 6000)) { wl_ref_t = 0; ch = 1; }
+        wl_limits(&v); wl_cur = &v;
+        int mv = fl_step(f) && fl_px(f) != at;                    /* the tail of a spring moves less than a px */
+        if (lit >= 0) { wl_lit = 32 - (int)((tn - lit_t) * 32 / 260); if (wl_lit <= 0) { lit = -1; wl_lit = 32; } mv = 1; }
+        /* se repinta solo si algo cambia: datos, la lista o un interruptor que se mueven (cada fotograma) o el
          * indicador de actividad (12 pasos/s, como iOS); en reposo no se gasta CPU */
-        int fast = wl_tog_id && now_ms() - wl_tog_t0 < 260, anim = wl_animating(pg), step = (int)(now_ms() / 83);
-        if (first || ch || fast || (anim && step != last_step)) { wl_present(pg, -1); first = 0; last_step = step; }
+        int anim = wl_animating(pg), step = (int)(tn / 83);
+        if (need || ch || mv || sw_busy() || (anim && step != last_step)) { wl_view(fr0, &v, lit); present(); need = 0; last_step = step; at = fl_px(f); }
+        else if (sb_active(f) && !sb_fade(fr0, f)) { wl_view(fr0, &v, -1); present(); }
         struct pkt p;
-        if (!read_pkt(&p, fast ? 1 : anim ? 20 : 250)) continue;
+        if (!read_pkt(&p, mv || lit >= 0 || sw_busy() ? 0 : f->mode ? 8 : sb_wait(f, anim ? 20 : 250))) continue;
+        need = 1;
         if (!p.down) continue;
-        int sx = p.x, sy = p.y; double ts = now_ms(); float s0 = wl_scroll; int moved = 0, ly = sy; double lt = ts;
-        /* desde abajo: inicio (la ventana sigue al dedo; mantener 1 s: multitarea) */
-        if (sy >= YB(456)) {
-            int up = 0; double tw = now_ms();
-            while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); if (sy - cur_y > 12) up = 1; }
-            if (up) { wl_render(fr0, pg, -1); if (own_home_gesture(sx, sy, wl_host >= 0 ? wl_host : app_by_id("wireless"))) { wl_gone = 1; break; } wl_present(pg, -1); continue; }
-            while (cur_down && read_pkt(&p, 1000)) {}
-            continue;
-        }
-        /* desde un borde: atras (en la raiz, salir) */
-        if (back_zone(sx, sy)) {
-            wl_render(fr0, pg, -1);
-            int bk = app_back_gesture(sx, sy);
-            if (bk > 0) break;
-            if (bk < 0) continue;
-            if (!cur_down) { sx = cur_x; sy = cur_y; }
-        }
-        int hi = wl_hit(pg, sy);
-        if (hi >= 0 && pg->r[hi].kind != WR_TEXT && pg->r[hi].kind != WR_INFO) wl_present(pg, hi);
-        int pulled = 0;
-        while (cur_down && read_pkt(&p, 3000)) {   /* hasta soltar: una pausa del dedo no es un toque */
-            if (abs(cur_y - sy) > 8 || abs(cur_x - sx) > 10) moved = 1;
-            if (!moved) continue;
-            double t = now_ms(); if (t > lt) { vel = 0.6f * vel + 0.4f * (cur_y - ly) / (float)(t - lt); ly = cur_y; lt = t; }
-            float sc = s0 - (cur_y - sy);
-            if (sc < 0) { wl_pull = kind == P_ROOT || kind == P_WIFI || kind == P_BT ? -sc * 0.55f : 0; if (wl_pull > 110) wl_pull = 110 + (wl_pull - 110) * 0.3f; sc = 0; }
-            else wl_pull = 0;
-            if (sc > maxs) sc = maxs;
-            wl_scroll = sc;
-            if (wl_pull >= 60 && !pulled) pulled = 1;
-            wl_render(fr0, pg, -1); present();
-        }
-        if (wl_pull > 0) {                         /* soltar: vuelve con muelle; si paso el umbral, busca */
-            if (wl_pull >= 60) { wl_pull_refresh(kind); lg("wireless: tirar para buscar"); }
-            float p0 = wl_pull; double tr0 = now_ms();
-            for (;;) {
-                double t = (now_ms() - tr0) / 280; if (t > 1) t = 1;
-                wl_pull = p0 * (1 - (float)ease_out(t));
-                wl_render(fr0, pg, -1); present();
-                if (t >= 1) break;
-            }
-            wl_pull = 0; vel = 0; (void)pulled;
-            continue;
-        }
-        if (moved) {
-            /* inercia de iOS: decelera ~0.998/ms; se para al tocar o en los extremos */
-            if (now_ms() - lt > 60) vel = 0;
-            double tp = now_ms();
-            while (fabsf(vel) > 0.03f) {
-                double t = now_ms(); float dt = (float)(t - tp); tp = t; if (dt > 40) dt = 40;
-                wl_scroll -= vel * dt; vel *= powf(0.9975f, dt);
-                if (wl_scroll < 0) { wl_scroll = 0; vel = 0; } if (wl_scroll > maxs) { wl_scroll = maxs; vel = 0; }
-                if (wl_snap()) wl_build(pg, kind, 0);
-                wl_render(fr0, pg, -1); present();
-                struct pkt q; if (read_pkt(&q, 0) && q.down) { vel = 0; drain_until_up(); break; }
-            }
-            vel = 0;
-            continue;
-        }
-        if (back && sy < WL_TOP && sx < 110) break;                     /* "< Atras" */
-        if (hi < 0 || now_ms() - ts > 700) { wl_present(pg, -1); continue; }
-        struct wrow row = pg->r[hi];
-        if (row.kind == WR_TEXT || row.kind == WR_INFO) continue;
-        if (wl_tap(pg, &row, sx)) { if (!wl_gone) break; }
-        if (wl_gone) break;
-        wl_snap(); wl_build(pg, kind, 0); wl_present(pg, -1);
+        if (lit >= 0) { lit = -1; wl_lit = 32; }
+        const int sx = p.x, sy = p.y; v.sel = wl_hit(pg, sy);
+        const struct wrow *r = v.sel >= 0 ? &pg->r[v.sel] : 0;
+        lt.press = r && r->kind != WR_TEXT && r->kind != WR_INFO;
+        lt.side = r && r->kind == WR_TOGGLE && !(r->flags & (WF_BUSY | WF_DIM)) && sx >= W - 88 && sx < W - 20;
+        lt.back = !lt.side;                                       /* atras desde los dos bordes (en la raiz, salir) */
+        int g = ls_touch(&lt, sx, sy); sw_held = 0;
+        if (g == LT_HOME) { wl_gone = 1; break; }
+        if (g == LT_BACK) break;
+        if (g == LT_SIDE) { if (!wl_drag_sw(&v, sx)) continue; }
+        else if (g != LT_TAP) continue;
+        else if (sy < WL_TOP) { if (back && sx < 110) break; continue; }      /* "< Atras" */
+        else if (!lt.press || now_ms() - lt.t0 > 700) continue;
+        struct wrow row = pg->r[v.sel];
+        sp_pop = 0;
+        if (row.kind != WR_NAV) wl_view(fr0, &v, -1);             /* what it opens on top does not find the row lit */
+        if (wl_tap(pg, &row, sx) || wl_gone) break;
+        wl_snap(); wl_build(pg, kind, 0); wl_limits(&v); wl_cur = &v;
+        if (!sp_pop) { sw_awake(); continue; }
+        sp_pop = 0; if (f->pos > fl_hi(f)) f->pos = fl_hi(f);
+        for (int i = 0; i < pg->nr && lit < 0; i++) if (pg->r[i].id == row.id && row.id) lit = i;     /* its row goes out slowly */
+        wl_view(img_base, &v, lit); fs_transition(img_under, img_base, -1, 0); sb_flash(f); lit_t = now_ms();
     }
-    if (back && !wl_gone && wl_depth >= 2) {    /* salida: la pagina anterior vuelve desde la izquierda */
-        wl_render(img_under, pg, -1);
-        struct wpage *prev = &wl_pages[wl_depth - 2];
-        wl_scroll = scroll0;
-        wl_snap(); wl_build(prev, prev->kind, 0);
-        wl_render(img_base, prev, -1);
-        fs_transition(img_under, img_base, -1, 0);
-        have_under = 0;
-    } else if (back && !wl_gone && wl_host_under) {   /* primera pagina abierta desde Ajustes: vuelve a Ajustes */
-        wl_render(img_under, pg, -1);
-        memcpy(img_base, wl_host_under, HM_FRAME_BYTES);
-        fs_transition(img_under, img_base, -1, 0);
-        have_under = 0;
-    }
+    wl_ref_t = 0; wl_lit = 32;
+    if (back && !wl_gone) { wl_view(img_under, &v, -1); have_under = 0; sp_pop = 1; }
     wl_scroll = scroll0;
     wl_vis = vis0;
     wl_depth--;
@@ -1711,34 +1691,22 @@ static void wireless_app_at(int ix, int iy)
     wl_push(&wl_qw, J_REFRESH, 0, 0, 0);
     wl_push(&wl_qb, J_REFRESH, 0, 0, 0);
     have_under = 0;
-    wl_gone = 0; wl_depth = 0; wl_scroll = 0; wl_pull = 0;
+    wl_gone = 0; wl_depth = 0; wl_scroll = 0;
     wl_render_ms = wl_render_max = 0; wl_render_n = 0;
     wl_snap(); wl_msg_seen = wv.msg_seq; wl_join_seen = wv.join_seq;
     struct wpage *root = &wl_pages[0];
     wl_build(root, P_ROOT, 0); root->back = 0;
     wl_render(img_app, root, -1);
     render_launcher(img_base, now_ms());
-    double t0 = now_ms();
-    for (;;) {   /* apertura con zoom desde el icono */
-        double t = (now_ms() - t0) / 300; if (t > 1) t = 1; double e = ease_out(t);
-        int w = (int)(L.icon + (W - L.icon) * e), h = (int)(L.icon + (H - L.icon) * e);
-        zoom_frame_app(fr0, img_base, 32 - (int)(8 * e), img_app, (int)(ix * (1 - e)), (int)(iy * (1 - e)), w, h, win_radius(w, h, e));
-        present(); if (t >= 1) break;
-    }
+    app_zoom_open(img_base, img_app, ix, iy);      /* apertura con zoom desde el icono */
     lg("wireless: abierta en %.0f ms", now_ms() - t_open);
     wl_page(P_ROOT, 0, 0);
     wl_vis = 0;
     lg("wireless: pintado medio %.1f ms, maximo %.1f ms (%d fotogramas)", wl_render_n ? wl_render_ms / wl_render_n : 0, wl_render_max, wl_render_n);
     if (!wl_gone) {   /* salir: la ventana se encoge hacia su icono */
-        wl_snap(); wl_build(root, P_ROOT, 0); wl_render(img_app, root, -1);
+        memcpy(img_app, fr0, HM_FRAME_BYTES);      /* the page as it was left */
         render_launcher(img_base, now_ms());
-        t0 = now_ms();
-        for (;;) {
-            double t = (now_ms() - t0) / 280; if (t > 1) t = 1; double e = 1 - ease_out(t);
-            int w = (int)(L.icon + (W - L.icon) * e), h = (int)(L.icon + (H - L.icon) * e);
-            zoom_frame_app(fr0, img_base, 32 - (int)(8 * e), img_app, (int)(ix * (1 - e)), (int)(iy * (1 - e)), w, h, win_radius(w, h, e));
-            present(); if (t >= 1) break;
-        }
+        app_zoom_close(img_base, img_app, ix, iy);
     }
     wl_gone = 0;
     drain_until_up();
@@ -1753,15 +1721,13 @@ static void wireless_sub(int kind)
     wl_push(&wl_qw, J_HSREAD, 0, 0, 0);
     wl_push(&wl_qw, J_REFRESH, 0, 0, 0);
     wl_push(&wl_qb, J_REFRESH, 0, 0, 0);
-    wl_gone = 0; wl_depth = 0; wl_scroll = 0; wl_pull = 0;
+    wl_gone = 0; wl_depth = 0; wl_scroll = 0;
     wl_render_ms = wl_render_max = 0; wl_render_n = 0;
     wl_snap(); wl_msg_seen = wv.msg_seq; wl_join_seen = wv.join_seq;
     wl_host = sp_self;
-    wl_host_under = malloc(HM_FRAME_BYTES);
-    if (wl_host_under) memcpy(wl_host_under, fr0, HM_FRAME_BYTES);
-    wl_page(kind, 0, sp_root_name);
+    wl_page(kind, 0, sp_root_name);                /* (Ajustes, debajo, la ve irse: sp_pop) */
     wl_vis = 0;
-    free(wl_host_under); wl_host_under = 0; wl_host = -1;
+    wl_host = -1;
     if (wl_gone) sp_gone = 1;
     wl_gone = 0;
 }

@@ -1,0 +1,190 @@
+# Books: the library, a book read (its pages follow the finger), its menu, contents and themes. With tests/ui_apps.sh
+wait 600
+rec abrir
+tap 88 419b
+wait 900
+stop
+shot 01_libros
+rec arriba
+down 160 200
+move 160 330 220
+hold 60
+up
+wait 600
+stop
+rec final
+down 160 380
+move 160 120 90
+up
+wait 700
+down 160 380
+move 160 100 80
+up
+wait 1500
+stop
+rec coger
+down 160 150
+move 160 380 90
+up
+wait 260
+down 160 250
+hold 120
+move 160 200 120
+hold 140
+up
+wait 500
+stop
+# the tab again: to the top; a cover held: its menu
+rec pestana
+tap 53 440b
+wait 900
+stop
+rec menu_libro
+down 100 200
+hold 800
+up
+wait 500
+stop
+shot 02_menu
+tap 160 60
+wait 600
+# a book opens from its cover
+rec libro
+tap 100 200
+wait 800
+stop
+rec pagina
+down 260 240
+move 90 244 260
+up
+wait 500
+stop
+rec rapidas
+down 250 240
+move 190 240 50
+up
+wait 90
+down 250 240
+move 190 240 50
+up
+wait 90
+down 250 240
+move 190 240 50
+up
+wait 700
+stop
+rec media
+down 250 240
+move 200 240 160
+hold 100
+up
+wait 500
+stop
+rec toques
+tap 300 240
+wait 60
+tap 300 240
+wait 60
+tap 300 240
+wait 600
+stop
+shot 03_leyendo
+# the controls, the progress bar to the first page and past it, to the last one and past it
+rec controles
+tap 160 240
+wait 400
+down 160 440b
+move 24 440b 200
+up
+wait 300
+tap 160 240
+wait 400
+stop
+rec primera
+down 100 240
+move 260 240 160
+hold 130
+up
+wait 600
+stop
+tap 160 240
+wait 400
+down 30 440b
+move 228 440b 160
+up
+wait 500
+tap 160 240
+wait 400
+rec ultima
+down 250 240
+move 90 240 160
+hold 130
+up
+wait 600
+stop
+# the menu: opens at once, a finger that goes on to an option and off it
+tap 160 240
+wait 400
+rec menu
+down 290 440b
+hold 250
+move 200 330b 160
+hold 120
+up
+wait 700
+stop
+shot 04_indice
+rec indice
+down 160 200
+move 160 320 180
+up
+wait 500
+down 160 420
+move 160 150 90
+up
+wait 1300
+stop
+rec indice_fuera
+down 4 250
+move 130 250 140
+up
+wait 700
+stop
+tap 290 440b
+wait 500
+rec temas
+tap 200 390b
+wait 600
+down 100 270b
+move 100 350b 160
+hold 140
+up
+wait 400
+tap 210 400b
+wait 300
+down 100 270b
+move 100 430b 120
+up
+wait 600
+stop
+shot 05_tema
+# pulled down: half way and back, then out
+rec bajar
+down 160 150
+move 160 200 160
+hold 120
+up
+wait 500
+down 160 150
+move 175 330 260
+up
+wait 800
+stop
+shot 06_libros
+rec cerrar
+down 4 250
+move 120 252 140
+up
+wait 800
+stop
+shot 07_inicio

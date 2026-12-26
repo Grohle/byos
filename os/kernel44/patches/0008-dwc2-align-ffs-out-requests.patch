@@ -1,0 +1,24 @@
+usb: dwc2_new: gadget: ask f_fs for OUT requests of whole packets
+
+f_fs queues exactly the length user space asks for: 24 bytes for an adb
+header, in a 128-byte kmalloc object. start_req() programs it raw as
+DOEPTSIZ.XFERSIZE with one packet. If the host sends a longer packet the
+core can store it whole, up to 512 bytes, over the objects or the page
+that follow. f_fs already rounds up when the UDC sets this quirk.
+---
+--- a/drivers/usb/dwc2_new/gadget.c
++++ b/drivers/usb/dwc2_new/gadget.c
+@@ -5103,6 +5103,13 @@ int dwc2_gadget_init(struct dwc2_hsotg *
+ 	hsotg->gadget.otg_caps = &hsotg->params.otg_caps;
+ 	hsotg->remote_wakeup_allowed = 0;
+ 
++	/*
++	 * An OUT transfer size must be a multiple of wMaxPacketSize: a packet
++	 * longer than what is left of the transfer may be stored whole, past
++	 * the end of the request buffer. Have f_fs round its reads up.
++	 */
++	hsotg->gadget.quirk_ep_out_aligned_size = 1;
++
+ 	if (hsotg->dr_mode == USB_DR_MODE_OTG)
+ 		hsotg->gadget.is_otg = 1;
+ 	else if (hsotg->dr_mode == USB_DR_MODE_PERIPHERAL)

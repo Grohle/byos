@@ -1,0 +1,16 @@
+main boot
+main hiby
+main kernel
+main rom
+main repair
+repair verify
+repair hibyui
+confirm-hibyui cancel
+repair hibyui
+repair clean
+confirm-clean cancel
+repair clean
+repair layout
+confirm-layout cancel
+confirm-layout yes
+= action layout

@@ -17,6 +17,7 @@
  *       2. only while code is being re-read from flash (thrash) and only for a shell big enough to
  *          gain from it: ask the shell to restart itself in place (it does so at its idle home
  *          screen), at most once every 10 min and less often each time (SHELL_REJUV_KB, L2_GAP_*);
+ *          under severe thrash the headphone helpers go too;
  *       3. kill the shell if it is still big and no longer beats, or near OOM (its supervisor
  *          restarts it; the screen keeps its last image meanwhile), at most every 10 min;
  *       4. only if the device is truly frozen (severe pressure AND the shell, which beats at
@@ -104,8 +105,8 @@
 /* 19-12 (owner, 1.2.5, music + Bluetooth): 10:58-11:02 MemAvailable sat at 3.0-3.2 MB with only
  * 3-174 refaults/s: little free memory, but no thrash (the working set fits, nothing is re-read
  * from flash). Every second under PRESS_KB counted as pressure, so step 2 asked the shell to
- * restart once a minute for five minutes (and cut the headphone daemon that version had, which
- * its shell started again: churn); the owner saw ByOS freeze and restart each time he went home. Restarting a ~6 MB
+ * restart once a minute for five minutes (and cut the headphone daemon, which the shell starts
+ * again: churn); the owner saw ByOS freeze and restart on every return to the home screen. Restarting a ~6 MB
  * shell gains ~1-1.5 MB for a few minutes (fresh it is ~4.5 MB and it reloads fonts, icons and the
  * wallpaper from flash, which under real pressure means more refaults). So:
  *   - thrash (refaults) is what escalates; a low MemAvailable alone only runs step 1 (helpers,
@@ -115,6 +116,7 @@
  *     to gain something (SHELL_REJUV_KB), then backs off: 10 min, 20, 40, 60 between requests
  *     (back to 10 after 30 min calm); its helper cuts at most once a minute. The shell restarts only on its home screen with nobody touching it for 20 s
  *     (hibyshell.c maybe_rejuvenate): never inside an app, never under the user's finger;
+ *   - the headphone helpers (hibybudsd, dbus-monitor) are cut only under severe thrash;
  *   - step 3 (kill a shell that is big and no longer beats, or near OOM) at most every 10 min; a
  *     shell that still beats is killed after L3_HARD s of severe thrash only once until the memory
  *     is calm again (guard_test: 5 kills in 50 min of continuous thrash before, 1 now). */
@@ -243,13 +245,14 @@ static int set_adj(int pid, int v)
 static int is_in(const char *c, const char *const *list) { for (; *list; list++) if (!strcmp(c, *list)) return 1; return 0; }
 
 static const char *const HELPERS[] = { "hibywall", "hibytag", "hibymix", 0 };
-struct cut { int severe; };
+static const char *const HELPERS2[] = { "hibybudsd", "dbus-monitor", 0 };
+struct cut { int lvl, severe; };
 static int kill_helpers(int pid, const char *comm, void *ctx)
 {
-    const struct cut *c = ctx;
+    const struct cut *c = ctx; int lvl = c->lvl;
     /* hibytag con -700: esta copiando o cambiando la base de datos de la biblioteca (dbsnapshot,
      * apply-staged): cortarlo a medias dejaba una copia rota y la sincronizacion caia */
-    int victim = (is_in(comm, HELPERS) && !(!strcmp(comm, "hibytag") && oom_adj_of(pid) <= -500))
+    int victim = (is_in(comm, HELPERS) && !(!strcmp(comm, "hibytag") && oom_adj_of(pid) <= -500)) || (lvl >= 2 && is_in(comm, HELPERS2))
               || (!strcmp(comm, "hibynet") && oom_adj_of(pid) > -500)    /* radio: the shell gives it -700 */
               /* ByOS Sync: -700 while a client is connected or pairing (never cut then). Idle it
                * holds ~300 KB: cutting it freed nothing that mattered and, with Wi-Fi sync on,
@@ -395,6 +398,23 @@ static void boot_uncount(void)
     if (n > 0) { snprintf(b, sizeof b, "%d\n", n - 1); put_small(BOOTFAIL, b); }
     logl(0, "restart asked for: this start does not count (counter %d -> %d)", n, n > 0 ? n - 1 : 0);
 }
+/* The ByOS kernel counts its starts too (os/kernel44/ramboot/byoskernel.sh): +1 each time it is started, forgotten
+ * once the player has been up for 30 s, and with two that were never confirmed HiBy's kernel stays. A restart asked
+ * for earlier than that (26-12: an update left for the next start asks for it 12 s after the player) is no failed
+ * start of it either: the next one was the last attempt, and a power cut in it left the player without zram. Only
+ * when that kernel is the one running (it is the one with zram: the script tells them apart the same way): seen from
+ * HiBy's, the count is of a start that did fail. */
+#define KERNEL_TRIES "/usr/data/hibymod/kernel/tries"
+#define KERNEL_BYOS  "/sys/block/zram0"
+static void kernel_uncount(void)
+{
+    char b[16];
+    if (access(KERNEL_BYOS, F_OK) || read_file(KERNEL_TRIES, b, sizeof b) <= 0 || b[0] < '1' || b[0] > '9') return;
+    int n = atoi(b) - 1;
+    if (n > 0) { snprintf(b, sizeof b, "%d\n", n); put_small(KERNEL_TRIES, b); }
+    else unlink(KERNEL_TRIES);
+    logl(0, "restart asked for: nor does this start of the ByOS kernel (unconfirmed starts %d -> %d)", n + 1, n);
+}
 static int pl_pid; static double pl_t0, pl_gone_t;
 /* the clock of /proc/<pid>/stat's start time (it includes suspend) */
 static double boottime(void) { struct timespec t; clock_gettime(CLOCK_BOOTTIME, &t); return t.tv_sec + t.tv_nsec / 1e9; }
@@ -431,10 +451,29 @@ static void crash_watch(void)
     pl_pid = p; pl_t0 = t - age;
 }
 
+/* The time left for a restart. The watchdog driver of these kernels takes only the first time it is given: it compares
+ * the one it has with the one the core has, which are the same, and not with the new one. The 5 s that wd_reboot() asks
+ * for were still the 30 of wd_open(): 28 s from the request to the restart (R3 II, 26-12, both kernels have that
+ * driver). So what the driver should write is written here: only on this chip, and only if the registers are those of
+ * a watchdog that is counting with the driver's clock. If anything is different, the 30 s of before. */
+#define WDT_PHYS  0x10002000                  /* X1600: TDR (limit), TCER (on), TCNT (count), TCSR (clock) */
+#define WDT_CLOCK 0x2a                        /* the driver's: RTC clock / 1024, 46 counts a second */
+#define WDT_LAST  92                          /* 2 s: what the flash still has to erase after the sync ends in that time */
+static void wd_last(void)
+{
+    char b[600];
+    if (read_file("/proc/cpuinfo", b, sizeof b) <= 0 || !strstr(b, "x1600")) return;
+    int f = open("/dev/mem", O_RDWR | O_SYNC | O_CLOEXEC); if (f < 0) return;
+    volatile uint32_t *r = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, f, WDT_PHYS); close(f);
+    if (r == MAP_FAILED) return;
+    if (r[1] != 1 || (r[3] & 0x3ff) != WDT_CLOCK || (r[0] & 0xffff) <= WDT_LAST) return;
+    r[1] = 0; r[0] = (WDT_LAST * 2 / 3) << 16 | WDT_LAST; r[3] = 0x400 | WDT_CLOCK; r[1] = 1;   /* 0x400: the count from 0 */
+}
+
 static void wd_reboot(const char *why)
 {
     logl(1, "RESTART through the watchdog: %s", why);
-    if (strstr(why, "requested")) boot_uncount();
+    if (strstr(why, "requested")) { boot_uncount(); kernel_uncount(); }
     if (strstr(why, "requested") == 0) {
         int f = open(REBOOTS, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
         if (f >= 0) { char b[32]; int n = snprintf(b, sizeof b, "%ld\n", (long)time(0)); if (write(f, b, n) != n) {} fsync(f); close(f); }
@@ -448,6 +487,7 @@ static void wd_reboot(const char *why)
     }
     if (wd < 0) { wd = open("/dev/watchdog", O_WRONLY | O_CLOEXEC); if (wd < 0) { logl(1, "watchdog unavailable: no restart"); return; } }
     int to = 5; ioctl(wd, WDIOC_SETTIMEOUT, &to);
+    wd_last();
     for (;;) pause();                         /* not fed any more: the hardware restarts the device */
 }
 
@@ -548,7 +588,7 @@ static int run(void)
         { struct timespec up; clock_gettime(CLOCK_MONOTONIC, &up); if (up.tv_sec < 90) { press_s = sev_s = 0; continue; } }
 
         if (press_s >= L1_AFTER && t - last_l1 > l1_gap) {
-            last_l1 = t; struct cut c = { sev3 };
+            last_l1 = t; struct cut c = { 1, sev3 };
             int k = for_procs(kill_helpers, &c);
             /* (no drop_caches here any more, not even "2": with the kernel's file objects go the
              * cached pages of every file nobody has open, and they come back from the flash) */
@@ -563,7 +603,7 @@ static int run(void)
             last_l2_try = t;                                       /* the helpers at most once a minute here */
             pids_check(t); int sh = pid_shell;
             int rss = sh ? rss_kb_of(sh) : -1;
-            struct cut c = { sev3 };
+            struct cut c = { sev3 ? 2 : 1, sev3 };                 /* headphone helpers: only when severe */
             int k = for_procs(kill_helpers, &c);
             if (sh && rss >= SHELL_REJUV_KB) {
                 last_l2 = t;

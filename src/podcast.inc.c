@@ -120,25 +120,31 @@ static void podcast_bg_tick(void)
 #include "podcast_ui.inc.c"
 
 /* ------------------------------------------------------------------ pages */
+static void pd_zero(int pg) { struct fling *f = pd_lim(pg); fl_stop(f); f->pos = f->lo; }
+/* the card of what sounds is in both pages: it stays where it is while they move */
+static void pd_slide_frame(const uint16_t *under, const uint16_t *top, int off)
+{
+    fs_slide_frame(under, top, off); int y = pd_bottom();
+    if (y < H) memcpy(fr0 + y * W, top + y * W, (size_t)(H - y) * W * 2);
+}
 static void pd_push(int pg)
 {
     if (pd_sp >= PD_DEPTH - 1) return;
-    memcpy(fm_pa, fr0, HM_FRAME_BYTES);
-    fm_press_kind = 0; fm_press_idx = -1;
-    pd_stack[++pd_sp] = pg; pd_pos[pg] = 0; pd_vel = 0;
+    memcpy(fm_pa, fr0, HM_FRAME_BYTES);              /* what is on screen, with the row still lit (iOS) */
+    fm_unpress(); ls_rest(&pd_f[pd_stack[pd_sp]]);
+    pd_stack[++pd_sp] = pg; pd_zero(pg);
     pd_render_page(fm_pb, pg, 0);
-    double t0 = now_ms();
-    for (;;) { double t = (now_ms() - t0) / 320.0; if (t > 1) t = 1; fm_compose(fm_pa, fm_pb, (int)(W * (1 - ease_out(t)))); present(); if (t >= 1) break; }
+    page_slide(fm_pa, fm_pb, W, 0, pd_slide_frame);
+    sb_flash(&pd_f[pg]);
 }
-static void pd_pop_from(int x0)
+static void pd_pop(void)
 {
     if (pd_sp <= 0) return;
-    fm_press_kind = 0; fm_press_idx = -1;
+    fm_unpress();
     pd_render_page(fm_pb, pd_stack[pd_sp], 0);
     pd_render_page(fm_pa, pd_stack[pd_sp - 1], 0);
-    double t0 = now_ms(), ms = 260.0 * (W - x0) / W + 60;
-    for (;;) { double t = (now_ms() - t0) / ms; if (t > 1) t = 1; fm_compose(fm_pa, fm_pb, x0 + (int)((W - x0) * ease_out(t))); present(); if (t >= 1) break; }
-    pd_sp--; pd_vel = 0;
+    page_slide(fm_pa, fm_pb, 0, W, pd_slide_frame);
+    pd_sp--; sb_flash(&pd_f[pd_stack[pd_sp]]);
 }
 static const char *pd_lang(void)
 {
@@ -214,9 +220,9 @@ static void pd_pick(int i)
     else fm_cpy(pd_SR.lang, sizeof pd_SR.lang, i > 0 && i <= PD_NLANGS ? PD_LANGS[i - 1] : "");
     pthread_mutex_unlock(&pd_mu);
     pd_srcs_put();
-    pd_disc_load(); pd_pos[PG_ROOT] = 0;
+    pd_disc_load(); pd_zero(PG_ROOT);
     pd_render(); present();
-    pd_pop_from(0);
+    pd_pop();
 }
 
 /* ------------------------------------------------------------------ the show and its episodes */
@@ -434,25 +440,28 @@ static void pd_search_now(void)
     pd_sq_typed = 0;
     if (!strcmp(pd_sq, pd_sq_sent)) return;
     snprintf(pd_sq_sent, sizeof pd_sq_sent, "%s", pd_sq);
-    pd_pos[PG_ROOT] = 0; pd_vel = 0;
+    pd_zero(PG_ROOT);
     const char *q = pd_sq; while (*q == ' ') q++;
     if (strlen(q) < 2) { pthread_mutex_lock(&pd_mu); pd_ls[0].state = 0; pd_ls[0].n = 0; pd_lgen[0]++; pthread_mutex_unlock(&pd_mu); return; }
     pd_search_start(q);
 }
 static void pd_edit_redraw(uint16_t *d, int pressed) { pd_render_page(d, PG_ROOT, 1); kb_draw(d, pressed); }
-static void pd_edit_anim(int on)
-{
-    double t0 = now_ms(); float from = pd_edit_e, to = on ? 1.f : 0.f;
-    if (from == to) return;
-    for (;;) { double t = (now_ms() - t0) / 240.0; if (t > 1) t = 1; pd_edit_e = from + (to - from) * (float)ease_out(t); pd_render_page(fr0, PG_ROOT, 1); present(); if (t >= 1) break; }
-}
-static void pd_search_close(void)
+/* the head of the page on its way to the search (on) or back: with the keyboard (kb_ride) or, if it is not there, on its own */
+static float pd_edit_from; static int pd_edit_on;
+static void pd_edit_frame(float k) { pd_edit_e = pd_edit_from + (pd_edit_on - pd_edit_from) * k; pd_render_page(fr0, PG_ROOT, 1); }
+static void pd_edit_go(int on) { pd_edit_from = pd_edit_e; pd_edit_on = on; }
+static void pd_search_clear(void)
 {
     pd_sq[0] = pd_sq_sent[0] = 0; pd_sq_typed = 0;
     pthread_mutex_lock(&pd_mu); pd_ls[0].state = 0; pd_ls[0].n = 0; pd_lgen[0]++; pthread_mutex_unlock(&pd_mu);
-    pd_pos[PG_ROOT] = 0; pd_vel = 0;
-    pd_edit_anim(0);
+    pd_zero(PG_ROOT); pd_edit_go(0);
 }
+static void pd_search_close(void)
+{
+    pd_search_clear(); if (pd_edit_from <= 0) return;
+    const double t0 = now_ms() - 16; double t; do { t = (now_ms() - t0) / 240; if (t > 1) t = 1; pd_edit_frame((float)ease_out(t)); present(); } while (t < 1);
+}
+static int pd_held;                              /* a finger is on the page: nothing changes it under it */
 static int pd_poll(void)
 {
     static unsigned seen; int ch = 0;
@@ -460,21 +469,44 @@ static int pd_poll(void)
     if (pd_shw.id == pd_sid && pd_shw.gen != pd_show_gen_seen) { pd_show_gen_seen = pd_shw.gen; pd_show_reload(); ch = 1; }
     if (pd_tick()) ch = 1;
     pd_maybe_adopt();
-    if (pd_ls[2].state == 4 && pd_stack[pd_sp] == PG_SRCLIST && !pd_editing) {    /* the source is one podcast: open it */
+    if (pd_ls[2].state == 4 && pd_stack[pd_sp] == PG_SRCLIST && !pd_editing && !pd_held) {    /* the source is one podcast: open it */
         char u[PD_URL]; pthread_mutex_lock(&pd_mu); snprintf(u, sizeof u, "%s", pd_ls[2].q); pd_ls[2].state = 5; pthread_mutex_unlock(&pd_mu);
         pd_open_show(u, pd_list_name, "", ""); ch = 1;
     }
     if (pd_opml_result >= -1) { int r = pd_opml_result; pd_opml_result = -2; char b[96]; if (r < 0) snprintf(b, sizeof b, "%s", tr("No se pudo leer el OPML")); else snprintf(b, sizeof b, tr("%d podcasts añadidos"), r); toast(b); ch = 1; }
     return ch;
 }
+/* one turn of the app, also while the finger is on the page (1: draw it again); what moves by itself in it */
+static int pd_turn(void)
+{
+    int ch = pd_poll(), pg = pd_stack[pd_sp], up; struct fling *f = &pd_f[pg]; static int was;
+    if (pd_refreshing) pd_ptr = 0;
+    /* pull to refresh: it starts once pulled far enough, without waiting for the release */
+    if (pg == PG_ROOT && !pd_tab && pd_edit_e < .5f && f->held && f->pos <= -64 && !pd_updating(pg) && pd_S->n) { pd_ptr = now_ms(); pd_job_add(PJ_REFRESH, 0, 0, "", 0); ch = 1; }
+    up = pd_updating(pg); pd_lim(pg);
+    if (up && !was && !f->held && !f->mode && f->pos == 0) fl_to(f, f->lo);       /* one that started by itself: the line comes down */
+    if (up != was) ch = 1;
+    was = up; return ch;
+}
+static int pd_busy(void)
+{
+    return pd_ls[0].state == 1 || pd_ls[1].state == 1 || pd_ls[2].state == 1 || pd_updating(pd_stack[pd_sp]) || pd_refreshing || (pd_cur.key && (pd_cur.waiting || pd_is_playing_key(pd_cur.key))) || (pd_shw.id == pd_sid && pd_shw.state == 1);
+}
+static int pd_fades(void) { double t = now_ms(); return t < toast_until + 40 || t - pd_tab_t0 < 240 || sw_busy(); }
+static int pd_held_anim(void) { return pd_turn() | pd_busy() | pd_fades(); }
+static void pd_lit(void *u, int lit)         /* (a switch does not light its row: its knob stretches) */
+{
+    const int sw = fm_press_kind == PH_SRCSW; (void)u;
+    fm_press_vis = lit && !sw; sw_held = lit && sw ? (const void *)&pd_SR.on[fm_press_idx] : 0; pd_render();
+}
 static void pd_search_edit(int *rk, int *ri)
 {
     struct ebuf e = { pd_sq, (int)strlen(pd_sq), sizeof pd_sq - 1, (int)strlen(pd_sq) };
     *rk = 0; *ri = -1;
-    pd_editing = 1; pd_pos[PG_ROOT] = 0; pd_vel = 0;
-    pd_edit_anim(1);
+    if (pd_edit_e < .5f) ls_zero(&pd_f[PG_ROOT]); else ls_rest(&pd_f[PG_ROOT]);
+    pd_editing = 1; pd_edit_go(1);
     kb_layer = 0; kb_shift = 0; kb_layout(tr("Buscar"));
-    kb_begin(&e, fr0, pd_edit_redraw);
+    if (pd_edit_from < 1) kb_begin_with(&e, pd_edit_redraw, pd_edit_frame); else kb_begin(&e, fr0, pd_edit_redraw);
     struct pkt p; char last[96]; snprintf(last, sizeof last, "%s", pd_sq);
     double blink = now_ms();
     for (;;) {
@@ -491,34 +523,45 @@ static void pd_search_edit(int *rk, int *ri)
             if (r == K_ENTER) { pd_search_now(); break; }
             continue;
         }
-        int y = p.y, moved = 0, idx, k = fm_hit_at(p.x, p.y, &idx);
-        while (cur_down && read_pkt(&p, 3000)) if (abs(cur_y - y) > 12) moved = 1;
+        const int bk = back_zone(p.x, p.y) ? app_back_gesture(p.x, p.y) : 0;      /* from a side: out of the search, like Cancel */
+        if (bk < 0) { pd_edit_redraw(fr0, -1); present(); continue; }
+        int y = p.y, moved = 0, idx = -1, k = bk ? FH_CANCEL : fm_hit_at(p.x, p.y, &idx); const int list = y >= pd_head() && pd_sq[0];
+        if (list) fl_press(pd_lim(PG_ROOT), y);
+        while (cur_down && !(moved && list) && read_pkt(&p, 3000)) if (abs(cur_y - y) > (list ? 8 : 12)) moved = 1;
+        if (moved && list) {                         /* the results follow the finger while the keyboard leaves (iOS) */
+            if (pd_sq_typed > 0) { pd_search_now(); fl_press(pd_lim(PG_ROOT), y); }
+            pd_editing = 0; pd_held = 1;
+            struct ltouch lt = { .f = pd_lim(PG_ROOT), .draw = pd_lit, .anim = pd_held_anim }; ls_drag_kb(&lt, cur_y > y ? y + 8 : y - 8, 0);
+            pd_held = 0; kb_end(); return;
+        }
+        fl_stop(&pd_f[PG_ROOT]);
         if (k == FH_CANCEL) { pd_sq[0] = 0; e.len = e.cur = 0; break; }
         if (k == FH_CLEAR) { pd_sq[0] = 0; e.len = e.cur = 0; kb_autoshift(&e); if (kb_off) kb_reveal(fr0, pd_edit_redraw); continue; }
         if (k == FH_BAR) { if (kb_off) kb_reveal(fr0, pd_edit_redraw); continue; }
         if (moved) { pd_search_now(); break; }
         if (k >= PH_SUB && y < KB_Y) { *rk = k; *ri = idx; break; }
     }
-    kb_dst = fr0; kb_rd = pd_edit_redraw;
-    if (!kb_off) kb_hide();
+    kb_dst = fr0; kb_rd = pd_edit_redraw; pd_editing = 0;
+    if (*rk) { fm_press(*rk, *ri); fm_press_vis = 1; }                         /* what was tapped, lit while the keyboard leaves */
+    if (*rk == PH_DIR || *rk == PH_SUB) { pd_render(); kb_stay(); return; }      /* its page comes: with this one */
+    if (!pd_sq[0]) { pd_search_clear(); kb_end_with(pd_edit_frame); } else if (!kb_off) kb_hide();
     kb_end();
-    pd_editing = 0;
-    if (!pd_sq[0]) pd_search_close();
 }
 
 /* ------------------------------------------------------------------ taps */
 static void pd_tap(int k, int i);
-static void pd_search_ui(void) { int k, i; pd_search_edit(&k, &i); if (k >= PH_SUB) pd_tap(k, i); }
+static void pd_kb_frame(float k) { (void)k; pd_render(); }
+static void pd_search_ui(void) { int k, i; pd_search_edit(&k, &i); if (!kb_stays) fm_unpress(); if (k >= PH_SUB) pd_tap(k, i); fm_unpress(); kb_gone(pd_kb_frame); }
 static void pd_tap(int k, int i)
 {
     struct pd_dir x;
     switch (k) {
-    case FH_BACK: if (pd_sp > 0) pd_pop_from(0); break;
+    case FH_BACK: pd_pop(); break;
     case FH_BAR: pd_search_ui(); break;
     case FH_CLEAR: pd_sq[0] = 0; pd_search_ui(); break;
     case FH_CANCEL: pd_search_close(); break;
-    case PH_TAB: if (pd_tab != i) { pd_tab = i; pd_tab_t0 = now_ms(); pd_pos[PG_ROOT] = 0; pd_vel = 0; if (i == 1 && !pd_ls[1].state) pd_disc_load(); } break;
-    case PH_EMPTYGO: pd_tab = 1; pd_tab_t0 = now_ms(); if (!pd_ls[1].state) pd_disc_load(); break;
+    case PH_TAB: if (pd_tab != i) { pd_tab = i; pd_tab_t0 = now_ms(); pd_zero(PG_ROOT); if (i == 1 && !pd_ls[1].state) pd_disc_load(); } break;
+    case PH_EMPTYGO: pd_tab = 1; pd_tab_t0 = now_ms(); pd_zero(PG_ROOT); if (!pd_ls[1].state) pd_disc_load(); break;
     case PH_CARD: if (i == 0) pd_add_url(); else if (i == 1) pd_import_opml(); else if (i == 2) pd_export_opml(); else pd_push(PG_SOURCES); break;
     case PH_FILT: pd_pick_mode = i; pd_push(PG_DPICK); break;
     case PH_PICK: pd_pick(i); break;
@@ -584,103 +627,39 @@ static void podcasts_app_at(int ix, int iy)
       if (ns && time(0) - newest > 1800) pd_job_add(PJ_REFRESH, 0, 0, "", 0); else if (ns) pd_job_add(PJ_UPNEXT, 0, 0, "", 0);
       pd_tab = ns ? 0 : 1; if (!ns) pd_disc_load(); }
     fm_pa = img_under; fm_pb = img_sheet; have_under = 0;
-    pd_sp = 0; pd_stack[0] = PG_ROOT; memset(pd_pos, 0, sizeof pd_pos); pd_vel = 0;
+    pd_sp = 0; pd_stack[0] = PG_ROOT; memset(pd_f, 0, sizeof pd_f); pd_ptr = 0; pd_held = 0;
     pd_editing = 0; pd_edit_e = 0; pd_sq[0] = pd_sq_sent[0] = 0; pd_sq_typed = 0; pd_tab_t0 = 0;
-    fm_press_kind = 0; fm_press_idx = -1;
+    fm_unpress();
     int gone = 0;
     render_launcher(img_base, now_ms());
     pd_render_page(fm_pb, PG_ROOT, 1);
-    double t0 = now_ms();
+    app_zoom_open(img_base, fm_pb, ix, iy);
+    sb_flash(&pd_f[PG_ROOT]);
+    struct pkt p; int dirty = 1, old = cur_down, self = app_by_id("podcasts"); double spun = 0;      /* old: the finger that opened the app is still down */
     for (;;) {
-        double t = (now_ms() - t0) / 300.0; if (t > 1) t = 1; double e = ease_out(t);
-        int w = (int)(L.icon + (W - L.icon) * e), h = (int)(L.icon + (H - L.icon) * e);
-        zoom_frame_app(fr0, img_base, 32 - (int)(8 * e), fm_pb, (int)(ix * (1 - e)), (int)(iy * (1 - e)), w, h, win_radius(w, h, e));
-        present(); if (t >= 1) break;
-    }
-    enum { RT_IDLE, RT_PRESS, RT_DRAG, RT_BOTTOM };
-    struct pkt p; int quit = 0, dirty = 1, ts = RT_IDLE, was_down = cur_down, moving = 0;
-    int sx = 0, sy = 0, kind = 0, idx = -1; float raw0 = 0, vy = 0;
-    double tmove = 0, tlast = now_ms(), tdown = 0, tbusy = 0; int ly = 0;
-    if (cur_down) ts = RT_BOTTOM;
-    while (!quit) {
-        if (pd_poll()) dirty = 1;
-        int pg = pd_stack[pd_sp]; float *pos = &pd_pos[pg], lo = 0, hi = pd_maxpos(pg);
-        double now = now_ms(), dt = now - tlast; tlast = now; if (dt > 50) dt = 50;
-        if (ts != RT_DRAG && ts != RT_PRESS && !moving && (*pos < lo - .5f || *pos > hi + .5f)) moving = 1;
-        if (moving) {
-            if (*pos < lo || *pos > hi) {
-                float tgt = *pos < lo ? lo : hi;
-                *pos += (tgt - *pos) * (float)(1 - exp(-dt / 70.0)); pd_vel *= 0.5f;
-                if (fabsf(tgt - *pos) < 0.5f) { *pos = tgt; pd_vel = 0; moving = 0; }
-            } else {
-                *pos += pd_vel * (float)dt; pd_vel *= (float)pow(0.998, dt);
-                if (fabsf(pd_vel) < 0.02f) { pd_vel = 0; moving = 0; }
-            }
-            dirty = 1;
+        if (pd_turn()) dirty = 1;
+        int pg = pd_stack[pd_sp], roll, busy = pd_busy(); struct fling *f = pd_lim(pg);
+        roll = fl_step(f);
+        if (busy && now_ms() - spun > 95) { spun = now_ms(); dirty = 1; }
+        int anim = roll || pd_fades();
+        if (dirty || anim || (sb_active(f) && !sb_fade(fr0, f))) { pd_render(); present(); dirty = 0; }
+        if (!read_pkt(&p, anim ? 0 : sb_wait(f, busy ? 60 : 250))) continue;
+        if (!p.down || old) { old = p.down; continue; }
+        /* a finger */
+        int sx = p.x, sy = p.y, idx, kind = fm_hit_at(sx, sy, &idx), top = pd_top(pg);
+        fm_press(kind, idx);
+        struct ltouch lt = { .f = f, .draw = pd_lit, .anim = pd_held_anim, .top = top, .bot = pd_bottom(), .self = self, .back = 1, .press = kind != 0 };
+        pd_held = 1; int r = ls_touch(&lt, sx, sy); pd_held = 0;
+        fm_press_vis = 1; dirty = 1;
+        if (r == LT_TAP && kind) {
+            /* what opens another page leaves its row lit under it; the rest is done over the page as it was */
+            if (!(kind == PH_SUB || kind == PH_UP || kind == PH_DIR || kind == PH_EP || kind == PH_FILT || kind == PH_DLS || kind == PH_MYSRC || (kind == PH_CARD && idx == 3))) { fm_unpress(); pd_render(); present(); }
+            pd_tap(kind, idx);
         }
-        int anim = moving || now < toast_until + 40 || now - pd_tab_t0 < 240;
-        int busy = pd_ls[0].state == 1 || pd_ls[1].state == 1 || pd_ls[2].state == 1 || pd_refreshing || (pd_cur.key && (pd_cur.waiting || pd_is_playing_key(pd_cur.key))) || (pd_shw.id == pd_sid && pd_shw.state == 1);
-        if (busy && now - tbusy > 95) dirty = 1;
-        if (dirty || anim) { pd_render(); present(); dirty = 0; tbusy = now; }
-        int wait = anim ? 0 : busy ? 60 : 250;
-        while (!quit && read_pkt(&p, wait)) {
-            wait = 0;
-            int down_edge = p.down && !was_down, up_edge = !p.down && was_down; was_down = p.down;
-            if (down_edge) {
-                sx = cur_x; sy = cur_y; tdown = tmove = now_ms(); ly = sy; vy = 0; moving = 0; pd_vel = 0;
-                kind = fm_hit_at(sx, sy, &idx);
-                if (sy >= YB(456)) { ts = RT_BOTTOM; break; }
-                if (back_zone(sx, sy)) {
-                    fm_press_kind = kind; fm_press_idx = idx;
-                    if (kind) { pd_render(); present(); }
-                    fm_press_kind = 0; fm_press_idx = -1; pd_render();
-                    int bk = app_back_gesture(sx, sy);
-                    was_down = cur_down;
-                    if (bk > 0 && pd_sp == 0) { quit = 1; break; }
-                    if (bk > 0) { pd_pop_from(0); ts = RT_IDLE; dirty = 1; break; }
-                    if (bk < 0) { ts = RT_IDLE; dirty = 1; break; }
-                }
-                fm_press_kind = kind; fm_press_idx = idx; ts = RT_PRESS;
-                if (kind) dirty = 1;
-                if (!cur_down) up_edge = 1; else break;
-            }
-            if (p.down && !up_edge) {
-                if (ts == RT_BOTTOM) {
-                    if (sy >= YB(456) && sy - cur_y > 12 && now_ms() - tdown < 500) {
-                        pd_render();
-                        if (own_home_gesture(sx, sy, app_by_id("podcasts"))) { gone = 1; quit = 1; break; }
-                        was_down = cur_down; ts = RT_IDLE; dirty = 1; break;
-                    }
-                    continue;
-                }
-                if (ts == RT_PRESS && (abs(cur_y - sy) > 8 || abs(cur_x - sx) > 12)) {
-                    ts = RT_DRAG; raw0 = fm_unrb(*pos, lo, hi) + (float)(cur_y - sy);
-                    fm_press_kind = 0; fm_press_idx = -1;
-                }
-                if (ts == RT_DRAG) {
-                    *pos = fm_rb(raw0 - (float)(cur_y - sy), lo, hi);
-                    double t = now_ms();
-                    if (t - tmove >= 8) { vy = 0.6f * vy + 0.4f * (float)((ly - cur_y) / (t - tmove)); tmove = t; ly = cur_y; } if (vy > 4) vy = 4; if (vy < -4) vy = -4;
-                    dirty = 1;
-                }
-                continue;
-            }
-            if (up_edge) {
-                int t0s = ts; ts = RT_IDLE;
-                if (t0s == RT_DRAG) {
-                    /* pull to refresh: the Library pulled down past 64 px */
-                    if (pg == PG_ROOT && pd_tab == 0 && pd_edit_e < .5f && *pos < -64 && !pd_refreshing && pd_S->n) pd_job_add(PJ_REFRESH, 0, 0, "", 0);
-                    if (now_ms() - tmove > 80) vy = 0;
-                    pd_vel = vy; moving = 1; tlast = now_ms(); dirty = 1; continue;
-                }
-                if (t0s == RT_BOTTOM) { dirty = 1; continue; }
-                int k = fm_press_kind, i = fm_press_idx;
-                fm_press_kind = 0; fm_press_idx = -1; dirty = 1;
-                if (t0s == RT_PRESS && k) { pd_render(); present(); pd_tap(k, i); tlast = now_ms(); }
-                was_down = cur_down;
-                break;
-            }
-        }
+        fm_unpress();
+        if (r == LT_TAP && !kind && sy < top && f->pos > 0) fl_to(f, f->lo);     /* the title, like the status bar: to the top */
+        if (r == LT_HOME) { gone = 1; break; }
+        if (r == LT_BACK) { if (pd_sp) pd_pop(); else if (pd_sq[0]) pd_search_close(); else break; }      /* one thing at a time: the search, then the app */
     }
     drain_until_up();
     pd_save();
@@ -692,12 +671,6 @@ static void podcasts_app_at(int ix, int iy)
     if (gone) { launcher_present(); return; }
     memcpy(fm_pb, fr0, HM_FRAME_BYTES);
     render_launcher(img_base, now_ms());
-    double t0b = now_ms();
-    for (;;) {
-        double t = (now_ms() - t0b) / 280.0; if (t > 1) t = 1; double e = 1 - ease_out(t);
-        int w = (int)(L.icon + (W - L.icon) * e), h = (int)(L.icon + (H - L.icon) * e);
-        zoom_frame_app(fr0, img_base, 32 - (int)(8 * e), fm_pb, (int)(ix * (1 - e)), (int)(iy * (1 - e)), w, h, win_radius(w, h, e));
-        present(); if (t >= 1) break;
-    }
+    app_zoom_close(img_base, fm_pb, ix, iy);
     launcher_present();
 }

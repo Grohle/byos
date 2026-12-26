@@ -1,0 +1,13 @@
+# Card in: images in internal storage and on the card, three versions of ByOS.
+[kernels]
+byos-7.4.1|int|6758|ok|dl|ok
+byos-7.4.0|int|6701|ok|dl|ok
+byos-7.4.2|sd|6791|ok|dl|-
+byos-7.4.2-rc1|sd|6790|ok|dl|failed
+byos-7.3.9|sd|6612|ok||-
+byos-7.4.3-dev|sd|6803|bad|dl|-
+xImage-prueba|sd|6650|unauth||-
+[roms]
+1.2.7-alpha.3|ByOS/payload|372|7|installed
+1.2.7-alpha.4|ByOS/payload.alpha4|375|8|available
+1.2.6|ByOS/ota/previous/payload|361|6|available

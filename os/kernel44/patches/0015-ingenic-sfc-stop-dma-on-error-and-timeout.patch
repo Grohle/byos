@@ -1,0 +1,38 @@
+mtd: ingenic_sfc: stop the DMA before a failed transfer is reported
+
+On an underrun, an overrun or a timeout the driver completed the transfer with its DMA
+still on the caller's buffer, and a late END of that transfer could complete the next one.
+---
+--- a/module_drivers/drivers/mtd/devices/ingenic_sfc_v2/ingenic_sfc_common.c
++++ b/module_drivers/drivers/mtd/devices/ingenic_sfc_v2/ingenic_sfc_common.c
+@@ -658,14 +658,16 @@
+ {
+ 	int32_t err;
+ 	sfc_clear_all_intc(sfc);
++	/* A late END of a transfer that timed out must not end this one. */
++	reinit_completion(&sfc->done);
+ 	sfc_enable_all_intc(sfc);
+ 	sfc_start(sfc);
+ 	err = wait_for_completion_timeout(&sfc->done, msecs_to_jiffies(SFC_TRANSFER_TIMEOUT));
+ 	if (!err) {
++		sfc_mask_all_intc(sfc);
+ #ifdef SFC_REG_DEBUG
+ 		dump_sfc_debug(sfc);
+ #endif
+-		sfc_mask_all_intc(sfc);
+ 		sfc_clear_all_intc(sfc);
+ 
+ 		sfc_stop(sfc);
+@@ -797,8 +799,11 @@
+ 			sfc->retry_count = RETRY_COUNT;
+ 		}
+ 
+-		sfc_clear_all_intc(sfc);
+ 		sfc_mask_all_intc(sfc);
++		/* The DMA is still on the caller's buffer: stop it first. */
++		sfc_stop(sfc);
++		sfc_flush_fifo(sfc);
++		sfc_clear_all_intc(sfc);
+ 		complete(&sfc->done);
+ 	}
+ 

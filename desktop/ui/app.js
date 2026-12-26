@@ -1865,7 +1865,6 @@ function renderSummary() {
   const add = (k, v) => { if (v !== undefined && v !== null && v !== '') facts.append(el('dt', { text: k }), el('dd', { text: String(v) })); };
   if (d) {
     add(t('byosVersion'), d.byos_version);
-    add(t('firmware'), d.firmware);
     if (d.serial) add(t('serial'), d.serial);
     add(t('deviceId'), d.id);
     add(t('connection'), `${d.transport === 'wifi' ? t('wifi') : t('usb')}${s?.encrypted ? ` (${t('encrypted')})` : ''}`);

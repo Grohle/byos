@@ -98,3 +98,5 @@ More: `docs/WIRELESS.md`.
 
 - [All apps](../README.md)
 - [Settings](../settings/README.md)
+- [Headphones](../settings/README.md#headphones), in Settings: battery, noise control and the
+  other options of the headphones you connect here

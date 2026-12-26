@@ -1,0 +1,95 @@
+dma: ingenic: refuse interleaved copies that do not end in a frame buffer
+
+/dev/sa_hgl_dma (sa_hgl_dma.ko, binary) takes a physical address from user space and does
+not check it, and keeps one unlocked template for all its callers.
+---
+--- a/module_drivers/drivers/dma/ingenic/ingenic_dma.c
++++ b/module_drivers/drivers/dma/ingenic/ingenic_dma.c
+@@ -29,6 +29,7 @@
+ #include <linux/of.h>
+ #include <linux/of_dma.h>
+ #include <linux/dmapool.h>
++#include <linux/fb.h>
+ #include "ingenic_dma.h"
+ 
+ #if defined(CONFIG_SOC_X2500) || defined(CONFIG_INGENIC_AIC_USES_PDMA)
+@@ -605,36 +606,70 @@
+ #define INTERLEAVED_MAX_LINES	255
+ #define INTERLEAVED_MAX_SIZE	0x1e00
+ 
++/*
++ * The only user, sa_hgl_dma.ko, takes the destination from user space as an
++ * absolute physical address and does not check it. The pages behind a frame
++ * buffer are ordinary RAM (page cache, slab, zsmalloc), so let such a copy
++ * end in a frame buffer or nowhere.
++ */
++static bool ingenic_dma_dst_in_fb(dma_addr_t dst, size_t lines,
++				  const struct data_chunk *chunk)
++{
++	s64 first = (s64)dst;
++	s64 last = first + ((s64)chunk->size + (s16)chunk->dst_icg) *
++			   (s32)(lines - 1);
++	s64 lo = min(first, last), hi = max(first, last) + chunk->size;
++	int i;
++
++	for (i = 0; i < FB_MAX; i++) {
++		struct fb_info *fb = registered_fb[i];
++
++		if (fb && lo >= (s64)fb->fix.smem_start &&
++		    hi <= (s64)fb->fix.smem_start + fb->fix.smem_len)
++			return true;
++	}
++	return false;
++}
++
+ static struct dma_async_tx_descriptor *ingenic_dma_prep_interleaved_dma(
+ 		struct dma_chan *chan, struct dma_interleaved_template *xt,
+ 		unsigned long flags)
+ {
+ 	struct ingenic_dma_chan *dmac = to_ingenic_dma_chan(chan);
+ 	struct ingenic_dma_sdesc *sdesc;
+-	struct data_chunk *chunk = &xt->sgl[0];
+-	dma_addr_t src, dst;
+-	size_t lines;
++	/*
++	 * That module also fills one template for all its callers and takes no
++	 * lock, so read it only once: what is checked is what is copied.
++	 */
++	struct data_chunk one = xt->sgl[0], *chunk = &one;
++	dma_addr_t src = xt->src_start, dst = xt->dst_start;
++	size_t lines = xt->numf;
+ 	int i, nb;
+ 
++	barrier();
+ 	if (!xt->src_inc || !xt->dst_inc || !xt->src_sgl || !xt->dst_sgl)
+ 		return NULL;
+-	if (!xt->numf || xt->frame_size != 1 ||
++	if (!lines || xt->frame_size != 1 ||
+ 	    chunk->size > INTERLEAVED_MAX_SIZE)
+ 		return NULL;
+ 	/* Reject gaps the hardware cannot represent without truncation. */
+ 	if ((s32)chunk->src_icg != (s16)chunk->src_icg ||
+ 	    (s32)chunk->dst_icg != (s16)chunk->dst_icg)
+ 		return NULL;
++	if (!ingenic_dma_dst_in_fb(dst, lines, chunk)) {
++		dev_err_ratelimited(chan->device->dev,
++			"%s (%d): copy to %08x refused: %zu lines of %zu bytes, gap %d, not in a frame buffer\n",
++			current->comm, current->pid, (u32)dst,
++			lines, chunk->size, (s16)chunk->dst_icg);
++		return NULL;
++	}
+ 
+-	nb = DIV_ROUND_UP(xt->numf, INTERLEAVED_MAX_LINES);
++	nb = DIV_ROUND_UP(lines, INTERLEAVED_MAX_LINES);
+ 	sdesc = ingenic_dma_alloc_swdesc(dmac, nb);
+ 	if (!sdesc)
+ 		return NULL;
+ 
+-	sdesc->len = xt->numf * chunk->size;
+-	lines = xt->numf;
+-	src = xt->src_start;
+-	dst = xt->dst_start;
++	sdesc->len = lines * chunk->size;
+ 
+ 	for (i = 0; i < nb; i++) {
+ 		struct hdma_desc *desc = sdesc->hw_desc[i];

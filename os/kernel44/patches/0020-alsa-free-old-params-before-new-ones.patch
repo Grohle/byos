@@ -1,0 +1,26 @@
+ALSA: pcm: free the old parameters before setting new ones
+
+soc_aic.ko (binary) stops its DMA in a work item; until that has run, its timer clears the
+played part of the old buffer by the sizes hw_params is about to change.
+---
+--- a/sound/core/pcm_native.c
++++ b/sound/core/pcm_native.c
+@@ -536,6 +536,18 @@
+ 		if (atomic_read(&substream->mmap_count))
+ 			return -EBADFD;
+ 
++	/*
++	 * New parameters over old ones, without a hw_free in between: let the
++	 * driver finish with the old buffer first. soc_aic.ko stops its DMA in
++	 * a work item, and until then its timer clears the played part of the
++	 * buffer by the sizes that hw_params is about to change.
++	 */
++	if (runtime->status->state != SNDRV_PCM_STATE_OPEN &&
++	    substream->ops->hw_free) {
++		substream->ops->hw_free(substream);
++		snd_pcm_set_state(substream, SNDRV_PCM_STATE_OPEN);
++	}
++
+ 	params->rmask = ~0U;
+ 	err = snd_pcm_hw_refine(substream, params);
+ 	if (err < 0)

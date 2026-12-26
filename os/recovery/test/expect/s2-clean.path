@@ -1,0 +1,11 @@
+main boot
+main hiby
+main kernel
+main rom
+main repair
+repair verify
+repair hibyui
+repair clean
+confirm-clean cancel
+confirm-clean yes
+= action clean

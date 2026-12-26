@@ -1,0 +1,6 @@
+main boot
+main hiby
+main kernel
+kernel zram
+kernel hibyalways
+= action hiby-always on

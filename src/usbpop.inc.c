@@ -13,7 +13,8 @@
  * bar, every touch goes to the player, and no automated back tap. HiBy's own back arrow goes
  * through only once the computer has let the card go (ejected there, or the LUN can be released);
  * otherwise this card explains to eject it on the computer first or to unplug the cable (the
- * player handles an unplug by itself, as in stock). syspop.inc.c presents it (sp_kind 5). */
+ * player handles an unplug by itself, as in stock). syspop.inc.c presents it (sp_kind 5).
+ * Ejected on the computer: ByOS leaves the page itself (usb_gone_tick). */
 #define USB_LUN "/sys/kernel/config/usb_gadget/android0/functions/mass_storage.0/lun.0/file"
 static int usb_lent_on, usb_pop_req;
 static double usb_pop_t;
@@ -42,12 +43,54 @@ static int usb_release(void)
 /* HiBy's back arrow on its USB page */
 static int usb_back_hit(int x, int y) { return x < SK_BACK_X + 40 && y > SK_BACK_Y - 36 && y < SK_BACK_Y + 36; }
 
+/* The computer ejected the card: the LUN is empty and the card is not mounted here, but HiBy's page would stay up until
+ * somebody taps its back arrow. ByOS taps it: the player goes back to where it was and mounts the card, and what was
+ * copied is there (a new ByOS in ByOS/payload installs itself: sd_return_tick). Not at once: when it is the player that
+ * gave the LUN up (cable out, the arrow tapped) it mounts the card by itself a moment later. With the panel off the
+ * player ignores touches: the power key first. */
+static double usb_gone_t; static int usb_gone_n;
+static void usb_power_key(void)
+{
+    char p[32]; pwr_poll(); if (pwr_fd < 0) return;
+    snprintf(p, sizeof p, "/proc/self/fd/%d", pwr_fd);
+    int f = open(p, O_WRONLY | O_CLOEXEC); if (f < 0) return;
+    for (int down = 1; down >= 0; down--) {
+        struct input_event e[2]; mkev(e, EV_KEY, KEY_POWER, down); mkev(e + 1, EV_SYN, SYN_REPORT, 0);
+        if (write(f, e, sizeof e) < 0) lg("usb: power key: %s", strerror(errno));
+        if (down) msleep(80);
+    }
+    close(f);
+}
+/* the main loop, with the card not lent. The card and the connection are looked at all along, not only at the end: when ADB
+ * joins the USB gadget (hibymod_adb.sh, some seconds after the start) the player sees the cable go and come back, mounts the
+ * card and lends it again a second later. That was taken for an eject: this tapped the player out of its page and the
+ * computer lost the card at every start with the cable in (the owner's R3 II, 26-12). */
+static void usb_gone_tick(void)
+{
+    static double next;
+    double t = now_ms(); if (!usb_gone_t || t < next) return;
+    next = t + 150;
+    if (sd_mounted()) { usb_gone_t = 0; return; }                                               /* the player has it back */
+    if (!da_host_state()) { usb_gone_t = 0; lg("usb: the connection went away, the computer did not eject the card"); return; }
+    if (t < usb_gone_t) return;
+    if (launcher_on || is_home(visible())) { usb_gone_t = 0; return; }                          /* its page is gone */
+    if (cur_down || hiby_modal) { usb_gone_t = t + 500; return; }
+    if (sysfs_get(BL_PATH, 1) <= 0) {                     /* the key once; then whenever it is lit */
+        if (!usb_gone_n) { usb_gone_n = 1; lg("usb: the computer ejected the card: panel on"); usb_power_key(); }
+        usb_gone_t = now_ms() + 1000; return;
+    }
+    if (usb_gone_n++ >= 4) { usb_gone_t = 0; lg("usb: HiBy's page for the computer does not close"); return; }
+    lg("usb: the computer ejected the card: back from HiBy's page");
+    inj_tap(SK_BACK_X, SK_BACK_Y);
+    usb_gone_t = now_ms() + 3000;
+}
+
 /* the main loop: 1 while the card is lent (ByOS steps aside) */
 static int usb_lent_tick(void)
 {
     int on = usb_lent();
     if (on && !usb_lent_on) {
-        usb_lent_on = 1;
+        usb_lent_on = 1; usb_gone_t = 0;
         hud_active = 0; hud_cap = 0;
         if (launcher_on) launcher_leave();
         else if (st->capture && !sp_on) { cmd('R'); double t = now_ms(); while (st->capture && now_ms() - t < 200) msleep(2); }
@@ -57,7 +100,8 @@ static int usb_lent_tick(void)
     } else if (!on && usb_lent_on) {
         usb_lent_on = 0; usb_pop_req = 0;
         st->home_sub_on = 1;
-        lg("usb: card back from the computer");
+        usb_gone_t = sd_mounted() ? 0 : now_ms() + 2500; usb_gone_n = 0;
+        lg("usb: card back from the computer%s", usb_gone_t ? ", not mounted yet" : "");
         update_overlay();
     }
     return usb_lent_on;
@@ -65,28 +109,10 @@ static int usb_lent_tick(void)
 
 static int usb_popup_needed(void) { return usb_pop_req; }
 static void usb_popup_ack(void) { usb_pop_req = 0; usb_pop_t = now_ms(); }
-static int usb_popup_expired(void) { return now_ms() - usb_pop_t > 9000 || !usb_lent(); }
-
-#define UP_W 260
-#define UP_H 188
-static void usb_popup_draw(uint16_t *d, float progress)
+static int usb_over(void) { return now_ms() - usb_pop_t > 9000 || !usb_lent() ? -1 : 0; }
+static struct al *usb_alert(void)
 {
-    float p = progress < 0 ? 0 : progress > 1 ? 1 : progress;
-    dim_buf(d, d, W * H, 32 - (int)(12 * p));
-    int x = (W - UP_W) / 2, y = (H - UP_H) / 2 + (int)((1 - p) * 18);
-    fill_rrect(d, x, y, UP_W, UP_H, 16, rgb(38, 38, 40), (int)(235 * p));
-    if (p < 0.35f) return;
-    uint16_t fg = blend565(rgb(38, 38, 40), 0xFFFF, (int)(32 * p));
-    uint16_t sub = blend565(rgb(38, 38, 40), rgb(190, 190, 196), (int)(32 * p));
-    uint16_t blue = blend565(rgb(38, 38, 40), rgb(10, 132, 255), (int)(32 * p));
-    const char *t = tr("La SD está conectada al ordenador");
-    int ty = y + 20, tw = tw_n(t, 16, -1);
-    if (tw <= UP_W - 28) draw_text(d, (W - tw) / 2, ty + 16, t, 16, fg, UP_W - 28, 0, H);
-    else ty += draw_wrapped(d, x + 14, ty, UP_W - 28, t, 16, fg, 20, 1) - 20;
-    draw_wrapped(d, x + 16, ty + 30, UP_W - 32, tr("USB_EJECT_FIRST"), 13, sub, 18, 1);
-    fill_rrect(d, x, y + UP_H - 44, UP_W, 1, 0, blend565(rgb(38, 38, 40), rgb(84, 84, 88), (int)(32 * p)), 255);
-    const char *ok = tr("Aceptar");
-    int ow = tw_n(ok, 16, -1); draw_text(d, (W - ow) / 2, y + UP_H - 16, ok, 16, blue, UP_W, 0, H);
+    static struct al a; a = (struct al){ .title = tr("La SD está conectada al ordenador"), .msg = tr("USB_EJECT_FIRST"), .b = { tr("Aceptar") }, .nb = 1 };
+    return &a;
 }
-/* modal while it is up: any touch closes it */
-static int usb_popup_hit(int x, int y, float progress) { (void)x; (void)y; (void)progress; return 1; }
+static int usb_tap(int b, int y) { (void)b; (void)y; return 1; }

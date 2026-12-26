@@ -4,9 +4,12 @@
  *  - every PARTIAL_EVERY-th frame is redrawn into the buffer that is ON SCREEN and followed by a
  *    pan of that same buffer: the "same_pans" the library counts on the device (hm_state.same_pans).
  * Each frame's id goes in every row's x=0..15 (ids 1..1023: dark, never trips the status bar fixes).
- * Runs for argv[1] seconds. The executable must be called hiby_player (the library checks comm). */
+ * Runs for argv[1] seconds. The executable must be called hiby_player (the library checks comm).
+ * argv[2] "OFF-ON,OFF-ON..." (ms from the start): the power button, from another thread, as the R3 II's player
+ * does it: backlight to 0 and FBIOBLANK; FBIOBLANK 0 and a pan, and the backlight 100 ms later. */
 #include <fcntl.h>
 #include <linux/fb.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,16 +31,29 @@ static void draw_rows(uint8_t *b, int line, int y0, int y1, uint16_t id, int spr
     }
 }
 
+static int fd; static struct fb_var_screeninfo last;
+static void *power_key(void *a)
+{
+    int t = 0, off, on, n;
+    for (const char *s = a; sscanf(s, "%d-%d%n", &off, &on, &n) == 2; s += n + (s[n] == ',')) {
+        usleep((off - t) * 1000); ioctl(fd, 0x46ff, 0); ioctl(fd, FBIOBLANK, 4);
+        usleep((on - off) * 1000); ioctl(fd, FBIOBLANK, 0); struct fb_var_screeninfo v = last; ioctl(fd, FBIOPAN_DISPLAY, &v);
+        usleep(100000); ioctl(fd, 0x46ff, 1); t = on + 100;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     double secs = argc > 1 ? atof(argv[1]) : 6;
-    int fd = open("/dev/fb0", O_RDWR);
+    fd = open("/dev/fb0", O_RDWR);
     struct fb_fix_screeninfo x; struct fb_var_screeninfo v;
     if (fd < 0 || ioctl(fd, FBIOGET_FSCREENINFO, &x) || ioctl(fd, FBIOGET_VSCREENINFO, &v)) { perror("fb"); return 1; }
     uint8_t *m = mmap(0, x.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (m == MAP_FAILED) { perror("mmap"); return 1; }
     int n = (int)(x.smem_len / (v.yres * x.line_length)), cur = 0, shown = 0;
     fprintf(stderr, "player: %d buffer(s)\n", n);
+    last = v; pthread_t key; if (argc > 2) pthread_create(&key, 0, power_key, argv[2]);
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
     double t_end = ts.tv_sec + ts.tv_nsec / 1e9 + secs;
     for (uint16_t id = 1;; id = id % 1023 + 1) {

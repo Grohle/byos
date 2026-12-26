@@ -1,0 +1,42 @@
+# Control Centre: the player held down (compact <-> wide), pulled past its end, a control stretched, bounce of the slider
+set music 1
+wait 300
+rec tirar
+down 80 4
+move 80 420 420
+wait 150
+up
+wait 800
+stop
+rec ancho
+down 80 120
+wait 700
+up
+wait 900
+shot 01_ancho
+stop
+rec estirar
+down 274 100
+move 274 40 180
+move 274 -60 160
+wait 120
+up
+wait 800
+stop
+rec ceder
+down 46 250
+wait 200
+move 56 262 120
+wait 150
+up
+wait 700
+shot 02
+stop
+down 80 120
+wait 700
+up
+wait 700
+shot 03_compacto
+tap 160 455
+wait 700
+shot 04_home

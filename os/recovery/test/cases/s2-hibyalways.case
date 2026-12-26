@@ -1,0 +1,10 @@
+use stage1
+use stage2
+decision action hiby-always on
+[keys]
+key down 2
+key play
+key down
+expect kernel hibyalways
+shot 21-kernel-usar-siempre-hiby
+key play

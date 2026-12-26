@@ -1,0 +1,109 @@
+# The store: its four tabs, an app, the search, the pull that refreshes; an app installed from it opens over its own page. With tests/ui_apps.sh
+wait 400
+rec abrir
+tap 266 73
+wait 2500
+stop
+shot 01_hoy
+# past the top, and further down: it refreshes
+rec refrescar
+down 160 220
+move 160 330 150
+hold 60
+move 160 420 100
+hold 300
+up
+wait 2500
+stop
+rec final
+down 160 380
+move 160 150 60
+up
+wait 1500
+stop
+# Apps: thrown twice; its tab again: to the top
+rec pestana
+tap 120 440b
+wait 700
+stop
+shot 02_apps
+rec apps_final
+down 160 380
+move 160 80 50
+up
+wait 90
+down 160 380
+move 160 80 50
+up
+wait 1800
+stop
+shot 03_apps_final
+rec apps_arriba
+tap 120 440b
+wait 1200
+stop
+# an app: shorter than the screen, back
+rec entrar
+tap 120 220
+wait 1200
+stop
+shot 04_app
+rec corta
+down 160 300
+move 160 180 160
+hold 60
+up
+wait 900
+stop
+rec atras
+down 4 240
+move 150 242 160
+up
+wait 700
+stop
+# the search
+tap 200 440b
+wait 700
+tap 160 120
+wait 1200
+shot 05_teclado
+tap 60 325b
+wait 300
+tap 280 425b
+wait 1000
+shot 06_resultados
+rec buscar_corta
+down 160 250
+move 160 380 160
+hold 60
+up
+wait 900
+stop
+# an app scrolled: its name goes to the bar; the tabs work from inside
+tap 120 240
+wait 1200
+rec titulo
+down 160 300
+move 160 100 100
+up
+wait 1300
+stop
+rec pestana2
+tap 280 440b
+wait 900
+stop
+shot 07_instaladas
+# up from the bar with the finger: home
+rec casa
+down 160 476b
+move 160 200 200
+up
+wait 1200
+stop
+shot 08_inicio
+# an installed app
+rec externa
+tap 266 256
+wait 2500
+stop
+shot 09_externa

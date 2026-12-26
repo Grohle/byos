@@ -1,6 +1,6 @@
 /* widgets_render.c - the Home Screen widgets (src/widgets.inc.c, WG_RENDER_ONLY) on the PC, as PNG:
  * every widget in every size it has, on the real default wallpaper, in the 13 languages, with
- * realistic data.
+ * realistic data (headphones from the real fake daemon hibybudsd --fake, like buds_render).
  * Fails (exit 1) if any interface text had to be cut ("…") in any language.
  *   bash tests/widgets_render.sh  ->  out/widgets_render/<lang>.png (+ $WG_OUT) */
 #define _GNU_SOURCE
@@ -26,6 +26,7 @@
 /* blur grid of the Control Centre background (hibyshell.c, follows H since the R1 port) */
 #define CB_N (H / 8)
 #define CB_ROWS ((((2 * H - 1) * 16 - 128) >> 8) + 2)
+#define ASSETS "/tmp/buds_render_assets"
 #define NP_COVER 160
 extern char **environ;
 struct sprite { int w, h; uint16_t *rgb; uint8_t *a; };
@@ -60,6 +61,7 @@ static int confirm(const char *t, const char *b) { (void)t; (void)b; return 0; }
 static int line_edit(const char *t, const char *h, char *b, int c) { (void)t; (void)h; (void)b; (void)c; return 0; }
 static void fs_transition(const uint16_t *a, const uint16_t *b, int d, float s) { (void)a; (void)b; (void)d; (void)s; }
 static int app_by_id(const char *id) { (void)id; return -1; }
+static int hs_ini_get(const char *k, int *v) { (void)k; *v = 1; return 0; }   /* Bluetooth on */
 static void render_launcher(uint16_t *d, double t) { (void)d; (void)t; }
 static void draw_scaled(uint16_t *d, const uint16_t *s, int x, int y, int w, int h, float r) { (void)d; (void)s; (void)x; (void)y; (void)w; (void)h; (void)r; }
 static float win_radius(int w, int h, double e) { (void)w; (void)h; (void)e; return 0; }
@@ -68,17 +70,26 @@ static struct { int icon; } L = { 56 };
 static int pc_toggle(void) { return 0; }
 static struct hm_state *np_map(void) { return 0; }
 static uint32_t np_ms(void) { return 0; }
+#include "motion.inc.c"
 #include "i18n.inc.c"
 #include "text.inc.c"
 #include "wg_render_extract.inc"          /* fill_rrect, fill_circle, draw_wrapped, wrap_cjk... (from the shell, as is) */
 /* what widgets.inc.c (WG_RENDER_ONLY) needs from the rest of the shell */
 struct np_info { int source, playing, stopped; char path[400]; char title[160], artist[128], album[128]; int duration_ms, position_ms, rate, bits, channels; uint32_t track_id; };
 static uint16_t wall[W * H]; static int wall_gen = 1;
-enum { PW_SAVE, PW_NORMAL, PW_PERF };
+enum { PW_SAVE, PW_NORMAL };
 static int pw_mode = PW_NORMAL, lcd_hz = 45, pw_nocharge;
-static const char *pw_name(int m) { return m == PW_SAVE ? "Ahorro" : m == PW_PERF ? "Rendimiento" : "Normal"; }
+static const char *pw_name(int m) { return m == PW_SAVE ? "Ahorro" : "Normal"; }
 #define WG_RENDER_ONLY 1
 #include "widgets.inc.c"
+/* what the card of the headphones that connect takes from alert.inc.c and syspop.inc.c; it is not drawn here */
+struct gcard { int x, y, w, h; float r; }; enum { SET_BUDS };
+#define CARD_SUB rgb(205, 205, 212)
+static void text_bold(uint16_t *d, int x, int base, const char *s, int size, uint16_t col, int maxw) { (void)d; (void)x; (void)base; (void)s; (void)size; (void)col; (void)maxw; }
+static void card_cross(uint16_t *d, int cx, int cy) { (void)d; (void)cx; (void)cy; }
+static void sp_go(int what) { (void)what; }
+#define BUDS_NO_SETTINGS 1
+#include "buds.inc.c"
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
@@ -92,7 +103,16 @@ static void save_sheet(const char *name)
     char p[300]; snprintf(p, sizeof p, "%s/%s.png", outdir(), name);
     stbi_write_png(p, CW, H, 3, px, CW * 3);
 }
+static void cmd(const char *c) { int f = open(BUDS_CMD, O_WRONLY | O_NONBLOCK); if (f >= 0) { if (write(f, c, strlen(c)) < 0) {} close(f); } msleep(150); }
+static void refresh(void) { bu_read_state(); bv_gen = ~0u; bu_snap(); }
 static const char *cur_lang = "";
+/* the Headphones app's items, as wg_refresh copies them (with the device names) */
+static void hp_items(struct wdata *D)
+{
+    int p[3], c[3], f[3], k[3]; char nm[3][32];
+    D->nhp = buds_wg_items_n(p, c, f, k, nm, 3, 1); for (int i = 0; i < D->nhp; i++) { D->hp[i] = (struct wg_hp){ p[i], c[i], f[i], k[i], "" }; memcpy(D->hp[i].name, nm[i], 32); }
+    D->nhps = buds_wg_items_n(p, c, f, k, nm, 1, 0); for (int i = 0; i < D->nhps; i++) { D->hps[i] = (struct wg_hp){ p[i], c[i], f[i], k[i], "" }; memcpy(D->hps[i].name, nm[i], 32); }
+}
 static int nfail;
 static void on_trunc(const char *t, int size, int maxw) { nfail++; printf("CUT [%s] \"%s\" (%d px in %d px)\n", cur_lang, t, size, maxw); }
 /* one page: wallpaper + the items in flow layout (the page's real composition, sprites included) */
@@ -135,10 +155,14 @@ int main(int argc, char **argv)
         fclose(f);
     }
     wg_trunc_hook = on_trunc;
+    bu_t0 = now_ms() - 10000; refresh();
+    if (!bvn) { printf("fake daemon state not found (%s)\n", BUDS_STATE); return 2; }
+    cmd("1 F0:5C:77:A1:02:14 connect 0 0 0\n"); msleep(1900); refresh();   /* AirPods Pro 2 */
     /* data */
     struct wdata *D = &WDs;
     D->batt = 76; D->charging = 0; D->usb = 0;
-    D->nbt = 1; snprintf(D->bt[0].name, 40, "WH-1000XM5"); D->bt[0].pct = 70;      /* a Bluetooth device, as BlueZ gives it */
+    hp_items(D);
+    printf("headphones items: %d split, %d merged\n", D->nhp, D->nhps);
     D->sd_tot = 128LL << 30; D->sd_free = 41LL << 30; D->in_tot = 45LL << 20; D->in_free = 11LL << 20;
     D->songs = 2488; D->albums = 212; D->artists = 143; D->favs = 87; D->lib_bytes = 61LL << 30;
     snprintf(D->top_artist, 64, "Kimiko Ishizaka"); D->top_n = 23;
@@ -171,8 +195,8 @@ int main(int argc, char **argv)
         char n[64]; snprintf(n, sizeof n, "%s_a", LANG_CODES[l]); save_sheet(n);
         memset(sheet, 0, sizeof sheet);
         page(0, t5, s5, 5); page(1, t6, s6, 6);
-        /* the HiBy alone, charging + no playback */
-        { struct wdata sv = *D; struct np_info ni = wg_ni; D->nbt = 0; D->charging = 1; wg_ni.source = 0;
+        /* headphones only in small (merged) + no playback, BlueZ-less HiBy alone */
+        { struct wdata sv = *D; struct np_info ni = wg_ni; D->nhp = D->nhps = 0; D->nbt = 0; D->charging = 1; wg_ni.source = 0;
           D->last_title[0] = 0;
           static const unsigned char t7[] = { WG_BATT, WG_NOW, WG_NOW }, s7[] = { 0, 0, 2 }; page(2, t7, s7, 3); *D = sv; wg_ni = ni; }
         { struct np_info ni = wg_ni; wg_ni.playing = 0; snprintf(wg_ni.title, 160, "Prelude No. 1 in C Major, BWV 846 (Well-Tempered Clavier)"); snprintf(wg_ni.artist, 128, "Kimiko Ishizaka");
@@ -185,20 +209,24 @@ int main(int argc, char **argv)
           snprintf(n, sizeof n, "%s_c", LANG_CODES[l]); save_sheet(n);
           wg_ni = ni; D->nrec = WG_NREC; }
     }
-    /* Batteries widget in every size: the HiBy alone, with one Bluetooth device, with three (one low,
-     * one that gives no level) and charging */
+    /* Batteries widget in every size and with every kind of device (15-12): the HiBy alone, AirPods,
+     * a Bluetooth device only BlueZ knows, Soundcore P40i (case) and Life Q30 (over-ears) */
     {
         ui_lang = LANG_ES; cur_lang = "es"; struct wdata sv = *D;
         static const unsigned char tb[] = { WG_BATT, WG_BATT }, sb[] = { 0, 1 }, tl[] = { WG_BATT }, sl[] = { 2 };
         #define BSTATE(slot) do { page(slot, tb, sb, 2); page(slot + 1, tl, sl, 1); } while (0)
         memset(sheet, 0, sizeof sheet);
-        D->nbt = 0; D->charging = 0; D->usb = 0; BSTATE(0);                               /* HiBy alone */
-        *D = sv; BSTATE(2);                                                               /* + WH-1000XM5 */
-        save_sheet("batt_1_hiby_bluez");
+        D->nhp = D->nhps = 0; D->nbt = 0; D->charging = 0; D->usb = 0; BSTATE(0);        /* HiBy alone */
+        *D = sv; hp_items(D); D->nbt = 0; BSTATE(2);                                      /* AirPods Pro */
+        save_sheet("batt_1_hiby_airpods");
         memset(sheet, 0, sizeof sheet);
-        D->nbt = 3; snprintf(D->bt[1].name, 40, "Soundcore Life Q30"); D->bt[1].pct = 15; snprintf(D->bt[2].name, 40, "JBL Flip 6"); D->bt[2].pct = -1; BSTATE(0);   /* three devices */
-        D->charging = 1; D->usb = 1; D->nbt = 0; BSTATE(2);                               /* HiBy charging */
-        save_sheet("batt_2_bluez3_charging");
+        D->nhp = D->nhps = 0; D->nbt = 1; snprintf(D->bt[0].name, 40, "WH-1000XM5"); D->bt[0].pct = 70; BSTATE(0);   /* BlueZ only */
+        cmd("1 F0:5C:77:A1:39:55 connect 0 0 0\n"); msleep(1900); refresh(); hp_items(D); D->nbt = 0; BSTATE(2);       /* Soundcore P40i */
+        save_sheet("batt_2_bluez_soundcore_p40i");
+        memset(sheet, 0, sizeof sheet);
+        cmd("2 F0:5C:77:A1:30:28 connect 0 0 0\n"); msleep(1900); refresh(); hp_items(D); D->nbt = 0; BSTATE(0);       /* Soundcore Life Q30 */
+        D->charging = 1; D->usb = 1; D->nhp = D->nhps = 0; D->nbt = 0; BSTATE(2);                                      /* HiBy charging */
+        save_sheet("batt_3_soundcore_q30_charging");
         #undef BSTATE
         *D = sv;
     }

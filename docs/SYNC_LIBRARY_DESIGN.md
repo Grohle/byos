@@ -687,7 +687,7 @@ Classes: **P** = portable; **F** = same firmware only (otherwise replayed or ski
 
 | Kind (toggle, default) | Contents | Where it comes from | Class |
 |---|---|---|---|
-| `settings.byos` (on) | `hibymod/shell/launcher.conf`, `keyboard.conf`; `power.conf`, `audio.conf`, `vlim.state` (never restore ack=1 onto another unit), `listen.dat`, `store_repos.conf`, `ota.conf`, `mirror_on`, `no_hibykb`, `no_launcher` | bundle | P |
+| `settings.byos` (on) | `hibymod/shell/launcher.conf`, `keyboard.conf`; `power.conf`, `audio.conf`, `vlim.state` (never restore ack=1 onto another unit), `listen.dat`, `store_repos.conf`, `ota.conf`, `mirror_on`, `no_hibykb`, `no_launcher`; `buds/` | bundle | P |
 | `settings.hiby` (on) | `settings_kv`: the decoded `user.ini` values that hibyset can replay; region; time zone. Raw `user.ini` is stored for reference only and **never written back** in v1 | bundle | F (replay) |
 | `sound.presets` (on) | `peq/*.peq`, `mseb_list`, `menu_cfg`, `harmonic.json` | bundle | F |
 | `library` (on) | DB snapshot (DB_SNAPSHOT) | DB_SNAPSHOT | P (conditional) |

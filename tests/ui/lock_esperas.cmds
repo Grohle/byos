@@ -1,0 +1,135 @@
+# wrong codes: only waits (from the 5th on: 30 s, 1 min...), kept with the panel off, and the right code afterwards;
+# then "ask for the code" after a minute: not asked before, asked after
+set lock 1
+set pin 1234
+set blank 1
+wait 600
+set blank 0
+wait 300
+down 160 440
+move 160 250 160
+up
+wait 400
+tap 160 394
+wait 90
+tap 160 394
+wait 90
+tap 160 394
+wait 90
+tap 160 394
+wait 90
+wait 400
+tap 160 394
+wait 90
+tap 160 394
+wait 90
+tap 160 394
+wait 90
+tap 160 394
+wait 90
+wait 400
+tap 160 394
+wait 90
+tap 160 394
+wait 90
+tap 160 394
+wait 90
+tap 160 394
+wait 90
+wait 400
+tap 160 394
+wait 90
+tap 160 394
+wait 90
+tap 160 394
+wait 90
+tap 160 394
+wait 90
+wait 400
+shot 01_four_wrong
+tap 160 394
+wait 90
+tap 160 394
+wait 90
+tap 160 394
+wait 90
+tap 160 394
+wait 90
+wait 400
+shot 02_wait
+# digits do nothing now
+tap 70 178
+wait 90
+tap 160 178
+wait 90
+tap 250 178
+wait 90
+tap 70 250
+wait 90
+shot 03_digits_do_nothing
+set blank 1
+wait 4000
+set blank 0
+wait 300
+down 160 440
+move 160 250 160
+up
+wait 400
+shot 04_still_waiting
+wait 26000
+shot 05_over
+tap 250 322
+wait 90
+tap 250 322
+wait 90
+tap 250 322
+wait 90
+tap 250 322
+wait 90
+wait 500
+shot 06_the_6th_a_minute
+wait 61000
+shot 07_over
+tap 70 178
+wait 90
+tap 160 178
+wait 90
+tap 250 178
+wait 90
+tap 70 250
+wait 90
+wait 900
+shot 08_open
+# a minute of grace
+set grace 60
+set blank 1
+wait 30000
+set blank 0
+wait 300
+shot 10_locked
+down 160 440
+move 160 250 160
+up
+wait 400
+wait 500
+shot 11_open_without_code
+set blank 1
+wait 62000
+set blank 0
+wait 300
+down 160 440
+move 160 250 160
+up
+wait 400
+wait 300
+shot 12_code
+tap 70 178
+wait 90
+tap 160 178
+wait 90
+tap 250 178
+wait 90
+tap 70 250
+wait 90
+wait 900
+shot 13_open

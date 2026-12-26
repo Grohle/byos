@@ -1,0 +1,16 @@
+# An action that stops writing: no key can leave a running action, and after the limit the
+# view gives up so that recovery.sh can.
+mode progress
+decision menu stalled
+[state]
+battery=83
+prog_limit=20
+[keys]
+feed plan verify
+feed step 1
+sleep 1000
+key play
+key prev
+key next
+key down
+expect progress -

@@ -25,6 +25,7 @@ import argparse
 import importlib.util
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -88,11 +89,15 @@ def build_sd(path, size_mib, payload, extras, mtools_bin):
     mformat = os.path.join(mtools_bin, "mformat")
     mcopy = os.path.join(mtools_bin, "mcopy")
     mmd = os.path.join(mtools_bin, "mmd")
+    # one FAT32 partition starting at 1 MiB, type 0x0c. Written here: sfdisk ends with sync(), which can
+    # hang for good in WSL
+    n = size_mib * 2048
+    entry = struct.pack("<B3sB3sII", 0, b"\x20\x21\x00", 0x0c, b"\xfe\xff\xff", 2048, n - 2048)
     with open(path, "wb") as f:
-        f.truncate(size_mib * 1024 * 1024)
-    # one FAT32 partition starting at 1 MiB, type 0x0c
-    subprocess.run(["sfdisk", "-q", path], input=b"label: dos\nstart=2048, type=c\n",
-                   check=True)
+        f.truncate(n * 512)
+        f.seek(0x1b8); f.write(b"S1SD")
+        f.seek(0x1be); f.write(entry)
+        f.seek(0x1fe); f.write(b"\x55\xaa")
     part = f"{path}@@1M"
     run([mformat, "-i", part, "-F", "-v", "S1SD", "::"], env=env)
     if payload:

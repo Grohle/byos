@@ -1,4 +1,4 @@
-/* dlgpop.inc.c - HiBy's own dialogs drawn as ByOS sheets (iOS alerts and HUDs), on any screen.
+/* dlgpop.inc.c - HiBy's own dialogs drawn as ByOS alerts and small notices of glass, on any screen.
  *
  * Which dialog: the library logs every .dlg the player opens (st->vlog, note_view in
  * hibymod_disp.c). A watched one is then confirmed in HiBy's frame (fr1) by its own pixels (the
@@ -17,7 +17,7 @@
  * there. Texts HiBy builds at run time (confirm.dlg messages, notice.dlg, the song name, the
  * countdowns) are lifted from its frame: its white text becomes the sheet's text (alpha mask).
  * syspop.inc.c presents it (sp_kind 4). Off: /usr/data/hibymod/no_hibydlg. */
-static int sp_kind, sp_closing;        /* syspop.inc.c (presents the sheet as its kind 4) */
+static int sp_kind;                    /* syspop.inc.c (presents the sheet as its kind 4) */
 enum { HD_CONFIRM, HD_PWRSAVE, HD_LINEOUT, HD_NOTICE, HD_NOSUPPORT, HD_WORKING, HD_SHUTDOWN, HD_LOWBATT, HD_N };
 struct hd_def {
     const char *file;                   /* the player's dialog file (as the library logs it) */
@@ -238,7 +238,6 @@ static void hd_popup_ack(void)
     if (hd_k >= 0) hd_lift(hd_k);
     lg("dialogo de HiBy %s: hoja de ByOS", hd_k >= 0 ? hd_defs[hd_k].file : "?");
 }
-static void hd_popup_dismiss(void) {}
 /* HiBy's dialog went away by itself (timer, the player answered it): two looks on new frames */
 static int hd_popup_expired(void)
 {
@@ -295,135 +294,81 @@ static void hd_buttons(const char **b0, const char **b1, int *red)
     case HD_LOWBATT: if (hd_batt > 3) *b0 = "OK"; break;
     }
 }
-/* lifted text scale: HiBy writes it at 18 px; the sheet's body is 13-15 px */
+/* the lifted text: HiBy writes it at 18 px, the body of an alert is 14 */
 static float hd_lift_f(int maxw)
 {
     float f = hd_k == HD_PWRSAVE || hd_k == HD_SHUTDOWN ? 1.f : .82f;
     if (hd_mw * f > maxw) f = (float)maxw / hd_mw;
     return f;
 }
-struct hd_lay { int ah, ax, ay, th, mh, lh, gh, by; };
-static void hd_layout(struct hd_lay *L, const char *ti, const char *msg, int nb)
+static void hd_batt_glyph(uint16_t *d, int x, int cy)      /* a battery, 48 px from x, nearly empty */
 {
-    L->gh = hd_k == HD_LOWBATT ? 44 : 0;          /* battery glyph above the title */
-    L->th = ti ? draw_wrapped(0, 0, 0, HD_AW - 32, ti, 17, 0, 22, 0) : 0;
-    L->mh = msg ? draw_wrapped(0, 0, 0, HD_AW - 32, msg, 13, 0, 17, 0) : 0;
-    L->lh = hd_mw ? (int)(hd_mh * hd_lift_f(HD_AW - 32) + .5f) : 0;
-    int ch = L->gh + L->th + (L->mh ? (L->th ? 4 : 0) + L->mh : 0) + (L->lh ? ((L->th || L->mh) ? 8 : 0) + L->lh : 0);
-    L->ah = 20 + ch + 18 + (nb ? HD_BH : 0);
-    L->ax = (W - HD_AW) / 2; L->ay = (H - L->ah) / 2;
-    L->by = L->ay + L->ah - HD_BH;
+    fill_rrect(d, x, cy - 12, 43, 24, 7, 0xFFFF, 110);
+    fill_rrect(d, x + 2, cy - 10, 39, 20, 5, rgb(30, 30, 34), 255);
+    fill_rrect(d, x + 45, cy - 4, 3, 8, 1.5f, 0xFFFF, 110);
+    int fw = 35 * (hd_batt < 4 ? 4 : hd_batt) / 100; if (fw < 5) fw = 5;
+    fill_rrect(d, x + 4, cy - 8, fw, 16, 3, rgb(255, 69, 58), 255);
 }
-static void hd_batt_glyph(uint16_t *d, int cx, int cy)
+/* an alert: what HiBy only knows when it opens it (its message, a song's name, a countdown) is its own text, lifted */
+static void hd_extra(uint16_t *d, const struct al *a)
 {
-    uint16_t c = rgb(255, 69, 58), body = rgb(142, 142, 147);
-    fill_rrect(d, cx - 22, cy - 11, 40, 22, 6, body, 255);
-    fill_rrect(d, cx - 20, cy - 9, 36, 18, 4, rgb(44, 44, 46), 255);
-    fill_rrect(d, cx + 19, cy - 4, 4, 8, 2, body, 255);
-    int fw = 36 * (hd_batt < 4 ? 4 : hd_batt) / 100; if (fw < 4) fw = 4;
-    fill_rrect(d, cx - 18, cy - 7, fw, 14, 2, c, 255);
+    const int x = a->c.x + AL_PAD, w = AL_W - 2 * AL_PAD;
+    if (hd_k == HD_LOWBATT) hd_batt_glyph(d, x, a->y_top + 14);
+    if (!hd_mw) return;
+    const float f = hd_lift_f(w); const int lines = hd_mh > 34;       /* several lines: HiBy centres them, one over another */
+    hd_mask_draw(d, lines ? a->c.x + (a->c.w - (int)(hd_mw * f)) / 2 : x, hd_k == HD_PWRSAVE ? a->y_foot + 10 : a->y_mid + (a->title ? 7 : 2), f,
+                 hd_k == HD_PWRSAVE ? rgb(255, 159, 10) : hd_k == HD_CONFIRM ? 0xFFFF : CARD_SUB, 255);
 }
-static void hd_spinner(uint16_t *d, float cx, float cy, float r, uint16_t bg)
+static struct al *hd_alert(void)
 {
-    int ph = (int)(now_ms() / 83) % 12;          /* iOS activity indicator: 12 spokes, one turn a second */
+    static struct al a; static char mb[200]; int red; const char *b0, *b1;
+    if (hd_k < 0 || hd_style()) return 0;
+    hd_buttons(&b0, &b1, &red); const int lh = hd_mw ? (int)(hd_mh * hd_lift_f(AL_W - 2 * AL_PAD) + .5f) : 0;
+    a = (struct al){ .title = hd_title(), .msg = hd_msg(mb, sizeof mb), .b = { b0, b1 }, .nb = (b0 != 0) + (b1 != 0), .red = (unsigned)red,
+                     .top = hd_k == HD_LOWBATT ? 38 : 0, .extra = hd_extra };
+    if (lh && hd_k == HD_PWRSAVE) a.foot = lh + 12; else if (lh) a.mid = lh + (a.title ? 10 : 6);
+    return &a;
+}
+/* a small notice without buttons: what HiBy says for a moment, work in progress, the end of the sleep timer */
+static void hd_size(struct gcard *c)
+{
+    if (hd_k == HD_WORKING) { c->w = 160; c->h = 136; c->r = 36; }
+    else if (hd_k == HD_SHUTDOWN) { c->w = 220; c->h = 180; c->r = 40; }
+    else { const float f = hd_lift_f(W - 72); c->w = hd_mw ? (int)(hd_mw * f) + 48 : 160; if (c->w < 120) c->w = 120; c->h = hd_mw ? (int)(hd_mh * f) + 38 : 80; c->r = c->h < 64 ? c->h / 2.f : 30; }
+}
+static void hd_paint(uint16_t *d, const struct gcard *c)
+{
+    if (hd_k == HD_WORKING) { const char *s = tr("Un momento…"); int z = text_fit(s, 15, c->w - 24), w = tw_n(s, z, -1); draw_text(d, c->x + (c->w - w) / 2, c->y + 110, s, z, 0xFFFF, c->w - 20, 0, H); return; }
+    if (hd_k == HD_SHUTDOWN) {
+        pwr_glyph(d, c->x + c->w / 2.f, c->y + 54, 20, 0xFFFF);
+        const char *s = tr("Apagando"); int z = text_fit(s, 18, c->w - 28), w = tw_n(s, z, -1); text_bold(d, c->x + (c->w - w) / 2, c->y + 112, s, z, 0xFFFF, c->w - 24);
+        if (hd_mw) { float f = hd_lift_f(c->w - 28); hd_mask_draw(d, c->x + (c->w - (int)(hd_mw * f)) / 2, c->y + 128, f, 0xFFFF, 255); }
+        return;
+    }
+    if (hd_mw) { const float f = hd_lift_f(W - 72); hd_mask_draw(d, c->x + (c->w - (int)(hd_mw * f)) / 2, c->y + (c->h - (int)(hd_mh * f)) / 2, f, 0xFFFF, 255); }
+}
+#define HD_BOX { 56, 28, 48, 48 }
+static int hd_live(uint16_t *d, const struct gcard *c)     /* iOS's activity indicator: 12 spokes, one turn a second */
+{
+    if (hd_k != HD_WORKING) return 0;
+    const float cx = c->x + c->w / 2.f, cy = c->y + 52, r = 19; const int ph = (int)(now_ms() / 83) % 12;
     for (int i = 0; i < 12; i++) {
-        float a = i * 0.5235988f - 1.5707963f;
-        int age = (ph - i + 12) % 12, k = 32 - age * 2; if (k < 8) k = 8;
-        uint16_t c = blend565(bg, 0xFFFF, k);
-        float cs = cosf(a), sn = sinf(a);
-        for (float t = r * .5f; t <= r; t += .5f) fill_circle(d, cx + cs * t, cy + sn * t, 1.6f, c, 255);
+        float an = i * 0.5235988f - 1.5707963f, cs = cosf(an), sn = sinf(an); int age = (ph - i + 12) % 12, k = 255 - age * 18; if (k < 60) k = 60;
+        for (float q = r * .52f; q <= r; q += .8f) fill_circle(d, cx + cs * q, cy + sn * q, 1.7f, 0xFFFF, k);
     }
+    return 83;
 }
-static void hd_popup_draw(uint16_t *d, float progress)
+static int hd_over(void)
 {
-    if (hd_k < 0 || progress <= 0) return;
-    float e = progress > 1 ? 1 : progress;
-    if (hd_k >= 0 && hd_defs[hd_k].lx1 && st->frames != hd_lift_frames && hd_sig(hd_k, fr1)) hd_lift(hd_k);   /* countdowns, scrolling names */
-    const uint16_t card = rgb(44, 44, 46), sec = rgb(235, 235, 245);
-    if (hd_style()) {                              /* HUD: dims a little, no buttons */
-        dim_buf(d, d, W * H, 32 - (int)(9 * e));
-        int cw, ch;
-        if (hd_k == HD_WORKING) { cw = 150; ch = 128; }
-        else if (hd_k == HD_SHUTDOWN) { cw = 236; ch = 176; }
-        else { float f = hd_lift_f(HD_AW - 40); cw = hd_mw ? (int)(hd_mw * f) + 40 : 160; if (cw < 160) cw = 160; ch = hd_mw ? (int)(hd_mh * f) + 40 : 80; }
-        float sc = sp_closing ? 1 : 1.08f - .08f * e;
-        int w2 = (int)(cw * sc), h2 = (int)(ch * sc), y = (H - ch) / 2;
-        fill_rrect(d, (W - w2) / 2, (H - h2) / 2, w2, h2, 16, rgb(38, 38, 40), (int)(240 * e));
-        if (e < .6f) return;
-        uint16_t fg = blend565(rgb(38, 38, 40), 0xFFFF, (int)(32 * e));
-        if (hd_k == HD_WORKING) {
-            hd_spinner(d, W / 2.f, y + 50.f, 18, rgb(38, 38, 40));
-            const char *s = tr("Un momento…"); int sw = tw_n(s, 15, -1); if (sw > cw - 20) sw = cw - 20;
-            draw_text(d, (W - sw) / 2, y + 104, s, 15, fg, cw - 20, 0, H);
-        } else if (hd_k == HD_SHUTDOWN) {
-            float cx = W / 2.f, cy = y + 44.f;        /* the same window as the power button's (pwrpop) */
-            for (float k = 0; k < 6.2832f; k += 0.035f) { if (k > 4.15f && k < 5.27f) continue; fill_circle(d, cx + cosf(k) * 15, cy + sinf(k) * 15, 1.6f, fg, 255); }
-            fill_rrect(d, (int)cx - 2, (int)cy - 21, 4, 18, 2, fg, 255);
-            const char *s = tr("Apagando"); int sw = tw_n(s, 17, -1);
-            draw_text(d, (W - sw) / 2, y + 92, s, 17, fg, cw - 24, 0, H);
-            if (hd_mw) { float f = hd_lift_f(cw - 24); hd_mask_draw(d, (W - (int)(hd_mw * f)) / 2, y + 108, f, fg, 255); }
-        } else if (hd_mw) {
-            float f = hd_lift_f(HD_AW - 40);
-            hd_mask_draw(d, (W - (int)(hd_mw * f)) / 2, y + 20, f, fg, 255);
-        }
-        return;
-    }
-    /* iOS alert (as ss_alert): grows in from 1.12, dims the screen */
-    const char *ti = hd_title(); char mb[200]; const char *msg = hd_msg(mb, sizeof mb);
-    const char *b0, *b1; int red; hd_buttons(&b0, &b1, &red);
-    int nb = (b0 != 0) + (b1 != 0);
-    struct hd_lay L; hd_layout(&L, ti, msg, nb);
-    dim_buf(d, d, W * H, 32 - (int)(13 * e));
-    float sc = sp_closing ? 1 : 1.12f - .12f * e;
-    int w2 = (int)(HD_AW * sc), h2 = (int)(L.ah * sc);
-    int al = (int)(250 * e);
-    if (al <= 8) return;
-    fill_rrect(d, (W - w2) / 2, (H - h2) / 2, w2, h2, 14, card, al);
-    if (e <= .6f) return;
-    int y = L.ay + 20;
-    if (L.gh) { hd_batt_glyph(d, W / 2, y + 14); y += L.gh; }
-    wrap_cw = HD_AW - 32;
-    if (ti) y += draw_wrapped(d, L.ax + 16, y - 4, HD_AW - 32, ti, 17, 0xFFFF, 22, 1);
-    if (hd_k == HD_NOSUPPORT && L.lh) {           /* the song's name (HiBy's text) under the title */
-        y += 8; float f = hd_lift_f(HD_AW - 32); hd_mask_draw(d, (W - (int)(hd_mw * f)) / 2, y, f, sec, 255); y += L.lh;
-    }
-    if (msg) { y += ti ? 4 : 0; y += draw_wrapped(d, L.ax + 16, y - 3, HD_AW - 32, msg, 13, sec, 17, 1); }
-    wrap_cw = 0;
-    if (hd_k != HD_NOSUPPORT && L.lh) {           /* confirm: HiBy's message; power saving: its countdown */
-        y += (ti || msg) ? 8 : 0; float f = hd_lift_f(HD_AW - 32);
-        hd_mask_draw(d, (W - (int)(hd_mw * f)) / 2, y, f, hd_k == HD_CONFIRM ? 0xFFFF : rgb(255, 159, 10), 255);
-    }
-    if (!nb) return;
-    for (int x = L.ax; x < L.ax + HD_AW; x++) d[L.by * W + x] = rgb(70, 70, 74);
-    const uint16_t blue = rgb(10, 132, 255), redc = rgb(255, 69, 58);
-    if (nb == 1) {
-        int ow = tw_n(b0, 17, -1); if (ow > HD_AW - 16) ow = HD_AW - 16;
-        draw_text(d, W / 2 - ow / 2, L.by + 28, b0, 17, blue, HD_AW - 16, 0, H);
-        draw_text(d, W / 2 - ow / 2 + 1, L.by + 28, b0, 17, blue, HD_AW - 16, 0, H);
-        return;
-    }
-    for (int y3 = L.by; y3 < L.ay + L.ah; y3++) d[y3 * W + L.ax + HD_AW / 2] = rgb(70, 70, 74);
-    int w0 = tw_n(b0, 17, -1); if (w0 > HD_AW / 2 - 8) w0 = HD_AW / 2 - 8;
-    draw_text(d, L.ax + HD_AW / 4 - w0 / 2, L.by + 28, b0, 17, red & 1 ? redc : blue, HD_AW / 2 - 8, 0, H);
-    int w1 = tw_n(b1, 17, -1); if (w1 > HD_AW / 2 - 8) w1 = HD_AW / 2 - 8;
-    uint16_t c1 = red & 2 ? redc : blue;
-    draw_text(d, L.ax + 3 * HD_AW / 4 - w1 / 2, L.by + 28, b1, 17, c1, HD_AW / 2 - 8, 0, H);
-    draw_text(d, L.ax + 3 * HD_AW / 4 - w1 / 2 + 1, L.by + 28, b1, 17, c1, HD_AW / 2 - 8, 0, H);   /* preferred button: bold */
+    if (hd_popup_expired()) return -1;
+    static double t; static uint32_t was;                 /* countdowns, names that scroll: ten times a second at most */
+    if (hd_k < 0 || !hd_defs[hd_k].lx1 || st->frames == hd_lift_frames || now_ms() - t < 100 || !hd_sig(hd_k, fr1)) return 0;
+    t = now_ms(); hd_lift(hd_k);
+    uint32_t h = 2166136261u; for (int i = 0; i < hd_mw * hd_mh; i++) h = (h ^ hd_mk[i]) * 16777619u; h ^= (uint32_t)(hd_mw << 12 ^ hd_mh);
+    if (h == was) return 0;
+    was = h; return 1;
 }
-/* 1 left button, 2 right button, 3 anywhere else (the sheet is modal: every touch is its own) */
-static int hd_popup_hit(int x, int y, float progress)
-{
-    (void)progress;
-    if (hd_k < 0 || hd_style()) return 3;
-    const char *ti = hd_title(); char mb[200]; const char *msg = hd_msg(mb, sizeof mb);
-    const char *b0, *b1; int red; hd_buttons(&b0, &b1, &red);
-    int nb = (b0 != 0) + (b1 != 0);
-    if (!nb) return 3;
-    struct hd_lay L; hd_layout(&L, ti, msg, nb);
-    if (y < L.by || y >= L.ay + L.ah || x < L.ax || x >= L.ax + HD_AW) return 3;
-    return nb == 1 || x < L.ax + HD_AW / 2 ? 1 : 2;
-}
-/* a button: tap HiBy's (if its dialog is still there). Returns 1 to close the sheet. */
+/* a button: HiBy's own is tapped (if its dialog is still there). Returns 1 to close the sheet */
 static int hd_popup_tap(int hit)
 {
     if (hd_k < 0) return 1;
@@ -433,3 +378,4 @@ static int hd_popup_tap(int hit)
     if (x && hd_sig(hd_k, fr1)) { inj_tap(x, y); lg("dialogo de HiBy %s: boton %d -> (%d,%d)", d->file, hit, x, y); }
     return 1;
 }
+static int hd_tap(int b, int y) { (void)y; return hd_popup_tap(b + 1); }

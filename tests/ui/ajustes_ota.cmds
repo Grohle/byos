@@ -1,0 +1,49 @@
+# Settings > General > Software Update with a saved check (SIM_FILES=tests/fixtures/ota SIM_CARD=1: 1.2.6 installed, the published document of 1.2.7, signed):
+# the news of the version, pushed past both ends, the alert before installing (cancelled), the switches, a check with no network
+wait 300
+tap 53 90
+wait 1500
+tap 160 392
+wait 900
+shot 01_general
+rec 1_entrar
+tap 160 178
+wait 900
+stop
+shot 02_disponible
+rec 2_empujar
+down 160 160
+move 160 330 200
+hold 100
+up
+wait 900
+stop
+down 160 400
+move 160 160 300
+hold 300
+up
+wait 700
+shot 03_novedades
+rec 3_al_final
+down 160 400
+move 160 80 120
+up
+wait 1800
+stop
+shot 04_abajo
+down 160 160
+move 160 420 100
+up
+wait 900
+down 160 160
+move 160 420 100
+up
+wait 1500
+rec 4_instalar
+tap 160 316
+wait 900
+shot 05_aviso
+tap 100 296
+wait 900
+stop
+shot 06_cancelado

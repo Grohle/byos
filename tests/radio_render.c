@@ -21,6 +21,7 @@
 /* layouts that follow the screen height (hibyshell.c, since the R1 port); at H = 480 both are y */
 #define YB(y) ((y) + (H - 480))
 #define YM(y) ((y) + (H - 480) / 2)
+#define HM_SB_H 30
 struct sprite { int w, h; uint16_t *rgb; uint8_t *a; };
 static double fake_ms = 1000;                          /* frozen clock: spinners and bars in a fixed phase */
 static double now_ms(void) { return fake_ms; }
@@ -36,6 +37,9 @@ static uint16_t fb0[W * H], fb1[W * H], *fr0 = fb0, *fr1 = fb1;
 static void fr1_copy(uint16_t *d, int y0, int y1) { memcpy(d + (size_t)y0 * W, fr1 + (size_t)y0 * W, (size_t)(y1 - y0) * W * 2); }
 static void draw_toast(uint16_t *d) { (void)d; }
 static void kb_draw(uint16_t *d, int pressed) { (void)d; (void)pressed; }
+static int cur_y;
+#include "motion.inc.c"
+static void sb_draw(uint16_t *d, const struct fling *f, int y0, int y1, uint16_t c) { (void)d; (void)f; (void)y0; (void)y1; (void)c; }   /* still: no indicator */
 #include "i18n.inc.c"
 #include "text.inc.c"
 #include "radio_render_extract.inc"      /* fill_rrect, fill_circle, draw_wrapped, spinner, fm_* drawing (from the shell, as is) */
@@ -169,53 +173,53 @@ int main(void)
         ui_lang = langs[li]; char n[64];
         memset(&ra_np, 0, sizeof ra_np);
         ra_conf_default(&ra_cf); ra_lang_country(LANG_CODES[ui_lang], ra_cf.cc, ra_cf.cname, sizeof ra_cf.cname);
-        memset(ra_pos, 0, sizeof ra_pos); ra_edit_e = 0; ra_editing = 0; ra_q[0] = 0; ra_tab_t0 = -1e9;
+        memset(ra_f, 0, sizeof ra_f); ra_edit_e = 0; ra_editing = 0; ra_q[0] = 0; ra_tab_t0 = -1e9;
         /* first run: nothing saved, Explore */
         memset(ra_lb, 0, sizeof *ra_lb); ra_tab = 0;
         snprintf(n, sizeof n, "%s_01_favs_empty", lc[li]); frame(RG_ROOT, n);
         ra_tab = 1;
         snprintf(n, sizeof n, "%s_02_explore", lc[li]); frame(RG_ROOT, n);
-        ra_pos[RG_ROOT] = 420; snprintf(n, sizeof n, "%s_03_explore_genres", lc[li]); frame(RG_ROOT, n);
-        ra_pos[RG_ROOT] = 9999; ra_render(); ra_pos[RG_ROOT] = ra_maxpos(RG_ROOT); snprintf(n, sizeof n, "%s_04_explore_end", lc[li]); frame(RG_ROOT, n);
+        ra_f[RG_ROOT].pos = 420; snprintf(n, sizeof n, "%s_03_explore_genres", lc[li]); frame(RG_ROOT, n);
+        ra_f[RG_ROOT].pos = 9999; ra_render(); ra_f[RG_ROOT].pos = fl_hi(ra_lim(RG_ROOT)); snprintf(n, sizeof n, "%s_04_explore_end", lc[li]); frame(RG_ROOT, n);
         /* favourites with something playing */
-        library(); ra_tab = 0; ra_pos[RG_ROOT] = 0;
+        library(); ra_tab = 0; ra_f[RG_ROOT].pos = 0;
         play(&ra_lb->fav[1], RY_PLAYING, 100, "Miles Davis - So What", "");
         snprintf(n, sizeof n, "%s_05_favs_playing", lc[li]); frame(RG_ROOT, n);
-        ra_pos[RG_ROOT] = 9999; ra_render(); ra_pos[RG_ROOT] = ra_maxpos(RG_ROOT); snprintf(n, sizeof n, "%s_06_favs_end", lc[li]); frame(RG_ROOT, n);
+        ra_f[RG_ROOT].pos = 9999; ra_render(); ra_f[RG_ROOT].pos = fl_hi(ra_lim(RG_ROOT)); snprintf(n, sizeof n, "%s_06_favs_end", lc[li]); frame(RG_ROOT, n);
         /* a list: connecting, buffering, error, loading more */
-        list(1, tr("Más escuchadas"), 12); ra_pos[RG_LIST] = 0;
+        list(1, tr("Más escuchadas"), 12); ra_f[RG_LIST].pos = 0;
         play(&ra_ls[1].it[1], RY_CONNECTING, 0, "", ""); snprintf(n, sizeof n, "%s_07_list_connecting", lc[li]); frame(RG_LIST, n);
         play(&ra_ls[1].it[1], RY_BUFFERING, 63, "", ""); snprintf(n, sizeof n, "%s_08_list_buffering", lc[li]); frame(RG_LIST, n);
-        play(&ra_ls[1].it[2], RY_ERROR, 0, "", "hls"); ra_pos[RG_LIST] = 60; snprintf(n, sizeof n, "%s_09_list_error_scrolled", lc[li]); frame(RG_LIST, n);
-        ra_ls[1].state = 1; ra_pos[RG_LIST] = 9999; ra_render(); ra_pos[RG_LIST] = ra_maxpos(RG_LIST); snprintf(n, sizeof n, "%s_10_list_loading_more", lc[li]); frame(RG_LIST, n);
-        ra_ls[1].n = 0; ra_ls[1].state = 3; ra_pos[RG_LIST] = 0; memset(&ra_np, 0, sizeof ra_np); snprintf(n, sizeof n, "%s_11_list_failed", lc[li]); frame(RG_LIST, n);
+        play(&ra_ls[1].it[2], RY_ERROR, 0, "", "hls"); ra_f[RG_LIST].pos = 60; snprintf(n, sizeof n, "%s_09_list_error_scrolled", lc[li]); frame(RG_LIST, n);
+        ra_ls[1].state = 1; ra_f[RG_LIST].pos = 9999; ra_render(); ra_f[RG_LIST].pos = fl_hi(ra_lim(RG_LIST)); snprintf(n, sizeof n, "%s_10_list_loading_more", lc[li]); frame(RG_LIST, n);
+        ra_ls[1].n = 0; ra_ls[1].state = 3; ra_f[RG_LIST].pos = 0; memset(&ra_np, 0, sizeof ra_np); snprintf(n, sizeof n, "%s_11_list_failed", lc[li]); frame(RG_LIST, n);
         ra_ls[1].state = 2; snprintf(n, sizeof n, "%s_12_list_empty", lc[li]); frame(RG_LIST, n);
         /* search */
-        list(0, "", 6); ra_edit_e = 1; snprintf(ra_q, sizeof ra_q, "rock"); ra_pos[RG_ROOT] = 0;
+        list(0, "", 6); ra_edit_e = 1; snprintf(ra_q, sizeof ra_q, "rock"); ra_f[RG_ROOT].pos = 0;
         play(&ra_ls[0].it[0], RY_IDLE, 0, "", ""); snprintf(n, sizeof n, "%s_13_search_results", lc[li]); frame(RG_ROOT, n);
         ra_q[0] = 0; ra_ls[0].n = 0; ra_ls[0].state = 0; memset(&ra_np, 0, sizeof ra_np); snprintf(n, sizeof n, "%s_14_search_empty", lc[li]); frame(RG_ROOT, n);
         ra_edit_e = 0;
         /* countries */
-        ra_nct = 8; ra_ct_state = 2; ra_pos[RG_CTRY] = 0; snprintf(ra_cf.cc, sizeof ra_cf.cc, "ES");
+        ra_nct = 8; ra_ct_state = 2; ra_f[RG_CTRY].pos = 0; snprintf(ra_cf.cc, sizeof ra_cf.cc, "ES");
         snprintf(n, sizeof n, "%s_15_countries", lc[li]); frame(RG_CTRY, n);
         ra_nct = 0; ra_ct_state = 1; snprintf(n, sizeof n, "%s_16_countries_loading", lc[li]); frame(RG_CTRY, n);
         ra_ct_state = 2; ra_nct = 8;
         /* sources: Explore with them, the sources page, the European list, a list that failed */
-        sources(); memset(&ra_np, 0, sizeof ra_np); ra_tab = 1; ra_pos[RG_ROOT] = 0;
+        sources(); memset(&ra_np, 0, sizeof ra_np); ra_tab = 1; ra_f[RG_ROOT].pos = 0;
         snprintf(n, sizeof n, "%s_17_explore_sources", lc[li]); frame(RG_ROOT, n);
-        ra_pos[RG_SRCS] = 0; snprintf(n, sizeof n, "%s_18_sources", lc[li]); frame(RG_SRCS, n);
-        ra_pos[RG_SRCS] = 9999; ra_render(); ra_pos[RG_SRCS] = ra_maxpos(RG_SRCS); snprintf(n, sizeof n, "%s_19_sources_end", lc[li]); frame(RG_SRCS, n);
-        eu_list(); ra_pos[RG_LIST] = 0;
+        ra_f[RG_SRCS].pos = 0; snprintf(n, sizeof n, "%s_18_sources", lc[li]); frame(RG_SRCS, n);
+        ra_f[RG_SRCS].pos = 9999; ra_render(); ra_f[RG_SRCS].pos = fl_hi(ra_lim(RG_SRCS)); snprintf(n, sizeof n, "%s_19_sources_end", lc[li]); frame(RG_SRCS, n);
+        eu_list(); ra_f[RG_LIST].pos = 0;
         play(&ra_ls[1].it[2], RY_PLAYING, 100, "", ""); snprintf(n, sizeof n, "%s_20_eu_list_playing", lc[li]); frame(RG_LIST, n);
-        ra_pos[RG_LIST] = 9999; ra_render(); ra_pos[RG_LIST] = ra_maxpos(RG_LIST); snprintf(n, sizeof n, "%s_21_eu_list_end", lc[li]); frame(RG_LIST, n);
+        ra_f[RG_LIST].pos = 9999; ra_render(); ra_f[RG_LIST].pos = fl_hi(ra_lim(RG_LIST)); snprintf(n, sizeof n, "%s_21_eu_list_end", lc[li]); frame(RG_LIST, n);
         ra_ls[1].n = 0; ra_ls[1].state = 3; ra_ls[1].err = RSE_NOTLIST; ra_ls[1].sid = ra_sr.s[4].sid; snprintf(ra_ls[1].title, sizeof ra_ls[1].title, "%s", ra_sr.s[4].name);
-        ra_pos[RG_LIST] = 0; memset(&ra_np, 0, sizeof ra_np); snprintf(n, sizeof n, "%s_22_source_not_a_list", lc[li]); frame_from_srcs(n);
+        ra_f[RG_LIST].pos = 0; memset(&ra_np, 0, sizeof ra_np); snprintf(n, sizeof n, "%s_22_source_not_a_list", lc[li]); frame_from_srcs(n);
         ra_ls[1].state = 2; ra_ls[1].err = RSE_EMPTY; snprintf(n, sizeof n, "%s_23_source_empty", lc[li]); frame_from_srcs(n);
         /* ends of a session */
-        eu_list(); ra_pos[RG_LIST] = 0;
+        eu_list(); ra_f[RG_LIST].pos = 0;
         play(&ra_ls[1].it[2], RY_ERROR, 0, "", "cap"); snprintf(n, sizeof n, "%s_24_session_cap", lc[li]); frame(RG_LIST, n);
         play(&ra_ls[1].it[2], RY_ERROR, 0, "", "nosd"); snprintf(n, sizeof n, "%s_25_no_sd", lc[li]); frame(RG_LIST, n);
-        ra_sr.s[0].on = 0; memset(&ra_np, 0, sizeof ra_np); ra_pos[RG_ROOT] = 0;
+        ra_sr.s[0].on = 0; memset(&ra_np, 0, sizeof ra_np); ra_f[RG_ROOT].pos = 0;
         snprintf(n, sizeof n, "%s_26_explore_without_radio_browser", lc[li]); frame(RG_ROOT, n);
         char e0[] = ""; ra_srcs_parse(&ra_sr, e0);
     }

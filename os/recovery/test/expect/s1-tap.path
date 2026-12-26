@@ -1,0 +1,5 @@
+main boot
+status -
+main status
+leave-boot -
+= boot

@@ -375,7 +375,7 @@ TLV tags:
 | 0x02 | NAME | UTF-8, at most 64 bytes, user-visible name | both |
 | 0x03 | DEVICE_ID | 8 bytes = first 8 bytes of SHA-256(Ds) | device |
 | 0x04 | BYOS_VERSION | installed payload version (`/usr/data/hibymod/payload_version`) | device |
-| 0x05 | FIRMWARE | ByOS rootfs version ("ByOS X.Y.Z" line of `/usr/bin/hibymod`) | device |
+| 0x05 | FIRMWARE | ByOS rootfs version ("ByOS X.Y.Z" line of `/usr/bin/hibymod`). Not sent since ByOS 1.2.8: it is the version of the flashed image, which updates do not change, and clients showed it as the installed one. A client must not need it | device |
 | 0x06 | MODEL | `R3II-2025` (HiBy R1: `R1`) | device |
 
 **Version negotiation**: the session version is `v = min(proto_max_c, proto_max_d)`. If
@@ -840,7 +840,7 @@ and BTP/1 never reboots the device by itself.
 | `battery` | 0 to 100, or 255 when unknown |
 | `charging` | 0 or 1 |
 | `sd_state` | as in DF_R |
-| TLVs | BYOS_VERSION (0x04), FIRMWARE (0x05), optionally SOFTWARE (0x01) |
+| TLVs | BYOS_VERSION (0x04), optionally FIRMWARE (0x05, until ByOS 1.2.7) and SOFTWARE (0x01) |
 
 ## 16. Discovery (UDP)
 

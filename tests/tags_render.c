@@ -20,6 +20,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#define sync() ((void)0)                /* saving a tag calls it: not the whole computer (as in ui_sim.c) */
 #define W 320
 #define H 480
 #define ASSETS "/tmp"
@@ -35,15 +36,19 @@ static inline uint16_t mix565(uint16_t c, uint16_t d, unsigned a)
     unsigned na = 255 - a;
     return (uint16_t)((((c >> 11) * a + (d >> 11) * na) / 255) << 11 | (((((c >> 5) & 63) * a + ((d >> 5) & 63) * na) / 255) << 5) | (((c & 31) * a + (d & 31) * na) / 255));
 }
+static void dim_buf(uint16_t *d, const uint16_t *s, int n, int k) { for (int i = 0; i < n; i++) d[i] = dim565(s[i], k); }
 static double ease_out(double t) { return 1 - (1 - t) * (1 - t) * (1 - t); }
 static uint16_t fb0[W * H], fb1[W * H], *fr0 = fb0, *fr1 = fb1;
 static int cur_x, cur_y, cur_down;
 struct pkt { int n; int x, y, down; };
 static int read_pkt(struct pkt *p, int t) { (void)p; (void)t; return 0; }
 static void present(void) {}
-static double toast_until;
+static int dirty_y0, dirty_y1;
+static void present_rows(int y0, int y1) { (void)y0; (void)y1; }
 static void toast(const char *m) { (void)m; }
-static void draw_toast(uint16_t *d) { (void)d; }
+static double te_last_draw;
+static void progress_card(const char *t, const char *s, double f) { (void)t; (void)s; (void)f; }
+static int own_home_gesture(int sx, int sy, int self) { (void)sx; (void)sy; (void)self; return 0; }
 static int back_zone(int sx, int sy) { (void)sx; (void)sy; return 0; }
 static int app_back_gesture(int sx, int sy) { (void)sx; (void)sy; return 0; }
 static int confirm(const char *t, const char *b) { (void)t; (void)b; return 0; }
@@ -52,18 +57,31 @@ static void cover_search(char *const *p, int n, const char *a, const char *b) { 
 static void lyrics_search(const char *p, const char *a, const char *t, const char *b) { (void)p; (void)a; (void)t; (void)b; }
 #include "hm_shared.h"
 static struct hm_state st_mem, *st = &st_mem;
+#ifndef YB
+#define YB(y) ((y) + H - 480)
+#endif
+#include "motion.inc.c"
+#include "scrollbar.inc.c"
+static void page_slide(const uint16_t *u, const uint16_t *t, int from, int to, void (*f)(const uint16_t *, const uint16_t *, int)) { (void)u; (void)t; (void)from; (void)to; (void)f; }
+static void fs_slide_frame(const uint16_t *u, const uint16_t *t, int off) { (void)u; (void)t; (void)off; }
+static void fs_modal(const uint16_t *u, const uint16_t *t, int dir) { (void)u; (void)t; (void)dir; }
 /* teclado de pega (oculto) */
 struct ebuf { char *b; int len, cap, cur; };
 enum { K_ENTER = -5 };
-static int kb_off, kb_layer, kb_shift;
+static int kb_off, kb_layer, kb_shift, kb_vy, le_caret, le_hot;
 #define KB_Y (H + kb_off)
 static const char *le_title, *le_hint; static struct ebuf *le_buf;
-static void le_redraw(uint16_t *d, int p) { (void)d; (void)p; }
+static void le_page(uint16_t *d) { (void)d; }
+static int le_fy = 96;                         /* top of the text field, as in keyboard.inc.c */
 static void kb_layout(const char *l) { (void)l; }
-static void kb_begin(struct ebuf *e, uint16_t *d, void (*r)(uint16_t *, int)) { (void)e; (void)d; (void)r; }
+static uint16_t *kb_in(struct ebuf *e, void (*r)(uint16_t *, int), int y0, int y1) { (void)e; (void)r; (void)y0; (void)y1; return 0; }
+static void kb_out(uint16_t *was) { (void)was; }
+static void kb_scroll_area(int top) { (void)top; }
+static void kb_set_vmove(int (*f)(int, int)) { (void)f; }
+static void kb_map(struct pkt *p) { (void)p; }
 static void kb_reveal(uint16_t *d, void (*r)(uint16_t *, int)) { (void)d; (void)r; }
 static int kb_touch(struct pkt *p, struct ebuf *e, uint16_t *d, void (*r)(uint16_t *, int), int m) { (void)p; (void)e; (void)d; (void)r; (void)m; return 0; }
-static void kb_end(void) {}
+static void kb_caret(int x, int y0, int y1) { (void)x; (void)y0; (void)y1; }
 static void kb_draw(uint16_t *d, int p) { (void)d; (void)p; }
 #include "i18n.inc.c"
 #include "text.inc.c"
@@ -235,29 +253,30 @@ int main(void)
         struct te_scr s; memset(&s, 0, sizeof s);
         /* una cancion */
         te_load(pp + 2, 1);
-        te_build_main(&s); s.sc = 0; te_render(&s, -1); snprintf(n, sizeof n, "song_%s", code); save(n);
+        te_build_main(&s); s.f.pos = 0; te_render(fr0, &s, -1); snprintf(n, sizeof n, "song_%s", code); save(n);
         te_set(te_find("COMPOSER"), "Nile Rodgers"); te_set(te_find("LABEL"), "");
         snprintf(te_fname, sizeof te_fname, "03 - Get Lucky (feat. Pharrell).flac"); te_fname_on = 1;
-        te_build_main(&s); s.sc = te_maxsc(&s); te_render(&s, -1); snprintf(n, sizeof n, "song_scrolled_edited_%s", code); save(n);
-        te_render(&s, 9); snprintf(n, sizeof n, "song_pressed_%s", code); save(n);
+        te_build_main(&s); s.f.pos = fl_hi(&s.f); te_render(fr0, &s, -1); snprintf(n, sizeof n, "song_scrolled_edited_%s", code); save(n);
+        te_render(fr0, &s, 9); snprintf(n, sizeof n, "song_pressed_%s", code); save(n);
         /* album */
         te_load(pp, 3);
-        te_build_main(&s); s.sc = 0; te_render(&s, -1); snprintf(n, sizeof n, "album_%s", code); save(n);
-        s.sc = te_maxsc(&s); te_render(&s, -1); snprintf(n, sizeof n, "album_bottom_%s", code); save(n);
+        te_build_main(&s); s.f.pos = 0; te_render(fr0, &s, -1); snprintf(n, sizeof n, "album_%s", code); save(n);
+        s.f.pos = fl_hi(&s.f); te_render(fr0, &s, -1); snprintf(n, sizeof n, "album_bottom_%s", code); save(n);
         /* renombrar: patron + Artista/Album con el artista cambiado */
         te_set(HT_ALBUMARTIST, "Daft Punk & Friends");
         rn_load(); rn_pat = 0; rn_fold = TE_FOLD_ARTIST;
-        struct te_scr r; memset(&r, 0, sizeof r); te_build_ren(&r); r.sc = 0; te_render(&r, -1); snprintf(n, sizeof n, "rename_%s", code); save(n);
-        r.sc = te_maxsc(&r); te_render(&r, -1); snprintf(n, sizeof n, "rename_bottom_%s", code); save(n);
+        struct te_scr r; memset(&r, 0, sizeof r); te_build_ren(&r); r.f.pos = 0; te_render(fr0, &r, -1); snprintf(n, sizeof n, "rename_%s", code); save(n);
+        r.f.pos = fl_hi(&r.f); te_render(fr0, &r, -1); snprintf(n, sizeof n, "rename_bottom_%s", code); save(n);
+        r.f.pos = -90; te_render(fr0, &r, -1); r.f.pos = fl_hi(&r.f) + 120; te_render(fr0, &r, -1);      /* past both ends (memory checks) */
         /* conflicto: un fichero ajeno con el nombre de destino */
         char clash[500]; snprintf(clash, sizeof clash, "%s/02 - The Game of Love.flac", dir); FILE *cf = fopen(clash, "w"); fclose(cf);
-        te_build_ren(&r); r.sc = te_maxsc(&r); te_render(&r, -1); snprintf(n, sizeof n, "rename_conflict_%s", code); save(n);
+        te_build_ren(&r); r.f.pos = fl_hi(&r.f); te_render(fr0, &r, -1); snprintf(n, sizeof n, "rename_conflict_%s", code); save(n);
         unlink(clash);
         rn_free(); free(r.r); free(s.r);
         /* editor de varias lineas (teclado oculto) */
         static char big[2000];
         snprintf(big, sizeof big, "Like the legend of the phoenix\nAll ends with beginnings\nWhat keeps the planet spinning\nThe force from the beginning\n\nWe've come too far to give up who we are\nSo let's raise the bar and our cups to the stars");
-        tt = (struct ebuf){ big, (int)strlen(big), sizeof big, 40 }; tt_title = tr("Letra"); tt_top = 0; tt_sc = 0;
+        mt_open(big, (int)strlen(big), sizeof big, 40); mt.y = TE_TOP; mt.x = 14; mt.size = 15; mt.lh = 21; mt.pad = 8; mt.col = 0xFFFF; mt.edit = 1; tt_title = tr("Letra");
         tt_redraw(fr0, -1); snprintf(n, sizeof n, "multiline_%s", code); save(n);
         te_free();
     }

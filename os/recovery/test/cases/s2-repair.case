@@ -1,0 +1,36 @@
+# Reparar and its confirmations. Cancel is the first row and the selected one: "play" twice in
+# a row starts nothing.
+use all
+use card
+decision action layout
+[keys]
+key down 4
+expect main repair
+key play
+expect repair verify
+shot 60-reparar
+key down
+expect repair hibyui
+key play
+expect confirm-hibyui cancel
+shot 61-confirmar-interfaz-de-hiby
+key play
+expect repair hibyui
+key down
+expect repair clean
+key play
+expect confirm-clean cancel
+shot 62-confirmar-liberar-espacio
+key prev
+expect repair clean
+key down
+expect repair layout
+key play
+expect confirm-layout cancel
+shot 63-confirmar-restablecer-inicio
+key down
+expect confirm-layout yes
+key play
+[pos-after]
+0||repair|0
+7||layout|0

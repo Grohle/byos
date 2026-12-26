@@ -1,0 +1,9 @@
+main boot
+main hiby
+main kernel
+kernel -
+main kernel
+main hiby
+main boot
+leave-boot -
+= boot

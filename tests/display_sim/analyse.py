@@ -8,6 +8,7 @@ What counts as wrong:
   leak       a player frame on screen while the shell owns it (capture, after its first frame)
   player_buf a frame scanned from the player's own buffer (0) while the compositor is on
   overlay    the overlay never shown while on, or still shown after it was switched off
+Modes lock, noveil and old (shell.c): what the panel showed from every unblank until the shell opened.
 """
 import sys
 
@@ -76,5 +77,35 @@ def main(seq_path, marks_path, mode):
     return bad
 
 
+def lock(seq_path, marks_path, mode):
+    marks = [(int(t), n) for t, n in (x.split() for x in open(marks_path))]
+    ev, frames = [], []
+    for line in open(seq_path):
+        p = line.split()
+        if p[1] == "EV":
+            ev.append((int(p[0]), p[2]))
+        else:
+            frames.append((int(p[0]), int(p[2], 16), "OFF" in p))
+    last = marks[-1][0]
+    after = lambda what, src, t, d: next((x for x, n in src if n == what and x > t), d)
+    print(f"== {mode}")
+    bad = 0
+    ups = [t for t, n in ev if n == "unblank" and t > marks[0][0]]
+    for u in ups:
+        off = max(t for t, n in ev if n == "blank" and t <= u)
+        end = after("open", marks, u, last) if mode in ("lock", "noveil") else min(u + 900, last)
+        fs = [(t, i) for t, i, dark in frames if u <= t < end and not dark]
+        black = sum(i == 0 for _, i in fs)
+        mine = sum(0x9000 <= i < 0xA000 for _, i in fs)
+        was = len(fs) - black - mine
+        t_lock = next((t - u for t, i in fs if 0x9000 <= i < 0xA000), None)
+        light = after("light", ev, u, last) - u
+        print(f"  off {u - off:4d} ms: black {black:2d}  lock screen {mine:2d}  what was there {was:2d}   (first lock frame {t_lock} ms after the unblank, light {light} ms)")
+        bad += {"lock": was + (mine == 0), "noveil": 0, "old": black}[mode]
+    bad += not ups
+    print(f"  total defects: {bad}")
+    return bad
+
+
 if __name__ == "__main__":
-    sys.exit(1 if main(*sys.argv[1:4]) else 0)
+    sys.exit(1 if (lock if sys.argv[3] in ("lock", "noveil", "old") else main)(*sys.argv[1:4]) else 0)

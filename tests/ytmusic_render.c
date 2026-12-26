@@ -20,6 +20,7 @@
 /* layouts that follow the screen height (hibyshell.c, since the R1 port); at H = 480 both are y */
 #define YB(y) ((y) + (H - 480))
 #define YM(y) ((y) + (H - 480) / 2)
+#define HM_SB_H 30
 struct sprite { int w, h; uint16_t *rgb; uint8_t *a; };
 static double fake_ms = 1000;
 static double now_ms(void) { return fake_ms; }
@@ -35,6 +36,9 @@ static uint16_t fb0[W * H], fb1[W * H], *fr0 = fb0, *fr1 = fb1;
 static void fr1_copy(uint16_t *d, int y0, int y1) { memcpy(d + (size_t)y0 * W, fr1 + (size_t)y0 * W, (size_t)(y1 - y0) * W * 2); }
 static void draw_toast(uint16_t *d) { (void)d; }
 static void kb_draw(uint16_t *d, int pressed) { (void)d; (void)pressed; }
+static int cur_y;
+#include "motion.inc.c"
+static void sb_draw(uint16_t *d, const struct fling *f, int y0, int y1, uint16_t c) { (void)d; (void)f; (void)y0; (void)y1; (void)c; }   /* still: no indicator */
 #include "i18n.inc.c"
 #include "text.inc.c"
 #include "ytmusic_render_extract.inc"
@@ -227,7 +231,7 @@ int main(void)
         ym_conf.mode = 0;
         ym_home_free(ym_home); ym_home = make_home();
         memset(&ym_now, 0, sizeof ym_now);
-        memset(ym_navs, 0, sizeof ym_navs); ym_navs[0].page = YP_ROOT; ym_sp = 0;
+        memset(ym_navs, 0, sizeof ym_navs); memset(ym_f, 0, sizeof ym_f); ym_navs[0].page = YP_ROOT; ym_sp = 0;
         ym_search_tab = 0; ym_ping_state = 2;
         seed_home();
         snprintf(n, sizeof n, "%s_01_home", lc[li]); frame(0, n);
@@ -239,26 +243,26 @@ int main(void)
         snprintf(n, sizeof n, "%s_03_home_preparing", lc[li]); frame(0, n);
         ym_now.state = YM_NOW_PLAY;
         fill_search_songs();
-        ym_navs[1].page = YP_SEARCH; ym_navs[1].pos = 0; ym_navs[1].t0 = 0; ym_search_tab = 0;
+        ym_navs[1].page = YP_SEARCH; ym_f[1].pos = 0; ym_navs[1].t0 = 0; ym_search_tab = 0;
         seed_list(&ym_search.items);
         snprintf(n, sizeof n, "%s_04_search_songs", lc[li]); frame(1, n);
         fill_search_albums(); ym_search_tab = 1; seed_list(&ym_search.items);
         snprintf(n, sizeof n, "%s_05_search_albums", lc[li]); frame(1, n);
-        ym_navs[2].page = YP_DETAIL; ym_navs[2].pos = 0; ym_navs[2].t0 = 0;
+        ym_navs[2].page = YP_DETAIL; ym_f[2].pos = 0; ym_navs[2].t0 = 0;
         fill_album(&ym_navs[2].det); ym_thumb_clear(); seed_item(&ym_navs[2].det.hdr, 1);
         snprintf(n, sizeof n, "%s_06_album", lc[li]); frame(2, n);
-        fill_artist(&ym_navs[3].det); ym_navs[3].page = YP_DETAIL; ym_navs[3].pos = 0; ym_navs[3].t0 = 0;
+        fill_artist(&ym_navs[3].det); ym_navs[3].page = YP_DETAIL; ym_f[3].pos = 0; ym_navs[3].t0 = 0;
         ym_thumb_clear(); seed_item(&ym_navs[3].det.hdr, 1);
         for (int i = 0; i < ym_navs[3].det.items.n; i++) seed_item(&ym_navs[3].det.items.it[i], 0);
         snprintf(n, sizeof n, "%s_07_artist", lc[li]); frame(3, n);
-        ym_navs[3].pos = 430; snprintf(n, sizeof n, "%s_08_artist_albums", lc[li]); frame(3, n);
+        ym_f[3].pos = 430; snprintf(n, sizeof n, "%s_08_artist_albums", lc[li]); frame(3, n);
         ym_conf_default(&ym_conf); snprintf(ym_conf.url, sizeof ym_conf.url, "http://192.168.1.20:8765");
-        ym_cache_used = 128LL << 20; ym_ping_state = 2; ym_navs[4].page = YP_SET; ym_navs[4].pos = 0; ym_navs[4].t0 = 0;
+        ym_cache_used = 128LL << 20; ym_ping_state = 2; ym_navs[4].page = YP_SET; ym_f[4].pos = 0; ym_navs[4].t0 = 0;
         snprintf(n, sizeof n, "%s_09_settings", lc[li]); frame(4, n);
-        ym_navs[4].pos = 230; snprintf(n, sizeof n, "%s_09b_settings_notes", lc[li]); frame(4, n);
+        ym_f[4].pos = 230; snprintf(n, sizeof n, "%s_09b_settings_notes", lc[li]); frame(4, n);
         /* page opened from a card: header (title, artist, card cover) while it loads, then error */
         ym_detail_free(&ym_navs[2].det); memset(&ym_navs[2].det, 0, sizeof ym_navs[2].det);
-        ym_navs[2].page = YP_DETAIL; ym_navs[2].pos = 0;
+        ym_navs[2].page = YP_DETAIL; ym_f[2].pos = 0;
         ym_navs[2].det.kind = YMK_ALBUM; ym_navs[2].det.state = 1;
         ym_navs[2].det.hdr = ym_home->sec[0].items.it[2]; ym_navs[2].det.hdr.extra[0] = 0;
         snprintf(ym_navs[2].det.thumb0, sizeof ym_navs[2].det.thumb0, "%s", ym_home->sec[0].items.it[2].thumb);
@@ -277,19 +281,19 @@ int main(void)
         ym_conf.url[0] = 0; memset(&ym_now, 0, sizeof ym_now);
         ym_now.have = 1; ym_now.state = YM_NOW_PLAY; ym_now.cur = SONG("dQw4w9WgXcQ", "Get Lucky", "Daft Punk", 248, "Random Access Memories");
         seed_item(&ym_now.cur, 0);
-        ym_navs[0].page = YP_ROOT; ym_navs[0].pos = 0;
+        ym_navs[0].page = YP_ROOT; ym_f[0].pos = 0;
         snprintf(n, sizeof n, "%s_11_direct_home", lc[li]); frame(0, n);
         ym_now.have = 0; memset(&ym_now, 0, sizeof ym_now);
         ym_conf.mode = 1; ym_conf.url[0] = 0;
         ym_home_free(ym_home); ym_home = 0;
-        ym_navs[0].page = YP_ROOT; ym_navs[0].pos = 0;
+        ym_navs[0].page = YP_ROOT; ym_f[0].pos = 0;
         snprintf(n, sizeof n, "%s_12_relay_setup", lc[li]); frame(0, n);
         if (li == 1) {      /* a provider without service.ini: generic tab label, no help, no notice */
             load_service(0);
             snprintf(n, sizeof n, "%s_15_relay_setup_no_service_texts", lc[li]); frame(0, n);
             ym_conf.mode = 0; ym_home = make_home(); seed_home();
             snprintf(n, sizeof n, "%s_16_home_no_service_texts", lc[li]); frame(0, n);
-            ym_navs[4].page = YP_SET; ym_navs[4].pos = 0; ym_navs[4].t0 = 0;
+            ym_navs[4].page = YP_SET; ym_f[4].pos = 0; ym_navs[4].t0 = 0;
             snprintf(n, sizeof n, "%s_17_settings_no_service_texts", lc[li]); frame(4, n);
         }
         ym_conf.mode = 0;

@@ -1,0 +1,13 @@
+# Presses that change nothing (the wheel at the top of the list, the power key, "back" and
+# "main menu" on the main menu) buy no time: the menu still leaves at 60 s.
+use stage1
+decision idle timeout
+ends-at 60000
+[keys]
+sleep 50000
+key up 3
+key power
+key prev
+key next
+sleep 9500
+expect main boot

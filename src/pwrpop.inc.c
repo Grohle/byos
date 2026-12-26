@@ -6,7 +6,7 @@
  * The button is read from its own input device (md-gpio-keys, KEY_POWER), never grabbed: the
  * player still gets it and still powers off at the end of its count; releasing the button
  * cancels both. syspop.inc.c presents the window (sp_kind 3) over any screen.
- * API for syspop: pwr_popup_needed() / _ack() / _expired() / _draw(d, progress) / _hit(x, y, p). */
+ * A ring empties while the player counts, with the seconds inside. */
 #define PWR_COUNT 3                 /* the player counts 3, 2, 1 from the moment it shows its box */
 static int pwr_fd = -2, pwr_down;
 static double pwr_t0;
@@ -33,35 +33,31 @@ static void pwr_poll(void)
 /* a short press (screen off/on) never shows the window */
 static int pwr_popup_needed(void) { pwr_poll(); return pwr_down && now_ms() - pwr_t0 > 350; }
 static void pwr_popup_ack(void) {}
-static int pwr_popup_expired(void) { pwr_poll(); return !pwr_down; }
+static int pwr_over(void) { pwr_poll(); return pwr_down ? 0 : -1; }
 
-#define PW_W 236
-#define PW_H 176
-static void pwr_popup_draw(uint16_t *d, float progress)
+#define PW_W 220
+#define PW_H 200
+#define PW_BOX { (PW_W - 104) / 2, 14, 104, 104 }                /* the ring */
+static void pwr_size(struct gcard *c) { c->w = PW_W; c->h = PW_H; c->r = 40; }
+/* a glyph of power: a ring open at the top and a bar */
+static void pwr_glyph(uint16_t *d, float cx, float cy, float r, uint16_t col)
 {
-    pwr_poll();
-    float p = progress < 0 ? 0 : progress > 1 ? 1 : progress;
-    dim_buf(d, d, W * H, 32 - (int)(12 * p));                      /* the screen behind dims, as iOS */
-    int x = (W - PW_W) / 2, y = (H - PW_H) / 2 + (int)((1 - p) * 18);
-    int a = (int)(235 * p);
-    fill_rrect(d, x, y, PW_W, PW_H, 16, rgb(38, 38, 40), a);
-    if (p < 0.35f) return;
-    uint16_t fg = blend565(rgb(38, 38, 40), 0xFFFF, (int)(32 * p));
-    /* power symbol: a ring open at the top and a bar */
-    float cx = W / 2.f, cy = y + 44.f;
-    for (float k = 0; k < 6.2832f; k += 0.035f) {
-        if (k > 4.15f && k < 5.27f) continue;                       /* the gap at the top */
-        fill_circle(d, cx + cosf(k) * 15, cy + sinf(k) * 15, 1.6f, fg, 255);
-    }
-    fill_rrect(d, (int)cx - 2, (int)cy - 21, 4, 18, 2, fg, 255);
-    const char *t = tr("Apagando");
-    int tw = tw_n(t, 17, -1); draw_text(d, (W - tw) / 2, y + 92, t, 17, fg, PW_W - 24, 0, H);
-    int left = PWR_COUNT - (int)((now_ms() - pwr_t0 - 350) / 1000); if (left < 1) left = 1;
-    char num[8]; snprintf(num, sizeof num, "%d", left);
-    int nw = tw_n(num, 34, -1); draw_text(d, (W - nw) / 2, y + 134, num, 34, fg, 0, 0, H);
-    const char *s = tr("Suelta el botón para cancelar");
-    int sw = tw_n(s, 12, -1); if (sw > PW_W - 24) sw = PW_W - 24;
-    draw_text(d, (W - sw) / 2, y + 162, s, 12, blend565(rgb(38, 38, 40), rgb(170, 170, 176), (int)(32 * p)), PW_W - 24, 0, H);
+    for (float k = 0; k < 6.2832f; k += 0.035f) if (k < 4.15f || k > 5.27f) fill_circle(d, cx + cosf(k) * r, cy + sinf(k) * r, r * .107f, col, 255);
+    fill_rrect(d, (int)cx - 2, (int)(cy - r * 1.4f), 4, (int)(r * 1.2f), 2, col, 255);
 }
-/* the window takes every touch while it is up (the screen behind is dimmed) */
-static int pwr_popup_hit(int x, int y, float progress) { (void)x; (void)y; (void)progress; return 1; }
+static void pwr_paint(uint16_t *d, const struct gcard *c)
+{
+    const char *t = tr("Apagando"); int z = text_fit(t, 18, c->w - 28), w = tw_n(t, z, -1); text_bold(d, c->x + (c->w - w) / 2, c->y + 146, t, z, 0xFFFF, c->w - 24);
+    const int wc = wrap_cw; wrap_cw = c->w - 36; draw_wrapped(d, c->x + 18, c->y + 154, c->w - 36, tr("Suelta el botón para cancelar"), 13, CARD_SUB, 17, 1); wrap_cw = wc;
+}
+static int pwr_live(uint16_t *d, const struct gcard *c)
+{
+    float u = (float)((now_ms() - pwr_t0 - 350) / (PWR_COUNT * 1000.)); if (u < 0) u = 0; if (u > 1) u = 1;
+    const float cx = c->x + c->w / 2.f, cy = c->y + 66; const int y0 = bu_y0, y1 = bu_y1; bu_y0 = 0; bu_y1 = H;
+    bu_arc_a(d, cx, cy, 44, 8, 0, 6.2832f, 0xFFFF, .17f);
+    if (u < .995f) bu_arc(d, cx, cy, 44, 8, 0, 6.2832f * (1 - u), rgb(255, 69, 58));
+    bu_y0 = y0; bu_y1 = y1;
+    int left = PWR_COUNT - (int)(u * PWR_COUNT); if (left < 1) left = 1;
+    char s[8]; snprintf(s, sizeof s, "%d", left); int w = tw_n(s, 38, -1); draw_text(d, (int)(cx - w / 2.f + .5f), (int)cy + 14, s, 38, 0xFFFF, 0, 0, H);
+    return 1;
+}

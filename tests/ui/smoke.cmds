@@ -1,0 +1,23 @@
+# home, Control Centre by finger, brightness up and down, close
+wait 300
+shot 01_home
+rec cc
+down 80 4
+move 80 260 260
+up
+wait 700
+shot 02_cc
+down 198 150
+move 198 90 250
+move 198 230 500
+shot 03_brillo_arrastre
+move 198 140 300
+up
+wait 500
+shot 04_tras_brillo
+down 160 470
+move 160 200 220
+up
+wait 700
+stop
+shot 05_home

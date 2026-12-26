@@ -1,0 +1,64 @@
+# Settings > Sound > the editors: equalizer (styles strip, a band, the page pulled), MSEB, PEQ
+wait 300
+tap 53 74
+wait 3200
+tap 160 434
+wait 900
+down 160 440
+move 160 112 600
+hold 250
+up
+wait 500
+shot 01_sonido
+tap 160 340
+wait 1000
+shot 02_eq
+rec fichas
+down 270 392
+move 60 392 110
+up
+wait 1500
+down 60 392
+move 280 392 90
+up
+wait 1300
+stop
+rec estilo
+tap 215 392
+wait 700
+stop
+shot 03_estilo
+rec banda
+down 186 264
+wait 120
+move 190 214 220
+hold 80
+move 188 244 160
+up
+wait 500
+stop
+shot 04_banda
+rec tirar
+down 160 440
+move 160 380 160
+hold 40
+up
+wait 600
+down 100 126
+move 100 300 160
+hold 40
+up
+wait 800
+stop
+# reset: however long the question takes to be answered, the curve goes to zero on its springs
+tap 280 62
+wait 2500
+rec cero
+tap 160 378
+wait 1300
+stop
+shot 05_cero
+rec volver
+tap 40 62
+wait 900
+stop

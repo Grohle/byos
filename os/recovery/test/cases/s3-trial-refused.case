@@ -1,0 +1,15 @@
+use all
+use card
+decision hiby-kernel
+[state]
+reason=trial
+screen=trial
+trial_label=byos-7.4.2
+trial_result=refused
+[keys]
+expect trial continue
+shot 47-resultado-prueba-rechazada
+key next
+expect main boot
+key down
+key play

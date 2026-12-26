@@ -1,0 +1,86 @@
+# the lock screen while the card is on the computer (usbpop.inc.c)
+set lock 1
+set pin 1234
+# 1. on HiBy's page for it: the same page afterwards, and its touches are the player's
+set hiby 1
+wait 200
+set usb 1
+wait 600
+shot 00_lent
+set blank 1
+wait 500
+set blank 0
+wait 200
+shot 01_locked
+down 160 440
+move 160 250 160
+up
+wait 500
+tap 70 178
+tap 160 178
+tap 250 178
+tap 70 250
+wait 700
+shot 02_lent_again
+tap 160 300
+wait 300
+# 2. with the notice "eject it first" up
+set usb 2
+wait 900
+shot 03_notice
+set blank 1
+wait 500
+set blank 0
+wait 200
+shot 04_notice_locked
+down 160 440
+move 160 250 160
+up
+wait 500
+tap 70 178
+tap 160 178
+tap 250 178
+tap 70 250
+wait 700
+shot 05_no_notice
+# 3. it comes back while locked
+set blank 1
+wait 500
+set blank 0
+wait 200
+set usb 0
+wait 700
+down 160 440
+move 160 250 160
+up
+wait 500
+tap 70 178
+tap 160 178
+tap 250 178
+tap 70 250
+wait 900
+shot 06_back
+set hiby 0
+wait 500
+shot 07_home
+# 4. locked at home and the cable is plugged in meanwhile: HiBy's page for it afterwards, not the home
+set blank 1
+wait 500
+set blank 0
+wait 200
+set usb 1
+wait 900
+shot 08_plugged_in
+rec 09_opening
+down 160 440
+move 160 250 160
+up
+wait 500
+tap 70 178
+tap 160 178
+tap 250 178
+tap 70 250
+wait 1200
+stop
+shot 10_not_the_home
+wait 300

@@ -1,0 +1,110 @@
+# Music: the scroll of its lists, the pages that come and go, the window that opens and closes. With tests/ui_apps.sh (a library of 400 songs)
+wait 300
+rec abrir
+tap 232 419b
+wait 1100
+stop
+# artists: the page comes in
+rec entrar
+tap 160 196
+wait 900
+stop
+shot 01_artistas
+# pulled past the top and let go
+rec arriba
+down 160 180
+move 160 400 260
+hold 120
+up
+wait 900
+stop
+# thrown to the end: it goes past it and comes back
+rec final
+down 160 380
+move 160 180 90
+up
+wait 700
+down 160 380
+move 160 180 90
+up
+wait 1800
+stop
+shot 02_final
+# past the end with the finger
+rec abajo
+down 160 360
+move 160 160 260
+hold 100
+up
+wait 800
+stop
+# thrown up and caught in flight; then dragged on from there
+rec coger
+down 160 150
+move 160 330 90
+up
+wait 250
+down 160 250
+hold 300
+move 160 210 200
+hold 150
+up
+wait 600
+stop
+shot 03_cogida
+# a tap on the bar: to the top
+rec barra
+tap 160 58
+wait 900
+stop
+# a tap on the status bar, from further down
+down 160 380
+move 160 180 90
+up
+wait 900
+rec estado
+tap 200 12
+wait 900
+stop
+# back with the arrow
+rec volver
+tap 40 58
+wait 900
+stop
+# a page shorter than the screen
+tap 160 150
+wait 900
+shot 04_corta
+rec corta
+down 160 200
+move 160 380 200
+up
+wait 700
+down 160 380
+move 160 200 200
+up
+wait 700
+stop
+# back from the edge, with the speed of the finger
+rec borde
+down 12 240
+move 200 246 130
+up
+wait 900
+stop
+# a row pressed for a moment, and a drag that starts on a row
+rec fila
+down 160 288
+hold 160
+move 160 180 160
+up
+wait 900
+stop
+# leave: up from the bottom
+rec cerrar
+down 160 476b
+move 160 200 160
+up
+wait 1000
+stop
+shot 05_inicio

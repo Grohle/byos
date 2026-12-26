@@ -1,0 +1,23 @@
+# Stage 3: the image list and a trial. The menu reopens on the image page.
+use all
+use card
+decision action ktrial byos-7.4.2
+[keys]
+key down 2
+key play
+expect kernel img:byos-7.4.1
+shot 27-kernel-imagenes
+key down 2
+expect kernel img:byos-7.4.2
+key play
+expect kimg ktrial
+shot 28-imagen-sin-probar
+key play
+expect confirm-ktrial cancel
+shot 29-confirmar-probar
+key down
+key play
+[pos-after]
+0||kernel|0
+3||img:byos-7.4.2|0
+4|byos-7.4.2|ktrial|0

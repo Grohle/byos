@@ -1,0 +1,11 @@
+use all
+use card
+decision action hibyui
+[keys]
+key down 4
+key play
+key down
+key play
+key down
+expect confirm-hibyui yes
+key play

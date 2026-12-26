@@ -1,0 +1,55 @@
+# Settings > General > Date & Time > Set: the wheels (thrown, caught in flight, past the end of the years, a row tapped, two at once, a day that does not exist)
+wait 300
+tap 53 74
+wait 3200
+tap 160 390
+wait 900
+tap 160 302
+wait 900
+shot 01_fecha
+tap 160 290
+wait 900
+shot 02_ruedas
+rec minutos
+down 288 300
+move 288 200 90
+up
+wait 2200
+stop
+rec cazar
+down 246 230
+move 246 330 90
+up
+wait 250
+down 246 262
+hold 200
+up
+wait 700
+stop
+rec anos
+down 184 220
+move 184 380 260
+hold 60
+up
+wait 200
+down 184 220
+move 184 420 100
+up
+wait 1500
+stop
+shot 03_anos
+rec fila
+tap 106 334
+wait 900
+tap 36 226
+down 106 300
+move 106 220 90
+up
+wait 2500
+stop
+shot 04_varias
+rec cerrar
+tap 40 62
+wait 900
+stop
+shot 05_vuelta

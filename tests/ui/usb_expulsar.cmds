@@ -1,0 +1,29 @@
+# the computer ejects the card: ByOS leaves HiBy's page for it by itself (usb_gone_tick), and never when the card is back
+set hiby 1
+wait 400
+set usb 1
+wait 900
+shot 00_lent
+set usb 0
+wait 2200
+shot 01_ejected
+wait 1500
+shot 02_back_tapped
+set hiby 0
+wait 4000
+shot 03_home
+# with the panel off: the power key, and the arrow once it is lit
+set hiby 1
+wait 400
+set usb 1
+wait 900
+set blank 1
+wait 400
+set usb 0
+wait 4500
+set blank 0
+wait 1500
+shot 04_lit
+set hiby 0
+wait 3000
+shot 05_home

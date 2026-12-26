@@ -1,0 +1,97 @@
+# Files, the image viewer: it opens, the finger takes the pictures sideways (next, before the first, thrown twice, let go half way), the bar goes, pulled down it closes, and back
+# SIM_FILES needs usr/data/hibymod/archivos/Pictures with foto_01..25.jpg. In the simulator hibywall does not run: every picture "cannot be opened"
+wait 300
+tap 124 74
+wait 900
+tap 160 200
+wait 900
+tap 160 226
+wait 900
+rec 01_abrir
+tap 160 118
+wait 1500
+stop
+shot 01_foto
+wait 1200
+rec 02_siguiente
+down 260 260
+move 150 262 160
+wait 120
+shot 02_arrastrada
+move 60 262 120
+up
+wait 700
+stop
+shot 02_siguiente
+rec 03_dos_lanzadas
+down 260 260
+move 120 262 70
+up
+wait 120
+down 260 260
+move 120 262 70
+up
+wait 900
+stop
+shot 03_cuarta
+rec 04_no_llega
+down 220 260
+move 160 262 200
+wait 200
+up
+wait 600
+stop
+shot 04_vuelve
+rec 05_barra
+tap 160 300
+wait 500
+stop
+shot 05_sin_barra
+rec 06_barra2
+tap 160 300
+wait 500
+stop
+wait 1200
+rec 07_primera
+down 60 260
+move 260 262 80
+up
+wait 500
+down 60 260
+move 260 262 80
+up
+wait 500
+down 60 260
+move 260 262 80
+up
+wait 700
+down 60 260
+move 260 262 200
+wait 200
+shot 07_antes_de_la_primera
+up
+wait 700
+stop
+shot 07_primera
+rec 08_tirar_poco
+down 160 200
+move 160 270 160
+wait 150
+shot 08_tirada
+up
+wait 700
+stop
+rec 09_tirar_y_cerrar
+down 160 160
+move 160 420 220
+up
+wait 900
+stop
+shot 09_lista
+tap 160 330
+wait 1500
+rec 10_volver
+tap 30 56
+wait 900
+stop
+shot 10_lista

@@ -1,0 +1,14 @@
+use all
+use card
+decision action rreinstall ByOS/payload
+[keys]
+key down 3
+key play
+key play
+expect rimg rreinstall
+shot 53-version-instalada
+key play
+expect confirm-rreinstall cancel
+shot 54-confirmar-reinstalar
+key down
+key play

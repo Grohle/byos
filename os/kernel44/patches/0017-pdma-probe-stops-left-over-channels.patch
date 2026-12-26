@@ -1,0 +1,24 @@
+dma: ingenic: stop every channel at probe
+
+The driver sets DMAE without looking at the channels: one left armed by a boot loader, or
+by the kernel this one was started from (ramboot/), went on with its old descriptors.
+---
+--- a/module_drivers/drivers/dma/ingenic/ingenic_dma.c
++++ b/module_drivers/drivers/dma/ingenic/ingenic_dma.c
+@@ -1298,6 +1298,16 @@
+ 	/*enable pdma controller*/
+ 	clk_prepare_enable(dma->gate_clk);
+ 
++	/*
++	 * Nothing may run before this driver asks for it: a channel left armed by whatever
++	 * ran before (boot loader, a kernel this one was started from) would go on, once
++	 * DMAE is set again, with descriptors in memory that is ours now.
++	 */
++	writel(0, dma->iomem + DMAC);
++	for (i = 0; i < dma->nr_chs; i++)
++		writel(0, dma->iomem + i * DMACH_OFF + CH_DCS);
++	(void)readl(dma->iomem + DMAC);
++
+ 	if (dma->chan_programed)
+ 		writel(dma->chan_programed, dma->iomem + DMACP);
+ 	if (dma->intc_ch >= 0)

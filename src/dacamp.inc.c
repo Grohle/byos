@@ -1045,7 +1045,7 @@ static void da_restore(int y0, int y1) { if (y1 > y0) memcpy(fr0 + y0 * W, da_li
 static void da_full_frame(uint16_t *d)
 {
     memcpy(d, da_lit, HM_FRAME_BYTES);
-    fr1_copy(d, 0, 30);
+    fr1_copy(d, 0, HM_SB_H);
     da_draw_dynamic(d, &DI);
     draw_toast(d);
 }
@@ -1063,13 +1063,7 @@ static void dac_app_at(int ix, int iy)
     da_build_cold(da_cold); da_compose(DA.wt, DA.wl);
     da_full_frame(img_app);                                      /* el primer fotograma, para el zoom */
     render_launcher(img_base, now_ms());
-    double t0 = now_ms();
-    for (;;) {                                                   /* zoom desde el icono */
-        double t = (now_ms() - t0) / 300; if (t > 1) t = 1; double e = ease_out(t);
-        int w = (int)(L.icon + (W - L.icon) * e), h = (int)(L.icon + (H - L.icon) * e);
-        zoom_frame_app(fr0, img_base, 32 - (int)(8 * e), img_app, (int)(ix * (1 - e)), (int)(iy * (1 - e)), w, h, win_radius(w, h, e));
-        present(); if (t >= 1) break;
-    }
+    app_zoom_open(img_base, img_app, ix, iy);                    /* zoom desde el icono */
     da_compose(DA.wt, DA.wl);                                    /* da_lit sin lo que se mueve */
     da_full_frame(fr0); present();
     lg("dac: abierta en %.0f ms (%s, usb %d, ordenador %d)", now_ms() - t_open, DI.on ? "DAC" : "apagado", DI.usb, DI.host);
@@ -1104,7 +1098,7 @@ static void dac_app_at(int ix, int iy)
         }
         lsig = DI.gain | DI.lineout << 1 | DI.on << 2 | DA.press << 3 | DI.filt << 6 | DI.nfilt << 10;
         lpill = pill; lhelp = help; ldot = dot; ltu = tu;
-        if (now_ms() - tbar > 1000) { tbar = now_ms(); fr1_copy(fr0, 0, 30); DA_DIRTY(0, 30); }   /* hora, bateria */
+        if (now_ms() - tbar > 1000) { tbar = now_ms(); fr1_copy(fr0, 0, HM_SB_H); DA_DIRTY(0, HM_SB_H); }   /* hora, bateria */
         if (da_bl && !lbl) DA_DIRTY(0, H);                       /* pantalla de nuevo encendida: todo (con ella apagada no se presenta) */
         lbl = da_bl;
         if (y1 > y0) {
@@ -1151,13 +1145,7 @@ static void dac_app_at(int ix, int iy)
     if (!gone) {                                                 /* salir: encoger hacia el icono */
         da_full_frame(img_app);
         render_launcher(img_base, now_ms());
-        t0 = now_ms();
-        for (;;) {
-            double t = (now_ms() - t0) / 280; if (t > 1) t = 1; double e = 1 - ease_out(t);
-            int w = (int)(L.icon + (W - L.icon) * e), h = (int)(L.icon + (H - L.icon) * e);
-            zoom_frame_app(fr0, img_base, 32 - (int)(8 * e), img_app, (int)(ix * (1 - e)), (int)(iy * (1 - e)), w, h, win_radius(w, h, e));
-            present(); if (t >= 1) break;
-        }
+        app_zoom_close(img_base, img_app, ix, iy);
     }
     free(da_light); da_light = 0; free(da_nxg); da_nxg = 0;
     have_under = 0;

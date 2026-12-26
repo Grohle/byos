@@ -1,0 +1,3 @@
+# Stage 2 adds: Kernel (compressed memory, always HiBy's kernel) and Reparar.
+[state]
+caps=kernel,zram,hibyalways,repair,forget,layout,clean,verify,savelog

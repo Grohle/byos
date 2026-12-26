@@ -1,0 +1,32 @@
+Bluetooth: hci_ldisc: one owner for tx_skb
+
+hci_uart_flush() could free the packet that hci_uart_tx_wakeup() had just taken.
+---
+--- a/drivers/bluetooth/hci_ldisc.c
++++ b/drivers/bluetooth/hci_ldisc.c
+@@ -118,12 +118,11 @@
+ 
+ static inline struct sk_buff *hci_uart_dequeue(struct hci_uart *hu)
+ {
+-	struct sk_buff *skb = hu->tx_skb;
++	/* hci_uart_flush() can preempt this: only one of the two gets the packet */
++	struct sk_buff *skb = xchg(&hu->tx_skb, NULL);
+ 
+ 	if (!skb)
+ 		skb = hu->proto->dequeue(hu);
+-	else
+-		hu->tx_skb = NULL;
+ 
+ 	return skb;
+ }
+@@ -229,9 +228,7 @@
+ 
+ 	BT_DBG("hdev %p tty %p", hdev, tty);
+ 
+-	if (hu->tx_skb) {
+-		kfree_skb(hu->tx_skb); hu->tx_skb = NULL;
+-	}
++	kfree_skb(xchg(&hu->tx_skb, NULL));
+ 
+ 	/* Flush any pending characters in the driver and discipline. */
+ 	tty_ldisc_flush(tty);

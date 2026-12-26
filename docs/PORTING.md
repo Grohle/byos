@@ -40,7 +40,7 @@ each fact on your own unit; never assume a sibling model is identical.
 | Kernel module patches (DAC filters) | `vendor_edits.json`, [research_hidden_firmware.md](research_hidden_firmware.md) | Per DAC chip (ES9219 here) |
 | Power, battery, backlight, charger | `src/power.inc.c` (`BL_PATH`, `USB_ONLINE`, battery sysfs) | sysfs paths per model |
 | Input | uinput touch clone in the shim, key codes in the shell | Device names and key codes per model |
-| Bluetooth, Wi-Fi | `wireless.inc.c`, `wpa_cli_fast.c` | BlueZ and wpa_supplicant: mostly generic |
+| Bluetooth, Wi-Fi, headphones | `hibybudsd.c`, `buds*.inc.c`, `wireless.inc.c`, `wpa_cli_fast.c` | BlueZ and wpa_supplicant: mostly generic |
 | Networking, OTA, store, sync | `hibynet.c`, `ota*.inc.c`, `store.inc.c`, `hibysync.c` | Generic (OTA needs a per-model payload and `min_firmware`) |
 | Companion apps | `desktop/`, `android/` | Generic, plus a per-model firmware recipe |
 

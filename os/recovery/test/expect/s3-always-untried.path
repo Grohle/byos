@@ -1,0 +1,15 @@
+main boot
+main hiby
+main kernel
+kernel img:byos-7.4.1
+kernel img:byos-7.4.0
+kernel img:byos-7.4.2
+kimg ktrial
+kimg kalways
+confirm-kalways cancel
+kimg kalways
+main kernel
+main hiby
+main boot
+leave-boot -
+= boot

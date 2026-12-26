@@ -1,0 +1,88 @@
+# inside Now Playing: the lyrics (in and out, scrolled by hand, past their ends, back to the song by themselves), the "..." menu (tap,
+# held and slid, outside), the card of the timing (a small pull, a throw). The song needs its lyrics beside it: SIM_FILES with
+# ".../Music/Kimiko Ishizaka/Open Goldberg Variations/01 Aria.lrc"
+wait 300
+tap 160 419
+wait 1200
+rec a_la_letra
+tap 52 466
+wait 1000
+stop
+shot 01_letra
+rec letra_dedo
+down 160 300
+move 164 200 180
+up
+wait 1400
+down 160 180
+move 164 320 100
+up
+wait 1200
+stop
+wait 2300
+rec letra_vuelve
+wait 2600
+stop
+rec de_la_letra
+tap 52 466
+wait 1000
+stop
+rec letra_ida_y_vuelta
+tap 52 466
+wait 160
+tap 52 466
+wait 1000
+stop
+rec menu
+tap 280 317
+wait 800
+stop
+shot 02_menu
+rec menu_dedo
+down 100 250
+move 104 330 260
+move 104 200 200
+move 300 200 160
+up
+wait 500
+stop
+rec menu_fuera
+tap 300 120
+wait 700
+stop
+rec menu_mantenido
+down 280 317
+wait 700
+move 200 380 220
+move 190 290 220
+move 280 200 160
+up
+wait 300
+tap 300 60
+wait 120
+tap 160 422
+wait 900
+stop
+tap 160 422
+wait 600
+tap 280 317
+wait 800
+rec menu_ajustar
+tap 100 400
+wait 1400
+stop
+shot 03_menu_sync
+rec hoja_vuelve
+down 200 330
+move 202 352 200
+wait 60
+up
+wait 700
+stop
+rec hoja_cierra
+down 200 330
+move 204 420 160
+up
+wait 900
+stop
+shot 04_letra

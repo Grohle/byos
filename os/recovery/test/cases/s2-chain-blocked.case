@@ -1,0 +1,17 @@
+# The adb block is on: nothing can be chosen on this screen.
+use stage1
+use stage2
+decision boot
+[state]
+chain=blocked
+[keys]
+key down 2
+key play
+expect kernel -
+shot 23-kernel-bloqueado-por-adb
+key play
+expect kernel -
+key prev
+expect main kernel
+key up 2
+key play

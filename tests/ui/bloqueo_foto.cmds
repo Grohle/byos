@@ -1,0 +1,50 @@
+# a picture of the card as the wallpaper: chosen in the editor and cancelled (the one of before comes back), chosen and kept, and seen on the lock screen
+set lock 1
+tap 52 92
+wait 900
+down 160 400
+moves 160 250 300
+hold 80
+up
+wait 700
+tap 160 380
+wait 700
+tap 160 378
+wait 1300
+tap 199 312
+wait 600
+tap 254 380
+wait 1800
+shot 01_picker
+tap 60 140
+wait 2500
+shot 02_picked
+tap 60 30
+wait 1300
+shot 03_cancelled
+tap 160 378
+wait 1300
+tap 199 312
+wait 600
+shot 04_again
+tap 254 380
+wait 1800
+tap 160 140
+wait 2500
+shot 05_picked_other
+tap 280 30
+wait 1300
+shot 06_kept
+set blank 1
+wait 800
+set blank 0
+wait 1000
+shot 07_locked
+down 160 440
+move 160 240 150
+up
+wait 900
+shot 08_page
+tap 160 420
+wait 900
+shot 09_wall_page

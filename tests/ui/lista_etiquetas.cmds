@@ -1,0 +1,100 @@
+# The tag editor over Files: it comes up over the list and goes back down; the form pulled past both ends, thrown and caught,
+# a row and the buttons lit, a field (its page comes up with the keyboard) accepted and cancelled, saved, and back by the side
+# SIM_FILES needs usr/data/hibymod/archivos/Un disco with songs that have tags (the fourth folder)
+wait 300
+tap 124 74
+wait 900
+tap 160 200
+wait 900
+tap 160 280
+wait 900
+down 160 118
+wait 600
+up
+wait 500
+shot 01_seleccion
+rec 02_abrir
+tap 40 452
+wait 1100
+stop
+shot 02_formulario
+rec 03_pasado_arriba
+down 160 200
+move 160 380 200
+wait 150
+shot 03_pasado_arriba
+up
+wait 700
+stop
+rec 04_lanzar
+down 160 420
+move 160 120 90
+up
+wait 200
+down 160 300
+wait 200
+up
+wait 300
+down 160 420
+move 160 80 60
+up
+wait 1500
+stop
+shot 04_final
+rec 05_arriba
+tap 160 12
+wait 1100
+stop
+shot 05_arriba
+down 160 140
+wait 200
+shot 06_fila_pulsada
+move 160 120 40
+shot 06_ya_no
+move 160 140 40
+up
+wait 900
+rec 07_campo
+tap 160 140
+wait 1100
+stop
+shot 07_campo
+tap 100 300
+wait 200
+tap 130 300
+wait 300
+shot 08_escrito
+rec 09_aceptar
+tap 270 424
+wait 1000
+stop
+shot 09_cambiado
+tap 160 180
+wait 1000
+rec 10_cancelar
+down 40 62
+wait 150
+shot 10_cancelar_pulsado
+up
+wait 1000
+stop
+shot 10_igual
+rec 11_guardar
+tap 290 62
+wait 1800
+stop
+shot 11_guardado
+down 160 118
+wait 600
+up
+wait 400
+tap 40 452
+wait 1100
+shot 12_se_guardo
+rec 13_atras
+down 4 300
+move 150 306 160
+up
+wait 900
+stop
+shot 13_lista

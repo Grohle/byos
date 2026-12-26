@@ -1,0 +1,64 @@
+# an app opened from its widget: the window grows out of the widget, over its page, and closes into the icon of the app (by the
+# gesture and by its own back). Now Playing comes up over the widgets and goes down to them. The status bar takes them to the top
+wait 300
+down 60 300
+move 270 306 120
+up
+wait 900
+shot 01_widgets
+rec toca_1
+tap 60 120
+wait 1300
+stop
+shot 02_app
+rec cierra_1
+down 160 476b
+move 166 200b 150
+up
+wait 1300
+stop
+shot 03_vuelta
+down 60 300
+move 270 306 120
+up
+wait 900
+tap 60 120
+wait 1300
+down 2 240
+move 220 246 120
+up
+wait 900
+shot 04_raiz
+rec atras_1
+down 2 240
+move 220 246 120
+up
+wait 1300
+stop
+shot 05_inicio
+down 60 300
+move 270 306 120
+up
+wait 900
+rec sonando_1
+tap 250 225
+wait 1500
+stop
+shot 06_sonando
+rec sonando_2
+down 160 90
+move 164 400 160
+up
+wait 1300
+stop
+shot 07_widgets
+down 160 400
+move 164 150 160
+up
+wait 1200
+shot 08_abajo
+rec arriba_1
+tap 60 10
+wait 1300
+stop
+shot 09_arriba

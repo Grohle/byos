@@ -1,0 +1,12 @@
+# The same with nobody there: it restarts by itself.
+mode progress
+decision restart
+[state]
+battery=83
+idle=30
+[keys]
+feed plan install 1.2.7-alpha.4
+feed step 6
+feed end restart
+sleep 31000
+expect leave-restart

@@ -10,6 +10,8 @@
 #define OTA_TEST 1
 #include <stdarg.h>
 #include <stdio.h>
+#include <unistd.h>
+#define sync() ((void)0)                /* not the whole computer */
 static void lg(const char *fmt, ...)
 {
     va_list a; va_start(a, fmt);
@@ -109,6 +111,7 @@ static void t_json(const char *dir)
         if (!strcmp(name, "restart_none.json") && !pr) CHECK(in.restart == OTA_RS_NONE, "restart none");
         if (lang[0]) {
             char out[800]; ota_changelog(b, lang, out, sizeof out);
+            for (char *x = cl; (x = strstr(x, "\\n")); x++) { *x = '\n'; memmove(x + 1, x + 2, strlen(x + 2) + 1); }
             CHECK(!strcmp(out, cl), "%s: changelog[%s] = '%s', want '%s'", name, lang, out, cl);
         }
         free(b); n++;
@@ -308,14 +311,17 @@ static int run_op(int argc, char **argv)
     const char *op = argv[2]; long long pause_at = 0;
     if (argc > 4 && !strcmp(argv[3], "pause-at")) pause_at = atoll(argv[4]);
     ota_paths_init(); ota_versions_refresh(); ota_conf_load();
-    if (strcmp(op, "check")) { ota_start(OTA_OP_LOAD); wait_idle(0); }   /* like opening the page */
+    if (strcmp(op, "check") && strcmp(op, "open")) { ota_start(OTA_OP_LOAD); wait_idle(0); }   /* what the shell knows by itself */
     if (!strcmp(op, "check")) ota_start(OTA_OP_CHECK);
+    else if (!strcmp(op, "open")) ota_start(OTA_OP_OPEN);           /* the page opens */
+    else if (!strcmp(op, "auto")) ota_start(OTA_OP_AUTO);           /* the daily check */
     else if (!strcmp(op, "install") || !strcmp(op, "install-down")) { ota_st.allow_down = !strcmp(op, "install-down"); ota_start(OTA_OP_INSTALL); }
     else if (!strcmp(op, "rollback")) ota_start(OTA_OP_ROLLBACK);
     else if (strcmp(op, "load")) { fprintf(stderr, "unknown op %s\n", op); return 3; }
     wait_idle(pause_at);
-    printf("state=%s err=%s restart=%d installed=%s prev=%s got=%lld\n", SN[ota_st.state], EN[ota_st.err], ota_st.restart,
-           ota_st.installed[0] ? ota_st.installed : "-", ota_st.prev[0] ? ota_st.prev : "-", ota_st.got);
+    printf("state=%s err=%s restart=%d installed=%s prev=%s got=%lld latest=%s news=%d tell=%d\n", SN[ota_st.state], EN[ota_st.err], ota_st.restart,
+           ota_st.installed[0] ? ota_st.installed : "-", ota_st.prev[0] ? ota_st.prev : "-", ota_st.got,
+           ota_st.have_info ? ota_st.info.version : "-", ota_st.news, ota_st.tell);
     pthread_mutex_lock(&ota_st.mu); free(ota_st.json); ota_st.json = 0; pthread_mutex_unlock(&ota_st.mu);
     return 0;
 }
@@ -334,12 +340,12 @@ int main(int argc, char **argv)
     CHECK(ota_keys(k) == 1, "the test build has exactly one compiled key");
     /* the player's documents (docs/OTA.md, "Players"); the R3 II keeps its URLs of before the R1 port */
 #ifdef HM_MODEL_R1
-    CHECK(!strcmp(OTA_URL_LATEST, "https://github.com/Grohle/hibyos/releases/latest/download/hibyos-update-r1.json") &&
-          !strcmp(OTA_URL_BETA, "https://github.com/Grohle/hibyos/releases/download/ota-beta/hibyos-update-r1.json") &&
+    CHECK(!strcmp(OTA_URL_LATEST, "https://github.com/Grohle/byos/releases/latest/download/hibyos-update-r1.json") &&
+          !strcmp(OTA_URL_BETA, "https://github.com/Grohle/byos/releases/download/ota-beta/hibyos-update-r1.json") &&
           !strcmp(OTA_MODEL, "r1") && !strcmp(OTA_PL, "payload-r1"), "R1 URLs / model / folder");
 #else
-    CHECK(!strcmp(OTA_URL_LATEST, "https://github.com/Grohle/hibyos/releases/latest/download/hibyos-update.json") &&
-          !strcmp(OTA_URL_BETA, "https://github.com/Grohle/hibyos/releases/download/ota-beta/hibyos-update.json") &&
+    CHECK(!strcmp(OTA_URL_LATEST, "https://github.com/Grohle/byos/releases/latest/download/hibyos-update.json") &&
+          !strcmp(OTA_URL_BETA, "https://github.com/Grohle/byos/releases/download/ota-beta/hibyos-update.json") &&
           !strcmp(OTA_MODEL, "r3ii_2025") && !strcmp(OTA_PL, "payload"), "R3 II URLs / model / folder");
 #endif
     printf("  player: " OTA_MODEL "\n");

@@ -1,0 +1,12 @@
+# Opened by itself and left alone: this start stays on HiBy's kernel.
+use all
+use card
+decision idle timeout
+ends-at 60000
+[state]
+reason=auto
+chain=dormant
+tries=2
+[keys]
+sleep 61000
+shot 96-nadie-pulso-kernel-hiby

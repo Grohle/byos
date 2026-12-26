@@ -1,0 +1,13 @@
+use all
+use card
+decision boot
+[state]
+reason=trial
+screen=trial
+trial_label=byos-7.4.2-rc1
+trial_result=failed
+trial_text=El reproductor se cerró a los 12 s.|The player closed after 12 s.
+[keys]
+expect trial continue
+shot 45-resultado-prueba-mal
+key play

@@ -21,14 +21,10 @@ static int bak_settings_apply(char *buf, size_t n) { return cf_apply_backup(buf,
 #endif
 
 #ifndef BAK_RENDER_ONLY
-/* the installed ByOS (payload_version); /usr/bin/hibymod only knows the firmware build's version */
 static const char *bak_version(void)
 {
-    static char b[40]; char v[24] = "";
-    FILE *f = fopen("/usr/data/hibymod/payload_version", "r");
-    if (f) { if (fgets(v, sizeof v, f)) v[strcspn(v, "\r\n")] = 0; fclose(f); }
-    if (v[0]) { snprintf(b, sizeof b, "ByOS %s", v); return b; }
-    const char *s = v_version(); return s && *s ? s : HIBYOS_VERSION;
+    static char b[40]; char v[24]; byos_version(v, sizeof v);
+    snprintf(b, sizeof b, "ByOS %s", v); return b;
 }
 static void bak_restart_shell(void)
 {
@@ -77,7 +73,7 @@ static void bak_reload(void)
     else snprintf(bak_foot, sizeof bak_foot, "%s", tr("BAK_AUTO_HELP"));
 }
 #ifndef BAK_RENDER_ONLY
-static void bak_busy(const char *m) { toast(m); draw_toast(fr0); present(); }   /* shown before the work blocks the loop */
+static void bak_busy(const char *m) { toast(m); toast_now(); }      /* shown before the work blocks the loop */
 static void bak_now(void)
 {
     if (!bak_sd_ok()) { toast(tr("Inserta una tarjeta SD")); return; }

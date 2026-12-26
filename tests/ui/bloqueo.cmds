@@ -1,0 +1,30 @@
+# the look of the lock screen: the panel goes off and lights up, a short swipe that falls back, a tap, the swipe that opens
+set lock 1
+wait 300
+set blank 1
+wait 1200
+shot 00_dark
+rec 01_wake
+set blank 0
+wait 900
+stop
+shot 02_locked
+rec 03_back
+down 160 440
+move 160 360 140
+hold 60
+shot 04_dragging
+up
+wait 800
+stop
+rec 05_tap
+tap 160 300
+wait 800
+stop
+rec 06_open
+down 160 440
+move 160 250 130
+up
+wait 900
+stop
+shot 07_home

@@ -1,0 +1,140 @@
+# the lock screen in the less usual ways in: a library older than hm_shared.h v11 (only the backlight tells), the player
+# that has just started (the code whatever the grace), a finger that was down when the panel went off, inside an app
+# (it is not a tap of what was under it), and that same finger on the home screen
+set lock 1
+# an older library: the backlight is looked at in every wait of the shell (250 ms at most)
+set bl 0
+wait 300
+shot 01_old_library_300ms_later
+set bl 60
+wait 60
+shot 02_old_library_lit
+down 160 440
+move 160 250 160
+up
+wait 700
+shot 03_open
+# a real start
+set pin 1234
+set grace 3600
+set boot 1
+wait 300
+shot 04_started
+down 160 440
+move 160 250 160
+up
+wait 500
+shot 05_code_whatever_the_grace
+tap 70 178
+wait 90
+tap 160 178
+wait 90
+tap 250 178
+wait 90
+tap 70 250
+wait 900
+shot 06_open
+set blank 1
+wait 5000
+set blank 0
+wait 300
+down 160 440
+move 160 250 160
+up
+wait 700
+shot 07_within_the_grace
+# a finger down on a row of Settings
+tap 52 92
+wait 900
+shot 10_settings
+down 160 230
+wait 120
+set blank 1
+wait 700
+set blank 0
+wait 200
+shot 11_locked
+up
+wait 300
+shot 12_lifted
+down 160 440
+move 160 250 160
+up
+wait 900
+shot 13_same_page
+# and on an icon of the home screen
+down 160 470
+move 160 200 160
+up
+wait 900
+shot 14_home
+down 124 92
+wait 120
+set blank 1
+wait 700
+set blank 0
+wait 200
+up
+wait 300
+shot 15_locked
+down 160 440
+move 160 250 160
+up
+wait 900
+shot 16_home
+# and on the button of a question: it is still there, not answered
+tap 52 92
+wait 900
+tap 160 390
+wait 700
+down 160 420
+moves 160 120 300
+hold 80
+up
+wait 700
+down 160 420
+moves 160 120 300
+hold 80
+up
+wait 900
+tap 160 445
+wait 700
+tap 160 140
+wait 900
+down 226 327
+wait 120
+set blank 1
+wait 700
+set blank 0
+wait 200
+up
+wait 300
+shot 20_locked
+down 160 440
+move 160 250 160
+up
+wait 900
+shot 21_question
+tap 93 327
+wait 600
+shot 22_cancelled
+# work that paints and never looks at the touch (a copy, covers...): black at first, then the lock screen's picture, and
+# the real one as soon as it ends
+tap 40 62
+wait 600
+set busy 4000
+wait 300
+set blank 1
+wait 700
+set blank 0
+wait 200
+shot 30_black
+wait 900
+shot 31_picture
+wait 2500
+shot 32_locked
+down 160 440
+move 160 250 160
+up
+wait 900
+shot 33_same_page

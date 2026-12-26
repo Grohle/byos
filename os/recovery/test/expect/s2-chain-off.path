@@ -1,0 +1,5 @@
+main boot
+main hiby
+main kernel
+kernel hibyalways
+= action hiby-always off

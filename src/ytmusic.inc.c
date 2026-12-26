@@ -17,55 +17,37 @@ static int ym_gone_req;
 static double ym_search_typed;
 static double ym_now_t;
 
-static float ym_maxpos(int idx)
-{
-    struct ym_nav *n = &ym_navs[idx];
-    int top = n->page == YP_ROOT ? 160 : n->page == YP_SEARCH ? 120 : 78;
-    int bottom = ym_bottom();
-    float m = (float)(n->ch - (bottom - top));
-    return m > 0 ? m : 0;
-}
-
 /* ------------------------------------------------------------------ page transitions */
+static int ym_push_kb;                       /* the search page comes in together with its keyboard (ym_search_edit_ui) */
+static void ym_push_frame(float k) { fs_slide_frame(fm_pa, fm_pb, (int)(W * (1 - k) + .5f)); }
 static int ym_push_page(int page)
 {
     if (ym_sp >= YM_PAGE_MAX - 1) return -1;
     memcpy(fm_pa, fr0, HM_FRAME_BYTES);
-    fm_press_kind = 0; fm_press_idx = -1;
+    fm_unpress(); ls_rest(ym_lim(ym_sp));
     ym_sp++;
     struct ym_nav *n = &ym_navs[ym_sp];
-    memset(n, 0, sizeof *n);
+    memset(n, 0, sizeof *n); ls_zero(&ym_f[ym_sp]);
     n->page = page; n->t0 = now_ms();
     if (page == YP_SET) { ym_cache_measure(); }
     if (page == YP_DETAIL) { n->det.kind = YMK_UNKNOWN; }
+    if (page == YP_SEARCH) { ym_push_kb = 1; return ym_sp; }
     ym_render_page(fm_pb, page, 0);
-    double t0 = now_ms();
-    for (;;) {
-        double t = (now_ms() - t0) / 300.0; if (t > 1) t = 1;
-        fm_compose(fm_pa, fm_pb, (int)(W * (1 - ease_out(t))));
-        present();
-        if (t >= 1) break;
-    }
+    page_slide(fm_pa, fm_pb, W, 0, fs_slide_frame);
+    ym_lim(ym_sp); sb_flash(&ym_f[ym_sp]);
     return ym_sp;
 }
 
-static void ym_pop_from(int x0)
+static void ym_pop(void)
 {
     if (ym_sp <= 0) return;
-    fm_press_kind = 0; fm_press_idx = -1;
+    fm_unpress();
     ym_render_page(fm_pb, ym_navs[ym_sp].page, 0);
     ym_render_page(fm_pa, ym_navs[ym_sp - 1].page, 0);
-    double t0 = now_ms(), ms = 260.0 * (W - x0) / W + 60;
-    for (;;) {
-        double t = (now_ms() - t0) / ms; if (t > 1) t = 1;
-        fm_compose(fm_pa, fm_pb, x0 + (int)((W - x0) * ease_out(t)));
-        present();
-        if (t >= 1) break;
-    }
+    page_slide(fm_pa, fm_pb, 0, W, fs_slide_frame);
     ym_nav_free(&ym_navs[ym_sp]);
     memset(&ym_navs[ym_sp], 0, sizeof ym_navs[ym_sp]);
-    ym_sp--;
-    ym_navs[ym_sp].vel = 0;
+    ym_sp--; sb_flash(&ym_f[ym_sp]);
 }
 
 /* opens an album / playlist / artist page; the tapped item fills the header until the page loads */
@@ -77,10 +59,10 @@ static int ym_open_detail(const struct ym_item *it)
     if (kind != YMK_ALBUM && kind != YMK_PLAYLIST && kind != YMK_ARTIST) return -1;
     if (ym_sp >= YM_PAGE_MAX - 1) return -1;
     memcpy(fm_pa, fr0, HM_FRAME_BYTES);
-    fm_press_kind = 0; fm_press_idx = -1;
+    fm_unpress(); ls_rest(ym_lim(ym_sp));
     ym_sp++;
     struct ym_nav *n = &ym_navs[ym_sp];
-    memset(n, 0, sizeof *n);
+    memset(n, 0, sizeof *n); ls_zero(&ym_f[ym_sp]);
     n->page = YP_DETAIL; n->t0 = now_ms();
     n->det.kind = kind; n->det.state = 1;
     n->det.hdr = *it;
@@ -88,13 +70,7 @@ static int ym_open_detail(const struct ym_item *it)
     ym_cpy(n->det.thumb0, sizeof n->det.thumb0, it->thumb);
     ym_req_detail(ym_sp, kind, it->id);
     ym_render_page(fm_pb, YP_DETAIL, 0);
-    double t0 = now_ms();
-    for (;;) {
-        double t = (now_ms() - t0) / 300.0; if (t > 1) t = 1;
-        fm_compose(fm_pa, fm_pb, (int)(W * (1 - ease_out(t))));
-        present();
-        if (t >= 1) break;
-    }
+    page_slide(fm_pa, fm_pb, W, 0, fs_slide_frame);
     return ym_sp;
 }
 
@@ -109,6 +85,7 @@ static void ym_search_redraw(uint16_t *d, int pressed)
 static void ym_search_commit(int force)
 {
     char q[sizeof ym_search.q]; ym_cpy(q, sizeof q, ym_search.q); ym_trim(q);   /* "daft " = "daft" */
+    if (ym_navs[ym_sp].page == YP_SEARCH && (force || strcmp(q, ym_search.qsent))) { ls_zero(&ym_f[ym_sp]); }     /* the new answers, from their first */
     if (strlen(q) < 2) {
         ym_list_free(&ym_search.items);
         ym_search.state = 0; ym_search.rc = 0; ym_search.qsent[0] = 0;
@@ -119,13 +96,36 @@ static void ym_search_commit(int force)
     ym_req_search(q, ym_search_tab);
 }
 
+/* ------------------------------------------------------------------ what moves while the finger rests */
+static int ym_tick(void)
+{
+    static int tgen; int ch = ym_poll();
+    if (tgen != ym_thumb_gen) { tgen = ym_thumb_gen; ch = 1; }
+    if (now_ms() - ym_now_t > 400) { ym_now_t = now_ms(); if (ym_now_refresh()) ch = 1; }
+    return ch;
+}
+static int ym_busy(void)
+{
+    const struct ym_nav *nav = &ym_navs[ym_sp]; int pg = nav->page;
+    return (pg == YP_ROOT && (ym_conf.mode == 0 || ym_conf.url[0]) && (!ym_home || (ym_home->state == 1 && ym_home->nsec == 0))) ||
+           (pg == YP_SEARCH && ym_search.state == 1) || (pg == YP_DETAIL && nav->det.state == 1) || (pg == YP_SET && ym_ping_state == 1) ||
+           (ym_now.have && ym_now.state == YM_NOW_PREP);
+}
+static int ym_fades(void) { double t = now_ms(); return t < toast_until + 40 || t - ym_seg_t0 < 260; }
+static int ym_held_anim(void) { return ym_tick() | ym_busy() | ym_fades(); }
+static void ym_lit(void *u, int lit) { (void)u; fm_press_vis = lit; ym_render(); }
+
+static int ym_opens(int k, int i);
+static void ym_kb_frame(float k) { (void)k; ym_render(); }
+/* (it may leave its keyboard on the screen for the page that comes next: kb_gone() after it) */
 static void ym_search_edit_ui(void)
 {
     if (ym_sp <= 0 || ym_navs[ym_sp].page != YP_SEARCH) return;
     struct ebuf e = { ym_search.q, (int)strlen(ym_search.q), sizeof ym_search.q - 1, (int)strlen(ym_search.q) };
-    ym_editing = 1; ym_edit_e = 1.f;
+    ls_rest(ym_lim(ym_sp)); ym_editing = 1; ym_edit_e = 1.f;
     kb_layer = 0; kb_shift = 0; kb_layout(tr("Buscar"));
-    kb_begin(&e, fr0, ym_search_redraw);
+    if (ym_push_kb) { ym_push_kb = 0; ym_render_page(fm_pb, YP_SEARCH, 1); kb_begin_with(&e, ym_search_redraw, ym_push_frame); }
+    else kb_begin(&e, fr0, ym_search_redraw);
     char last[80]; ym_cpy(last, sizeof last, ym_search.q);
     double qtyped = 0, blink = now_ms();
     int dirty = 1;
@@ -150,8 +150,18 @@ static void ym_search_edit_ui(void)
             dirty = 1;
             continue;
         }
-        int y = p.y, moved = 0, idx, k = fm_hit_at(p.x, p.y, &idx);
-        while (cur_down && read_pkt(&p, 3000)) if (abs(cur_y - y) > 12) moved = 1;
+        const int bk = back_zone(p.x, p.y) ? app_back_gesture(p.x, p.y) : 0;
+        if (bk < 0) { dirty = 1; continue; }
+        int y = p.y, moved = 0, idx = -1, k = bk ? FH_BACK : fm_hit_at(p.x, p.y, &idx); const int list = y >= ym_top0(YP_SEARCH) && ym_search.items.n;
+        if (list) fl_press(ym_lim(ym_sp), y);
+        while (cur_down && !(moved && list) && read_pkt(&p, 3000)) if (abs(cur_y - y) > (list ? 8 : 12)) moved = 1;
+        if (moved && list) {                                 /* the results follow the finger while the keyboard leaves (iOS) */
+            if (qtyped > 0) { ym_search_commit(0); fl_press(ym_lim(ym_sp), y); }
+            ym_editing = 0; ym_edit_e = 0.f;
+            struct ltouch lt = { .f = ym_lim(ym_sp), .draw = ym_lit, .anim = ym_held_anim }; ls_drag_kb(&lt, cur_y > y ? y + 8 : y - 8, 0);
+            kb_end(); return;
+        }
+        fl_stop(&ym_f[ym_sp]);
         if (k == FH_CLEAR) {
             ym_search.q[0] = 0; e.len = e.cur = 0; kb_autoshift(&e);
             ym_list_free(&ym_search.items); ym_search.state = 0; ym_search.rc = 0; ym_search.qsent[0] = 0;
@@ -159,15 +169,16 @@ static void ym_search_edit_ui(void)
             dirty = 1; continue;
         }
         if (k == FH_BAR) { if (kb_off) kb_reveal(fr0, ym_search_redraw); continue; }
-        if (moved) { if (!kb_off) kb_hide(); break; }       /* dragging the list puts the keyboard away (iOS) */
+        if (moved) { if (!kb_off) kb_hide(); break; }       /* a drag puts the keyboard away (iOS) */
         if (k) { ym_edit_tap_k = k; ym_edit_tap_i = idx; break; }
         if (!kb_off) kb_hide();
         break;
     }
-    kb_dst = fr0; kb_rd = ym_search_redraw;
+    kb_dst = fr0; kb_rd = ym_search_redraw; ym_editing = 0; ym_edit_e = 0.f;
+    if (ym_edit_tap_k && ym_edit_tap_k != FH_BACK) { fm_press(ym_edit_tap_k, ym_edit_tap_i); fm_press_vis = 1; }       /* what was tapped, lit while the keyboard leaves */
+    if (ym_edit_tap_k == FH_BACK || ym_opens(ym_edit_tap_k, ym_edit_tap_i)) { kb_stay(); return; }       /* another page comes: with this one */
     if (!kb_off) kb_hide();
     kb_end();
-    ym_editing = 0; ym_edit_e = 0.f;
 }
 
 static void ym_tap(int k, int i);
@@ -178,16 +189,18 @@ static void ym_do_search_edit(void)
     ym_search_edit_ui();
     int k = ym_edit_tap_k, i = ym_edit_tap_i;
     ym_edit_tap_k = 0;
-    ym_render(); present();
+    if (!kb_stays) fm_unpress();
+    ym_render(); if (!kb_stays) present();
     if (k) ym_tap(k, i);
+    fm_unpress(); kb_gone(ym_kb_frame);
 }
 
 static void ym_search_set_tab(int tab)
 {
     if (tab < 0 || tab > 3) return;
     if (tab == ym_search_tab) return;
-    ym_search_tab = tab; ym_seg_t0 = now_ms();
-    ym_navs[ym_sp].pos = 0; ym_navs[ym_sp].vel = 0;
+    ym_seg_from = ym_search_tab; ym_search_tab = tab; ym_seg_t0 = now_ms();
+    ls_zero(&ym_f[ym_sp]);
     if (strlen(ym_search.q) >= 2) ym_search_commit(1);
 }
 
@@ -229,7 +242,7 @@ static void ym_tap(int k, int i)
     struct ym_nav *nav = &ym_navs[ym_sp];
     int pg = nav->page;
     switch (k) {
-    case FH_BACK: if (ym_sp > 0) ym_pop_from(0); break;
+    case FH_BACK: ym_pop(); break;
     case FH_BAR:
         if (pg == YP_ROOT) {
             ym_search.q[0] = 0; ym_search.qsent[0] = 0;
@@ -253,8 +266,9 @@ static void ym_tap(int k, int i)
     case YH_RTAB: {
         int mode = i == 1 ? 1 : 0;            /* tab 0: the provider's backend on the device; tab 1: relay */
         if (mode != ym_conf.mode) {
+            ym_seg_from = ym_conf.mode == 1; ym_seg_t0 = now_ms();
             ym_conf.mode = mode; ym_conf_save();
-            nav->pos = 0; nav->vel = 0;
+            ls_zero(&ym_f[ym_sp]);
             if (ym_home) { ym_home_free(ym_home); ym_home = 0; }
             if (mode == 0 || ym_conf.url[0]) ym_req_home();
         }
@@ -324,6 +338,20 @@ static void ym_tap(int k, int i)
     }
 }
 
+/* the list on screen (another one: other rows) and whether a tap on it opens a page */
+static const void *ym_shown(void)
+{
+    int pg = ym_navs[ym_sp].page;
+    return pg == YP_ROOT ? (const void *)ym_home : pg == YP_SEARCH ? ym_search.items.it : pg == YP_DETAIL ? ym_navs[ym_sp].det.items.it : 0;
+}
+static int ym_opens(int k, int i)
+{
+    const struct ym_list *l = 0;
+    if (k == YH_CARD && ym_home && i >> 8 < ym_home->nsec) { l = &ym_home->sec[i >> 8].items; i &= 0xff; }
+    if (k == YH_ROW) l = ym_navs[ym_sp].page == YP_SEARCH ? &ym_search.items : &ym_navs[ym_sp].det.items;
+    return l ? i >= 0 && i < l->n && l->it[i].kind != YMK_SONG : k == YH_MORE || k == YH_OPEN_SET || k == YH_OPEN_RELAY;
+}
+
 /* ------------------------------------------------------------------ the service provider */
 static int omusic_is_provider(const struct hpk_info *in) { return in && !strcmp(in->provides, YM_PROVIDES); }
 
@@ -388,17 +416,17 @@ static void omusic_open(int a, int ix, int iy)
     ym_jobs_start();
     ym_dl_start();
 
-    fm_pa = img_under; fm_pb = img_sheet; have_under = 0;
+    fm_pa = img_under; fm_pb = img_sheet; have_under = 0; fm_hit_top = 30;
     /* clean UI state from a previous visit (the download queue stays alive if it was playing) */
     for (int s = 1; s <= YM_PAGE_MAX - 1; s++) { ym_nav_free(&ym_navs[s]); memset(&ym_navs[s], 0, sizeof ym_navs[s]); }
     ym_sp = 0;
-    memset(&ym_navs[0], 0, sizeof ym_navs[0]); ym_navs[0].page = YP_ROOT;
+    memset(&ym_navs[0], 0, sizeof ym_navs[0]); ym_navs[0].page = YP_ROOT; memset(ym_f, 0, sizeof ym_f);
     ym_search_free(&ym_search); memset(&ym_search, 0, sizeof ym_search);
-    ym_search_tab = 0; ym_seg_t0 = now_ms();
+    ym_search_tab = 0; ym_seg_t0 = -1e9;
     if (ym_home) { ym_home_free(ym_home); ym_home = 0; }
     ym_editing = 0; ym_edit_e = 0;
     ym_ping_state = 0;
-    fm_press_kind = 0; fm_press_idx = -1;
+    fm_unpress();
     ym_gone_req = 0;
     ym_now_refresh();
     ym_cache_measure();
@@ -407,109 +435,35 @@ static void omusic_open(int a, int ix, int iy)
 
     render_launcher(img_base, now_ms());
     ym_render_page(fm_pb, YP_ROOT, 1);
-    double t0 = now_ms();
-    for (;;) {
-        double t = (now_ms() - t0) / 300.0; if (t > 1) t = 1; double e = ease_out(t);
-        int w = (int)(L.icon + (W - L.icon) * e), h = (int)(L.icon + (H - L.icon) * e);
-        zoom_frame_app(fr0, img_base, 32 - (int)(8 * e), fm_pb, (int)(ix * (1 - e)), (int)(iy * (1 - e)), w, h, win_radius(w, h, e));
-        present(); if (t >= 1) break;
-    }
+    app_zoom_open(img_base, fm_pb, ix, iy);
+    sb_flash(&ym_f[0]);
 
-    enum { YS_IDLE, YS_PRESS, YS_DRAG, YS_BOTTOM };
-    struct pkt p; int quit = 0, gone = 0, dirty = 1, ts = YS_IDLE, was_down = cur_down, moving = 0;
-    int sx = 0, sy = 0, kind = 0, idx = -1; float raw0 = 0, vy = 0;
-    double tmove = 0, tlast = now_ms(), tdown = 0, tbusy = 0; int ly = 0, last_tgen = ym_thumb_gen;
-    if (cur_down) ts = YS_BOTTOM;
-    while (!quit) {
-        if (ym_poll()) dirty = 1;
-        if (last_tgen != ym_thumb_gen) { last_tgen = ym_thumb_gen; dirty = 1; }
-        double now = now_ms();
-        if (now - ym_now_t > 400) { ym_now_t = now; if (ym_now_refresh()) dirty = 1; }
-        int pg = ym_navs[ym_sp].page;
-        struct ym_nav *nav = &ym_navs[ym_sp];
-        float *pos = &nav->pos, lo = 0, hi = ym_maxpos(ym_sp);
-        double dt = now - tlast; if (dt > 50) dt = 50; tlast = now;
-        if (ts != YS_DRAG && ts != YS_PRESS && !moving && (*pos < lo - .5f || *pos > hi + .5f)) moving = 1;
-        if (moving && ts != YS_DRAG) {
-            if (*pos < lo || *pos > hi) {
-                float tgt = *pos < lo ? lo : hi;
-                *pos += (tgt - *pos) * (float)(1 - exp(-dt / 70.0)); nav->vel *= 0.5f;
-                if (fabsf(tgt - *pos) < 0.5f) { *pos = tgt; nav->vel = 0; moving = 0; }
-            } else {
-                *pos += nav->vel * (float)dt; nav->vel *= (float)pow(0.998, dt);
-                if (fabsf(nav->vel) < 0.02f) { nav->vel = 0; moving = 0; }
-            }
-            dirty = 1;
+    struct pkt p; int gone = 0, dirty = 1, old = cur_down; double spun = 0;      /* old: the finger that opened the app is still down */
+    for (;;) {
+        if (ym_tick()) dirty = 1;
+        int roll, busy = ym_busy(); struct fling *f = ym_lim(ym_sp);
+        roll = fl_step(f);
+        if (busy && now_ms() - spun > 95) { spun = now_ms(); dirty = 1; }
+        int anim = roll || ym_fades();
+        if (dirty || anim || (sb_active(f) && !sb_fade(fr0, f))) { ym_render(); present(); dirty = 0; }
+        if (!read_pkt(&p, anim ? 0 : sb_wait(f, busy ? 60 : 250))) continue;
+        if (!p.down || old) { old = p.down; continue; }
+        /* a finger */
+        int sx = p.x, sy = p.y, idx, kind = fm_hit_at(sx, sy, &idx), top = ym_top(); const void *seen = ym_shown();
+        fm_press(kind, idx);
+        struct ltouch lt = { .f = f, .draw = ym_lit, .anim = ym_held_anim, .top = top, .bot = ym_bottom(), .self = ym_app_idx, .back = 1, .press = kind != 0 };
+        int r = ls_touch(&lt, sx, sy);
+        fm_press_vis = 1; dirty = 1;
+        if ((kind == YH_ROW || kind == YH_CARD) && seen != ym_shown()) kind = -1;       /* the answer came while the finger was down: that row is another one now */
+        if (r == LT_TAP && kind > 0) {
+            if (!ym_opens(kind, idx)) { fm_unpress(); ym_render(); present(); }        /* (what opens another page stays lit under it) */
+            ym_tap(kind, idx);
         }
-        int busy = 0;
-        if (pg == YP_ROOT && (ym_conf.mode == 0 || ym_conf.url[0]) && (!ym_home || (ym_home->state == 1 && ym_home->nsec == 0))) busy = 1;
-        if (pg == YP_SEARCH && ym_search.state == 1) busy = 1;
-        if (pg == YP_DETAIL && nav->det.state == 1) busy = 1;
-        if (pg == YP_SET && ym_ping_state == 1) busy = 1;
-        if (ym_now.have && ym_now.state == YM_NOW_PREP) busy = 1;
-        int anim = moving || now < toast_until + 40;
-        if (busy && now - tbusy > 95) { dirty = 1; tbusy = now; }
-        if (dirty || anim) { ym_render(); present(); dirty = 0; tbusy = now; }
-        int wait = anim ? 0 : busy ? 60 : 250;
-        while (!quit && read_pkt(&p, wait)) {
-            wait = 0;
-            int down_edge = p.down && !was_down, up_edge = !p.down && was_down; was_down = p.down;
-            if (down_edge) {
-                sx = p.x; sy = p.y; tdown = tmove = now_ms(); ly = sy; vy = 0; moving = 0; nav->vel = 0;
-                kind = fm_hit_at(sx, sy, &idx);
-                if (sy >= YB(456)) { ts = YS_BOTTOM; break; }
-                if (back_zone(sx, sy)) {
-                    fm_press_kind = kind; fm_press_idx = idx;
-                    if (kind) { ym_render(); present(); }
-                    fm_press_kind = 0; fm_press_idx = -1; ym_render(); present();
-                    int bk = app_back_gesture(sx, sy);
-                    was_down = cur_down;
-                    if (bk > 0 && ym_sp == 0) { quit = 1; break; }
-                    if (bk > 0) { ym_pop_from(0); ts = YS_IDLE; dirty = 1; break; }
-                    if (bk < 0) { ts = YS_IDLE; dirty = 1; break; }
-                }
-                fm_press_kind = kind; fm_press_idx = idx; ts = YS_PRESS;
-                if (kind) dirty = 1;
-                if (!cur_down) up_edge = 1; else break;
-            }
-            if (p.down && !up_edge) {
-                if (ts == YS_BOTTOM) {
-                    if (sy >= YB(456) && sy - cur_y > 12 && now_ms() - tdown < 500) {
-                        ym_render(); present();
-                        if (own_home_gesture(sx, sy, ym_app_idx)) { gone = 1; quit = 1; break; }
-                        was_down = cur_down; ts = YS_IDLE; dirty = 1; break;
-                    }
-                    continue;
-                }
-                if (ts == YS_PRESS && (abs(cur_y - sy) > 8 || abs(cur_x - sx) > 12)) {
-                    ts = YS_DRAG; raw0 = fm_unrb(*pos, lo, hi) + (float)(cur_y - sy);
-                    fm_press_kind = 0; fm_press_idx = -1;
-                }
-                if (ts == YS_DRAG) {
-                    *pos = fm_rb(raw0 - (float)(cur_y - sy), lo, hi);
-                    double t = now_ms();
-                    if (t - tmove >= 8) { vy = 0.6f * vy + 0.4f * (float)((ly - cur_y) / (t - tmove)); tmove = t; ly = cur_y; }
-                    if (vy > 4) vy = 4; if (vy < -4) vy = -4;
-                    dirty = 1;
-                }
-                continue;
-            }
-            if (up_edge) {
-                int t0s = ts; ts = YS_IDLE;
-                if (t0s == YS_DRAG) { if (now_ms() - tmove > 80) vy = 0; nav->vel = vy; moving = 1; tlast = now_ms(); dirty = 1; continue; }
-                if (t0s == YS_BOTTOM) { dirty = 1; continue; }
-                int k = fm_press_kind, ih = fm_press_idx;
-                fm_press_kind = 0; fm_press_idx = -1; dirty = 1;
-                if (t0s == YS_PRESS && k) {
-                    ym_render(); present();
-                    ym_tap(k, ih);
-                    if (ym_gone_req) { ym_gone_req = 0; gone = 1; quit = 1; break; }
-                    tlast = now_ms(); dirty = 1;
-                }
-                was_down = cur_down;
-                break;
-            }
-        }
+        fm_unpress();
+        if (ym_gone_req) { ym_gone_req = 0; gone = 1; break; }
+        if (r == LT_TAP && !kind && sy < top && f->pos > 0) fl_to(f, 0);               /* the head, like the status bar: to the top */
+        if (r == LT_HOME) { gone = 1; break; }
+        if (r == LT_BACK) { if (!ym_sp) break; ym_pop(); }
     }
     drain_until_up();
     /* leaving: full-screen pages and thumbnails are freed; audio queue keeps downloading if playing */
@@ -526,12 +480,6 @@ static void omusic_open(int a, int ix, int iy)
     if (gone) { launcher_present(); return; }
     memcpy(fm_pb, fr0, HM_FRAME_BYTES);
     render_launcher(img_base, now_ms());
-    double t0b = now_ms();
-    for (;;) {
-        double t = (now_ms() - t0b) / 280.0; if (t > 1) t = 1; double e = 1 - ease_out(t);
-        int w = (int)(L.icon + (W - L.icon) * e), h = (int)(L.icon + (H - L.icon) * e);
-        zoom_frame_app(fr0, img_base, 32 - (int)(8 * e), fm_pb, (int)(ix * (1 - e)), (int)(iy * (1 - e)), w, h, win_radius(w, h, e));
-        present(); if (t >= 1) break;
-    }
+    app_zoom_close(img_base, fm_pb, ix, iy);
     launcher_present();
 }

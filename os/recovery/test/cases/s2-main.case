@@ -1,0 +1,16 @@
+# The whole main menu (stages 1 to 4) and its two ends.
+use all
+use card
+decision boot
+[keys]
+expect main boot
+shot 14-principal-completo
+key down 6
+expect main log
+key down
+expect main log
+key up 6
+expect main boot
+key up
+expect main boot
+key play

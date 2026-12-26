@@ -35,6 +35,7 @@
 #include <linux/string.h>
 #include <linux/kallsyms.h>
 #include <linux/clk.h>
+#include <linux/delay.h>
 #include <linux/err.h>
 #include <linux/irqflags.h>
 #include <linux/notifier.h>
@@ -374,6 +375,40 @@ static void bykx_sfc_quiet(void)
 	(void)readl(SFC_REG(SFC_SR));
 }
 
+#define CLKGR_PDMA	BIT(21)	/* set = PDMA clock gated */
+#define CLKGR_OTG	BIT(3)
+#define PDMA_REG(off)	((void __iomem *)(CKSEG1ADDR(0x13420000) + (off)))
+#define OTG_REG(off)	((void __iomem *)(CKSEG1ADDR(0x13500000) + (off)))
+
+/*
+ * No bus master of the running kernel may go on writing RAM that the next kernel owns.
+ * device_shutdown() leaves out the PDMA (its driver has no shutdown hook, and the next
+ * kernel's probe sets DMAE again without looking at the channels: one left armed would go
+ * on with its old descriptors) and the DMA side of the USB core (its hook only masks
+ * interrupts). Called with interrupts off.
+ */
+static void bykx_dma_quiet(void)
+{
+	unsigned int i;
+
+	writel(readl(CPM_CLKGR) & ~CLKGR_PDMA, CPM_CLKGR);
+	(void)readl(CPM_CLKGR);
+	writel(0, PDMA_REG(0x1000));			/* DMAC: DMAE off */
+	for (i = 0; i < 32; i++)
+		writel(0, PDMA_REG(i * 0x20 + 0x10));	/* DCS: CTE off */
+	writel(readl(PDMA_REG(0x1030)) | BIT(0), PDMA_REG(0x1030)); /* DMCS: its MCU in reset */
+	(void)readl(PDMA_REG(0x1000));
+
+	if (readl(CPM_CLKGR) & CLKGR_OTG)
+		return;					/* no clock, no DMA (and no registers) */
+	writel(0, OTG_REG(0x008));			/* GAHBCFG: DMA and interrupts off */
+	for (i = 0; i < 1000 && !(readl(OTG_REG(0x010)) & BIT(31)); i++)
+		udelay(1);				/* GRSTCTL: AHB master idle */
+	writel(readl(OTG_REG(0x010)) | BIT(0), OTG_REG(0x010));	/* core soft reset */
+	for (i = 0; i < 1000 && (readl(OTG_REG(0x010)) & BIT(0)); i++)
+		udelay(1);
+}
+
 static void bykx_report(struct bykx_params *p, const char *cl)
 {
 	u32 c0 = read_c0_config(), c1 = 0, c2 = 0;
@@ -573,6 +608,7 @@ static int __init bykx_init(void)
 	local_irq_disable();
 	if (wdt)
 		bykx_wdt_arm(wticks);
+	bykx_dma_quiet();
 	if (sfc)
 		bykx_sfc_quiet();
 	tramp(p);

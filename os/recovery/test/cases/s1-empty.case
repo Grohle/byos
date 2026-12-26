@@ -1,0 +1,11 @@
+# No state file at all: the two harmless exits are offered and nothing else.
+decision boot
+[keys]
+expect main boot
+shot 09-principal-sin-datos
+key down
+expect main hiby
+key down
+expect main hiby
+key up
+key play

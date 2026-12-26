@@ -1,0 +1,12 @@
+# The key that opened the menu never comes up (stuck, or a case pressing it): the menu must
+# not wait for it. The other keys still work meanwhile.
+use stage1
+decision idle stuck
+ends-at 10000
+[keys]
+held prev
+sleep 4000
+key down
+expect main hiby
+sleep 9000
+shot 94-tecla-atascada

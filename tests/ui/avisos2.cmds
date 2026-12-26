@@ -1,0 +1,59 @@
+# More notices: the power button, a new version (tapped), the library's card dragged, the home under it, the volume pill and the limit over it
+wait 300
+rec apagado
+set apagar 1
+wait 2600
+shot 01_apagado
+set apagar 0
+wait 700
+stop
+rec biblio_dedo
+set scan 1
+wait 900
+down 160 420
+move 160 400 80
+hold 200
+move 160 430 120
+hold 100
+up
+wait 700
+shot 02_vuelve
+down 260 200
+move 60 200 160
+up
+wait 900
+shot 03_inicio_debajo
+stop
+rec biblio_volumen
+set volui 1
+set vol 41
+vol +
+wait 100
+vol +
+wait 100
+vol +
+wait 500
+shot 04_volumen
+set limite 1
+wait 1600
+shot 05_limite
+stop
+rec biblio_vuelve
+tap 160 342
+wait 1600
+shot 06_vuelve
+down 160 420
+move 160 470 90
+up
+wait 700
+stop
+shot 07_fuera
+set scan 0
+rec version
+set nueva 9
+wait 1300
+shot 08_version
+tap 160 70
+wait 1800
+stop
+shot 09_pagina

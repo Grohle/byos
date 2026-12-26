@@ -1,0 +1,62 @@
+# The sheets of options and the alerts: Settings > Sound > Line Out (alert), Settings > General > Reset (sheet of one option),
+# Cancel, a finger that slides between buttons, the swipe up from the bottom (no, and home)
+wait 300
+tap 53 74
+wait 3200
+tap 160 434
+wait 1000
+rec alerta
+tap 266 200
+wait 900
+stop
+shot 01_alerta
+rec alerta_dedo
+down 90 300
+wait 200
+move 230 300 200
+wait 150
+move 90 298 200
+wait 100
+move 90 200 120
+up
+wait 500
+stop
+shot 02_alerta_sigue
+rec alerta_cancelar
+tap 90 300
+wait 700
+stop
+shot 03_cancelada
+tap 40 62
+wait 900
+tap 160 390
+wait 1000
+down 160 420
+move 160 100 80
+up
+wait 2200
+tap 160 444
+wait 1000
+shot 04_restablecer
+rec hoja
+tap 160 270
+wait 900
+stop
+shot 05_hoja
+rec hoja_dedo
+down 160 370
+wait 200
+move 160 440 200
+wait 150
+move 160 200 200
+up
+wait 500
+stop
+shot 06_hoja_sigue
+rec hoja_subir
+down 160 474
+move 160 380 160
+up
+wait 800
+stop
+shot 07_inicio

@@ -310,6 +310,55 @@ $PY $R/tools/ota_release.py --key $FIX/test1.key --changelog $T/cl.json --versio
 r=$(op check); r=$(op install); echo "     $r"
 chk "installed older than min_version: refused (MINVER)" "[ \"$(field "$r" err)\" = MINVER ]"
 
+echo "  -- the page opens, the daily check, both channels (ByOS 1.2.8)"
+conf() { printf '%s\n' "$@" > $H/ota.conf; }
+doc() {   # version FILE: a signed document published under that name (nothing is installed from it here)
+    $PY $R/tools/ota_release.py --key $FIX/test1.key --changelog $T/cl.json --version $1 --payload $P/$1 \
+        --url-base http://127.0.0.1:$PORT/dl/ --out $T/rel/ch_$1 --allow-key-mismatch >/dev/null && cp $T/rel/ch_$1/hibyos-update.json $SRV/$2
+}
+gets() { grep -c "GET /dl/$1 " $T/http.log; }
+$PY $R/tests/ota_mkpayload.py $P/0.9.4 0.9.4 --shell 4; $PY $R/tests/ota_mkpayload.py $P/0.9.5-beta 0.9.5-beta --shell 4
+export OTA_BETA=http://127.0.0.1:$PORT/dl/beta.json
+doc 0.9.4 hibyos-update.json; doc 0.9.5-beta beta.json; rm -f $SIM/sd/ByOS/ota/hibyos-update.json
+conf "auto 0" "beta 0"; r=$(op open); echo "     $r"
+chk "opening the page finds the new version by itself" "[ \"$(field "$r" state)\" = AVAILABLE ] && [ \"$(field "$r" latest)\" = 0.9.4 ] && [ \"$(field "$r" news)\" = 1 ]"
+chk "stable channel: the beta document is never asked for" "[ \"\$(gets beta.json)\" = 0 ]"
+chk "'auto 0' of an older ByOS does not switch the daily check off" "grep -qx 'daily 1' $H/ota.conf"
+n=$(gets hibyos-update.json); r=$(op open)
+chk "opened again within a minute: no second request" "[ \"\$(gets hibyos-update.json)\" = $n ] && [ \"$(field "$r" state)\" = AVAILABLE ]"
+conf "daily 1" "beta 1"; r=$(op check); echo "     $r"
+chk "beta channel: the newest of both (a newer beta)" "[ \"$(field "$r" latest)\" = 0.9.5-beta ]"
+doc 0.9.4 beta.json; $PY $R/tests/ota_mkpayload.py $P/0.9.6 0.9.6 --shell 4; doc 0.9.6 hibyos-update.json; r=$(op check); echo "     $r"
+chk "beta channel: a stable release nobody copied to it is found too" "[ \"$(field "$r" latest)\" = 0.9.6 ]"
+rm -f $SRV/beta.json; r=$(op check)
+chk "beta channel without a document: the stable one" "[ \"$(field "$r" latest)\" = 0.9.6 ] && [ \"$(field "$r" state)\" = AVAILABLE ]"
+chk "nothing left behind on the card" "[ \"\$(ls $SIM/sd/ByOS/ota | grep -c 'json\\.')\" = 0 ]"
+conf "daily 1" "beta 0"; r=$(op auto); echo "     $r"
+chk "the daily check says a new version once" "[ \"$(field "$r" tell)\" = 1 ]"
+conf "daily 1" "beta 0" "told 0.9.6"; r=$(op auto)
+chk "...and not again" "[ \"$(field "$r" tell)\" = 0 ] && [ \"$(field "$r" news)\" = 1 ]"
+mv $SRV/hibyos-update.json $T/away.json; r=$(op auto); echo "     $r"
+chk "a daily check that fails changes nothing" "[ \"$(field "$r" state)\" = AVAILABLE ] && [ \"$(field "$r" latest)\" = 0.9.6 ]"
+r=$(op check); chk "a check the user asks for says why it failed" "[ \"$(field "$r" state)\" = ERROR ] && [ \"$(field "$r" err)\" = NET ]"
+printf '{"broken' > $SRV/hibyos-update.json; r=$(op check); chk "a broken document: its own error" "[ \"$(field "$r" err)\" = SIG ] || [ \"$(field "$r" err)\" = FORMAT ]"
+mv $T/away.json $SRV/hibyos-update.json; rm -f $H/ota.conf; unset OTA_BETA
+
+echo "  -- no room in the internal memory while the player runs (installer rev 9)"
+release 0.9.6 $P/0.9.6; r=$(op check); was=$(cat $H/payload_version)
+printf '#!/bin/sh\necho x; echo "x x x 10 x"\n' > $SIM/bin/df; chmod +x $SIM/bin/df
+r=$(op install); echo "     $r"
+chk "left for the next start: done, with a whole restart, and it tells the version that comes" "[ \"$(field "$r" state)\" = DONE ] && [ \"$(field "$r" restart)\" = 2 ] && [ \"$(field "$r" installed)\" = 0.9.6 ]"
+chk "nothing is installed yet, and the payload waits on the card" "[ \"\$(cat $H/payload_version)\" = $was ] && [ \"\$(sdver)\" = 0.9.6 ] && [ \"\$(sed -n 3p $H/at_boot)\" = go ]"
+rm $SIM/bin/df; dash $R/overlay/usr/bin/hibyos_install.sh boot
+chk "the next start installs it" "[ \"\$(cat $H/payload_version)\" = 0.9.6 ] && [ ! -e $H/at_boot ]"
+$PY $R/tests/ota_mkpayload.py $P/0.9.7 0.9.7 --shell 5; release 0.9.7 $P/0.9.7; r=$(op check)
+printf '#!/bin/sh\necho x; echo "x x x 10 x"\n' > $SIM/bin/df; chmod +x $SIM/bin/df; printf '0.9.7\n2\n' > $H/at_boot; : > $T/worker.log
+r=$(op install); echo "     $r"
+chk "no room at any time: SPACE_DATA, the version there was stays, its payload is back on the card" "[ \"$(field "$r" state)\" = ERROR ] && [ \"$(field "$r" err)\" = SPACE_DATA ] && [ \"\$(cat $H/payload_version)\" = 0.9.6 ] && [ \"\$(sdver)\" = 0.9.6 ]"
+chk "and no other installer is tried" "! grep -q 'built-in' $T/worker.log"
+rm -f $SIM/bin/df $H/at_boot $H/install_failed
+chk "user state untouched" "userstate"
+
 echo; echo "=== 4. HiBy R1 flow (the R1 build of the worker: hibyos-update-r1.json, format 2, payload-r1/)"
 S1=$T/dev1; H1=$S1/data/hibymod
 mkdir -p $S1/sd $S1/data/hibymod $S1/tmp $S1/flags
@@ -428,12 +477,12 @@ $PY $R/tests/ota_mkpayload.py $P1/s020 0.2.0 --model r1 --shell 7 --override
 $PY $R/tools/ota_release.py --model r1 --key $FIX/test1.key --changelog $T/cl.json --version 0.1.0-alpha --payload $P1/a010 \
     --out $T/rela/def --allow-key-mismatch > $T/rela_def.txt 2>&1
 J=$T/rela/def/hibyos-update-r1.json
-chk "ota_release --model r1 0.1.0-alpha: URLs under the tag r1-v0.1.0-alpha" "grep -q '\"url\": \"https://github.com/Grohle/hibyos/releases/download/r1-v0.1.0-alpha/hibyos-payload-r1-0.1.0-alpha.tar\"' $J && grep -q '\"firmware_url\": \"https://github.com/Grohle/hibyos/releases/tag/r1-v0.1.0-alpha\"' $J"
+chk "ota_release --model r1 0.1.0-alpha: URLs under the tag r1-v0.1.0-alpha" "grep -q '\"url\": \"https://github.com/Grohle/byos/releases/download/r1-v0.1.0-alpha/hibyos-payload-r1-0.1.0-alpha.tar\"' $J && grep -q '\"firmware_url\": \"https://github.com/Grohle/byos/releases/tag/r1-v0.1.0-alpha\"' $J"
 chk "... min_version and min_firmware 0.1.0-alpha (the first release of the R1 line)" "grep -q '\"min_version\": \"0.1.0-alpha\"' $J && grep -q '\"min_firmware\": \"0.1.0-alpha\"' $J"
 chk "... printed: a pre-release, never latest, and its copy to ota-beta (the R1's beta channel)" "grep -q 'gh release create r1-v0.1.0-alpha .*--prerelease --latest=false\$' $T/rela_def.txt && grep -q 'gh release upload ota-beta .*hibyos-update-r1.json\" --clobber' $T/rela_def.txt && ! grep -q -- '--latest\$' $T/rela_def.txt"
 chk "... notes titled for the R1" "[ \"\$(head -1 $T/rela/def/notes.md)\" = '# ByOS for the HiBy R1 0.1.0-alpha' ]"
 $PY $R/tools/ota_release.py --key $FIX/test1.key --changelog $T/cl.json --version 0.9.1 --payload $P/0.9.1 --out $T/rela/r3 --allow-key-mismatch > $T/rela_r3.txt 2>&1
-chk "the R3 II defaults are unchanged (tag v0.9.1, min 0.6.0, --latest, title ByOS 0.9.1)" "grep -q '\"url\": \"https://github.com/Grohle/hibyos/releases/download/v0.9.1/hibyos-payload-0.9.1.tar\"' $T/rela/r3/hibyos-update.json && grep -q '\"min_version\": \"0.6.0\"' $T/rela/r3/hibyos-update.json && grep -q '\"min_firmware\": \"0.6.0\"' $T/rela/r3/hibyos-update.json && grep -q 'gh release create v0.9.1 .*--title \"ByOS 0.9.1\" .*--latest\$' $T/rela_r3.txt && ! grep -q ota-beta $T/rela_r3.txt && [ \"\$(head -1 $T/rela/r3/notes.md)\" = '# ByOS 0.9.1' ]"
+chk "the R3 II defaults are unchanged (tag v0.9.1, min 0.6.0, --latest, title ByOS 0.9.1)" "grep -q '\"url\": \"https://github.com/Grohle/byos/releases/download/v0.9.1/hibyos-payload-0.9.1.tar\"' $T/rela/r3/hibyos-update.json && grep -q '\"min_version\": \"0.6.0\"' $T/rela/r3/hibyos-update.json && grep -q '\"min_firmware\": \"0.6.0\"' $T/rela/r3/hibyos-update.json && grep -q 'gh release create v0.9.1 .*--title \"ByOS 0.9.1\" .*--latest\$' $T/rela_r3.txt && ! grep -q ota-beta $T/rela_r3.txt && [ \"\$(head -1 $T/rela/r3/notes.md)\" = '# ByOS 0.9.1' ]"
 $PY $R/tools/ota_release.py --model r1 --key $FIX/test1.key --changelog $T/cl.json --version 0.2.0 --payload $P1/s020 --out $T/rela/st --allow-key-mismatch > $T/rela_st.txt 2>&1
 chk "a stable R1 release: tag r1-v0.2.0, latest, with the reminder to attach the R3 II's document" "grep -q 'gh release create r1-v0.2.0 .*--latest\$' $T/rela_st.txt && grep -q \"attach the R3 II's current hibyos-update.json\" $T/rela_st.txt"
 # the device: the card installs 0.1.0-alpha (any version other than the installed one), then the online updates

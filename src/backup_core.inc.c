@@ -34,16 +34,13 @@
 #define BAK_KEEP_AUTO 4               /* automatic backups kept (the user's own are never deleted) */
 #define BAK_AUTO_DAYS 7
 
-/* BAKI_GONE: a path that older backups hold and this version no longer has. A new backup leaves it
- * out and a restore skips it, but the archive is still accepted (bak_verify rejects the whole file
- * on any path that is not in the list) */
-enum { BAKI_DIR = 1, BAKI_SECRET = 2, BAKI_GONE = 4 };
+enum { BAKI_DIR = 1, BAKI_SECRET = 2 };
 /* what a backup holds, relative to /usr/data. Paths from the modules that own them:
  * launcher.inc.c (home, dock, widgets, Control Center incl. "cc v2 npwide", gestures, language,
  * keyboard layouts, wallpaper choice), keyboard.inc.c, power.inc.c, settings_app.inc.c (audio.conf,
  * override/), vollimit.inc.c, sound_ed.inc.c (MSEB presets, /usr/data/peq PEQ/AutoEq presets),
  * store.inc.c (app store repositories), history.inc.c, widgets.inc.c (listening stats),
- * buds (the Headphones app that was removed: only in older backups), appdata/ (free-music sources and settings,
+ * buds (headphones: known devices and preferences), appdata/ (free-music sources and settings,
  * radio stations and sources, podcast subscriptions/episodes/sources, books positions, the data
  * of installed apps), fondos/ (own wallpapers), scrobble_core.inc.c. */
 static const struct { const char *rel; int fl; } BAK_ITEMS[] = {
@@ -60,7 +57,7 @@ static const struct { const char *rel; int fl; } BAK_ITEMS[] = {
     { "hibymod/listen.dat", 0 },
     { "hibymod/scrobble.q", 0 },
     { "hibymod/backup.conf", 0 },
-    { "hibymod/buds", BAKI_DIR | BAKI_GONE },
+    { "hibymod/buds", BAKI_DIR },
     { "hibymod/appdata", BAKI_DIR },
     { "hibymod/fondos", BAKI_DIR },
     { "peq", BAKI_DIR },
@@ -69,6 +66,12 @@ static const struct { const char *rel; int fl; } BAK_ITEMS[] = {
     { "hibymod/spotify", BAKI_DIR | BAKI_SECRET },
 };
 #define BAK_NITEMS ((int)(sizeof BAK_ITEMS / sizeof *BAK_ITEMS))
+/* The lock screen (lock.inc.c): its settings and its picture, never the code (nobody must find a code on the player that
+ * they do not know, and its hash stays in the player) nor the count of wrong ones. In the archive they are under appdata/,
+ * which every ByOS and every app already accept: with a path of its own they would refuse the whole backup. */
+#define BAK_LOCK "hibymod/appdata/byos-lockscreen"
+#define BAK_LOCK_CONF "hibymod/shell/lock.conf"
+#define BAK_LOCK_WALL "hibymod/shell/lock_wall.raw"
 
 static struct { int automatic, secrets; long last; } BAK = { 0, 0, 0 };
 static char bak_err[96];
@@ -199,13 +202,13 @@ static int bak_add_mem(int f, const char *name, const void *d, size_t n)
     struct bak_ent *e = &bak_ents[bak_nent++]; snprintf(e->name, sizeof e->name, "%s", name); e->size = (long long)n; e->crc = bak_crc(0, d, n);
     bak_total += (long long)n; return 1;
 }
-static int bak_add_file(int f, const char *rel)
+static int bak_add_file_as(int f, const char *rel, const char *as)
 {
     char src[400]; snprintf(src, sizeof src, BAK_ROOT "/%s", rel);
     struct stat st; if (lstat(src, &st) || !S_ISREG(st.st_mode) || st.st_size > BAK_MAXFILE) return 1;   /* gone, a link or too big: skipped */
     if (bak_nent >= BAK_MAXENT || bak_total + st.st_size > BAK_MAXTOTAL) return 1;
     int in = open(src, O_RDONLY | O_CLOEXEC); if (in < 0) return 1;
-    char name[220]; snprintf(name, sizeof name, "data/%s", rel);
+    char name[220]; snprintf(name, sizeof name, "data/%s", as);
     if (!bak_tar_head(f, name, st.st_size, (long)st.st_mtime)) { close(in); return 1; }   /* name too long: skipped */
     static char buf[16384]; long long left = st.st_size; uint32_t c = 0;
     while (left > 0) {
@@ -220,6 +223,35 @@ static int bak_add_file(int f, const char *rel)
     struct bak_ent *e = &bak_ents[bak_nent++]; snprintf(e->name, sizeof e->name, "%s", name); e->size = st.st_size; e->crc = c;
     bak_total += st.st_size; return 1;
 }
+static int bak_add_file(int f, const char *rel) { return bak_add_file_as(f, rel, rel); }
+/* lock.conf in t (n bytes, cap room), rewritten without the code line, or with the one given (then the lock screen is on:
+ * a code without it is nothing). Its length; 0 = not a whole one: its last line is "end 1" */
+static size_t bak_lock_text(char *t, size_t n, size_t cap, const char *code)
+{
+    char *o = t; int whole = 0;
+    if (strlen(t) != n) return 0;
+    for (char *l = t, *nx; *l && !whole; l = nx) {
+        nx = l + strcspn(l, "\n"); if (*nx) nx++;
+        const char *k = l + strspn(l, " \t"); size_t kn = strcspn(k, " \t\r\n"), len = (size_t)(nx - l);
+        if (kn == 3 && !strncmp(k, "end", 3)) { whole = 1; break; }
+        if (kn == 4 && !strncmp(k, "code", 4)) continue;
+        memmove(o, l, len); o += len;
+    }
+    size_t at = (size_t)(o - t); if (!whole) return 0;
+    int k = snprintf(o, cap - at, "%s%send 1\n", code[0] ? "on 1\n" : "", code);
+    return k > 0 && (size_t)k < cap - at ? at + (size_t)k : 0;
+}
+static size_t bak_lock_read(char *t, size_t cap)          /* the player's own */
+{
+    int f = open(BAK_ROOT "/" BAK_LOCK_CONF, O_RDONLY | O_CLOEXEC); if (f < 0) return 0;
+    ssize_t n = read(f, t, cap - 1); close(f); if (n < 0) n = 0;
+    t[n] = 0; return (size_t)n;
+}
+static int bak_add_lock(int f)
+{
+    char t[8192]; size_t n = bak_lock_read(t, sizeof t - 64); if (n) n = bak_lock_text(t, n, sizeof t, "");
+    return !n || (bak_add_mem(f, "data/" BAK_LOCK "/lock.conf", t, n) && bak_add_file_as(f, BAK_LOCK_WALL, BAK_LOCK "/lock_wall.raw"));
+}
 static int bak_add_tree(int f, const char *rel, int secrets, int depth)
 {
     char p[400]; snprintf(p, sizeof p, BAK_ROOT "/%s", rel);
@@ -230,7 +262,7 @@ static int bak_add_tree(int f, const char *rel, int secrets, int depth)
     while ((e = readdir(d)) && nn < 256) if (e->d_name[0] != '.' && strlen(e->d_name) < 128) snprintf(names[nn++], 128, "%s", e->d_name);
     closedir(d);
     for (int i = 0; i < nn && ok; i++) {
-        char r[400]; snprintf(r, sizeof r, "%s/%s", rel, names[i]);
+        char r[400]; snprintf(r, sizeof r, "%s/%s", rel, names[i]); if (!strcmp(r, BAK_LOCK)) continue;     /* (left by an older ByOS that restored one: bak_add_lock puts the real ones) */
         char full[420]; snprintf(full, sizeof full, BAK_ROOT "/%s", r);
         struct stat st; if (lstat(full, &st)) continue;
         if (S_ISDIR(st.st_mode)) { if (depth < 4 && strcmp(names[i], "cache")) ok = bak_add_tree(f, r, secrets, depth + 1); continue; }
@@ -240,10 +272,13 @@ static int bak_add_tree(int f, const char *rel, int secrets, int depth)
     free(names);
     return ok;
 }
+#ifndef HM_MODEL_NAME
+#define HM_MODEL_NAME "HiBy R3 II"       /* hm_shared.h (the test includes only this file) */
+#endif
 static void bak_info_lines(char *b, size_t cap, const char *version, int secrets)
 {
     time_t t = time(0); struct tm tm; gmtime_r(&t, &tm);
-    snprintf(b, cap, "#BYOS-BACKUP 1\ncreated %04d-%02d-%02dT%02d:%02d:%02dZ\nversion %s\nmodel HiBy R3 II\nsecrets %d\n",
+    snprintf(b, cap, "#BYOS-BACKUP 1\ncreated %04d-%02d-%02dT%02d:%02d:%02dZ\nversion %s\nmodel " HM_MODEL_NAME "\nsecrets %d\n",
              tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, version, secrets);
 }
 /* kind: "" (the user's), "auto", "before-restore"; out: the file name made. 1 = done */
@@ -268,10 +303,10 @@ static int bak_create(const char *kind, int secrets, const char *version, char *
     if (ok) { int n = bak_settings_text(set, BAK_MAXSET); if (n > 0) ok = bak_add_mem(f, "settings.byos-settings", set, (size_t)n); }
     for (int i = 0; ok && i < BAK_NITEMS; i++) {
         if ((BAK_ITEMS[i].fl & BAKI_SECRET) && !secrets) continue;
-        if (BAK_ITEMS[i].fl & BAKI_GONE) continue;
         if (BAK_ITEMS[i].fl & BAKI_DIR) ok = bak_add_tree(f, BAK_ITEMS[i].rel, secrets, 0);
         else ok = bak_add_file(f, BAK_ITEMS[i].rel);
     }
+    if (ok) ok = bak_add_lock(f);
     if (ok) {
         size_t n = (size_t)snprintf(man, BAK_MAXMAN, "%sfiles %d\nbytes %lld\n", info, bak_nent, bak_total);
         for (int i = 0; i < bak_nent && n < BAK_MAXMAN; i++) n += (size_t)snprintf(man + n, BAK_MAXMAN - n, "f %lld %08x %s\n", bak_ents[i].size, (unsigned)bak_ents[i].crc, bak_ents[i].name);
@@ -401,6 +436,25 @@ static int bak_verify(const char *path, struct bak_info *in)
     free(ents); free(man);
     return ok;
 }
+/* the lock screen of a backup, over the player's: whatever code the archive says is dropped, the player's own stays */
+static int bak_lock_restore(char *t, size_t n, size_t cap)
+{
+    char now[8192], code[200] = "", tmp[400]; size_t k = bak_lock_read(now, sizeof now - 64);
+    if (k && strstr(now, "\nend 1")) for (char *l = now; l; l = strchr(l, '\n'), l = l ? l + 1 : 0) if (!strncmp(l, "code ", 5) && strcspn(l, "\n") < sizeof code - 2) snprintf(code, sizeof code, "%.*s\n", (int)strcspn(l, "\n"), l);
+    if (!(n = bak_lock_text(t, n, cap, code))) return 1;                /* not a whole one: as if it was not in the backup */
+    snprintf(tmp, sizeof tmp, "%s.bktmp", BAK_ROOT "/" BAK_LOCK_CONF); bak_mkdirs(BAK_ROOT "/hibymod/shell");
+    int o = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600), ok = o >= 0 && bak_wall(o, t, n) && !fsync(o);
+    if (o >= 0 && close(o)) ok = 0;
+    if (ok) ok = !rename(tmp, BAK_ROOT "/" BAK_LOCK_CONF);
+    if (ok) bak_fsync_dir(BAK_ROOT "/" BAK_LOCK_CONF); else unlink(tmp);
+    return ok;
+}
+/* where an entry of data/ is written; 0 = nowhere */
+static const char *bak_dest(const char *rel)
+{
+    if (strncmp(rel, BAK_LOCK "/", sizeof BAK_LOCK)) return rel;
+    return !strcmp(rel + sizeof BAK_LOCK, "lock_wall.raw") ? BAK_LOCK_WALL : 0;
+}
 /* pass 2 (after bak_verify): writes the files and applies the settings. 1 = all of it */
 static int bak_restore(const char *path)
 {
@@ -409,9 +463,12 @@ static int bak_restore(const char *path)
     for (;;) {
         char nm[256]; long long sz; int r = bak_tar_next(f, nm, sizeof nm, &sz);
         if (r <= 0) { if (r < 0) ok = bak_bad("damaged archive", 0); break; }
-        int ba = !strncmp(nm, "data/", 5) ? bak_allowed(nm + 5) : 0;
-        if (ba && !(ba & BAKI_GONE)) {                      /* a BAKI_GONE entry is read past, below */
-            char dst[400], tmp[420]; snprintf(dst, sizeof dst, BAK_ROOT "/%s", nm + 5); snprintf(tmp, sizeof tmp, "%s.bktmp", dst);
+        const char *rel = !strncmp(nm, "data/", 5) && bak_allowed(nm + 5) ? bak_dest(nm + 5) : 0;
+        if (!strcmp(nm, "data/" BAK_LOCK "/lock.conf") && sz < 8192) {
+            if (!bak_rall(f, buf, (size_t)sz)) { ok = bak_bad("cut short", 0); break; }
+            buf[sz] = 0; if (!bak_lock_restore(buf, (size_t)sz, sizeof buf) && ok) ok = bak_bad("could not write %s", "lock.conf");
+        } else if (rel) {
+            char dst[400], tmp[420]; snprintf(dst, sizeof dst, BAK_ROOT "/%s", rel); snprintf(tmp, sizeof tmp, "%s.bktmp", dst);
             char dir[400]; snprintf(dir, sizeof dir, "%s", dst); char *s = strrchr(dir, '/'); if (s) { *s = 0; bak_mkdirs(dir); }
             int mode = !strncmp(nm + 5, "hibymod/spotify/", 16) || !strcmp(nm + 5, "hibymod/scrobble.conf") ? 0600 : 0644;
             int o = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);

@@ -1,0 +1,159 @@
+# The service of online music: its home, an album, the search and its four lists, an artist, the settings. With tests/ui_apps.sh
+wait 400
+rec abrir
+tap 195 256
+wait 2500
+stop
+shot 01_inicio
+rec arriba
+down 160 220
+move 160 400 200
+hold 100
+up
+wait 900
+stop
+rec final
+down 160 400
+move 160 150 60
+up
+wait 700
+down 160 400
+move 160 100 50
+up
+wait 100
+down 160 400
+move 160 100 50
+up
+wait 1400
+stop
+shot 02_final
+# caught in motion: the tap only stops it
+rec coger
+down 160 200
+move 160 420 50
+up
+wait 90
+tap 60 300
+wait 900
+stop
+tap 160 12
+wait 1500
+# an album
+rec entrar
+tap 60 230
+wait 1500
+stop
+rec album
+down 160 400
+move 160 150 60
+up
+wait 1500
+stop
+shot 03_album
+rec atras
+down 4 240
+move 150 242 160
+up
+wait 700
+stop
+# the search: in with the keyboard and back
+rec buscar
+tap 160 100
+wait 700
+stop
+rec buscar_atras
+tap 30 58
+wait 800
+stop
+tap 160 100
+wait 700
+tap 20 325b
+wait 100
+tap 60 325b
+wait 1500
+shot 04_canciones
+rec buscar_mover
+down 160 210
+move 160 90 240
+hold 40
+up
+wait 1300
+stop
+# its four lists
+rec listas
+tap 120 97
+wait 600
+tap 200 97
+wait 600
+tap 280 97
+wait 700
+stop
+shot 05_listas
+down 160 400
+move 160 150 60
+up
+wait 1300
+tap 160 12
+wait 1300
+# an artist
+tap 200 97
+wait 900
+rec artista
+tap 160 300
+wait 1500
+stop
+shot 06_artista
+down 160 400
+move 160 100 60
+up
+wait 1300
+rec artista_atras
+tap 30 58
+wait 700
+stop
+# albums with the keyboard up: one of them opens its page and takes the keyboard with it
+tap 160 58
+wait 900
+tap 120 97
+wait 900
+shot 07_albumes
+tap 160 58
+wait 900
+rec resultado
+tap 160 190
+wait 1000
+stop
+shot 08_resultado
+down 4 240
+move 150 242 120
+up
+wait 900
+tap 160 58
+wait 900
+rec gesto
+down 4 200
+move 150 204 140
+up
+wait 800
+stop
+shot 09_inicio
+# settings: shorter than the screen
+tap 296 52
+wait 1000
+rec corta
+down 160 300
+move 160 420 160
+hold 60
+up
+wait 900
+stop
+shot 10_ajustes
+tap 30 58
+wait 900
+rec cerrar
+down 4 240
+move 150 242 160
+up
+wait 900
+stop
+shot 11_casa

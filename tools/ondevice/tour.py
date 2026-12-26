@@ -46,9 +46,11 @@ TOURS = {
     "gutenberg":    ["tap:195,165", "wait:3", *SCROLL, HOME_UP, "wait:2"],
     "vinyl":        ["tap:266,165", "wait:3", *SCROLL, HOME_UP, "wait:2"],
     "books":        ["tap:88,420", "wait:2.5", "tap:160,450", "wait:2", "tap:265,450", "wait:2", HOME_UP, "wait:2"],
+    # Settings > Headphones (a page of Settings, no icon of its own)
+    "headphones":   ["tap:53,74", "wait:2.5", "tap:160,212", "wait:2.5", *SCROLL, HOME_UP, "wait:2"],
     "nowplaying":   ["tap:160,420", "wait:2.5", "swipe:160,150,160,420,250", "wait:2"],
     "music":        ["tap:232,420", "wait:2.5", *SCROLL, "tap:60,120", "wait:2", "swipe:2,240,250,240,300", "wait:1.5", HOME_UP, "wait:2"],
-    "control":      ["swipe:60,5,60,300,250", "wait:2", "tap:198,252", "wait:1.5", "tap:198,252", "wait:1.5", "tap:198,252", "wait:1.5", "swipe:160,470,160,150,200", "wait:2"],   # power mode cycles 3 states: back to where it was
+    "control":      ["swipe:60,5,60,300,250", "wait:2", "tap:274,252", "wait:1.5", "tap:274,252", "wait:1.5", "tap:274,252", "wait:1.5", "swipe:160,470,160,150,200", "wait:2"],   # power mode cycles 3 states: back to where it was
     "volume":       ["key:106,event3", "wait:0.3", "key:106,event3", "wait:0.3", "key:105,event3", "wait:0.3", "key:105,event3", "wait:3"],
     "volume_in_app": ["tap:53,74", "wait:2.5", "key:106,event3", "wait:0.3", "key:105,event3", "wait:3", HOME_UP, "wait:2"],
     # volume over one of HiBy's own screens (Music > HiBy Library); back in HiBy before leaving, so

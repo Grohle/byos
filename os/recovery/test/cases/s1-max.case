@@ -1,0 +1,19 @@
+# Somebody keeps turning the wheel: each press that moves the row renews the idle time, but the
+# run still ends at "max".
+use stage1
+decision idle max
+ends-at 20000
+[state]
+reason=once
+idle=8
+max=20
+[keys]
+sleep 5000
+key down
+sleep 5000
+key up
+sleep 5000
+key down
+sleep 4000
+key up
+expect main boot

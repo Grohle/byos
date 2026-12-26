@@ -51,14 +51,19 @@ static void npx_blit_cover_n(uint16_t *d, const uint16_t *cov, int n, int x, int
 {
     for (int yy = 0; yy < s; yy++) {
         int dy = y + yy; if (dy < 0 || dy >= H) continue;
-        int sy = yy * n / s;
+        int sy = yy * n / s, sb = (yy + 1) * n / s; if (sb <= sy) sb = sy + 1; if (sb > sy + 4) sb = sy + 4;
         for (int xx = 0; xx < s; xx++) {
             int dx = x + xx; if (dx < 0 || dx >= W) continue;
-            /* esquina redondeada simple */
             float cx = xx < rad ? rad - xx - .5f : xx >= s - rad ? xx - (s - rad) + .5f : 0;
-            float cy = yy < rad ? rad - yy - .5f : yy >= s - rad ? yy - (s - rad) + .5f : 0;
-            if (cx > 0 && cy > 0 && cx * cx + cy * cy > rad * rad) continue;
-            d[dy * W + dx] = cov[sy * n + xx * n / s];
+            float cy = yy < rad ? rad - yy - .5f : yy >= s - rad ? yy - (s - rad) + .5f : 0, c = 1;
+            if (cx > 0 && cy > 0) { c = rad + .5f - sqrtf(cx * cx + cy * cy); if (c <= 0) continue; }      /* round corners, soft */
+            uint16_t p = cov[sy * n + xx * n / s];
+            if (n > s) {                          /* smaller than the picture: the mean of what falls in the pixel */
+                int xa = xx * n / s, xb = (xx + 1) * n / s, r = 0, g = 0, b = 0, k = 0; if (xb > xa + 4) xb = xa + 4;
+                for (int v = sy; v < sb; v++) for (int u = xa; u < xb; u++, k++) { uint16_t q = cov[v * n + u]; r += q >> 11; g += (q >> 5) & 63; b += q & 31; }
+                if (k) p = (uint16_t)((r + k / 2) / k << 11 | (g + k / 2) / k << 5 | (b + k / 2) / k);
+            }
+            uint16_t *o = d + dy * W + dx; *o = c >= 1 ? p : mix565(p, *o, (unsigned)(c * 255));
         }
     }
 }

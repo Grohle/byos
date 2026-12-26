@@ -1,0 +1,21 @@
+# "Always use" on an image never tried, on the card: the confirmation says it is tried first
+# and that the image stays on the card.
+use all
+use card
+decision boot
+[keys]
+key down 2
+key play
+key down 2
+key play
+key down
+expect kimg kalways
+key play
+expect confirm-kalways cancel
+shot 32-confirmar-usar-siempre-sin-probar
+key play
+expect kimg kalways
+key next
+expect main kernel
+key up 2
+key play

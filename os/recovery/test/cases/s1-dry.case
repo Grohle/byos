@@ -1,0 +1,12 @@
+# Dry run (stage 1 on the player before the gate is trusted): the menu says so.
+use stage1
+decision hiby-kernel
+[state]
+reason=once
+dry=1
+note=Simulacro: habría arrancado con el kernel de HiBy.|Dry run: it would have started with HiBy's kernel.
+[keys]
+expect main boot
+shot 10-principal-simulacro
+key down
+key play

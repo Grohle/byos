@@ -225,6 +225,9 @@ static void *health_thread(void *arg)
         if (!decided && !access(HL_BOOT_OK, F_OK)) { hl_good = decided = 1; hl_dirty_t = t; }   /* taken back already (a restart asked for) */
         if (!decided) {
             if (launcher_on) seen_launcher = 1;
+#ifdef HM_LOCK
+            if (lk_seen) seen_launcher = 1;       /* it started locked: the lock screen is up and running (lock.inc.c) */
+#endif
             int drawn = st->frames != 0 || st->cap_frames != 0;   /* through the library (counted since the player started) */
             int alive = player_pid > 0 ? kill(player_pid, 0) == 0 : 1;
             if (drawn && alive && (seen_launcher || t - t0 > 20000)) {

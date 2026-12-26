@@ -1,0 +1,17 @@
+# ByOS is switched off: the same place switches it on again.
+use all
+use card
+decision action byos-on
+[state]
+byos_off=1
+[keys]
+key down 3
+key play
+shot 58-rom-byos-desactivado
+key down 4
+expect rom byoson
+key play
+expect confirm-byos-on cancel
+shot 59-confirmar-activar-byos
+key down
+key play

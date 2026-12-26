@@ -1,0 +1,89 @@
+# Files: a long press selects (the circles and the bar come in), Done, the bar's buttons, moving to another folder, deleting at the end of the list
+# SIM_FILES needs usr/data/hibymod/archivos with a folder of 60 files, one with texts and one with pictures
+wait 300
+tap 124 74
+wait 900
+tap 160 200
+wait 900
+tap 160 118
+wait 900
+rec 01_seleccionar
+down 160 220
+wait 700
+up
+wait 500
+stop
+shot 01_seleccion
+rec 02_otra
+tap 160 330
+wait 400
+stop
+shot 02_dos
+rec 03_listo
+tap 296 60
+wait 600
+stop
+shot 03_listo
+down 160 220
+wait 600
+up
+wait 300
+down 160 400
+move 160 200 200
+wait 150
+up
+wait 300
+shot 04_seleccion_movida
+rec 05_mover
+tap 200 452
+wait 700
+stop
+shot 05_mover
+rec 06_carpeta_padre
+tap 50 60
+wait 900
+stop
+shot 06_padre
+rec 07_entrar_notas
+tap 160 172
+wait 900
+stop
+shot 07_notas
+rec 08_cancelar
+tap 50 452
+wait 600
+stop
+shot 08_cancelado
+tap 50 60
+wait 900
+tap 160 118
+wait 900
+down 160 420
+move 160 60 60
+up
+wait 300
+down 160 420
+move 160 60 60
+up
+wait 300
+down 160 420
+move 160 60 60
+up
+wait 1800
+down 160 420
+wait 600
+up
+wait 300
+tap 160 360
+wait 200
+tap 160 300
+wait 300
+shot 09_tres_al_final
+tap 280 452
+wait 900
+shot 10_confirmar
+rec 11_borrar
+tap 160 378
+wait 1800
+stop
+shot 11_borrado

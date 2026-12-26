@@ -1,0 +1,28 @@
+# Opened by itself: the ByOS kernel was not confirmed twice. The way out is "forget the failures".
+use all
+use card
+decision action forget
+[state]
+reason=auto
+chain=dormant
+tries=2
+auto_shown=1
+[keys]
+expect main boot
+shot 15-principal-entrada-automatica
+key down 2
+expect main kernel
+key play
+shot 25-kernel-en-pausa
+key next
+key down 2
+expect main repair
+key play
+key down 4
+expect repair forget
+key play
+expect confirm-forget cancel
+shot 65-confirmar-olvidar
+key down
+expect confirm-forget yes
+key play

@@ -194,7 +194,7 @@ static int draw_text(uint16_t *dst, int x, int base, const char *s, int size, ui
     if (!font_ok || !s) return 0;
     int full = tw_n(s, size, -1), ell = 0, ellw = 0;
     if (maxw > 0 && full > maxw) { ell = 1; struct glyph *g = glyph_get(0x2026, size); ellw = g ? g->adv >> 6 : 8; }
-    int pen = x << 6, c;
+    int pen = x * 64, c;      /* (x is negative in what goes out by the left) */
     unsigned cr = col >> 11, cg = (col >> 5) & 63, cb = col & 31;
     while ((c = utf8_next(&s))) {
         struct glyph *g = glyph_get(c, size); if (!g) continue;

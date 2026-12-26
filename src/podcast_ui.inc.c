@@ -18,7 +18,8 @@ enum { PH_SUB = 100, PH_UP, PH_UPPLAY, PH_DIR, PH_DIRADD, PH_TAB, PH_CARD, PH_EM
 static int pd_stack[PD_DEPTH], pd_sp, pd_ch[PG_N], pd_tab, pd_editing;
 static int pd_pick_mode;                         /* PG_DPICK: 0 language, 1 category */
 static char pd_list_name[80];                    /* PG_SRCLIST: the source's name */
-static float pd_pos[PG_N], pd_vel, pd_edit_e;
+static struct fling pd_f[PG_N]; static float pd_edit_e;     /* the scroll of each page; the search's head, 0..1 */
+static double pd_ptr;                            /* pull to refresh: when it was asked for (until the thread takes it) */
 static char pd_sq[96], pd_sq_sent[96]; static double pd_sq_typed, pd_tab_t0;
 static int pd_clip0, pd_clip1;
 /* the show page */
@@ -32,7 +33,11 @@ static struct pd_file *pd_files; static int pd_nfiles;
 
 /* ------------------------------------------------------------------ measures */
 static int pd_bottom(void) { return pd_cur.key && !pd_cur.ended ? PD_MINI_TOP : H; }
-static int pd_top0(int pg) { return pg == PG_ROOT ? (pd_edit_e > .5f ? 82 : 170) : 74; }
+static int pd_top0(int pg) { return pg == PG_ROOT ? 82 + (int)(88 * (1 - pd_edit_e)) : 74; }
+static int pd_bar_y(void) { return 82 - (int)(46 * pd_edit_e); }                 /* the search bar: at 36 while searching */
+static int pd_head(void) { return pd_bar_y() + 46 + (int)(38 * (1 - pd_edit_e)); }  /* end of the root's head */
+#define PD_UPD 36                                /* "Updating 2 of 9": the gap over the Library while its shows are refreshed */
+static int pd_updating(int pg) { return pg == PG_ROOT && !pd_tab && pd_edit_e < .5f && (pd_refreshing || (pd_ptr > 0 && now_ms() - pd_ptr < 1500)); }
 /* Discover's filter (sources.tsv) and the names of languages and categories */
 static const char *pd_fl_lang(void) { return pd_SR.filt ? pd_SR.lang : pd_ulang; }
 static char pd_fl_cat(void) { return pd_SR.filt ? pd_SR.cat : 0; }
@@ -48,7 +53,7 @@ static const char *pd_cat_name(char c)
     const char *p = c ? strchr(PD_CATS, c) : 0;
     return p ? tr(N[p - PD_CATS]) : tr("Todas");
 }
-static float pd_maxpos(int pg) { float m = (float)(pd_ch[pg] - (pd_bottom() - pd_top0(pg))); return m > 0 ? m : 0; }
+static struct fling *pd_lim(int pg) { float dim = (float)(pd_bottom() - pd_top0(pg)); return ls_ends(&pd_f[pg], pd_updating(pg) ? -PD_UPD : 0, pd_ch[pg] - dim, dim); }
 static void pd_hit(int x0, int y0, int x1, int y1, int kind, int idx)
 {
     if (y0 < pd_clip0) y0 = pd_clip0;
@@ -303,7 +308,6 @@ static int pd_draw_library(uint16_t *d, int y)
 {
     int y0 = y;
     pthread_mutex_lock(&pd_mu); int ns = pd_S ? pd_S->n : 0; pthread_mutex_unlock(&pd_mu);
-    if (pd_refreshing && pd_vis(y, 36)) { char b[96]; snprintf(b, sizeof b, tr("Actualizando %d de %d…"), pd_ref_done + 1 > pd_ref_total ? pd_ref_total : pd_ref_done + 1, pd_ref_total); fm_spinner_at(d, 30, y + 18); draw_text(d, 46, y + 23, b, 13, FMC_GREY, W - 62, pd_clip0, pd_clip1); y += 36; }
     if (!ns) {
         int cy = y + 70;
         if (pd_vis(cy - 44, 88)) {
@@ -415,38 +419,42 @@ static int pd_draw_search(uint16_t *d, int y)
     if (!pd_sq[0] || !pd_ls[0].state) { if (pd_vis(y, 100)) pd_center(d, y + 56, tr("Busca un podcast por su nombre"), 14, PDC_DIM); return 100; }
     return pd_dir_rows(d, y, 0);
 }
-static void pd_seg(uint16_t *d, int y)
+static void pd_seg(uint16_t *d, int y, float a)
 {
-    int pw = (W - 32 - 4) / 2;
+    if (a < 0.02f) return;
+    int pw = (W - 32 - 4) / 2, al = (int)(255 * a);
     double t = (now_ms() - pd_tab_t0) / 200.0; if (t > 1) t = 1; if (t < 0) t = 0;
     float f = (float)ease_out(t); if (!pd_tab) f = 1 - f;
-    fill_rrect(d, 16, y, W - 32, 32, 9, FMC_FIELD, 255);
-    fill_rrect(d, 18 + (int)(pw * f), y + 2, pw, 28, 7, rgb(99, 99, 104), 255);
+    fill_rrect(d, 16, y, W - 32, 32, 9, FMC_FIELD, al);
+    fill_rrect(d, 18 + (int)(pw * f), y + 2, pw, 28, 7, rgb(99, 99, 104), al);
     for (int k = 0; k < 2; k++) {
         const char *s = k ? tr("Descubrir") : tr("Mis podcasts"); int w = tw_n(s, 13, -1); if (w > pw - 8) w = pw - 8;
-        draw_text(d, 18 + k * pw + (pw - w) / 2, y + 21, s, 13, 0xFFFF, pw - 8, 30, H);
+        draw_text(d, 18 + k * pw + (pw - w) / 2, y + 21, s, 13, mix565(0xFFFF, 0, al), pw - 8, 30, H);
     }
-    fm_hit(16, y - 4, W / 2, y + 36, PH_TAB, 0); fm_hit(W / 2, y - 4, W - 16, y + 36, PH_TAB, 1);
+    if (a > 0.9f) fm_hit(16, y - 4, W / 2, y + 36, PH_TAB, 0); if (a > 0.9f) fm_hit(W / 2, y - 4, W - 16, y + 36, PH_TAB, 1);
 }
 static void pd_mini(uint16_t *d);
 static void pd_render_root(uint16_t *d)
 {
-    float e = pd_edit_e, pos = pd_pos[PG_ROOT];
+    float e = pd_edit_e; int pos = fl_px(&pd_f[PG_ROOT]);
     for (int i = 30 * W; i < W * H; i++) d[i] = 0;
-    int hb = e > .5f ? 82 : 166, y0 = pd_top0(PG_ROOT) - (int)pos, y = y0;
+    int hb = pd_head(), y0 = pd_top0(PG_ROOT) - pos, y = y0;
     pd_clip0 = hb; pd_clip1 = pd_bottom();
-    if (pos < -8 && pd_tab == 0 && e < .5f) {                 /* pull to refresh */
+    if (pos < 0 && pd_updating(PG_ROOT)) {                    /* right over the list, and it goes with it */
+        char b[96]; int uy = y0 - PD_UPD, tot = pd_ref_total, k = pd_ref_done + 1 > tot ? tot : pd_ref_done + 1;
+        if (pd_refreshing && tot > 0) snprintf(b, sizeof b, tr("Actualizando %d de %d…"), k, tot); else b[0] = 0;
+        fm_spinner_at(d, b[0] ? 30 : W / 2, uy + 18); draw_text(d, 46, uy + 23, b, 13, FMC_GREY, W - 62, pd_clip0, pd_clip1);
+    } else if (pos < -8 && pd_tab == 0 && e < .5f) {          /* pull to refresh: the ring fills up to the point where it starts */
         float k = -pos / 64.f; if (k > 1) k = 1;
-        if (pd_refreshing) fm_spinner_at(d, W / 2, hb + 22);
-        else fm_ringd(d, W / 2, hb + 22, 9, 2, k, FMC_GREY, rgb(50, 50, 54), -1);
+        fm_ringd(d, W / 2, hb + (y0 - hb) / 2, 9, 2, k, FMC_GREY, rgb(50, 50, 54), -1);
     }
-    if (e > .5f) y += pd_draw_search(d, y); else if (pd_tab == 0) y += pd_draw_library(d, y); else y += pd_draw_discover(d, y);
+    if (e > .5f && (pd_editing || pd_sq[0])) y += pd_draw_search(d, y); else if (pd_tab == 0) y += pd_draw_library(d, y); else y += pd_draw_discover(d, y);
     pd_ch[PG_ROOT] = y - y0 + 16;
     for (int yy = 30; yy < hb && yy < H; yy++) memset(d + yy * W, 0, W * 2);
     fm_chrome_status(d);
-    int by = e > .5f ? 36 : 82;
-    if (e < .5f) draw_text(d, 16, 72, tr("Podcasts"), 28, 0xFFFF, W - 32, 30, H);
-    int bx1 = W - 16 - (e > .5f ? 80 : 0);
+    int by = pd_bar_y(); float v = 1 - e * 2.4f;              /* the title is gone before it gets to the status bar */
+    if (v > 0.02f) draw_text(d, 16, 72 - (int)(40 * e), tr("Podcasts"), 28, mix565(0xFFFF, 0, (unsigned)(255 * v)), W - 32, 30, H);
+    int bx1 = W - 16 - (int)(fm_cancel_w() * e);
     fill_rrect(d, 16, by, bx1 - 16, 36, 10, FMC_FIELD, 255);
     fm_glyph_search(d, 32, by + 18, FMC_GREY);
     if (pd_sq[0]) draw_text(d, 46, by + 24, pd_sq, 16, 0xFFFF, bx1 - 46 - 34, 0, H);
@@ -457,8 +465,9 @@ static void pd_render_root(uint16_t *d)
     }
     fm_hit(16, by - 4, bx1 - 30, by + 40, FH_BAR, 0);
     if (pd_sq[0]) { fill_circle(d, bx1 - 16, by + 18, 8, rgb(99, 99, 104), 255); fm_glyph_x(d, bx1 - 16, by + 18, 3, FMC_FIELD); fm_hit(bx1 - 34, by - 4, bx1 + 2, by + 40, FH_CLEAR, 0); }
-    if (e > .5f) { draw_text(d, bx1 + 10, by + 24, tr("Cancelar"), 16, fm_pressed(FH_CANCEL, 0) ? PDC_ACCP : PDC_ACC, 0, 0, H); fm_hit(bx1, by - 4, W, by + 40, FH_CANCEL, 0); }
-    else pd_seg(d, by + 44);
+    if (e > .01f) draw_text(d, bx1 + 10, by + 24, tr("Cancelar"), 16, mix565(fm_pressed(FH_CANCEL, 0) ? PDC_ACCP : PDC_ACC, 0, (unsigned)(255 * e)), 0, 0, H);
+    if (e > .5f) fm_hit(bx1, by - 4, W, by + 40, FH_CANCEL, 0);
+    pd_seg(d, by + 44, 1 - e);
     if (pos > 2) fm_hline(d, 0, W, hb - 1, FMC_SEP);
     pd_mini(d);
     draw_toast(d);
@@ -468,9 +477,9 @@ static void pd_render_root(uint16_t *d)
 static int pd_show_subbed(void) { return pd_is_sub(pd_surl); }
 static void pd_render_show(uint16_t *d)
 {
-    float pos = pd_pos[PG_SHOW];
+    int pos = fl_px(&pd_f[PG_SHOW]);
     for (int i = 30 * W; i < W * H; i++) d[i] = 0;
-    int y0 = 74 - (int)pos, y = y0;
+    int y0 = 74 - pos, y = y0;
     pd_clip0 = 74; pd_clip1 = pd_bottom();
     const char *title = pd_sf.title[0] ? pd_sf.title : pd_spre.title, *author = pd_sf.author[0] ? pd_sf.author : pd_spre.author, *img = pd_sf.img[0] ? pd_sf.img : pd_spre.img;
     /* header: cover, title, author, Follow */
@@ -513,7 +522,7 @@ static void pd_render_show(uint16_t *d)
     }
     pd_ch[PG_SHOW] = y - y0 + 20;
     fm_chrome_status(d);
-    fm_navbar(d, tr("Podcasts"), title, pos > 100 ? 1 : pos > 70 ? (pos - 70) / 30 : 0);
+    fm_navbar(d, tr("Podcasts"), title, pos > 100 ? 1 : pos > 70 ? (pos - 70) / 30.f : 0);
     pd_mini(d);
     draw_toast(d);
 }
@@ -521,10 +530,10 @@ static void pd_render_show(uint16_t *d)
 /* ------------------------------------------------------------------ episode page */
 static void pd_render_ep(uint16_t *d)
 {
-    float pos = pd_pos[PG_EP]; const struct pd_ep *e = &pd_ee;
+    int pos = fl_px(&pd_f[PG_EP]); const struct pd_ep *e = &pd_ee;
     const char *show = pd_sf.title[0] ? pd_sf.title : pd_spre.title, *img = pd_sf.img[0] ? pd_sf.img : pd_spre.img;
     for (int i = 30 * W; i < W * H; i++) d[i] = 0;
-    int y0 = 74 - (int)pos, y = y0;
+    int y0 = 74 - pos, y = y0;
     pd_clip0 = 74; pd_clip1 = pd_bottom();
     if (pd_vis(y + 8, 64)) pd_tile(d, 16, y + 8, 64, show, img);
     draw_text(d, 92, y + 32, show, 13, PDC_ACC, W - 108, pd_clip0, pd_clip1);
@@ -561,7 +570,7 @@ static void pd_render_ep(uint16_t *d)
     if (e->desc[0]) { int hh = draw_wrapped(0, 16, y, W - 32, e->desc, 14, 0, 20, 0); if (pd_vis(y, hh)) draw_wrapped(d, 16, y, W - 32, e->desc, 14, rgb(200, 200, 206), 20, 1); y += hh + 10; }
     pd_ch[PG_EP] = y - y0 + 20;
     fm_chrome_status(d);
-    fm_navbar(d, show, e->title, pos > 60 ? 1 : pos > 30 ? (pos - 30) / 30 : 0);
+    fm_navbar(d, show, e->title, pos > 60 ? 1 : pos > 30 ? (pos - 30) / 30.f : 0);
     pd_mini(d);
     draw_toast(d);
 }
@@ -569,9 +578,9 @@ static void pd_render_ep(uint16_t *d)
 /* ------------------------------------------------------------------ downloads page */
 static void pd_render_dls(uint16_t *d)
 {
-    float pos = pd_pos[PG_DLS];
+    int pos = fl_px(&pd_f[PG_DLS]);
     for (int i = 30 * W; i < W * H; i++) d[i] = 0;
-    int y0 = 74 - (int)pos, y = y0;
+    int y0 = 74 - pos, y = y0;
     pd_clip0 = 74; pd_clip1 = pd_bottom();
     if (pd_vis(y, 52)) draw_text(d, 16, y + 34, tr("Descargas"), 28, 0xFFFF, W - 32, pd_clip0, pd_clip1);
     y += 52;
@@ -607,7 +616,7 @@ static void pd_render_dls(uint16_t *d)
     }
     pd_ch[PG_DLS] = y - y0 + 20;
     fm_chrome_status(d);
-    fm_navbar(d, tr("Podcasts"), tr("Descargas"), pos > 44 ? 1 : pos > 24 ? (pos - 24) / 20 : 0);
+    fm_navbar(d, tr("Podcasts"), tr("Descargas"), pos > 44 ? 1 : pos > 24 ? (pos - 24) / 20.f : 0);
     pd_mini(d);
     draw_toast(d);
 }
@@ -624,11 +633,6 @@ static const char *pd_page_title(int pg)
     }
 }
 static const char *pd_back_title(void) { return pd_sp > 0 ? pd_page_title(pd_stack[pd_sp - 1]) : tr("Podcasts"); }
-static void pd_switch(uint16_t *d, int x, int y, int on)
-{
-    fill_rrect(d, x, y, 50, 30, 15, on ? rgb(52, 199, 89) : rgb(57, 57, 61), 255);
-    fill_circle(d, on ? x + 35 : x + 15, y + 15, 13, 0xFFFF, 255);
-}
 /* a large title page: returns the y under the title */
 static int pd_big_title(uint16_t *d, int y, const char *t)
 {
@@ -643,9 +647,9 @@ static int pd_help(uint16_t *d, int y, const char *key)
 }
 static void pd_render_src(uint16_t *d)
 {
-    float pos = pd_pos[PG_SOURCES];
+    int pos = fl_px(&pd_f[PG_SOURCES]);
     for (int i = 30 * W; i < W * H; i++) d[i] = 0;
-    int y0 = 74 - (int)pos, y = y0;
+    int y0 = 74 - pos, y = y0;
     pd_clip0 = 74; pd_clip1 = pd_bottom();
     y = pd_big_title(d, y, tr("Fuentes"));
     pd_card(d, y, 3);
@@ -660,7 +664,7 @@ static void pd_render_src(uint16_t *d)
         const char *t = i == PDS_CATALOG ? tr(DN[i]) : DN[i];
         int ry = y + i * 44;
         pd_card_row(d, y, PDS_NDIR, i, t, 0, 0xFFFF, 0, PH_SRCSW, i);
-        if (pd_vis(ry, 44)) pd_switch(d, W - 16 - 12 - 50, ry + 7, pd_SR.on[i]);
+        if (pd_vis(ry, 44)) fm_switch(d, W - 16 - 12 - 51, ry + 6, &pd_SR.on[i]);
     }
     y += PDS_NDIR * 44;
     y += pd_help(d, y, "PD_DIR_HELP");
@@ -676,30 +680,30 @@ static void pd_render_src(uint16_t *d)
     y += pd_help(d, y, "PD_SRC_HELP");
     pd_ch[PG_SOURCES] = y - y0 + 20;
     fm_chrome_status(d);
-    fm_navbar(d, pd_back_title(), tr("Fuentes"), pos > 44 ? 1 : pos > 24 ? (pos - 24) / 20 : 0);
+    fm_navbar(d, pd_back_title(), tr("Fuentes"), pos > 44 ? 1 : pos > 24 ? (pos - 24) / 20.f : 0);
     pd_mini(d);
     draw_toast(d);
 }
 static void pd_render_list(uint16_t *d)
 {
-    float pos = pd_pos[PG_SRCLIST];
+    int pos = fl_px(&pd_f[PG_SRCLIST]);
     for (int i = 30 * W; i < W * H; i++) d[i] = 0;
-    int y0 = 74 - (int)pos, y = y0;
+    int y0 = 74 - pos, y = y0;
     pd_clip0 = 74; pd_clip1 = pd_bottom();
     y = pd_big_title(d, y, pd_list_name);
     y += pd_dir_rows(d, y, 2);
     pd_ch[PG_SRCLIST] = y - y0 + 20;
     fm_chrome_status(d);
-    fm_navbar(d, pd_back_title(), pd_list_name, pos > 44 ? 1 : pos > 24 ? (pos - 24) / 20 : 0);
+    fm_navbar(d, pd_back_title(), pd_list_name, pos > 44 ? 1 : pos > 24 ? (pos - 24) / 20.f : 0);
     pd_mini(d);
     draw_toast(d);
 }
 static int pd_pick_n(void) { return pd_pick_mode ? 1 + (int)strlen(PD_CATS) : 1 + PD_NLANGS; }
 static void pd_render_pick(uint16_t *d)
 {
-    float pos = pd_pos[PG_DPICK];
+    int pos = fl_px(&pd_f[PG_DPICK]);
     for (int i = 30 * W; i < W * H; i++) d[i] = 0;
-    int y0 = 74 - (int)pos, y = y0;
+    int y0 = 74 - pos, y = y0;
     pd_clip0 = 74; pd_clip1 = pd_bottom();
     const char *t = pd_pick_mode ? tr("Categoría") : tr("Idioma");
     y = pd_big_title(d, y, t);
@@ -715,7 +719,7 @@ static void pd_render_pick(uint16_t *d)
     y += n * 44 + 10;
     pd_ch[PG_DPICK] = y - y0 + 20;
     fm_chrome_status(d);
-    fm_navbar(d, pd_back_title(), t, pos > 44 ? 1 : pos > 24 ? (pos - 24) / 20 : 0);
+    fm_navbar(d, pd_back_title(), t, pos > 44 ? 1 : pos > 24 ? (pos - 24) / 20.f : 0);
     pd_mini(d);
     draw_toast(d);
 }
@@ -758,4 +762,9 @@ static void pd_render_page(uint16_t *d, int pg, int rec)
     }
     fm_rec = keep;
 }
-static void pd_render(void) { pd_render_page(fr0, pd_stack[pd_sp], 1); if (pd_editing) kb_draw(fr0, -1); }
+static int pd_top(int pg) { return pg == PG_ROOT ? pd_head() : 74; }           /* first row of the list that is seen now */
+static void pd_render(void)
+{
+    int pg = pd_stack[pd_sp]; pd_render_page(fr0, pg, 1);
+    if (pd_editing) kb_draw(fr0, -1); else if (fl_hi(pd_lim(pg)) > 0) sb_draw(fr0, &pd_f[pg], pd_top(pg), pd_bottom(), 0xFFFF);   /* (not for the gap of a refresh) */
+}

@@ -19,12 +19,20 @@
 #              (default ~/hiby/r1v20/extracted/rootfs/usr/resource)
 #   EXPECT_R1  "make_payload.py --model r1 --expect" folder of that payload (default out/sd_expect_r1)
 #   HISIM_DIR  work folder (default /tmp/hisim; the vendor files go to HISIM_DIR_vendor[_r1])
+#   SIM_PART   only these parts (default all of them): A cases 1-8, B 9-16b, C 17-21, D 22-26 (R1),
+#              E 27-38 (the card goes away, the power goes off, no room), F 39 (the memory fills up: in a
+#              namespace of its own, unshare -Urm). Each with its own HISIM_DIR they can run at the same
+#              time: tools/simtest_all.sh does that.
+#   SIM_INST   another installer to test (an old one, to see what the tests catch)
+#   SIM_OLD_INST  the installer of 1.2.7, for cases 36-38 (default: from git, commit 4048a22)
+#   SIM_SLICE  "I/N": the cases of E and F that try every moment of an installation do only one of every N
 # The simulated player is an R3 II (2025) (usr/share/web/hostname "R3II_2025") except in the R1
 # cases, where it says "R1" and has the R1's own theme folders (theme1, theme2; no theme3).
 # The official files that ByOS edits are rebuilt from STOCKRES with tools/vendor_edits.py
 # into /tmp/hisim_vendor (never inside the repository).
+[ "$SIM_PART" != F ] || [ -n "$SIM_NS" ] || ! unshare -Urm true 2>/dev/null || SIM_NS=1 exec unshare -Urm bash "$0" "$@"
 R=$(cd "$(dirname "$0")/.." && pwd)
-INST=$R/overlay/usr/bin/hibyos_install.sh
+INST=${SIM_INST:-$R/overlay/usr/bin/hibyos_install.sh}
 SRC_SD=${SRC_SD:-$R/out/sd/ByOS}
 STOCKRES=${STOCKRES:-$HOME/hiby/rootfs/usr/resource}
 STOCKROOT=$(cd "$STOCKRES/../.." && pwd)
@@ -37,6 +45,7 @@ fails=0
 ok()  { echo "  ok   $*"; }
 bad() { echo "  FALLO $*"; fails=$((fails + 1)); }
 chk() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+part() { [ -z "$SIM_PART" ] || case " $SIM_PART " in *" $1 "*) ;; *) return 1 ;; esac; }
 
 [ -f $SRC_SD/payload/VERSION ] || { echo "falta $SRC_SD (python tools/make_payload.py)"; exit 1; }
 # the official files with the ByOS edits, as the patcher leaves them in the firmware
@@ -100,6 +109,8 @@ X
     chmod +x $T/bin/*
 }
 sd_in()  { echo "/dev/mmcblk0 $T/sd exfat rw 0 0" >> $T/mounts; }
+# a restart of the player: its bind mounts are gone (the fake mount leaves links), a new mount.log
+restart_dev() { rm -rf $T/res; cp -a $T/proot$T/res $T/res; : > $T/mount.log; }
 sd_out() { sed -i "\# $T/sd #d" $T/mounts; }
 put_payload() { rm -rf $T/sd/ByOS; cp -a ${1:-$SRC_SD} $T/sd/ByOS; }
 remanifest() { (cd $1 && find . -type f ! -name MANIFEST.md5 | sed 's#^\./##' | sort | xargs md5sum > MANIFEST.md5); }
@@ -108,7 +119,7 @@ PCPATH=$PATH
 export HIBYOS_HM=$T/data/hibymod HIBYOS_DATA=$T/data HIBYOS_SD=$T/sd \
     HIBYOS_SD_RE=" $T/sd " HIBYOS_RES=$T/res HIBYOS_MOUNTS=$T/mounts HIBYOS_ROOTFS=$T/proot \
     HIBYOS_TMP=$T/tmp HIBYOS_WAIT=2 HIBYOS_ROOTBIN=$T/rootbin \
-    HIBYOS_WEBHOST=$T/webhost HIBYOS_USERINI=$T/data/user.ini
+    HIBYOS_WEBHOST=$T/webhost HIBYOS_USERINI=$T/data/user.ini HIBYOS_PROGF=$T/progress
 # the firmware's copy of the installer (it hands over to a newer valid one in sys/, docs/OTA.md);
 # the test doubles (mount, umount, sync) and SIM_BB tools are only in the installer's PATH
 run() { PATH=$T/bin:$PCPATH $SH $T/rootbin/hibyos_install.sh "$@"; }
@@ -135,6 +146,7 @@ if [ -f $PL/derive/INDEX ]; then
     echo "payload with derive/: $(derived | wc -l) files are rebuilt on the player$([ -d "$EXPECT" ] && echo " (compared with $EXPECT)")"
 fi
 
+if part A; then
 echo; echo "=== 1. instalacion desde cero (SD montada antes del reproductor)"
 reset_dev; sd_in; put_payload
 run boot; rc=$?
@@ -260,6 +272,14 @@ chk "capturas de apps (cache) borradas (se regeneran)" "[ ! -d $H/shell/cache ]"
 chk "fondo de la SD del usuario no se pisa" "[ \"\$(cat $T/sd/Pictures/Aurora.png)\" = MIO ]"
 chk "preload_ok se mantiene" "[ -f $H/preload_ok ]"
 run late; chk "otra vez late: nada (1)" "[ $? = 1 ]"
+# S95hibymod follows a 0 with "reboot", which switches the R3 II off: called from it, "late" restarts the
+# player itself (left out in the simulation, but logged); from anywhere else (the shell) it does not
+sed -i 's/^9.9.9$/9.9.10/' $P2/payload/VERSION; remanifest $P2/payload; put_payload $P2
+run late; chk "late from anywhere else: installs, no restart of its own" "[ \"\$(cat $H/payload_version)\" = 9.9.10 ] && ! grep -q 'reinicio omitido' $T/sd/ByOS/install.log"
+sed -i 's/^9.9.10$/9.9.9/' $P2/payload/VERSION; remanifest $P2/payload; put_payload $P2
+printf 'PATH="%s"; %s %s late; exit $?\n' "$T/bin:$PCPATH" "$SH" $T/rootbin/hibyos_install.sh > $T/S95hibymod
+bash $T/S95hibymod; rc=$?
+chk "late from S95hibymod: installs and restarts the player" "[ $rc = 0 ] && [ \"\$(cat $H/payload_version)\" = 9.9.9 ] && grep -q 'reinicio omitido' $T/sd/ByOS/install.log"
 
 echo; echo "=== 6. payload danado: no toca nada y no reintenta en bucle"
 P3=$T/p3; rm -rf $P3; cp -a $P2 $P3; echo 9.9.10 > $P3/payload/VERSION; remanifest $P3/payload
@@ -268,7 +288,10 @@ put_payload $P3; touch $T/stamp; sleep 1
 run late; rc=$?
 chk "late sale con 1, sigue 9.9.9" "[ $rc = 1 ] && [ \"\$(cat $H/payload_version)\" = 9.9.9 ]"
 chk "solo escribe install_failed" "[ \"\$(snap)\" = './hibymod/install_failed' ]"
-run late; chk "no reintenta la misma version" "[ $? = 1 ]"
+run late; run late; n=$(grep -c instalando $T/sd/ByOS/install.log); run late; rc=$?
+chk "three times at most: the fourth does not even start" "[ $rc = 1 ] && [ \"\$(sed -n 3p $H/install_failed)\" = 'tries 3' ] && [ \$(grep -c instalando $T/sd/ByOS/install.log) = $n ] && grep -q 'no se reintenta' $T/sd/ByOS/install.log"
+cp -a $P2/payload/bin/hibyshell $T/sd/ByOS/payload/bin/hibyshell; run late; rc=$?
+chk "the same version copied again, whole this time: installed, and the failure forgotten" "[ $rc = 0 ] && [ \"\$(cat $H/payload_version)\" = 9.9.10 ] && [ ! -f $H/install_failed ]"
 grep -E 'ERROR|no se reintenta' $T/sd/ByOS/install.log | tail -2 | sed 's/^/       /'
 
 echo; echo "=== 7. aparato sin SD en el primer arranque -> espera $HIBYOS_WAIT s una vez; S95 instala al montarse"
@@ -288,6 +311,8 @@ chk "sin payload: install_nowait, nada instalado" "[ -f $H/install_nowait ] && [
 put_payload; run late
 chk "instala pero sin preload_ok (.hibymod_nopreload)" "[ -f $H/payload_version ] && [ ! -f $H/preload_ok ]"
 
+fi   # part A
+if part B; then
 echo; echo "=== 9. migracion del aparato de desarrollo (sin payload_version, theme2 a medias, espejo a mano)"
 reset_dev; sd_in; put_payload
 mkdir -p $H/theme/layout $H/theme/litegui $H/shell $H/preload
@@ -299,7 +324,9 @@ printf 'PNG' > $H/theme/litegui/theme3/launcher/mirror.png; touch $H/preload_ok
 printf 'icon 56\n' > $H/shell/launcher.conf; printf 'viejo' > $H/shell/hibyshell
 run boot
 chk "instalado, theme2 a medias quitado" "[ \"\$(cat $H/payload_version)\" = $V ] && [ ! -d $H/theme/layout/theme2 ] && [ ! -d $H/theme/litegui/theme2 ]"
-chk "binario nuevo, launcher.conf conservado, espejo activo" "cmp -s $PL/bin/hibyshell $H/shell/hibyshell && grep -q 'icon 56' $H/shell/launcher.conf && [ -f $H/mirror_on ]"
+chk "binario nuevo, launcher.conf conservado, el tema hecho a mano se vuelve a copiar de fabrica" "cmp -s $PL/bin/hibyshell $H/shell/hibyshell && grep -q 'icon 56' $H/shell/launcher.conf && [ -f $H/theme/litegui/theme3/.hibyos_complete ] && [ ! -f $H/mirror_on ]"
+printf 'PNG' > $H/theme/litegui/theme3/launcher/mirror.png; restart_dev; run boot
+chk "espejo activo en cuanto el shell lo dibuja" "[ -f $H/mirror_on ]"
 
 # ---------------------------------------------------------------- payload/derive/
 # The files that are HiBy's layouts with our changes are not in the payload: the installer
@@ -378,9 +405,41 @@ else
 fi
 rm -f $OLDINST
 
+# the shell itself does not run on a PC: a stand-in says how it was called and leaves a picture
+echo; echo "=== 16b. the shell just installed draws the home picture (mirror.png) during the installation"
+DRW=${T}_draw; rm -f $DRW.hang $DRW.fail
+cat > $DRW.sh <<X
+#!/bin/sh
+echo "\$*" >> $T/draw.log
+[ ! -f $DRW.hang ] || exec sleep 61.25
+[ ! -f $DRW.fail ] || exit 1
+printf "PNG \$*" > $H/theme/litegui/theme3/launcher/mirror.png
+X
+chmod +x $DRW.sh; export HIBYOS_DRAW=$DRW.sh
+MV=layout/theme3/launcher/hiby_launcher_apps.view
+reset_dev; sd_in; put_payload; run boot; rc=$?
+chk "clean install: drawn once, for this very start" "[ $rc = 0 ] && [ \"\$(cat $H/payload_version)\" = $V ] && [ \"\$(cat $T/draw.log)\" = --draw-home ]"
+chk "the mirror home is on from this start (no restart needed)" "[ -f $H/mirror_on ] && same mirror/$MV $H/theme/$MV"
+touch $T/stamp; sleep 1; run boot; run verify; rc=$?
+chk "next start: not drawn again, nothing written; verify 0" "[ $rc = 0 ] && [ -z \"\$(snap)\" ] && [ \$(wc -l < $T/draw.log) = 1 ]"
+P6=$T/p6; rm -rf $P6; cp -a $SRC_SD $P6; echo 9.9.13 > $P6/payload/VERSION; remanifest $P6/payload; put_payload $P6
+run late; rc=$?
+chk "update with the player running: drawn again, for the next start" "[ $rc = 0 ] && [ \"\$(tail -n 1 $T/draw.log)\" = '--draw-home next' ] && [ \"\$(cat $H/theme/litegui/theme3/launcher/mirror.png)\" = 'PNG --draw-home next' ] && [ -f $H/mirror_on ]"
+touch $DRW.hang; reset_dev; sd_in; put_payload; HIBYOS_DRAW_MAX=2 run boot; rc=$?; rm -f $DRW.hang
+chk "a shell that does not end is stopped and the installation goes on (picture later, as before)" "[ $rc = 0 ] && [ \"\$(cat $H/payload_version)\" = $V ] && [ ! -f $H/mirror_on ] && grep -q 'imagen del inicio: sin terminar' $T/sd/ByOS/install.log && ! pgrep -f 'sleep 61.25' >/dev/null"
+touch $DRW.fail; reset_dev; sd_in; put_payload; run boot; rc=$?; rm -f $DRW.fail
+chk "a shell that fails: installed, picture later" "[ $rc = 0 ] && [ \"\$(cat $H/payload_version)\" = $V ] && [ ! -f $H/mirror_on ] && grep -q 'imagen del inicio: no se pudo' $T/sd/ByOS/install.log"
+P6=${T}_p6; rm -rf $P6; cp -a $SRC_SD $P6; echo 9.9.14 > $P6/payload/VERSION
+sed -i 's/--draw-home/--no-such-option/g' $P6/payload/sys/hibyos_install.sh; remanifest $P6/payload
+reset_dev; sd_in; put_payload $P6; run boot; rm -rf $P6
+chk "a payload whose shell does not have the option: never run" "[ \"\$(cat $H/payload_version)\" = 9.9.14 ] && [ ! -f $T/draw.log ] && [ ! -f $H/mirror_on ]"
+unset HIBYOS_DRAW; rm -f $DRW.sh
+
 fi
+fi   # part B
 
 # ---------------------------------------------------------------- HiBy's settings (user.ini)
+if part C; then
 # a user.ini of hiby_player v1.3: 0xad0 bytes, header 0xff, version 0x0134fe6e, theme at 0x1c,
 # region at 0x814 ("" = defaults: the first-run wizard not done)
 mkini() # FILE THEME REGION [VERSION_HEX_LE]
@@ -438,15 +497,15 @@ chk "back to dark in HiBy: the choice is forgotten" "[ ! -f $H/state/theme_light
 echo; echo "=== 19. HiBy's light theme ('stock mode'): bind mounts before the player"
 TV=$T/res/layout/theme2/topbar/topbar.view
 reset_dev; sd_in; : > $T/mount.log; put_payload; run boot
-chk "installing start (ByOS not installed before): no bind mount of theme2" "! grep -q 'theme2' $T/mount.log"
-: > $T/mount.log; run boot
+chk "installing start (ByOS not installed before): the status bar is mounted for this very start, home and dialogs not (no mirror yet)" "[ \$(grep -c 'theme2' $T/mount.log) = 1 ] && grep -q 'tmp/stock/topbar2.view $TV' $T/mount.log"
+restart_dev; run boot
 chk "status bar of theme2 rebuilt with a black background and mounted" "grep -q 'tmp/stock/topbar2.view $TV' $T/mount.log && grep -q '\"color\":\"0x000000\"' $T/tmp/stock/topbar2.view && ! grep -q '0xe4f5fe' $T/tmp/stock/topbar2.view"
 chk "the rest of the status bar layout unchanged" "[ \$(diff $T/proot$TV $T/tmp/stock/topbar2.view | grep -c '^[<>]') = 2 ]"
 chk "no mirror yet: home and dialogs of theme2 left alone" "! grep -q 'theme2/launcher\|theme2/dialog' $T/mount.log"
-printf 'PNG' > $H/theme/litegui/theme3/launcher/mirror.png; : > $T/mount.log; run boot
+printf 'PNG' > $H/theme/litegui/theme3/launcher/mirror.png; restart_dev; run boot
 chk "mirror home on: theme2 home and dialogs = ByOS's theme3 ones" "grep -q '$H/theme/layout/theme3/launcher $T/res/layout/theme2/launcher' $T/mount.log && grep -q '$H/theme/litegui/theme3/launcher $T/res/litegui/theme2/launcher' $T/mount.log && grep -q '$H/theme/layout/theme3/dialog $T/res/layout/theme2/dialog' $T/mount.log"
 reset_dev; sd_in; put_payload; run boot; printf 'PNG' > $H/theme/litegui/theme3/launcher/mirror.png
-touch $H/no_shell; : > $T/mount.log; run boot
+touch $H/no_shell; restart_dev; run boot
 chk "launcher off (no_shell): theme2 home stays HiBy's (the mirror would be empty)" "[ -f $H/mirror_on ] && ! grep -q 'theme2/launcher' $T/mount.log && grep -q 'topbar2.view' $T/mount.log"
 
 echo; echo "=== 20. a restart the installer asks for does not count as a failed start"
@@ -454,6 +513,42 @@ echo 2 > $T/data/.hibymod_bootfail; rm -f $T/tmp/boot_ok
 { echo "TMPD=$T/tmp; FLAGS=$T/data; log() { :; }"; sed -n '/^boot_uncount()/,/^}/p' $INST; echo "boot_uncount; boot_uncount"; } > $T/bu.sh
 PATH=$T/bin:$PCPATH $SH $T/bu.sh
 chk "counter 2 -> 1, once (boot_ok keeps 2)" "[ \"\$(cat $T/data/.hibymod_bootfail)\" = 1 ] && [ \"\$(cat $T/tmp/boot_ok)\" = 2 ]"
+
+# S95hibymod's turn comes while the installation holds the player back: no USB gadget, so ADB goes to Wi-Fi
+echo; echo "=== 20b. ADB over USB is still over USB after an installation that holds the start"
+export HIBYOS_FLAGS=$T/data HIBYOS_UDC=$T/udc HIBYOS_ADB=${T}_adb.sh HIBYOS_ADB_STEP=0.2
+printf '#!/bin/sh\necho "$1" >> %s/adb.log; echo "$1" > %s/data/.hibymod_adbmode\n' $T $T > $HIBYOS_ADB; chmod +x $HIBYOS_ADB
+AM=$T/data/.hibymod_adbmode; AK=$T/data/.hibymod_adbkeep
+adb_dev() { reset_dev; sd_in; put_payload; echo $1 > $AM; touch $T/data/.hibymod_adbusb_ok; }
+adb_dev usb; (sleep 0.3; echo wifi > $AM) & run boot; wait $!
+chk "changed to Wi-Fi meanwhile, and no gadget yet: noted, nothing done too early" "[ -f $AK ] && [ \"\$(cat $AM)\" = wifi ] && [ ! -f $T/adb.log ]"
+echo 13500000.otg_new > $T/udc; i=0; while [ $i -lt 40 ] && [ -f $AK ]; do sleep 0.1; i=$((i + 1)); done
+chk "the player made its gadget: back over USB, once" "[ \"\$(cat $AM)\" = usb ] && [ \"\$(cat $T/adb.log)\" = usb ] && [ ! -f $AK ]"
+adb_dev usb; echo wifi > $AM; : > $AK; run boot
+chk "restarted before that: the choice is back at the next start" "[ \"\$(cat $AM)\" = usb ]"
+adb_dev wifi; run boot
+chk "ADB over Wi-Fi by choice: left alone" "[ \"\$(cat $AM)\" = wifi ] && [ ! -f $AK ] && [ ! -f $T/adb.log ]"
+adb_dev usb; run boot > /dev/null; rm -f $AK; touch $T/stamp; sleep 1; run boot
+chk "a start with nothing to install: nothing written" "[ ! -f $AK ] && [ -z \"\$(snap)\" ]"
+echo; echo "=== 20c. a restart asked for in a first installation, when no guard is running yet"
+mkdir -p $T/g/shell; printf '#!/bin/sh\necho "$*" > %s/g.log\n' $T > $T/g/shell/hibyguard; chmod +x $T/g/shell/hibyguard; rm -f $T/reboot.log
+{ echo "HM=$T/g; TMPD=$T/tmp; log() { :; }; boot_uncount() { :; }; pidof() { return 1; }; sleep() { wait; exit 0; }"; sed -n '/^restart_player()/,/^}/p' $INST; echo "restart_player"; } > $T/rp.sh
+(unset HIBYOS_HM; PATH=$T/bin:$PCPATH $SH $T/rp.sh)
+chk "the guard just installed does it, not 'reboot' (which switches the R3 II off)" "[ \"\$(cat $T/g.log 2>/dev/null)\" = reboot ] && [ ! -f $T/reboot.log ]"
+rm -f $HIBYOS_ADB; unset HIBYOS_FLAGS HIBYOS_UDC HIBYOS_ADB HIBYOS_ADB_STEP
+echo; echo "=== 20d. the start animation follows an installation that holds the start (hibyboot)"
+# a stand-in for the animation: what it reads from the progress file until the file is gone
+anim() { printf '#!/bin/sh\nl=; while [ -f %s/progress ]; do v=$(cat %s/progress); [ "$v" = "$l" ] || echo "$v"; l=$v; done > %s/anim.log 2>/dev/null; echo end >> %s/anim.log\n' $T $T $T $T > $T/rootbin/hibyboot; chmod +x $T/rootbin/hibyboot; }
+reset_dev; sd_in; put_payload; anim; run boot
+i=0; while [ $i -lt 30 ] && ! grep -q end $T/anim.log 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
+chk "started when none was running; the percentage only goes up, by many steps, and the file is gone at the end ($(grep -c '[0-9]' $T/anim.log) steps)" \
+    "[ ! -f $T/progress ] && [ \"\$(tail -n 1 $T/anim.log)\" = end ] && grep '[0-9]' $T/anim.log | sort -n -c 2>/dev/null && [ \$(grep -c '[0-9]' $T/anim.log) -ge 8 ] && [ \$(grep '[0-9]' $T/anim.log | tail -n 1) -ge 90 ]"
+rm -f $T/anim.log; run boot
+chk "nothing to install: no animation, no progress file" "[ ! -f $T/anim.log ] && [ ! -f $T/progress ]"
+rm -rf $H/payload_version; run late > /dev/null
+chk "an installation with the player on the screen: none either" "[ \"\$(cat $H/payload_version)\" = $V ] && [ ! -f $T/anim.log ] && [ ! -f $T/progress ]"
+reset_dev; sd_in; put_payload; echo x >> $T/sd/ByOS/payload/shell/home_btn.ov; run boot > /dev/null
+chk "refused (damaged payload): the progress file goes too" "[ ! -f $H/payload_version ] && [ ! -f $T/progress ]"
 
 # ---------------------------------------------------------------- players (HiBy R1)
 # The R1 reads its own folder ByOS/payload-r1 and refuses a payload of another player; an R3 II
@@ -464,11 +559,14 @@ head -c 1024 /dev/zero > $T/data/user.ini; printf '\001' | dd of=$T/data/user.in
 run boot
 chk "user.ini 0x1c = 2, 0x3e0 = 0" "[ \"\$(od -An -tu1 -j28 -N1 $T/data/user.ini | tr -d ' ')\" = 2 ] && [ \"\$(od -An -tu1 -j992 -N1 $T/data/user.ini | tr -d ' ')\" = 0 ]"
 
+fi   # part C
+
 SRC_SD_R1=${SRC_SD_R1:-$SRC_SD}
 STOCKRES_R1=${STOCKRES_R1:-$HOME/hiby/r1v20/extracted/rootfs/usr/resource}
 PR1=$SRC_SD_R1/payload-r1
 EXPECT_R1=${EXPECT_R1:-$R/out/sd_expect_r1}
-if [ -f $PR1/VERSION ] && [ -d $STOCKRES_R1/layout/theme2 ]; then
+if ! part D; then :
+elif [ -f $PR1/VERSION ] && [ -d $STOCKRES_R1/layout/theme2 ]; then
 V1=$(cat $PR1/VERSION)
 # same, for a file of the R1 payload (its derive/INDEX and EXPECT_R1)
 same1() { _pl=$PL; _ex=$EXPECT; PL=$PR1; EXPECT=$EXPECT_R1; same "$@"; _r=$?; PL=$_pl; EXPECT=$_ex; return $_r; }
@@ -536,7 +634,7 @@ chk "boot 0, not installed, R3 II binaries not copied" "[ $rc = 0 ] && [ ! -f $H
 run late; chk "late 1 (nothing to do)" "[ \$? = 1 ]"
 
 echo; echo "=== 24. a payload of the other player in a player's folder: refused, nothing changed"
-P6=$T/../hisim_p6; rm -rf $P6; mkdir -p $P6; cp -a $PR1 $P6/payload-r1
+P6=${T}_p6; rm -rf $P6; mkdir -p $P6; cp -a $PR1 $P6/payload-r1
 echo r3ii_2025 > $P6/payload-r1/MODEL; remanifest $P6/payload-r1
 SIM_MODEL=r1; reset_dev; sd_in; rm -rf $T/sd/ByOS; mkdir -p $T/sd/ByOS; cp -a $P6/payload-r1 $T/sd/ByOS/
 touch $T/stamp; sleep 1
@@ -553,7 +651,7 @@ rm -rf $P6
 echo; echo "=== 25. R1: update keeps the user's state; HIBYOS_MODEL overrides the hostname"
 SIM_MODEL=r1; reset_dev; sd_in; put_both; run boot
 printf 'wall x\n' > $H/shell/launcher.conf
-P7=$T/../hisim_p7; rm -rf $P7; cp -a $PR1 $P7; echo 9.9.13 > $P7/VERSION; printf 'NUEVO' > $P7/shell/home_bar.ov; remanifest $P7
+P7=${T}_p7; rm -rf $P7; cp -a $PR1 $P7; echo 9.9.13 > $P7/VERSION; printf 'NUEVO' > $P7/shell/home_bar.ov; remanifest $P7
 put_both $P7; run late; rc=$?
 chk "late 0, 9.9.13, changed layer, launcher.conf kept" "[ $rc = 0 ] && [ \"\$(cat $H/payload_version)\" = 9.9.13 ] && [ \"\$(cat $H/shell/home_bar.ov)\" = NUEVO ] && grep -q 'wall x' $H/shell/launcher.conf"
 rm -rf $P7
@@ -579,6 +677,9 @@ SIM_MODEL=
 else
     echo; echo "=== 22-26. (skipped: no payload-r1 in $SRC_SD_R1 or no R1 firmware in $STOCKRES_R1)"
 fi
+
+# ---------------------------------------------------------------- the card goes away, the power goes off
+. $R/tools/simtest_away.inc.sh
 
 echo
 [ $fails = 0 ] && echo "TODO OK" || echo "$fails FALLOS"

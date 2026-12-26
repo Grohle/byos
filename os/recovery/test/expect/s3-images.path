@@ -1,0 +1,23 @@
+main boot
+main hiby
+main kernel
+kernel img:byos-7.4.1
+kimg -
+kernel img:byos-7.4.1
+kernel img:byos-7.4.0
+kernel img:byos-7.4.2
+kernel img:byos-7.4.2-rc1
+kimg ktrial
+kernel img:byos-7.4.2-rc1
+kernel img:byos-7.3.9
+kimg -
+kernel img:byos-7.3.9
+kernel img:byos-7.4.3-dev
+kimg -
+kernel img:byos-7.4.3-dev
+kernel zram
+kernel hibyalways
+kernel kprev
+confirm-kprev cancel
+confirm-kprev yes
+= action kprev byos-7.4.0

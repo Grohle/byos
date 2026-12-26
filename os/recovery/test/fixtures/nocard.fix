@@ -1,0 +1,6 @@
+# Card out: only what is in internal storage.
+[state]
+card=0
+[kernels]
+byos-7.4.1|int|6758|ok|dl|ok
+byos-7.4.0|int|6701|ok|dl|ok

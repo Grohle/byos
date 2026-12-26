@@ -26,6 +26,7 @@ static uint8_t *wg_rrmask(int w, int h, float r, float inset);
 static int wg_page_on, wg_cache_ok;
 static float wg_scroll;
 static uint16_t *wg_cache;
+static volatile int wg_loaded; static int hp_wait;      /* the widgets' preview was made before they had data: again when they do */
 static void hp_shrink(const uint16_t *src, uint16_t *dst)
 {
     static uint8_t *mo, *mi;
@@ -40,17 +41,18 @@ static void hp_shrink(const uint16_t *src, uint16_t *dst)
 }
 static void home_prev_build(void)
 {
-    float s = V.scroll; int e = V.edit, pa = V.pressed_app, da = V.drag_app, ha = hud_active;
-    V.scroll = 0; V.edit = 0; V.pressed_app = -1; V.drag_app = -1; hud_active = 0;
+    float s = V.scroll; int e = V.edit, pa = V.pressed_app, da = V.drag_app, hd = V.hidden_app, ha = hud_active;
+    V.scroll = 0; V.edit = 0; V.pressed_app = -1; V.drag_app = V.hidden_app = -1; hud_active = 0;
     render_launcher(img_sheet, now_ms());
-    V.scroll = s; V.edit = e; V.pressed_app = pa; V.drag_app = da; hud_active = ha;
+    V.scroll = s; V.edit = e; V.pressed_app = pa; V.drag_app = da; V.hidden_app = hd; hud_active = ha;
     hp_shrink(img_sheet, hp_home);
     /* desactivada: solo el fondo (atenuado al dibujar). Componerla volvia a cargar los widgets
      * (~600 KB y sus datos) que wg_free_all acababa de soltar */
+    hp_wait = 0;
     if (!wg_page_on) hp_shrink(wall, hp_wg);
     else {
-        float ws = wg_scroll; wg_scroll = 0; wg_compose(); wg_scroll = ws;
-        if (wg_cache) { memcpy(wg_cache, img_sheet, 30 * W * 2); hp_shrink(wg_cache, hp_wg); }
+        float ws = wg_scroll; wg_scroll = 0; wg_cache_ok = 0; wg_compose(); wg_scroll = ws; hp_wait = !wg_cache_ok;
+        if (!hp_wait) { memcpy(wg_cache, img_sheet, 30 * W * 2); hp_shrink(wg_cache, hp_wg); } else hp_shrink(wall, hp_wg);
     }
     wg_cache_ok = 0; have_under = 0;                   /* img_sheet reutilizado */
     home_prev_ok = 1;
@@ -66,7 +68,7 @@ static void hp_blit(uint16_t *d, const uint16_t *src, int x0, int y0, int dim)
 static void home_hero(uint16_t *d, int y, int h)
 {
     (void)h;
-    if (!home_prev_ok) home_prev_build();
+    if (!home_prev_ok || (hp_wait && wg_loaded)) home_prev_build();
     int x1 = W / 2 - 98 - 15, x2 = W / 2 + 15, ty = y + 10;
     hp_blit(d, hp_home, x1, ty, 0);
     hp_blit(d, hp_wg, x2, ty, !wg_page_on);
@@ -85,7 +87,7 @@ static void fs_transition(const uint16_t *from, const uint16_t *to, int dir, flo
 /* desde la pildora "Ajustes" del modo edicion del inicio */
 static void launcher_settings(void)
 {
-    V.edit = 0; V.drag_app = -1; V.pressed_app = -1; lconf_save();
+    hi_reset(); V.edit = 0; V.drag_app = -1; V.pressed_app = -1; lconf_save();
     sync_from_state(); home_prev_ok = 0;
     open_page(page_home, "Atrás");               /* entra desde la derecha sobre el inicio */
     memcpy(img_app, img_under, HM_FRAME_BYTES);  /* open_page deja su ultima imagen en img_under */
@@ -127,12 +129,12 @@ static void find_images(void)
         closedir(dd);
     }
 }
-static volatile int thumbs_busy;
+static volatile int thumbs_busy, thumbs_stop;
 static void *thumb_thread(void *arg)
 {
-    (void)arg; thumbs_busy = 1; thread_nice(10);
+    (void)arg; thread_nice(10);
     mkdir("/tmp/hibymod/thumbs", 0755);
-    for (int i = 0; i < nimg; i++) {
+    for (int i = 0; i < nimg && !thumbs_stop; i++) {
         char out[64]; snprintf(out, sizeof out, "/tmp/hibymod/thumbs/%d.raw", i);
         if (run_wall(img_path[i], out, TW, TH) == 0) {
             int f = open(out, O_RDONLY);
@@ -144,7 +146,7 @@ static void *thumb_thread(void *arg)
     return 0;
 }
 
-static struct sprite s_pick_title, s_nosd, s_cancel;
+#define PICK_Y 94      /* status bar and navigation bar, as every page */
 static int pick_off;   /* 1: modo "elegir imagen" (sin la casilla Aurora) */
 static void render_picker(uint16_t *dst, int scroll, int sel)
 {
@@ -152,37 +154,47 @@ static void render_picker(uint16_t *dst, int scroll, int sel)
     int n = nimg + 1 - pick_off;
     for (int k = 0; k < n; k++) {
         int i = k + pick_off, col = k % 3, row = k / 3;
-        int x = 8 + col * (TW + 4), y = 64 + row * (TH + 4) - scroll;
-        if (y + TH < 56 || y > H) continue;
+        int x = 8 + col * (TW + 4), y = PICK_Y + 8 + row * (TH + 4) - scroll;
+        if (y + TH < PICK_Y || y > H) continue;
         if (thumb_ready[i] == 1 && thumbs[i]) {
-            for (int yy = 0; yy < TH; yy++) { int dy = y + yy; if (dy >= 56 && dy < H) memcpy(dst + dy * W + x, thumbs[i] + yy * TW, TW * 2); }
+            for (int yy = 0; yy < TH; yy++) { int dy = y + yy; if (dy >= PICK_Y && dy < H) memcpy(dst + dy * W + x, thumbs[i] + yy * TW, TW * 2); }
         } else fill_rrect(dst, x, y, TW, TH, 6, rgb(44, 44, 48), 255);
         if (i == sel) { fill_rrect(dst, x, y, TW, TH, 6, rgb(255, 255, 255), 70); }
     }
-    for (int y = 0; y < 56; y++) for (int x = 0; x < W; x++) dst[y * W + x] = rgb(18, 18, 20);
-    memcpy(dst, fr1, 0);
-    blit(dst, &s_pick_title, (W - s_pick_title.w) / 2, 22, 32, 255);
-    blit(dst, &s_cancel, W - 14 - s_cancel.w, 22, 32, 255);
-    draw_text(dst, 14, 37, pick_all ? tr("Pictures") : tr("Toda la SD"), 15, rgb(10, 132, 255), 0, 0, H);
-    if (!nimg) blit(dst, &s_nosd, (W - s_nosd.w) / 2, 260, 32, 255);
+    memcpy(dst, fr1, HM_SB_H * W * 2);
+    for (int y = HM_SB_H; y < PICK_Y; y++) for (int x = 0; x < W; x++) dst[y * W + x] = y == PICK_Y - 1 ? rgb(38, 38, 40) : rgb(12, 12, 13);
+    const char *ti = pick_off ? tr("Elegir imagen") : tr("Fondo de pantalla"), *cl = tr("Cerrar"), *no = tr("Sin imágenes en /Pictures");
+    int tw = tw_n(ti, 17, -1); if (tw > 140) tw = 140;
+    draw_text(dst, (W - tw) / 2, 68, ti, 17, 0xFFFF, 140, 0, H);
+    draw_text(dst, 14, 68, pick_all ? tr("Pictures") : tr("Toda la SD"), 15, rgb(10, 132, 255), (W - tw) / 2 - 20, 0, H);
+    draw_text(dst, W - 14 - tw_n(cl, 15, -1), 68, cl, 15, rgb(10, 132, 255), 0, 0, H);
+    if (!nimg) draw_text(dst, (W - tw_n(no, 13, -1)) / 2, 270 - scroll, no, 13, rgb(152, 152, 159), 0, PICK_Y, H);
 }
 
+/* the grid as a list that moves (motion.inc.c); lit: the picture under the finger */
+struct pickv { struct fling f; int sel, seen; };
+static int pick_ready(void) { int n = 0; for (int i = 0; i <= nimg; i++) n += thumb_ready[i] != 0; return n; }
+static void pick_draw(void *u, int lit)
+{
+    struct pickv *v = u; v->seen = pick_ready();
+    render_picker(fr0, fl_px(&v->f), lit ? v->sel : -1); sb_draw(fr0, &v->f, PICK_Y, H, 0xFFFF);
+}
 static int picker_run(char *out, int cap);
-static void sprite_free(struct sprite *s);
 static void wallpaper_picker(void) { picker_run(0, 0); }
 /* elegir una imagen de la SD (devuelve 1 y la ruta en out) */
-static int image_picker(char *out, int cap) { sprite_free(&s_pick_title); text_sprite(&s_pick_title, tr("Elegir imagen"), 16.f, 0xFFFF, 0); int r = picker_run(out, cap); sprite_free(&s_pick_title); return r; }
+static int image_picker(char *out, int cap) { return picker_run(out, cap); }
+static int sp_pop, sp_gone, sp_self;                           /* settings_app.inc.c: the page below shows this one going; gone home; our app */
+static void fs_modal(const uint16_t *under, const uint16_t *top, int dir);      /* files.inc.c */
 static int picker_run(char *out, int cap)
 {
+    struct pickv v = { .sel = -1 }; struct fling *f = &v.f; int shown = 0, need = 1, got = 0;
+    struct ltouch lt = { .f = f, .draw = pick_draw, .u = &v, .top = PICK_Y, .self = out ? -1 : sp_self, .back = 1 };
+    uint16_t *keep = out ? malloc(HM_FRAME_BYTES) : 0;             /* over what it came up: it goes back down over the same */
+    if (keep) memcpy(keep, fr0, HM_FRAME_BYTES);
     pick_off = out ? 1 : 0;
-    if (!s_pick_title.w) {
-        text_sprite(&s_pick_title, tr("Fondo de pantalla"), 16.f, 0xFFFF, 0);
-        text_sprite(&s_cancel, tr("Cerrar"), 15.f, rgb(10, 132, 255), 0);
-        text_sprite(&s_nosd, tr("Sin imágenes en /Pictures"), 13.f, rgb(152, 152, 159), 0);
-    }
     pick_all = 0;
 reload:
-    while (thumbs_busy) { msleep(20); st->shell_beat++; }
+    thumbs_stop = 1; while (thumbs_busy) { struct pkt q; read_pkt(&q, 20); }     /* (the picture it is at, no more) */
     find_images();
     lg("fondos: %d imagenes", nimg);
     if (!thumbs[0]) thumbs[0] = malloc(TW * TH * 2);
@@ -194,38 +206,44 @@ reload:
         thumb_ready[0] = 1;
     }
     for (int i = 1; i <= MAXIMG; i++) thumb_ready[i] = 0;
-    if (!thumbs_busy) { pthread_t th; pthread_create(&th, 0, thumb_thread, 0); pthread_detach(th); }
-    int scroll = 0, rows = (nimg + 1 - pick_off + 2) / 3, maxs = rows * (TH + 4) + 64 - H; if (maxs < 0) maxs = 0;
+    thumbs_stop = 0; { pthread_t th; thumbs_busy = 1; if (pthread_create(&th, 0, thumb_thread, 0)) thumbs_busy = 0; else pthread_detach(th); }
+    fl_stop(f); f->pos = 0; f->dim = H - PICK_Y; f->hi = (nimg + 1 - pick_off + 2) / 3 * (TH + 4) + PICK_Y + 8 - H; need = 1;
+    if (!shown) {
+        shown = 1; memcpy(img_under, fr0, HM_FRAME_BYTES); have_under = 0; render_picker(img_base, 0, -1);
+        if (out) fs_modal(img_under, img_base, 1); else fs_transition(img_under, img_base, 1, 0);
+        sb_flash(f);
+    }
     struct pkt p;
     for (;;) {
-        render_picker(fr0, scroll, -1); present();
-        if (!read_pkt(&p, 120) || !p.down) continue;
-        int sx = p.x, sy = p.y, s0 = scroll, moved = 0;
-        while (cur_down && read_pkt(&p, 3000)) {   /* hasta soltar: una pausa del dedo no es un toque */
-            if (abs(cur_y - sy) > 8) moved = 1;
-            if (moved) { scroll = s0 - (cur_y - sy); if (scroll < 0) scroll = 0; if (scroll > maxs) scroll = maxs; render_picker(fr0, scroll, -1); present(); }
-        }
-        if (moved) continue;
-        if (sy < 56) {
-            if (sx > W - 90) { if (out) return 0; break; }
-            if (sx < 110) { pick_all = !pick_all; goto reload; }
-            continue;
-        }
-        int col = (sx - 8) / (TW + 4), row = (sy - 64 + scroll) / (TH + 4), i = row * 3 + col + pick_off;
-        if (col < 0 || col > 2 || i < pick_off || i > nimg) continue;
-        render_picker(fr0, scroll, i); present();
-        if (out) { snprintf(out, cap, "%s", img_path[i - 1]); return 1; }
+        int mv = fl_step(f);
+        if (mv || need || v.seen != pick_ready()) { need = 0; pick_draw(&v, 0); present(); }
+        else if (sb_active(f) && !sb_fade(fr0, f)) { pick_draw(&v, 0); present(); }
+        if (!read_pkt(&p, mv ? 0 : sb_wait(f, thumbs_busy ? 120 : 1000)) || !p.down) continue;
+        const int sx = p.x, sy = p.y, col = (sx - 8) / (TW + 4), y = sy - PICK_Y - 8 + fl_px(f), i = y < 0 ? -1 : y / (TH + 4) * 3 + col + pick_off;
+        int b = sy >= PICK_Y || sy < 30 ? -1 : sx > W - 90 ? 1 : sx < 110 ? 0 : -1, ok = sy >= PICK_Y && sx >= 8 && col <= 2 && i >= pick_off && i <= nimg;
+        v.sel = ok ? i : -1; lt.press = ok || b >= 0;
+        int r = ls_touch(&lt, sx, sy); need = 1;
+        if (r == LT_HOME) { sp_gone = thumbs_stop = 1; return 0; }
+        if (r == LT_BACK || (r == LT_TAP && b == 1)) break;
+        if (r != LT_TAP) continue;
+        if (b == 0) { pick_all = !pick_all; goto reload; }
+        if (!ok) continue;
+        pick_draw(&v, 1); present();
+        if (out) { snprintf(out, cap, "%s", img_path[i - 1]); got = 1; break; }
         if (i == 0) { L.wall[0] = 0; unlink(ASSETS "/wall_custom.raw"); }
         else {
-            toast(tr("Aplicando fondo…"));
+            toast(tr("Aplicando fondo…")); toast_now();                     /* it takes a second or two */
             int rc = run_wall(img_path[i - 1], ASSETS "/wall_custom.raw.tmp", W, H);
             if (rc != 0) { toast(rc == 3 ? tr("Imagen demasiado grande") : tr("No se pudo leer la imagen")); continue; }
             rename(ASSETS "/wall_custom.raw.tmp", ASSETS "/wall_custom.raw");
-            snprintf(L.wall, sizeof L.wall, "%s", img_path[i - 1]);
+            snprintf(L.wall, sizeof L.wall, "%s", img_path[i - 1]); toast_done();
         }
         load_wall(); lconf_save();
         break;
     }
     /* esperar a que termine el hilo de miniaturas antes de liberar nada (no se libera: se reutiliza) */
-    return 0;
+    thumbs_stop = 1; memcpy(img_under, fr0, HM_FRAME_BYTES); have_under = 0;
+    if (!out) sp_pop = 1; else if (keep) fs_modal(keep, img_under, -1);
+    free(keep);
+    return got;
 }

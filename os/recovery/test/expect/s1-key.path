@@ -1,0 +1,15 @@
+main boot
+main hiby
+main boot
+main hiby
+main status
+status -
+main status
+main log
+log -
+main log
+main status
+main hiby
+main boot
+leave-boot -
+= boot

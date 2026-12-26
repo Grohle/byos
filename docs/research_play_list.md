@@ -188,6 +188,7 @@ hibyplay listpath drop
 
 ## 4. Known limits and risks
 
+- **The song that is on already** [V, run against the real player in the VM, 2026-12-25]: `0x43dfc0` first asks `0x437800` (R1 `0x427920`) whether item *i* is the current song: same path and same cue number (`P+0x524`, parameter `0x11`). If it is, nothing starts: it posts "pause" (6) when the player plays and "go on" (5) when it is paused, and with the player stopped (after a library scan, `state=2`) "go on" means the **next** song. So "Play" on an album whose first song was on paused it. `again=1` in the request (sent by `playctl.inc.c` in every request) puts another cue number, -1000, in `0x11` before `play_index`: the song starts, from `pos` or its beginning. Music itself pauses or resumes when the song that is on is tapped in the list it plays from.
 - **Duplicates**: the key `(id, path, cue_id)` prevents repeating the same track in a queue. They are discarded, and `rows`/`index` reflect it.
 - **Unscanned tracks**: discarded by default; with `-u` they are inserted with minimal data (name = path, `format=0`). I don't know whether the player then derives the format from the extension [I].
 - **Transaction on the player's connection**: it lasts as long as the INSERT (with `db_lock` held, so the UI waits and nothing interleaves). If another of its threads used the database without `db_lock` and opened its own `BEGIN` right then, its transaction would fail [I, unlikely: all the code seen uses `ctx+0x564`]. If ours collides (transaction already open), we return `-EBUSY` without touching anything.

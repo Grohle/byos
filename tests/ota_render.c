@@ -23,6 +23,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#define sync() ((void)0)                /* not the whole computer */
 #define W 320
 #define H 480
 extern char **environ;
@@ -47,12 +48,23 @@ static void blit(uint16_t *d, const struct sprite *s, int x, int y, int k, int a
 static int confirm(const char *t, const char *b) { (void)t; (void)b; return 0; }
 static void progress_card(const char *t, const char *s, double f) { (void)t; (void)s; (void)f; }
 static int ss_alert(const char *t, const char *m, const char *ok, int d) { (void)t; (void)m; (void)ok; (void)d; return 0; }
-static const char *v_version(void) { return "ByOS 0.6.1"; }
+static const char *v_version(void) { return "0.6.1"; }
+static void restart_now(void) { }
+#include "motion.inc.c"                  /* springs: the switches of the page */
 #include "i18n.inc.c"
 #include "text.inc.c"
+static void draw_badge(uint16_t *d, float cx, float cy, float k, int n) { (void)d; (void)cx; (void)cy; (void)k; (void)n; }      /* (of General and Software Update: not in these pages) */
 #include "ota_render_extract.inc"        /* fill_rrect, fill_circle, struct spage, draw_wrapped, sp_render... (from the shell, as is) */
 #define ROW(t, ty, iv, op, no, f, v, g) (struct srow){ t, ty, iv, op, no, f, v, g }
 static void open_page(void (*b)(struct spage *), const char *back) { (void)b; (void)back; }
+/* what the notice of a new version takes from the rest of the shell (launcher, alert, syspop); it is not drawn here */
+static int lk_on; struct gcard { int x, y, w, h; float r; }; static struct { struct sprite icon[3]; } apps[1]; enum { SET_OTA };
+#define CARD_SUB rgb(205, 205, 212)
+static int app_by_id(const char *id) { (void)id; return -1; }
+static void blit_scaled(uint16_t *d, const struct sprite *s, int x, int y, int w, int h, int a) { (void)d; (void)s; (void)x; (void)y; (void)w; (void)h; (void)a; }
+static void text_bold(uint16_t *d, int x, int base, const char *s, int size, uint16_t col, int maxw) { draw_text(d, x, base, s, size, col, maxw, 0, H); }
+static int text_fit(const char *s, int z, int w) { (void)s; (void)w; return z; }
+static void sp_go(int what) { (void)what; }
 #include "ota.inc.c"
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION

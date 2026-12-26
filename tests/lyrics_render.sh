@@ -9,6 +9,8 @@ X=/tmp/lyrics_render_extract.inc
 # funciones de dibujo del shell, copiadas tal cual (desde "static ... nombre(" hasta la "}" de la columna 0)
 ext() { awk -v n="$2" '{sub(/\r$/, "")} !p && $0 ~ "^static[^(]*[ *]"n"\\(" && $0 !~ /\);[ \t]*$/ {p=1; print; if ($0 ~ /}[ \t]*$/) p=0; next} p {print} p && /^}/ {p=0}' "$1"; }
 {
+  awk '{sub(/\r$/, "")} /^#define AA_BLEND/ {p=1} p {print} p && !/\\$/ {p=0}' $S/launcher.inc.c
+  ext $S/launcher.inc.c aa_span
   ext $S/launcher.inc.c fill_circle; ext $S/launcher.inc.c fill_rrect
   ext $S/music.inc.c mu_text_bold; ext $S/music.inc.c mu_line
   grep -m1 '^static int wrap_cw;' $S/settings_app.inc.c

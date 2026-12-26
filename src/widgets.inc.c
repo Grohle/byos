@@ -5,7 +5,7 @@
  * GRANDE (288 x 288, dos filas). Tarjetas de cristal (el fondo desenfocado de esa zona, con luz
  * de arriba y un filo claro) y, en Reproduciendo, tenidas con el color de la caratula.
  * Datos reales solamente:
- *   Baterias (HiBy + los aparatos Bluetooth conectados cuya bateria da BlueZ),
+ *   Baterias (HiBy + los auriculares de Ajustes > Auriculares: izquierdo / derecho / estuche, o BlueZ),
  *   Reproduciendo (caratula, titulo, artista, progreso; anterior / play-pausa / siguiente con
  *   playctl), Fecha (calendario), Reloj (analogico; la hora y la fecha), Almacenamiento,
  *   Energia, Biblioteca (hibymix stats), Recien anadido (caratulas de la cache de Musica,
@@ -37,7 +37,7 @@ enum { WG_BATT, WG_NOW, WG_DATE, WG_STORAGE, WG_POWER, WG_LIB, WG_NEW, WG_LISTEN
 static const char *const wg_id[WG_N] = { "battery", "nowplaying", "date", "storage", "power", "library", "recent", "listening", "clock", "mixes" };
 static const char *const wg_name[WG_N] = { "Baterías", "Reproduciendo", "Fecha", "Almacenamiento", "Energía", "Biblioteca", "Recién añadido", "Escuchas", "Reloj", "Mezclas" };
 static const char *const wg_desc[WG_N] = {
-    "Nivel de batería del HiBy y de tus auriculares Bluetooth.", "WG_DESC_NOW", "El día de hoy y el calendario del mes.", "Espacio libre en la tarjeta SD y en el HiBy.",
+    "WG_DESC_BATT", "WG_DESC_NOW", "El día de hoy y el calendario del mes.", "Espacio libre en la tarjeta SD y en el HiBy.",
     "Modo de energía, frecuencia de la pantalla y carga.", "Canciones, álbumes, artistas y favoritas.", "WG_DESC_RECENT", "WG_DESC_LISTEN",
     "WG_DESC_CLOCK", "WG_DESC_MIX" };
 static const unsigned char wg_defsz[WG_N] = { 0, 1, 0, 0, 0, 0, 1, 1, 0, 0 };   /* 0 pequeno, 1 mediano, 2 grande */
@@ -93,9 +93,15 @@ static const char *wgt(const char *s)
 
 /* ------------------------------------------------------------------ datos */
 struct wg_bt { char name[40]; int pct; };
+/* headphones of Settings > Headphones (buds.inc.c, daemon hibybudsd): battery items. hp = L / R / case
+ * of the first device (medium and large widgets), hps = one merged item per device (small widget) */
+struct wg_hp { int pct, chg, fam, part; char name[32]; };
+static int buds_wg_items(int *pct, int *chg, int *fam, int *part, int max, int split);
+static int buds_wg_items_n(int *pct, int *chg, int *fam, int *part, char (*name)[32], int max, int split);
+static void buds_glyph(uint16_t *d, float cx, float cy, float s, int family, int part, int clip0, int clip1);
 #define WG_NREC 6                            /* Recien anadido: albumes */
 #define WG_RCS 80                            /* lado de sus caratulas en memoria */
-struct wdata { int batt, charging, usb; struct wg_bt bt[3]; int nbt; long long sd_free, sd_tot, in_free, in_tot; double t;
+struct wdata { int batt, charging, usb; struct wg_bt bt[3]; int nbt; struct wg_hp hp[3], hps[2]; int nhp, nhps; long long sd_free, sd_tot, in_free, in_tot; double t;
                int songs, albums, artists, favs; long long lib_bytes; char new_artist[64], new_album[96], top_artist[64], last_title[96], last_artist[64]; int top_n;
                int nrec; char rec_alb[WG_NREC][64], rec_art[WG_NREC][48]; unsigned char rec_cov[WG_NREC]; unsigned rc_gen;
                int lis_day[7]; };          /* segundos escuchados cada dia ([6] = hoy) */
@@ -305,7 +311,10 @@ static void wg_refresh_now(void)
     struct statvfs v;
     if (!statvfs("/usr/data/mnt/sd_0", &v) && v.f_blocks) { n.sd_free = (long long)v.f_bavail * v.f_frsize; n.sd_tot = (long long)v.f_blocks * v.f_frsize; } else n.sd_tot = n.sd_free = 0;
     if (!statvfs("/usr/data", &v)) { n.in_free = (long long)v.f_bavail * v.f_frsize; n.in_tot = (long long)v.f_blocks * v.f_frsize; }
-    wg_bt_scan(&n);                          /* Bluetooth: lo que BlueZ dice que hay conectado */
+    {   /* Bluetooth de BlueZ solo si hibybudsd no ve ninguno (dbus-send cuesta) */
+        int p[3], c[3], fa[3], k[3];
+        if (buds_wg_items(p, c, fa, k, 1, 0) > 0) n.nbt = 0; else wg_bt_scan(&n);
+    }
     {   /* biblioteca de HiBy (hibymix stats: solo lectura), solo si la base cambio (o cada 5 min) */
         struct stat s; long m = 0, sz = 0; if (!stat(MU_DB, &s)) { m = (long)s.st_mtime; sz = (long)s.st_size; }
         char *argv[] = { "/usr/data/hibymod/shell/hibymix", "stats", 0 };
@@ -352,6 +361,13 @@ static void wg_snap(void)
     npx_snapshot(&wg_ni, wg_cov, &wg_cok);
     if (wg_ni.track_id != tid || wg_cok != cok || wg_tint == -1) wg_tint = wg_cok ? wg_cover_tint(wg_cov) : -2;
     wg_np_drawn = wg_prog_key(wg_ni.position_ms, wg_ni.duration_ms);
+    {   /* headphones: copied from the snapshot of buds.inc.c (no I/O; it changes wg_fresh) */
+        int p[3], c[3], f[3], k[3]; char nm[3][32];
+        WDs.nhp = buds_wg_items_n(p, c, f, k, nm, 3, 1);
+        for (int i = 0; i < WDs.nhp; i++) { WDs.hp[i].pct = p[i]; WDs.hp[i].chg = c[i]; WDs.hp[i].fam = f[i]; WDs.hp[i].part = k[i]; memcpy(WDs.hp[i].name, nm[i], 32); }
+        WDs.nhps = buds_wg_items_n(p, c, f, k, nm, 1, 0);
+        for (int i = 0; i < WDs.nhps; i++) { WDs.hps[i].pct = p[i]; WDs.hps[i].chg = c[i]; WDs.hps[i].fam = f[i]; WDs.hps[i].part = k[i]; memcpy(WDs.hps[i].name, nm[i], 32); }
+    }
     wls_week(WDs.lis_day);
 }
 #endif /* WG_RENDER_ONLY */
@@ -705,7 +721,7 @@ static int wg_text(uint16_t *d, int x, int base, const char *s, int size, uint16
     unsigned k = K[wt & 3];
     int full = wg_tw(s, size, wt), ell = 0, ellw = 0;
     if (maxw > 0 && full > maxw) { ell = 1; struct glyph *g = glyph_get(0x2026, size); ellw = (g ? g->adv >> 6 : 8) + (k ? 1 : 0); }
-    int pen = x << 6, c;
+    int pen = x * 64, c;      /* (x < 0 in a page that slides) */
     while ((c = utf8_next(&s))) {
         struct glyph *g = glyph_get(c, size); if (!g) continue;
         if (ell && ((pen + g->adv) >> 6) - x > maxw - ellw) { c = 0x2026; g = glyph_get(c, size); if (!g) break; s = ""; }
@@ -1040,11 +1056,16 @@ static void wg_render(int type, int sz, uint16_t *d, int w, int h)
     wg_nbcur = 0;
     switch (type) {
     case WG_BATT: {
-        /* items: the HiBy, then the Bluetooth devices BlueZ says are connected (generic glyph,
-         * BlueZ's name) */
-        struct wbi { int pct, kind, chg; const char *name; } dv[5]; int nd = 0;    /* kind 0 HiBy, 1 BlueZ */
-        dv[nd++] = (struct wbi){ D->batt, 0, D->charging, "HiBy R3 II" };
-        for (int i = 0; i < D->nbt && nd < (sz ? 4 : 2); i++) dv[nd++] = (struct wbi){ D->bt[i].pct, 1, 0, D->bt[i].name };
+        /* items: the HiBy, then the headphones hibybudsd talks to (L / R / case in the
+         * medium and large sizes, one merged ring in the small one) or, if it knows none, the
+         * Bluetooth devices BlueZ says are connected (generic glyph, BlueZ's name) */
+        struct wbi { int pct, kind, chg, fam, part; const char *name, *dev; } dv[5]; int nd = 0;    /* kind 0 HiBy, 1 BlueZ, 2 hibybudsd */
+        dv[nd++] = (struct wbi){ D->batt, 0, D->charging, 0, 0, HM_MODEL_NAME, 0 };
+        const struct wg_hp *hp = sz ? D->hp : D->hps; int nh = sz ? D->nhp : D->nhps;
+        if (nh) for (int i = 0; i < nh && nd < (sz ? 4 : 2); i++)
+            dv[nd++] = (struct wbi){ hp[i].pct, 2, hp[i].chg, hp[i].fam, hp[i].part,
+                                     hp[i].part == 4 ? (hp[i].name[0] ? hp[i].name : tr("Auriculares")) : tr(hp[i].part == 1 ? "Izquierdo" : hp[i].part == 2 ? "Derecho" : "Estuche"), hp[i].name };
+        else for (int i = 0; i < D->nbt && nd < (sz ? 4 : 2); i++) dv[nd++] = (struct wbi){ D->bt[i].pct, 1, 0, 0, 0, D->bt[i].name, 0 };
         /* anillo de iOS: pista tenue, avance de color (verde / rojo <= 20 % / amarillo en ahorro),
          * el glifo del aparato dentro y, cargando, una insignia con el rayo encima del anillo.
          * Sin dato de bateria (aparato que no lo informa): solo la pista y el glifo, atenuado.
@@ -1052,7 +1073,8 @@ static void wg_render(int type, int sz, uint16_t *d, int w, int h)
         #define WG_ITEM(e, cx, cy, r, th) do { uint16_t col_ = wg_batt_col((e)->pct, (e)->chg, !(e)->kind); \
             if ((e)->pct >= 0) wg_ring(d, cx, cy, r, th, (e)->pct / 100.f, col_); else wg_arc(d, cx, cy, r, th, 0, 0, C_TRACK, 60); \
             uint16_t gc_ = (e)->pct >= 0 ? 0xFFFF : rgb(150, 150, 158); \
-            if ((e)->kind) wg_glyph_phones(d, cx, cy, (r) * .78f, gc_); else wg_glyph_player(d, (cx) - ((r) - (th)) * .03f, cy, ((r) - (th)) * 1.18f, 0xFFFF); \
+            if ((e)->kind == 2) buds_glyph(d, cx, cy, ((r) - (th)) / 34.f, (e)->fam, (e)->part, wg_cy0, wg_cy1); \
+            else if ((e)->kind) wg_glyph_phones(d, cx, cy, (r) * .78f, gc_); else wg_glyph_player(d, (cx) - ((r) - (th)) * .03f, cy, ((r) - (th)) * 1.18f, 0xFFFF); \
             if ((e)->chg) { float br_ = (th) * .9f + 3; fill_circle(d, cx, (cy) - (r), br_, rgb(28, 28, 30), 255); \
                 wg_bolt(d, (cx) - br_ * .42f, (cy) - (r) - br_ * .62f, br_ * 1.25f, C_GREEN); } } while (0)
         const float mx = w / 2.f;
@@ -1091,19 +1113,21 @@ static void wg_render(int type, int sz, uint16_t *d, int w, int h)
             wg_pct(d, mx, 236, dv[0].pct, dv[0].chg, 30, 0xFFFF);
             const char *stt = D->charging ? tr("Cargando") : D->usb ? tr("Conectado por USB") : tr("Con batería");
             wlb(d, p, 262, stt, 14, C_SEC, cw, W_REG, WA_C);
-        } else {   /* filas: anillo con el glifo, nombre, estado y porcentaje */
+        } else {   /* filas: anillo con el glifo, nombre, estado (o el de los auriculares) y porcentaje */
             int rh = (h - 2 * p) / 4, oy = (4 - nd) * rh / 2;      /* menos de 4: el bloque centrado en alto */
             for (int i = 0; i < nd; i++) {
                 int cy = p + oy + i * rh + rh / 2, tx = p + 62;
                 WG_ITEM(&dv[i], p + 26.f, (float)cy, 24, 6);
                 const char *sub = dv[i].chg ? tr("Cargando") : (!dv[i].kind && D->usb) ? tr("Conectado por USB") : "";
+                int subraw = 0;
+                if (!sub[0] && dv[i].kind == 2 && dv[i].part != 4 && dv[i].dev && dv[i].dev[0]) { sub = dv[i].dev; subraw = 1; }
                 char pc[12]; if (dv[i].pct >= 0) snprintf(pc, sizeof pc, "%d %%", dv[i].pct); else snprintf(pc, sizeof pc, "—");
                 int pw = wg_tw(pc, 22, W_SEMI);
                 wg_text(d, w - p - pw, cy + 8, pc, 22, 0xFFFF, 0, W_SEMI);
                 int nw = w - p - pw - 10 - tx;
-                if (dv[i].kind == 1) wtx(d, tx, sub[0] ? cy - 1 : cy + 6, dv[i].name, 16, 0xFFFF, nw, W_SEMI, WA_L);
+                if (dv[i].kind == 1 || (dv[i].kind == 2 && dv[i].part == 4)) wtx(d, tx, sub[0] ? cy - 1 : cy + 6, dv[i].name, 16, 0xFFFF, nw, W_SEMI, WA_L);
                 else wlb(d, tx, sub[0] ? cy - 1 : cy + 6, dv[i].name, 16, 0xFFFF, nw, W_SEMI, WA_L);
-                if (sub[0]) wlb(d, tx, cy + 16, sub, 12, C_SEC, nw, W_REG, WA_L);
+                if (sub[0]) { if (subraw) wtx(d, tx, cy + 16, sub, 12, C_SEC, nw, W_REG, WA_L); else wlb(d, tx, cy + 16, sub, 12, C_SEC, nw, W_REG, WA_L); }
                 if (i < nd - 1) for (int x = tx; x < w - p; x++) wg_px(d, x, p + oy + (i + 1) * rh, 0xFFFF, 34);
             }
         }
@@ -1248,10 +1272,9 @@ static void wg_render(int type, int sz, uint16_t *d, int w, int h)
         }
         break; }
     case WG_POWER: {
-        uint16_t col = pw_mode == PW_SAVE ? rgb(255, 204, 0) : pw_mode == PW_PERF ? C_RED : C_BLUE;
+        uint16_t col = pw_mode == PW_SAVE ? rgb(255, 204, 0) : C_BLUE;
         fill_circle(d, p + 18, p + 18, 18, col, 255);
         if (pw_mode == PW_SAVE) wg_leaf(d, p + 18.f, p + 18.f, 20, 0xFFFF);
-        else if (pw_mode == PW_PERF) wg_bolt(d, p + 12.f, p + 8.f, 20, 0xFFFF);
         else wg_gauge(d, p + 18.f, p + 18.f, 22, 0xFFFF);
         int lw = sz ? 140 : cw;
         wlb(d, p, 88, tr(pw_name(pw_mode)), 22, 0xFFFF, lw, W_SEMI, WA_L);
@@ -1358,7 +1381,9 @@ static uint32_t wg_sig(int type, int sz, int sx, int sy)
 #define HM(v) h = (h ^ (uint32_t)(v)) * 16777619u
     HM(type); HM(sz); HM(sx); HM(sy); HM(ui_lang); HM(wall_gen);
     switch (type) {
-    case WG_BATT: HM(D->batt); HM(D->charging); HM(D->usb); HM(D->nbt); HM(pw_mode); for (int i = 0; i < D->nbt; i++) { HM(D->bt[i].pct); h = wg_hs(h, D->bt[i].name); } break;
+    case WG_BATT: HM(D->batt); HM(D->charging); HM(D->usb); HM(D->nbt); HM(pw_mode); for (int i = 0; i < D->nbt; i++) { HM(D->bt[i].pct); h = wg_hs(h, D->bt[i].name); }
+        HM(D->nhp); HM(D->nhps); for (int i = 0; i < D->nhp; i++) { HM(D->hp[i].pct); HM(D->hp[i].chg); HM(D->hp[i].fam); HM(D->hp[i].part); h = wg_hs(h, D->hp[i].name); }
+        for (int i = 0; i < D->nhps; i++) { HM(D->hps[i].pct); HM(D->hps[i].chg); HM(D->hps[i].fam); h = wg_hs(h, D->hps[i].name); } break;
     case WG_NOW: HM(wg_ni.source); HM(wg_ni.track_id); HM(wg_playing()); HM(wg_cok); HM(wg_tint); HM(wg_prog_px(sz)); h = wg_hs(h, wg_ni.title); h = wg_hs(h, wg_ni.artist);
         if (sz == 2) { h = wg_hs(h, wg_ni.album); HM(wg_ni.rate); HM(wg_ni.bits); HM(wg_ni.duration_ms / 1000); } break;
     case WG_DATE: { time_t now = time(0); struct tm tm; localtime_r(&now, &tm); HM(tm.tm_yday); HM(tm.tm_year); break; }
@@ -1417,6 +1442,19 @@ static int wg_press = -1, wg_press_btn = -1, wg_scrolling;
 static int wg_snap_ok;
 static double wg_pf_build; static int wg_pf_nb;   /* perfil: sprites rehechos y su tiempo */
 static int wg_content_h(void) { short xs[WG_MAX], ys[WG_MAX]; return wg_layout_items(xs, ys) + 46; }
+/* The scroll of the page and of its edit mode: wg_f moves it (it gives past both ends, a throw goes on), wg_scroll is where
+ * it is drawn, in whole px. On the page nothing waits for it: the main loop of the home goes on with a throw or a bounce as
+ * with its icons (hi_busy), also while the pages slide back to them */
+static struct fling wg_f; static int wg_drag; static double wg_seen;      /* wg_drag: under the finger */
+static void wg_ends(int bottom) { ls_ends(&wg_f, 0, bottom - H, H - 30); }
+static void wg_roll(void)
+{
+    const double t = now_ms(); wg_ends(wg_content_h() + WG_TOP);
+    if (t - wg_seen > 300 && !wg_f.held) ls_rest(&wg_f);      /* it was out of sight: what was left of a bounce is over */
+    wg_seen = t;
+    if (fl_step(&wg_f) && wg_f.mode) hi_busy = 1;
+    wg_scroll = fl_px(&wg_f); wg_scrolling = wg_drag || wg_f.mode;
+}
 /* compone la pagina en dst (con el fondo si copy_wall; si no, dst ya lo tiene) */
 /* Fondo de la pagina de widgets (como la vista Hoy de iOS): el MISMO fondo de pantalla, quieto,
  * que se desenfoca y oscurece segun entra la pagina. Antes la pagina traia su copia del fondo y
@@ -1505,6 +1543,7 @@ static void widgets_draw(uint16_t *d, int ox)
     if (ox <= -W || ox >= W) return;
     static double pf_t, pf_acc, pf_cmp; static int pf_n, pf_nc;
     double pf0 = now_ms(), pf1 = pf0;
+    wg_roll();
     /* a la vista: cada 4 s (un auricular recien conectado sale enseguida); si no, cada 10 s */
     if (!WD.t || now_ms() - WD.t > (ox == 0 ? 4000 : 10000)) wg_refresh();
     if (npx_changed && widgets_on) npx_changed = 0;
@@ -1515,10 +1554,10 @@ static void widgets_draw(uint16_t *d, int ox)
          * render_launcher (sin la copia a wg_cache y de vuelta: 2 x 290 KB menos por fotograma) */
         wg_bg(d, 32);            /* el fondo desenfocado (antes quedaba el nitido del inicio al desplazar) */
         wg_budget = 0; wg_compose_to(d, 0); wg_budget = 99; pf_cmp += now_ms() - pf0; pf_nc++;
-        wg_part_y0 = wg_part_y1 = 0; wg_cache_ok = 0; wg_cache_scroll = wg_scroll;
+        wg_part_y0 = wg_part_y1 = 0; wg_cache_scroll = 1e9f;      /* the composed page is of another place now */
         goto pressed;
     }
-    if (!wg_cache_ok || wg_fresh || sch || (int)(time(0) / 60) != wg_cache_min) {
+    if (!wg_cache_ok || wg_fresh || (sch && !ox) || (int)(time(0) / 60) != wg_cache_min) {      /* (on its way in or out it is drawn from the widgets themselves) */
         int data_only = wg_cache_ok && !sch && settled;
         wg_budget = settled ? 99 : 0;
         wg_compose(); wg_budget = 99; pf1 = now_ms(); pf_cmp += pf1 - pf0; pf_nc++;
@@ -1632,7 +1671,6 @@ static void wg_edit_frame(uint16_t *d, double t, float pa, int drag)
         int dw = pill_done.w + 30; fill_rrect(d, W - 14 - dw, ty, dw, 30, 15, 0xFFFF, a);
         blit(d, &pill_done, W - 14 - dw + 15, ty + (30 - pill_done.h) / 2, 32, (int)(255 * pa));
     }
-    draw_toast(d);
 }
 /* toque: >= 0 widget, -1 vacio, -10 "+", -11 "Listo", -100-i "−" del widget i */
 static int wg_edit_hit(int x, int y, int drag)
@@ -1651,11 +1689,13 @@ static int wg_edit_hit(int x, int y, int drag)
     }
     return -1;
 }
-static int wg_gallery(int *otype, int *osize);
+static int wg_gallery(int *otype, int *osize, int self);
+static int sp_gone, sp_self;                       /* settings_app.inc.c */
 /* bucle del modo edicion. press: widget pulsado (pulsacion larga en curso, puede arrastrarse
  * sin levantar el dedo); embedded: abierto desde Ajustes (ya entra con las pildoras y sale sin
- * animar: quien llama hace la transicion) */
-static void wg_edit(int press, int embedded)
+ * animar: quien llama hace la transicion). It is a page of Settings then: back from either side, the Control Centre from
+ * the top, and home from the bottom (it returns 1: gone) */
+static int wg_edit(int press, int embedded)
 {
     wg_masks_init(); wg_snap(); wg_snap_ok = 1;
     short tx[WG_MAX], ty[WG_MAX]; int tot;
@@ -1665,39 +1705,47 @@ static void wg_edit(int press, int embedded)
         it->ax = tx[i]; it->ay = ty[i]; it->sc = it->al = 1; it->rm = 0;
         if (!wg_spr[it->type][it->size].px) wg_build(it->type, it->size, tx[i], WG_TOP + ty[i]);
     }
-    wg_edit_on = 1; wg_press = -1;
-    double t0 = now_ms(), tl = t0, exit_t = 0; wg_t0 = t0;
+    wg_edit_on = 1; wg_press = -1; wg_drag = 0; fl_stop(&wg_f);
+    double t0 = now_ms(), tl = t0, exit_t = 0; wg_t0 = t0; int gone = 0;
     float pa = embedded ? 1 : 0, sh0 = embedded ? WG_ESH : 0;
     wg_shift = sh0;
-    int down = cur_down, tst = 0, target = -1, sx = cur_x, sy = cur_y, drag = -1, slot = -1, exiting = 0, scroll_to0 = 0;
-    float gdx = 0, gdy = 0, s0 = 0, vel = 0; double lt = t0, dn_t = t0 - 1000; int ly = sy;   /* dn_t: el toque que abrio la edicion ya es largo */
+    int down = embedded ? 0 : cur_down, tst = 0, target = -1, sx = cur_x, sy = cur_y, drag = -1, slot = -1, exiting = 0;
+    float gdx = 0, gdy = 0; double dn_t = t0 - 1000;                         /* dn_t: el toque que abrio la edicion ya es largo */
     if (press >= 0 && down) { tst = 1; target = press; }
     static double prof_t; static int prof_n; static double prof_acc;
     for (;;) {
         double t = now_ms(); float dt = (float)(t - tl); if (dt > 50) dt = 50; tl = t;
         struct pkt p; int prev = down;
-        while (read_pkt(&p, 0)) {}
+        while (read_pkt(&p, 0) && cur_down == prev && !fake_home_req) {}          /* all that arrived, up to a finger that comes down or leaves: that one gets a turn of its own */
         down = cur_down; int fx = cur_x, fy = cur_y;
         int topc = WG_TOP + (int)wg_shift - (int)wg_scroll;
-        float maxs = tot + WG_TOP + WG_ESH + 10 - H; if (maxs < 0) maxs = 0;
+        wg_ends(tot + WG_TOP + (exiting && !embedded ? 46 : WG_ESH + 10));          /* a widget that goes or comes moves the bottom */
         if (!exiting) {
-            if (down && !prev) { sx = fx; sy = fy; tst = 1; target = wg_edit_hit(fx, fy, -1); vel = 0; s0 = wg_scroll; ly = fy; lt = t; dn_t = t; }
+            if (down && !prev) { sx = fx; sy = fy; tst = 1; target = fl_moving(&wg_f) ? -2 : wg_edit_hit(fx, fy, -1); fl_press(&wg_f, fy); dn_t = t; }      /* on a page that moves it only stops it (-2) */
+            if (embedded && down && tst == 1 && ls_edge(sx, sy)) {
+                fl_stop(&wg_f); tst = 0; if (app_back_gesture(sx, sy) > 0) break;
+                down = cur_down; tl = now_ms(); continue;
+            }
             /* como en iOS: el widget se levanta al mantenerlo pulsado (350 ms); deslizar antes desplaza la pagina */
             if (down && tst == 1 && target >= 0 && t - dn_t >= 350 && abs(fx - sx) <= 8 && abs(fy - sy) <= 8) {
                 drag = target; slot = target; tst = 2;
                 gdx = sx - wg_it[drag].ax; gdy = sy - (topc + wg_it[drag].ay);
             }
-            if (down && tst == 1 && (abs(fx - sx) > 8 || abs(fy - sy) > 8)) {
-                if (sy >= YB(452) && sy - fy > 6) { exiting = 1; exit_t = t; }   /* gesto de inicio: salir */
+            if ((down || prev) && tst == 1 && (abs(fx - sx) > 8 || abs(fy - sy) > 8)) {
+                if (sy >= YB(452) && sy - fy > 6) {              /* gesto de inicio: salir */
+                    fl_stop(&wg_f); tst = 0;
+                    if (!embedded || sp_self < 0) { exiting = 1; exit_t = t; }
+                    else if (own_home_gesture(sx, sy, sp_self)) { gone = 1; break; }
+                    else { down = cur_down; tl = now_ms(); continue; }
+                }
                 else if (target >= 0 && t - dn_t >= 350) {     /* arrastrar el widget */
                     drag = target; slot = target; tst = 2;
                     gdx = sx - wg_it[drag].ax; gdy = sy - (topc + wg_it[drag].ay);
-                } else { tst = 3; s0 = wg_scroll; }
+                } else { tst = 3; fl_rebase(&wg_f, abs(fy - sy) > 8 ? sy + (fy > sy ? 8 : -8) : fy); }
             }
             if (down && tst == 2) {
                 struct witem *it = &wg_it[drag];
-                if (fy > H - 44) wg_scroll += 0.3f * dt; else if (fy < 84) wg_scroll -= 0.3f * dt;
-                if (wg_scroll < 0) wg_scroll = 0; if (wg_scroll > maxs) wg_scroll = maxs;
+                wg_f.pos += fy > H - 44 ? 0.3f * dt : fy < 84 ? -0.3f * dt : 0; ls_rest(&wg_f); wg_scroll = fl_px(&wg_f);
                 topc = WG_TOP + (int)wg_shift - (int)wg_scroll;
                 it->ax = fx - gdx; it->ay = fy - gdy - topc;
                 /* hueco mas cercano al centro del widget arrastrado (con histeresis) */
@@ -1709,11 +1757,9 @@ static void wg_edit(int press, int embedded)
                 }
                 if (bk != slot && best + 300 < cur) slot = bk;
             }
-            if (down && tst == 3) {
-                if (t > lt) { vel = 0.6f * vel + 0.4f * (fy - ly) / (float)(t - lt); ly = fy; lt = t; }
-                wg_scroll = s0 - (fy - sy); if (wg_scroll < 0) wg_scroll = 0; if (wg_scroll > maxs) wg_scroll = maxs;
-            }
+            if ((down || prev) && tst == 3) fl_drag(&wg_f, fy);
             if (!down && prev) {
+                if (wg_f.held) fl_lift(&wg_f);
                 if (tst == 2) {            /* soltar: el orden nuevo */
                     int n = 0, ord[WG_MAX]; struct witem tmp[WG_MAX];
                     for (int i = 0; i < wg_n; i++) if (i != drag) ord[n++] = i;
@@ -1721,17 +1767,19 @@ static void wg_edit(int press, int embedded)
                     for (int k = 0; k <= n; k++) tmp[k] = wg_it[ord[k]];
                     memcpy(wg_it, tmp, (n + 1) * sizeof tmp[0]);
                     drag = -1; slot = -1;
-                } else if (tst == 3) { if (t - lt > 60) vel = 0; }
+                }
                 else if (tst == 1) {
                     if (target <= -100) { int k = -100 - target; if (k < wg_n && !wg_it[k].rm) { wg_it[k].rm = 1; wg_it[k].rm_t = t; } }
                     else if (target == -10) {
                         int gt, gs;
-                        if (wg_gallery(&gt, &gs) && !wg_has(gt, gs) && wg_n < WG_MAX) {
+                        int gr = wg_gallery(&gt, &gs, embedded ? sp_self : -1);
+                        if (gr < 0) { gone = 1; break; }
+                        if (gr == 1 && !wg_has(gt, gs) && wg_n < WG_MAX) {
                             memmove(&wg_it[1], &wg_it[0], wg_n * sizeof wg_it[0]); wg_n++;
                             struct witem *it = &wg_it[0]; memset(it, 0, sizeof *it); it->type = gt; it->size = gs;
                             it->ax = WG_M; it->ay = 0; it->sc = 0.5f; it->al = 0;
                             wg_targets(-1, -1, tx, ty, &tot); wg_build(gt, gs, tx[0], WG_TOP + ty[0]);
-                            scroll_to0 = 1;
+                            fl_to(&wg_f, 0);
                         }
                         tl = now_ms(); down = cur_down;
                     }
@@ -1739,11 +1787,8 @@ static void wg_edit(int press, int embedded)
                 }
                 tst = 0;
             }
-            if (!down && tst == 0 && fabsf(vel) > 0.03f) {   /* inercia */
-                wg_scroll -= vel * dt; vel *= powf(0.9975f, dt);
-                if (wg_scroll < 0) { wg_scroll = 0; vel = 0; } if (wg_scroll > maxs) { wg_scroll = maxs; vel = 0; }
-            }
         }
+        fl_step(&wg_f); wg_scroll = fl_px(&wg_f);
         /* animacion: posiciones, quitar, aparecer, pildoras */
         wg_targets(drag, slot, tx, ty, &tot);
         float k = 1 - expf(-dt / 65.f);
@@ -1757,7 +1802,6 @@ static void wg_edit(int press, int embedded)
             memmove(&wg_it[i], &wg_it[i + 1], (wg_n - i - 1) * sizeof wg_it[0]); wg_n--;
             if (drag > i) drag--; if (slot > i) slot--; i--;
         }
-        if (scroll_to0) { wg_scroll += (0 - wg_scroll) * k; if (wg_scroll < 0.5f) { wg_scroll = 0; scroll_to0 = 0; } }
         if (exiting) {
             if (embedded) break;
             double e = ease_out((t - exit_t) / 240.0 > 1 ? 1 : (t - exit_t) / 240.0);
@@ -1775,15 +1819,23 @@ static void wg_edit(int press, int embedded)
         if (exiting && t - exit_t >= 240) break;
         /* (el cristal de los widgets movidos se rehace al salir: rehacerlo aqui costaria fotogramas) */
     }
-    wg_edit_on = 0; wg_shift = 0;
-    { float mx = wg_content_h() + WG_TOP - H; if (mx < 0) mx = 0; if (wg_scroll > mx) wg_scroll = mx; }
+    wg_edit_on = 0; wg_shift = 0; wg_seen = now_ms();              /* (a throw that was still going goes on in the page: wg_roll) */
+    if (wg_f.held) fl_stop(&wg_f);
     wg_free_unused();
     wg_cache_ok = 0;
     lconf_save();
+    return gone;
 }
 
-/* ------------------------------------------------------------------ galeria de widgets */
+/* ------------------------------------------------------------------ galeria de widgets
+ * A sheet, as in iOS: the list with a real thumbnail of each widget and, pushed over it, the page of one: its previews
+ * (one for each of its sizes, side by side), the sizes and "Añadir widget". Everything that moves in it is on a spring
+ * of its own or under the finger, all in one loop, so a touch is attended from the first frame. The sheet goes down with
+ * the finger by its head, by the page of a widget, or by the list if that was at its top (iOS); let go past a point, or
+ * thrown, it leaves. */
 #define GS_Y 40                              /* la hoja deja ver arriba la pagina oscurecida */
+#define GS_H (H - GS_Y)
+#define GS_BG rgb(28, 28, 30)
 #define GD_PREV 238                          /* detalle: centro de la vista previa (desde arriba de la hoja) */
 #define GD_SEG 346                           /* detalle: control de tamano */
 #define GD_ADD 390                           /* detalle: boton Anadir */
@@ -1806,181 +1858,208 @@ static void wg_x(uint16_t *d, int cx, int cy, int a)     /* boton de cerrar: cir
     wg_line(d, cx - 5, cy - 5, cx + 5, cy + 5, 2.4f, rgb(200, 200, 206), a); wg_line(d, cx - 5, cy + 5, cx + 5, cy - 5, 2.4f, rgb(200, 200, 206), a);
 }
 static void wg_chev(uint16_t *d, int x, int cy, uint16_t col) { wg_line(d, x + 8, cy - 8, x, cy, 3, col, 255); wg_line(d, x, cy, x + 8, cy + 8, 3, col, 255); }
-struct wg_gal { const uint16_t *bg; int top, view, sel, selsz, press, prev_ok; float ls, push; };
 #define GROW 78
 #define GLIST 64
+enum { GP_X = 100, GP_BACK, GP_ADD, GP_SEG };        /* what can be pressed, besides the rows of the list (0 ..) */
+struct wg_gal {
+    const uint16_t *bg;                  /* the page behind it */
+    struct spr o, push, pg, grip;        /* the sheet, px below its place; 0 the list, 1 the page of a widget; the preview in the middle; the pill of the sizes under the finger */
+    struct fling f;                      /* the list */
+    int sel, ns, szs[3], lit;            /* the widget of the page, its sizes; its row is still lit */
+    int press, was;                      /* under the finger, -1 nothing; where the sheet was drawn last */
+};
 static int wg_gal_sizes(int t, int *o) { int n = 0; for (int s = 0; s < 3; s++) if (wg_size_ok(t, s)) o[n++] = s; return n; }
-static void wg_gal_list(uint16_t *d, const struct wg_gal *g, int ox)
+static int wg_gal_sw(const struct wg_gal *g) { return g->ns == 3 ? 264 : 220; }      /* the control of the sizes */
+/* vista previa real (con datos) de un tamano: the sprite of the widget, that is there already if it is on the page */
+static int wg_gal_view(const struct wg_gal *g, int i)
 {
-    int top = g->top;
-    wg_cy0 = top + GLIST - 4; wg_cy1 = H;
+    if (i < 0 || i >= g->ns || wg_spr[g->sel][g->szs[i]].px) return 0;
+    const int sz = g->szs[i]; return wg_build(g->sel, sz, (W - wg_w(sz)) / 2, GS_Y + GD_PREV - wg_h(sz) / 2);
+}
+static void wg_gal_list(uint16_t *d, const struct wg_gal *g, int top, int ox)
+{
+    const int y0 = top + GLIST - 4, ls = fl_px(&g->f);
+    wg_cy0 = y0; wg_cy1 = H;
     for (int i = 0; i < WG_N; i++) {
-        int ry = top + GLIST + i * GROW - (int)g->ls;
-        if (ry + GROW < wg_cy0 || ry > H) continue;
-        if (g->press == i) for (int y = ry; y < ry + GROW; y++) { if (y < wg_cy0 || y >= H) continue; for (int x = 0; x < W; x++) { int X = x + ox; if (X >= 0 && X < W) d[y * W + X] = rgb(44, 44, 47); } }
-        if (wg_th_ok[i]) wg_blit_m(d, wg_th[i], WG_TH, wg_mask[3], WG_TH, WG_TH, 16 + ox, ry + 9, wg_cy0, 13);
-        else { for (int y = 0; y < WG_TH; y++) { int Y = ry + 9 + y; if (Y < wg_cy0 || Y >= H) continue; for (int x = 0; x < WG_TH; x++) { int a = wg_mask[3][y * WG_TH + x], X = 16 + ox + x; if (a && X >= 0 && X < W) d[Y * W + X] = mix565(rgb(58, 58, 62), d[Y * W + X], a); } } }
+        const int ry = top + GLIST + i * GROW - ls; if (ry + GROW <= y0 || ry >= H) continue;
+        const float u = i == g->press || (i == g->sel && g->lit) ? 1 : i == g->sel ? g->push.x : 0;      /* it goes out as its page leaves (iOS) */
+        if (u > 0) { const uint16_t c = mix565(rgb(58, 58, 60), GS_BG, (unsigned)(255 * (u > 1 ? 1 : u))); for (int y = ry < y0 ? y0 : ry; y < ry + GROW && y < H; y++) for (int x = 0; x < W; x++) d[y * W + x] = c; }
+        if (wg_th_ok[i]) wg_blit_m(d, wg_th[i], WG_TH, wg_mask[3], WG_TH, WG_TH, 16 + ox, ry + 9, y0, 13);
+        else { for (int y = 0; y < WG_TH; y++) { int Y = ry + 9 + y; if (Y < y0 || Y >= H) continue; for (int x = 0; x < WG_TH; x++) { int a = wg_mask[3][y * WG_TH + x], X = 16 + ox + x; if (a && X >= 0 && X < W) d[Y * W + X] = mix565(rgb(58, 58, 62), d[Y * W + X], a); } } }
         int tw = W - 90 - 36;
         wlb(d, 90 + ox, ry + 31, wgt(wg_name[i]), 16, 0xFFFF, tw, W_SEMI, WA_L);
         wt2(d, 90 + ox, ry + 50, wgt(wg_desc[i]), 12, C_SEC, tw, 15, WA_L, W_REG, 0);
-        wg_cy0 = top + GLIST - 4;
-        if (ry + 39 >= wg_cy0) { wg_line(d, W - 26 + ox, ry + 33, W - 21 + ox, ry + 39, 2, rgb(90, 90, 96), 255); wg_line(d, W - 21 + ox, ry + 39, W - 26 + ox, ry + 45, 2, rgb(90, 90, 96), 255); }
-        int sy = ry + GROW - 1; if (sy >= wg_cy0 && sy < H && i < WG_N - 1) for (int x = 90; x < W; x++) { int X = x + ox; if (X >= 0 && X < W) d[sy * W + X] = rgb(56, 56, 58); }
+        wg_line(d, W - 26 + ox, ry + 33, W - 21 + ox, ry + 39, 2, rgb(90, 90, 96), 255); wg_line(d, W - 21 + ox, ry + 39, W - 26 + ox, ry + 45, 2, rgb(90, 90, 96), 255);
+        int sy = ry + GROW - 1; if (sy >= y0 && sy < H && i < WG_N - 1) for (int x = 90; x < W; x++) { int X = x + ox; if (X >= 0 && X < W) d[sy * W + X] = rgb(56, 56, 58); }
     }
-    wg_cy0 = 0; wg_cy1 = H;
+    if (ls > 0 && y0 - 1 < H) { const uint16_t c = mix565(rgb(56, 56, 58), GS_BG, ls > 15 ? 255 : (unsigned)ls * 16); for (int x = 0; x < W; x++) d[(y0 - 1) * W + x] = c; }      /* the rows pass under the title */
+    wg_cy0 = 0;
     wlb(d, 16 + ox, top + 44, tr("Widgets"), 26, 0xFFFF, W - 80, W_BOLD, WA_L);
-    if (ox > -W + 40) wg_x(d, W - 30 + ox, top + 30, 255);
 }
-static void wg_gal_detail(uint16_t *d, const struct wg_gal *g, int ox)
+static void wg_gal_detail(uint16_t *d, const struct wg_gal *g, int top, int ox)
 {
-    int top = g->top, t = g->sel; if (t < 0) return;
+    const int t = g->sel, at = (int)g->pg.to; const uint16_t bc = g->press == GP_BACK ? dim565(C_BLUE, 15) : C_BLUE;
     wg_cy0 = top; wg_cy1 = H;
-    wg_chev(d, 14 + ox, top + 30, C_BLUE); wlb(d, 28 + ox, top + 36, tr("Widgets"), 16, C_BLUE, 120, W_REG, WA_L);
-    wg_x(d, W - 30 + ox, top + 30, 255);
+    wg_chev(d, 14 + ox, top + 30, bc); wlb(d, 28 + ox, top + 36, tr("Widgets"), 16, bc, 120, W_REG, WA_L);
     wlb(d, 20 + ox, top + 76, wgt(wg_name[t]), 22, 0xFFFF, W - 40, W_BOLD, WA_C);
     wrap_cw = W - 48; draw_wrapped(d, 24 + ox, top + 86, W - 48, wgt(wg_desc[t]), 13, C_SEC, 17, 1); wrap_cw = 0;
-    int sz = g->selsz, w = wg_w(sz), h = wg_h(sz), cy = top + GD_PREV;
-    if (g->prev_ok) {
-        if (sz == 2) wg_blit_xf(d, top, wg_scr, W, wg_mask[2], w, h, W / 2.f + ox, (float)cy, 0, GD_LSC, 255, (int)WG_R);
-        else wg_blit_m(d, wg_scr, W, wg_mask[sz], w, h, (W - w) / 2 + ox, cy - h / 2, top, (int)WG_R);
+    for (int i = 0; i < g->ns; i++) {
+        const int sz = g->szs[i], w = wg_w(sz), h = wg_h(sz); const uint16_t *px = wg_spr[t][sz].px; const float x = (i - g->pg.x) * W;
+        if (!px || fabsf(x) >= W || (ox && i != at)) continue;      /* (while the page itself moves, only the one it shows: the others would come out of it) */
+        if (sz == 2) wg_blit_xf(d, top, px, w, wg_mask[2], w, h, W / 2.f + ox + x, (float)(top + GD_PREV), 0, GD_LSC, 255, (int)WG_R);
+        else wg_blit_m(d, px, w, wg_mask[sz], w, h, (int)floorf((W - w) / 2.f + ox + x + .5f), top + GD_PREV - h / 2, top, (int)WG_R);
     }
-    /* tamano: control segmentado de iOS (los tamanos que tiene este widget) */
-    int szs[3], ns = wg_gal_sizes(t, szs), sel = 0; for (int i = 0; i < ns; i++) if (szs[i] == sz) sel = i;
+    /* tamano: control segmentado de iOS (los tamanos que tiene este widget); the pill goes with the previews */
     static const char *const nm[3] = { "Pequeño", "Mediano", "Grande" };
-    int sw = ns == 3 ? 264 : 220, sx = (W - sw) / 2 + ox, sy = top + GD_SEG, seg = sw / ns;
+    const int sw = wg_gal_sw(g), sx = (W - sw) / 2 + ox, sy = top + GD_SEG, seg = sw / g->ns, in = 2 + (int)(1.6f * sw_unit(g->grip.x) + .5f);
+    const float u = g->pg.x < 0 ? 0 : g->pg.x > g->ns - 1 ? g->ns - 1 : g->pg.x;
     fill_rrect(d, sx, sy, sw, 32, 9, rgb(52, 52, 56), 255);
-    fill_rrect(d, sx + 2 + sel * seg, sy + 2, seg - 4, 28, 7, rgb(99, 99, 102), 255);
-    for (int i = 0; i < ns; i++) wlb(d, sx + i * seg + 6, sy + 21, wgt(nm[szs[i]]), 13, 0xFFFF, seg - 12, i == sel ? W_SEMI : W_MED, WA_C);
-    int have = wg_has(t, sz), by = top + GD_ADD;
-    fill_rrect(d, 24 + ox, by, W - 48, 44, 22, have ? rgb(58, 58, 62) : C_BLUE, g->press == 100 ? 170 : 255);
+    fill_rrect(d, sx + (int)(u * seg + .5f) + in, sy + in, seg - 2 * in, 32 - 2 * in, 7, rgb(99, 99, 102), 255);
+    for (int i = 0; i < g->ns; i++) wlb(d, sx + i * seg + 6, sy + 21, wgt(nm[g->szs[i]]), 13, g->press == GP_SEG + i && i != at ? rgb(150, 150, 154) : 0xFFFF, seg - 12, i == at ? W_SEMI : W_MED, WA_C);
+    int have = wg_has(t, g->szs[at]), by = top + GD_ADD;
+    fill_rrect(d, 24 + ox, by, W - 48, 44, 22, have ? rgb(58, 58, 62) : C_BLUE, g->press == GP_ADD ? 170 : 255);
     if (have) wlb(d, 40 + ox, by + 28, tr("Ya añadido"), 16, C_SEC, W - 80, W_SEMI, WA_C);
     else {
         const char *l = tr("Añadir widget"); int lw = wg_tw(l, 16, W_SEMI); if (lw > W - 110) lw = W - 110; int x = (W - lw - 20) / 2 + ox;
         wg_plus(d, x + 6, by + 22, 255); wlb(d, x + 20, by + 28, l, 16, 0xFFFF, W - 110, W_SEMI, WA_L);
     }
-    wg_cy0 = 0; wg_cy1 = H;
 }
-static void wg_gal_frame(const struct wg_gal *g, float open)
+static void wg_gal_frame(struct wg_gal *g)
 {
-    int k = 32 - (int)(13 * open), top = g->top;
-    for (int y = 0; y < top && y < H; y++) for (int x = 0; x < W; x++) fr0[y * W + x] = dim565(g->bg[y * W + x], k);
-    if (top >= H) { present(); return; }
-    /* hoja con esquinas superiores redondeadas */
-    uint16_t sc = rgb(28, 28, 30);
-    for (int y = top; y < H; y++) {
-        uint16_t *row = fr0 + y * W; int r = y - top;
-        for (int x = 0; x < W; x++) row[x] = sc;
-        if (r < 14) for (int x = 0; x < 14; x++) { int a = wg_corner[r * 14 + x]; if (a < 255) {
-            row[x] = mix565(sc, dim565(g->bg[y * W + x], k), a); row[W - 1 - x] = mix565(sc, dim565(g->bg[y * W + W - 1 - x], k), a); } }
+    int top = GS_Y + (int)floorf(g->o.x + .5f), off = (int)(W * (1 - g->push.x) + .5f);      /* the first row of the sheet; the left edge of the page of the widget */
+    if (top < 4) top = 4; if (top > H) top = H; if (off < 0) off = 0; if (off > W) off = W;
+    const int k = 32 - (int)(13 * sw_unit(1 - g->o.x / GS_H) + .5f), still = top == GS_Y && g->was == top;
+    if (!still) dim_buf(fr0, g->bg, top * W, k);
+    g->was = top;
+    for (int i = top * W; i < W * H; i++) fr0[i] = GS_BG;
+    if (off > 0) wg_gal_list(fr0, g, top, -(W - off) / 3);
+    if (off < W) {
+        if (off > 0) for (int y = top; y < H; y++) {          /* the list goes a third of the way and darkens, as every page that is left behind */
+            uint16_t *r = fr0 + y * W; fs_dim(r, r, off, y, 22 + 10 * off / W);
+            for (int s = 1; s <= 6 && s <= off; s++) r[off - s] = dim565(r[off - s], 20 + s * 2);
+            for (int x = off; x < W; x++) r[x] = GS_BG;
+        }
+        wg_gal_detail(fr0, g, top, off);
     }
+    wg_cy0 = 0; wg_cy1 = H;
+    wg_x(fr0, W - 30, top + 30, 255); if (g->press == GP_X) fill_circle(fr0, W - 30, top + 30, 15, 0xFFFF, 50);      /* of both pages: it does not move with them */
     fill_rrect(fr0, W / 2 - 18, top + 6, 36, 5, 2.5f, rgb(90, 90, 96), 255);
-    int ox = -(int)(W * g->push);
-    if (g->push < 1) wg_gal_list(fr0, g, ox);
-    if (g->push > 0) wg_gal_detail(fr0, g, ox + W);
-    present();
+    for (int r = 0; r < 14 && top + r < H; r++) for (int x = 0; x < 14; x++) {      /* esquinas superiores redondeadas */
+        const int a = wg_corner[r * 14 + x], i = (top + r) * W + x, j = (top + r) * W + W - 1 - x; if (a == 255) continue;
+        fr0[i] = mix565(fr0[i], dim565(g->bg[i], k), a); fr0[j] = mix565(fr0[j], dim565(g->bg[j], k), a);
+    }
+    if (off == W) sb_draw(fr0, &g->f, top + GLIST, H, 0xFFFF);
+    if (still) present_rows(GS_Y, H); else present();
 }
-static void wg_gal_preview(struct wg_gal *g)      /* vista previa real (con datos) del tamano elegido */
+static int wg_gal_hit(const struct wg_gal *g, int x, int y)      /* (y from the top of the sheet) */
 {
-    int w = wg_w(g->selsz), h = wg_h(g->selsz);
-    wg_draw_scr(g->sel, g->selsz, (W - w) / 2, GS_Y + GD_PREV - h / 2); g->prev_ok = 1;
+    if (y < 0) return -1;
+    if (y >= 8 && y < 52 && x > W - 54) return GP_X;
+    if (g->push.to < .5f) { y += fl_px(&g->f) - GLIST; return y < 0 || y - fl_px(&g->f) < -4 || y >= WG_N * GROW ? -1 : y / GROW; }
+    if (y < 56 && x < 130) return GP_BACK;
+    const int sw = wg_gal_sw(g), sx = (W - sw) / 2, i = (x - sx) / (sw / g->ns);
+    if (y >= GD_SEG - 5 && y < GD_SEG + 37 && x >= sx && x < sx + sw) return GP_SEG + (i < g->ns ? i : g->ns - 1);
+    if (y >= GD_ADD && y < GD_ADD + 44 && x >= 24 && x < W - 24 && !wg_has(g->sel, g->szs[(int)g->pg.to])) return GP_ADD;
+    return -1;
 }
-/* galeria de widgets (hoja de iOS): lista con miniaturas reales -> detalle con vista previa,
- * tamano y "Añadir widget". Devuelve 1 con el elegido */
-static int wg_gallery(int *otype, int *osize)
+static void wg_gal_out(struct wg_gal *g, float v) { spr_kind(&g->o, .36f, 1); g->o.to = GS_H * 1.12f; g->o.v = v > 0 ? v : 0; }      /* down; it aims past the edge: its tail there would only be a wait */
+/* Returns 1 with the one chosen, 0 closed, -1 gone home with the swipe up (self: the app it is in, < 0 none) */
+static int wg_gallery(int *otype, int *osize, int self)
 {
     wg_masks_init();
     { uint8_t *m = wg_rrmask(28, 28, 14, 0); if (m) { for (int y = 0; y < 14; y++) memcpy(wg_corner + y * 14, m + y * 28, 14); free(m); } }
-    memcpy(img_base, fr0, HM_FRAME_BYTES);
-    struct wg_gal g = { img_base, H, 0, -1, 0, -1, 0, 0, 0 };
+    static struct wg_gal g; memset(&g, 0, sizeof g); memcpy(img_sheet, fr0, HM_FRAME_BYTES); have_under = 0;      /* (the gesture to go home uses the other pictures) */
+    g.bg = img_sheet; g.sel = g.press = g.was = -1; g.o = spr_make(GS_H, 0, .42f, 1); g.push = spr_make(0, 0, .40f, 1); g.pg = spr_make(0, 0, .38f, 1); g.grip = spr_make(0, 0, .28f, 1);
+    g.f.dim = GS_H - GLIST; g.f.hi = WG_N * GROW + 10 - g.f.dim; sb_flash(&g.f);
     for (int i = 0; i < WG_N; i++) wg_th_ok[i] = 0;
-    float maxs = GLIST + WG_N * GROW - (H - GS_Y) + 10; if (maxs < 0) maxs = 0;
-    int result = 0;
-    /* subir la hoja; las miniaturas se dibujan una por fotograma mientras sube */
-    double t0 = now_ms();
+    enum { UP, PRESS, LIST, SHEET, BACK, PAGES, SIZES, LOST } held = UP;      /* what the finger is doing */
+    struct fling tx = { .lo = -1e6f, .hi = 1e6f }, ty = tx;                  /* only its speed */
+    struct pkt p; int res = -2, hit = -1, caught = 0, atop = 0, from = 0, sx = 0, sy = 0, a0 = 0, need = 1, run = 0, quiet = 0; float g0 = 0; double last = now_ms() - 16, t0 = 0;
     for (;;) {
-        double e = ease_out((now_ms() - t0) / 300.0 > 1 ? 1 : (now_ms() - t0) / 300.0);
-        g.top = GS_Y + (int)((H - GS_Y) * (1 - e));
-        wg_gal_frame(&g, (float)e);
-        for (int i = 0; i < WG_N; i++) if (!wg_th_ok[i]) { wg_thumb(i); break; }
-        if (e >= 1) break;
-    }
-    struct pkt p; float vel = 0; int redraw = 1;
-    for (;;) {
-        int built = 0;
-        for (int i = 0; i < WG_N && g.view == 0; i++) if (!wg_th_ok[i]) { wg_thumb(i); built = 1; break; }
-        if (built || redraw) { wg_gal_frame(&g, 1); redraw = 0; }
-        if (!read_pkt(&p, built ? 0 : 300) || !p.down) continue;
-        redraw = 1;
-        int sx = p.x, sy = p.y, moved = 0, drag_down = 0; float s0 = g.ls; double lt = now_ms(); int ly = sy;
-        if (g.view == 0 && sy >= GS_Y + GLIST) g.press = (sy - GS_Y - GLIST + (int)g.ls) / GROW;
-        if (g.view == 1 && sy >= GS_Y + GD_ADD && sy < GS_Y + GD_ADD + 44 && abs(sx - W / 2) < W / 2 - 24 && !wg_has(g.sel, g.selsz)) g.press = 100;
-        if (g.press >= 0) wg_gal_frame(&g, 1);
-        while (cur_down && read_pkt(&p, 3000)) {   /* hasta soltar: una pausa del dedo no es un toque */
-            int dx = cur_x - sx, dy = cur_y - sy;
-            if (!moved && (abs(dx) > 8 || abs(dy) > 8)) { moved = 1; g.press = -1; drag_down = sy < GS_Y + 56 && dy > 0; }
-            if (!moved) continue;
-            if (drag_down) { g.top = GS_Y + (dy > 0 ? dy : 0); wg_gal_frame(&g, 1 - (g.top - GS_Y) / (float)(H - GS_Y)); continue; }
-            if (g.view == 0) {
-                double t = now_ms(); if (t > lt) { vel = 0.6f * vel + 0.4f * (cur_y - ly) / (float)(t - lt); ly = cur_y; lt = t; }
-                g.ls = s0 - dy; if (g.ls < 0) g.ls = 0; if (g.ls > maxs) g.ls = maxs; wg_gal_frame(&g, 1);
-            } else if (sx < BK_EDGE && dx > 0) { g.push = 1 - dx / (float)W; if (g.push < 0) g.push = 0; wg_gal_frame(&g, 1); }
-        }
-        int dx = cur_x - sx, dy = cur_y - sy;
-        if (drag_down) {
-            if (dy > 90) { result = 0; break; }
-            float from = g.top; double tb = now_ms();
-            for (;;) { double e = ease_out((now_ms() - tb) / 200.0 > 1 ? 1 : (now_ms() - tb) / 200.0); g.top = (int)(from + (GS_Y - from) * e); wg_gal_frame(&g, 1); if (e >= 1) break; }
+        const float dt = mo_dt(&last); int mv = fl_step(&g.f), made = 0;
+        if (held != SHEET && !(held == LIST && atop)) mv |= spr_tick(&g.o, dt, .5f);
+        if (held != BACK) mv |= spr_tick(&g.push, dt, .003f);
+        if (held != PAGES) mv |= spr_tick(&g.pg, dt, .003f);
+        mv |= spr_tick(&g.grip, dt, .02f); need |= run && !mv; run = mv;      /* (the turn in which a spring arrives has the last px) */
+        if (res != -2 && g.o.x >= GS_H) break;
+        const int list = g.push.x <= 0 && g.push.to == 0 && held != BACK;
+        if (list && g.sel >= 0) { g.sel = -1; wg_free_unused(); }          /* the list again: the previews have done their work */
+        /* what is still to be drawn, one per turn: the thumbnails, also while the sheet comes up; the other sizes of a widget, once its page is still */
+        for (int i = 0; i < WG_N && !made && res == -2; i++) if (!wg_th_ok[i]) { wg_thumb(i); made = need = 1; }
+        for (int i = 0; i < g.ns && !made && !mv && held == UP && g.push.to > 0; i++) made = wg_gal_view(&g, i);
+        if (mv || need) { wg_gal_frame(&g); need = 0; }
+        else if (list && sb_active(&g.f) && !sb_fade(fr0, &g.f)) wg_gal_frame(&g);
+        const int busy = mv || made, got = read_pkt(&p, busy ? 0 : held == PRESS && g.press < 0 && hit >= 0 ? 20 : list ? sb_wait(&g.f, 300) : 300);
+        if (!busy) last = now_ms() - 11;                                  /* what begins now moves in its first frame */
+        if (held == UP) {
+            if (!got || !p.down) continue;
+            if (res != -2) { spr_kind(&g.o, .18f, 1); continue; }         /* on its way out: it hurries */
+            const int back = g.push.to == 0 && g.push.x > 0;              /* the page of a widget is leaving: with little left it is put away at once */
+            if (back) { if (g.push.x < .3f) g.push.x = g.push.v = 0; else spr_kind(&g.push, .18f, 1); }
+            sx = p.x; sy = p.y; t0 = now_ms(); quiet = 0; held = PRESS; need = 1;
+            caught = g.push.to == 0 && fl_moving(&g.f) && sy >= GS_Y + GLIST;
+            hit = caught || (back && g.push.x > 0) ? -1 : wg_gal_hit(&g, sx, sy - GS_Y - (int)g.o.x);
+            if (hit >= GP_X) g.press = hit;                               /* a button at once; a row, when the finger rests on it */
+            if (hit == GP_SEG + (int)g.pg.to) g.grip.to = 1;
+            if (g.push.to == 0) fl_press(&g.f, sy);
+            fl_press(&tx, sx); fl_press(&ty, sy);
             continue;
         }
-        if (moved) {
-            if (g.view == 0) {   /* inercia */
-                if (now_ms() - lt > 60) vel = 0;
-                double tp = now_ms();
-                while (fabsf(vel) > 0.03f) {
-                    double t = now_ms(); float ddt = (float)(t - tp); tp = t; if (ddt > 40) ddt = 40;
-                    g.ls -= vel * ddt; vel *= powf(0.9975f, ddt);
-                    if (g.ls < 0) { g.ls = 0; vel = 0; } if (g.ls > maxs) { g.ls = maxs; vel = 0; }
-                    wg_gal_frame(&g, 1);
-                    struct pkt q; if (read_pkt(&q, 0) && q.down) { vel = 0; break; }
-                }
-                vel = 0;
-            } else if (sx < BK_EDGE) {   /* atras deslizando desde el borde */
-                float from = g.push, to = dx > 60 ? 0 : 1; double tb = now_ms();
-                for (;;) { double e = ease_out((now_ms() - tb) / 220.0 > 1 ? 1 : (now_ms() - tb) / 220.0); g.push = from + (to - from) * (float)e; wg_gal_frame(&g, 1); if (e >= 1) break; }
-                if (to == 0) g.view = 0;
-            } else if (abs(dx) > 40 && abs(dx) > abs(dy)) {   /* deslizar la vista previa: el tamano siguiente / anterior */
-                int szs[3], ns = wg_gal_sizes(g.sel, szs), cur = 0; for (int i = 0; i < ns; i++) if (szs[i] == g.selsz) cur = i;
-                int ni = cur + (dx < 0 ? 1 : -1); if (ni >= 0 && ni < ns) { g.selsz = szs[ni]; wg_gal_preview(&g); }
+        if (got) { while (cur_down && !fake_home_req && read_pkt(&p, 0)) {} fl_drag(&tx, cur_x); fl_drag(&ty, cur_y); quiet = 0; }
+        else if (!busy) quiet++;
+        const int up = !cur_down || (held > PRESS && quiet >= 14), dx = cur_x - sx, dy = cur_y - sy, page = g.push.to > .5f;      /* 4 s without a word: its lift was lost */
+        if (held == PRESS && (abs(dx) > 8 || abs(dy) > 8)) {
+            const int vert = abs(dy) >= abs(dx); g.press = -1; g.grip.to = 0; need = 1; held = LOST; a0 = vert ? sy + (dy > 0 ? 8 : -8) : sx + (dx > 0 ? 8 : -8);
+            if (vert && dy < 0 && sy >= YB(456)) {                        /* from the bar at the bottom: home, or out of the sheet */
+                if (self < 0) { res = 0; wg_gal_out(&g, 0); }
+                else { wg_gal_frame(&g); if (own_home_gesture(sx, sy, self)) { res = -1; break; } g.was = -1; }
             }
-            continue;
+            else if (vert && (page || sy < GS_Y + GLIST + (int)g.o.x)) { held = SHEET; g0 = g.o.x; }
+            else if (vert) { held = LIST; atop = !caught && g.f.pos <= g.f.lo + .5f; g0 = g.o.x; fl_rebase(&g.f, a0); }
+            else if (page && sx < BK_EDGE && dx > 0) { held = BACK; g.lit = 0; g0 = g.push.x; }
+            else if (page && hit >= GP_SEG) { held = SIZES; g.grip.to = 1; }
+            else if (page && g.ns > 1) { held = PAGES; from = (int)g.pg.to; g0 = g.pg.x; wg_gal_view(&g, from - 1); wg_gal_view(&g, from + 1); }
         }
-        int pr = g.press; g.press = -1;
-        if (sy >= GS_Y + 12 && sy < GS_Y + 50 && sx > W - 52) { result = 0; break; }   /* cerrar */
-        if (g.view == 0) {
-            if (pr >= 0 && pr < WG_N) {
-                g.sel = pr; int szs[3], ns = wg_gal_sizes(pr, szs); g.selsz = szs[0];
-                for (int i = 0; i < ns; i++) if (!wg_has(pr, szs[i])) { g.selsz = szs[i]; break; }
-                wg_gal_preview(&g);
-                double tb = now_ms(); g.view = 1;
-                for (;;) { double e = ease_out((now_ms() - tb) / 300.0 > 1 ? 1 : (now_ms() - tb) / 300.0); g.push = (float)e; wg_gal_frame(&g, 1); if (e >= 1) break; }
+        if (held == PRESS && !up && hit >= 0 && g.press < 0 && now_ms() - t0 >= 70) { g.press = hit; need = 1; }
+        if (got) switch (held) {
+        case LIST: { const float e = g0 + cur_y - a0; if (atop) { g.o.x = e > 0 ? e : 0; g.o.v = 0; } fl_drag(&g.f, !atop ? cur_y : e > 0 ? a0 : a0 + (int)e); need = 1; break; }
+        case SHEET: { const float e = g0 + cur_y - a0; g.o.x = e > 0 ? e : rb_give(e, 40); g.o.v = 0; need = 1; break; }
+        case BACK: g.push.x = sw_unit(g0 - (cur_x - a0) / (float)W); g.push.v = 0; need = 1; break;
+        case PAGES: {
+            const float e = g0 - (cur_x - a0) / (float)W, hi = g.ns - 1; const int i = (int)floorf(e + .5f);
+            g.pg.x = e < 0 ? rb_give(e * W, W) / W : e > hi ? hi + rb_give((e - hi) * W, W) / W : e; g.pg.v = 0; g.pg.to = i < 0 ? 0 : i > hi ? hi : i; need = 1; break; }
+        case SIZES: { const int i = (cur_x - (W - wg_gal_sw(&g)) / 2) * g.ns / wg_gal_sw(&g); wg_gal_view(&g, i); g.pg.to = i < 0 ? 0 : i >= g.ns ? g.ns - 1 : i; break; }
+        default: break;
+        }
+        if (!up) continue;
+        fl_lift(&tx); fl_lift(&ty); if (g.f.held) fl_lift(&g.f);
+        const float vx = -tx.vel * 1000, vy = -ty.vel * 1000;             /* px/s, to the right and down */
+        if (held == SHEET || (held == LIST && atop)) {
+            if (g.o.x > 0 && (g.o.x > 110 ? vy > -300 : vy > 500)) { res = 0; wg_gal_out(&g, vy); }
+            else if (g.o.x != 0) { spr_kind(&g.o, .42f, .86f); g.o.v = vy; spr_soft(&g.o, 14); }
+        }
+        else if (held == BACK) { g.push.v = -vx / W; g.push.to = g.push.x + .13f * g.push.v > .5f; }
+        else if (held == PAGES) {
+            const float v = -vx / W; int i = (int)floorf(g.pg.x + .15f * v + .5f); if (i > from + 1) i = from + 1; if (i < from - 1) i = from - 1;
+            g.pg.v = v; g.pg.to = i < 0 ? 0 : i >= g.ns ? g.ns - 1 : i;
+        }
+        else if (held == PRESS) {
+            if (hit == GP_X) { res = 0; wg_gal_out(&g, 0); }
+            else if (hit == GP_BACK) { g.push.to = 0; g.lit = 0; }
+            else if (hit == GP_ADD) { *otype = g.sel; *osize = g.szs[(int)g.pg.to]; res = 1; wg_gal_out(&g, 0); }
+            else if (hit >= GP_SEG) { wg_gal_view(&g, hit - GP_SEG); g.pg.to = hit - GP_SEG; }
+            else if (hit >= 0) {
+                int at = 0; g.sel = hit; g.ns = wg_gal_sizes(hit, g.szs); for (int i = g.ns - 1; i >= 0; i--) if (!wg_has(hit, g.szs[i])) at = i;      /* the first size that is not on the page */
+                g.pg.x = g.pg.to = at; g.pg.v = 0; wg_gal_view(&g, at); spr_kind(&g.push, .40f, 1); g.push.to = 1; g.lit = 1;
             }
-        } else {
-            int szs[3], ns = wg_gal_sizes(g.sel, szs), sw = ns == 3 ? 264 : 220, sx0 = (W - sw) / 2;
-            if (sy < GS_Y + 56 && sx < 130) {
-                double tb = now_ms();
-                for (;;) { double e = ease_out((now_ms() - tb) / 280.0 > 1 ? 1 : (now_ms() - tb) / 280.0); g.push = 1 - (float)e; wg_gal_frame(&g, 1); if (e >= 1) break; }
-                g.view = 0;
-            } else if (sy >= GS_Y + GD_SEG && sy < GS_Y + GD_SEG + 32 && sx >= sx0 && sx < sx0 + sw) {
-                int ns2 = szs[(sx - sx0) / (sw / ns) < ns ? (sx - sx0) / (sw / ns) : ns - 1]; if (ns2 != g.selsz) { g.selsz = ns2; wg_gal_preview(&g); }
-            } else if (pr == 100) { *otype = g.sel; *osize = g.selsz; result = 1; break; }
+            else if (sy < HM_SB_H && !page) fl_to(&g.f, 0);               /* the status bar: to the top */
         }
+        held = UP; g.press = -1; g.grip.to = 0; need = 1;
     }
-    /* bajar la hoja */
-    float from = g.top; double tb = now_ms();
-    for (;;) { double e = ease_out((now_ms() - tb) / 260.0 > 1 ? 1 : (now_ms() - tb) / 260.0); g.top = (int)(from + (H - from) * e); wg_gal_frame(&g, 1 - (float)e); if (e >= 1) break; }
-    drain_until_up();
+    wg_free_unused();
+    if (res >= 0) { memcpy(fr0, img_sheet, HM_FRAME_BYTES); present(); drain_until_up(); }
     have_under = 0;
-    return result;
+    return res;
 }
 
 /* ------------------------------------------------------------------ ajustes */
@@ -2017,10 +2096,10 @@ static const char *v_wg_count(void) { static char b[8]; snprintf(b, sizeof b, "%
 /* "Editar widgets" desde Ajustes: la pagina de widgets en edicion entra como una pagina mas */
 static void wg_edit_from_settings(void)
 {
-    memcpy(img_app, fr0, HM_FRAME_BYTES);            /* la pagina de ajustes (para volver) */
+    memcpy(img_under, fr0, HM_FRAME_BYTES); have_under = 0;       /* la pagina de ajustes, que se queda detras */
     wg_masks_init(); wg_snap(); wg_snap_ok = 1;
     short tx[WG_MAX], ty[WG_MAX];
-    float sv = wg_scroll; wg_scroll = 0;
+    ls_zero(&wg_f); wg_scroll = 0;
     wg_targets(-1, -1, tx, ty, 0);
     for (int i = 0; i < wg_n; i++) {
         struct witem *it = &wg_it[i]; it->ax = tx[i]; it->ay = ty[i]; it->sc = it->al = 1; it->rm = 0;
@@ -2028,54 +2107,49 @@ static void wg_edit_from_settings(void)
     }
     wg_shift = WG_ESH; wg_t0 = now_ms();
     wg_edit_frame(img_base, wg_t0, 1, -1);
-    fs_transition(img_app, img_base, 1, 0);
-    drain_until_up();
-    wg_edit(-1, 1);
-    memcpy(img_base, fr0, HM_FRAME_BYTES);
-    fs_transition(img_base, img_app, -1, 0);
-    drain_until_up();
-    (void)sv; wg_scroll = 0; home_prev_ok = 0;
+    fs_transition(img_under, img_base, 1, 0);
+    const int gone = wg_edit(-1, 1);
+    ls_zero(&wg_f); wg_scroll = 0; home_prev_ok = 0;
+    if (gone) { sp_gone = 1; return; }
+    memcpy(img_under, fr0, HM_FRAME_BYTES); have_under = 0; sp_pop = 1;      /* the page below shows this one going (as every page of Settings) */
 }
 
-static void animate_scroll_to(int page);
+static void home_go(int page, float v);
 static void *wg_pc_th(void *a) { long k = (long)a; if (k == 0) pc_prev(); else if (k == 1) pc_toggle_or_replay(); else pc_next(); return 0; }
 /* toque con la pagina de widgets en pantalla (desde launcher_touch) */
+/* the status bar tapped */
+static void widgets_top(void) { if (wg_f.pos > 0) { fl_to(&wg_f, 0); launcher_present(); } }
 static void widgets_touch(struct pkt *p)
 {
-    int sx = p->x, sy = p->y, moved = 0, horiz = 0; float s0 = wg_scroll, vel = 0, vy = 0; double t0 = now_ms(), lt = t0; int lx = sx, ly = sy;
-    int btn, k = wg_hit(sx, sy, &btn);
-    if (k >= 0) { wg_press = k; wg_press_btn = btn; launcher_present(); }
+    int sx = p->x, sy = p->y, moved = 0, horiz = 0; double t0 = now_ms();
+    const int caught = fl_moving(&wg_f); fl_press(&wg_f, sy);      /* on a page that moves the finger only stops it */
+    struct fling fx = { .lo = -1e6f, .hi = 1e6f }; fl_press(&fx, sx);      /* only the speed sideways */
+    int btn = -1, k = caught ? -1 : wg_hit(sx, sy, &btn);
     for (;;) {
-        int got = read_pkt(p, 30); double t = now_ms();
-        if ((got && !p->down) || !cur_down) break;
-        int dx = cur_x - sx, dy = cur_y - sy;
-        if (!moved && (abs(dx) > 10 || abs(dy) > 10)) { moved = 1; horiz = abs(dx) > abs(dy); if (wg_press >= 0) { wg_press = -1; launcher_present(); } }
-        if (t > lt) { vel = 0.6f * vel + 0.4f * (cur_x - lx) / (float)(t - lt); vy = 0.6f * vy + 0.4f * (cur_y - ly) / (float)(t - lt); lx = cur_x; ly = cur_y; lt = t; }
-        if (!moved && t - t0 > 500 && k != -2) { wg_press = -1; wg_edit(k, 0); launcher_present(); return; }   /* pulsacion larga: editar */
-        if (!got) continue;
-        if (moved && horiz) { float s = -W - dx; if (s > 0) s = 0; if (s < -W - 40) s = -W - 40 + (s + W + 40) / 3; V.scroll = s; launcher_present(); }
-        else if (moved) { float mx = wg_content_h() + WG_TOP - H; if (mx < 0) mx = 0; wg_scrolling = 1; wg_scroll = s0 - dy; if (wg_scroll < 0) wg_scroll = 0; if (wg_scroll > mx) wg_scroll = mx; launcher_present(); }
-    }
-    if (moved && horiz) {
-        wg_scrolling = 0;
-        if (cur_x - sx < -70 || vel < -0.35f) { widgets_on = 0; animate_scroll_to(0); }
-        else { animate_scroll_to(-1); }
-        return;
-    }
-    if (moved) {   /* inercia de iOS */
-        float mx = wg_content_h() + WG_TOP - H; if (mx < 0) mx = 0;
-        if (now_ms() - lt > 60) vy = 0;
-        double tp = now_ms();
-        while (fabsf(vy) > 0.03f) {
-            double t = now_ms(); float dt = (float)(t - tp); tp = t; if (dt > 40) dt = 40;
-            wg_scroll -= vy * dt; vy *= powf(0.9975f, dt);
-            if (wg_scroll < 0) { wg_scroll = 0; vy = 0; } if (wg_scroll > mx) { wg_scroll = mx; vy = 0; }
-            launcher_present();
-            struct pkt q; if (read_pkt(&q, 0) && q.down) break;
+        int got = read_pkt(p, wg_f.mode ? 0 : 20); while (got && p->down && !fake_home_req && read_pkt(p, 0)) {}      /* only the last point counts for the picture */
+        double t = now_ms(); int dx = cur_x - sx, dy = cur_y - sy;
+        if (!moved && (abs(dx) > 10 || abs(dy) > 10)) {
+            moved = 1; horiz = abs(dx) > abs(dy);
+            if (horiz) fl_stop(&wg_f); else { wg_drag = 1; fl_rebase(&wg_f, sy + (dy > 0 ? 10 : -10)); }      /* sideways, a bounce that was going goes on by itself */
+            if (wg_press >= 0) { wg_press = -1; launcher_present(); }
         }
-        wg_scrolling = 0; launcher_present();
+        if (moved && !horiz) fl_drag(&wg_f, cur_y);
+        if (got) fl_drag(&fx, cur_x);
+        if (!cur_down) break;
+        if (!moved && k >= 0 && wg_press < 0 && t - t0 > 70) { wg_press = k; wg_press_btn = btn; launcher_present(); }      /* not at once: a page that begins to scroll does not flash */
+        if (!moved && !caught && t - t0 > 500 && k != -2) { wg_press = -1; wg_edit(k, 0); launcher_present(); return; }   /* pulsacion larga: editar */
+        if (moved && horiz && got) { float s = -W - dx; if (s > 0) s = 0; if (s < -W) s = -W + rb_give(s + W, W); V.scroll = s; }
+        if (moved && (got || wg_f.mode)) launcher_present();
+    }
+    wg_seen = now_ms();
+    if (moved && horiz) {
+        fl_lift(&fx); home_go(cur_x - sx < -70 || fx.vel > 0.35f ? 0 : -1, fx.vel * 1000);      /* the main loop goes on with it */
+        launcher_present();
         return;
     }
+    fl_lift(&wg_f); wg_drag = 0;
+    if (moved || caught) { launcher_present(); return; }       /* the main loop goes on with the throw (wg_roll) */
+    if (k >= 0 && wg_press < 0) { wg_press = k; wg_press_btn = btn; launcher_present(); msleep(40); }      /* a quick tap: it is seen for an instant */
     wg_press = -1;
     if (k == -2) { wg_edit(-1, 0); launcher_present(); return; }
     if (k < 0) { launcher_present(); return; }
@@ -2086,18 +2160,21 @@ static void widgets_touch(struct pkt *p)
         pthread_t th; if (!pthread_create(&th, 0, wg_pc_th, (void *)(long)act)) pthread_detach(th);
         wg_fresh = 1; launcher_present(); return;
     }
-    short xs[WG_MAX], ys[WG_MAX]; wg_layout_items(xs, ys);
-    int ix = xs[k] + 20, iy = WG_TOP - (int)wg_scroll + ys[k] + 20;
     const char *id = 0;
     switch (type) {
     case WG_NOW: id = "nowplaying"; break;
     case WG_STORAGE: id = "files"; break;
     case WG_LIB: case WG_NEW: case WG_LISTEN: case WG_MIX: id = "music"; break;
-    case WG_BATT: case WG_POWER: id = "settings"; settings_start = SET_POWER; break;   /* Bateria y energia, no la raiz */
+    case WG_BATT: id = "settings"; settings_start = WDs.nhp || WDs.nhps ? SET_BUDS : SET_POWER; break;   /* con auriculares, su pagina */
+    case WG_POWER: id = "settings"; settings_start = SET_POWER; break;   /* Bateria y energia, no la raiz */
     }
     int a = id ? app_by_id(id) : -1;
     if (a < 0) { launcher_present(); return; }
-    if (apps[a].act == ACT_FILES) { launch_app(a, ix, iy); return; }      /* apps propias: se vuelve a los widgets */
-    widgets_on = 0; V.scroll = cur_page * W; launch_app(a, ix, iy);
+    /* the app opens out of its widget, over this page (Now Playing: its sheet comes up), and closes into its icon (app_zoom) */
+    short xs[WG_MAX], ys[WG_MAX]; wg_layout_items(xs, ys);
+    win_src.pic = sp->px; win_src.w = wg_w(wg_it[k].size); win_src.h = wg_h(wg_it[k].size); win_src.r = WG_R;
+    win_src.x = xs[k]; win_src.y = WG_TOP - (int)wg_scroll + ys[k];
+    launch_app(a, W / 2 - L.icon / 2, H / 2 - L.icon / 2);
+    win_src.pic = 0;
 }
 #endif /* WG_RENDER_ONLY */

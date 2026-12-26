@@ -1,0 +1,68 @@
+# the page of widgets: pulled past the top and let go, pushed past the bottom, thrown to the end, caught in flight
+# (it only stops), back to the icons in the middle of a bounce, a tap, and its edit mode with the same scroll
+wait 300
+down 60 300
+move 270 306 120
+up
+wait 900
+shot 01_widgets
+rec tirar
+down 160 200
+move 160 380 260
+wait 200
+up
+wait 900
+stop
+rec lanzar
+down 160 400
+move 160 120 90
+up
+wait 1500
+stop
+shot 02_fondo
+rec empujar
+down 160 300
+move 160 130 200
+wait 200
+up
+wait 900
+stop
+rec parar
+down 160 150
+move 160 420 80
+up
+wait 60
+down 160 300
+wait 700
+up
+wait 500
+stop
+shot 03_parada
+rec rebote_lado
+down 160 200
+move 160 440 90
+up
+wait 120
+down 260 300
+move 90 306 110
+up
+wait 900
+stop
+shot 04_iconos
+down 60 300
+move 270 306 120
+up
+wait 900
+shot 05_otra_vez
+rec rebote_vuelve
+down 160 200
+move 160 440 90
+up
+wait 120
+down 200 300
+move 150 303 120
+wait 200
+up
+wait 900
+stop
+shot 06_sigue_aqui

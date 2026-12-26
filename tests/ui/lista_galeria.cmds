@@ -1,0 +1,95 @@
+# the gallery of widgets (a sheet): up, pulled down a little and back, its list thrown to the end and past it, a row,
+# the previews with the finger, the sizes by a tap and by sliding along them, back with the finger, added
+wait 300
+down 60 300
+move 270 306 120
+up
+wait 900
+down 90 110
+wait 700
+up
+wait 500
+rec sube
+tap 36 48
+wait 900
+stop
+shot 01_lista
+rec tira_hoja
+down 160 200
+move 160 270 200
+wait 150
+up
+wait 700
+stop
+rec lanzar
+down 160 400
+move 160 200 70
+up
+wait 1500
+stop
+shot 02_fondo
+rec empujar
+down 160 400
+move 160 200 200
+wait 100
+up
+wait 800
+stop
+rec arriba
+tap 160 10
+wait 900
+stop
+rec fila
+down 160 220
+wait 40
+up
+wait 900
+stop
+shot 03_detalle
+rec vistas
+down 220 270
+move 90 274 160
+up
+wait 700
+down 220 270
+move 90 274 160
+up
+wait 700
+stop
+shot 04_vista
+rec tamanos
+tap 90 402
+wait 700
+down 90 402
+move 240 404 400
+wait 200
+up
+wait 500
+stop
+shot 05_tamano
+rec atras_no
+down 8 250
+move 90 254 200
+wait 100
+move 40 254 150
+up
+wait 700
+stop
+rec atras
+down 8 250
+move 200 254 140
+up
+wait 800
+stop
+shot 06_lista
+tap 160 300
+wait 800
+shot 07_otro
+rec anadir
+down 160 450
+wait 120
+shot 08_pulsado
+up
+wait 1200
+stop
+shot 09_anadido

@@ -1,0 +1,17 @@
+# After an action the menu is started again: it reopens where it was and shows the result.
+use all
+use card
+decision boot
+[state]
+note=Diseño del inicio restablecido.|Home layout reset.
+note_cls=ok
+[pos]
+0||repair|0
+7||layout|0
+[keys]
+expect repair layout
+shot 67-reparar-tras-una-accion
+key prev
+expect main repair
+key up 4
+key play

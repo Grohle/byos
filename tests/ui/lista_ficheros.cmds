@@ -1,0 +1,90 @@
+# Files: its window, the short root pulled down, a long folder (thrown, caught, thrown to its end, pulled past the top), back with the row lit, the status bar
+# SIM_FILES needs usr/data/hibymod/archivos with a folder of 60 files, one with texts and one with pictures
+wait 300
+rec 01_abrir
+tap 124 74
+wait 900
+stop
+shot 01_raiz
+rec 02_raiz_corta
+down 160 300
+move 160 430 220
+wait 120
+up
+wait 700
+stop
+rec 03_entrar
+tap 160 200
+wait 900
+stop
+shot 03_en_el_hiby
+rec 04_carpeta
+tap 160 118
+wait 900
+stop
+shot 04_muchos
+rec 05_lanzar
+down 160 400
+move 160 200 90
+up
+wait 250
+down 160 300
+wait 200
+up
+wait 300
+stop
+shot 05_parada
+rec 06_al_final
+down 160 420
+move 160 100 70
+up
+wait 200
+down 160 420
+move 160 100 70
+up
+wait 200
+down 160 420
+move 160 100 70
+up
+wait 2200
+stop
+shot 06_final
+rec 07_arriba
+tap 160 12
+wait 1200
+stop
+shot 07_arriba
+rec 08_pasado
+down 160 150
+move 160 330 200
+wait 150
+shot 08_pasado
+up
+wait 700
+stop
+rec 09_a_medias
+down 160 420
+move 160 150 160
+wait 200
+up
+wait 300
+stop
+shot 09_a_medias
+rec 10_volver_gesto
+down 4 300
+move 150 306 160
+up
+wait 900
+stop
+shot 10_padre
+rec 11_otra_vez
+tap 160 118
+wait 900
+stop
+rec 12_cerrar
+down 160 474
+move 160 200 180
+up
+wait 900
+stop
+shot 12_inicio

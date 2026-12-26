@@ -9,19 +9,20 @@ enum { RH_ST = 100, RH_STAR, RH_TAB, RH_NAV, RH_GENRE, RH_CTRY, RH_ADD, RH_OWNMO
 #define RA_SRH 60                /* fila de la pagina de fuentes */
 
 static int ra_stack[4], ra_sp, ra_ch[RG_N], ra_editing, ra_tab;
-static float ra_pos[RG_N], ra_vel, ra_edit_e;       /* ra_edit_e: 0 = cabecera normal, 1 = buscando */
+static struct fling ra_f[RG_N]; static float ra_edit_e;       /* desplazamiento de cada pagina; ra_edit_e: 0 = cabecera normal, 1 = buscando */
 static char ra_q[96], ra_q_sent[96]; static double ra_q_typed, ra_tab_t0;
 static int ra_clip0, ra_clip1;                      /* ventana de la lista (las zonas tactiles se recortan a ella) */
 
 /* ------------------------------------------------------------------ medidas */
-static float ra_hdr_c(void) { float p = ra_pos[RG_ROOT]; if (p < 0) p = 0; if (p > 46) p = 46; return p * (1 - ra_edit_e); }   /* el titulo grande se recoge al bajar */
+static float ra_hdr_c(void) { float p = ra_f[RG_ROOT].pos; if (p < 0) p = 0; if (p > 46) p = 46; return p * (1 - ra_edit_e); }   /* el titulo grande se recoge al bajar */
+static float ra_over(void) { int p = fl_px(&ra_f[RG_ROOT]); return p < 0 ? -p * (1 - ra_edit_e) : 0; }   /* pulled past its top: the head goes down with the list (iOS) */
 /* el buscador sube solo de 82 a 66 al recogerse: arriba queda la barra con el titulo pequeno
  * (iOS); antes subia hasta 36 y no dejaba sitio a ningun titulo */
-static int ra_bar_y(void) { float y0 = 82 - ra_hdr_c() * 16 / 46; return (int)(y0 + (36 - y0) * ra_edit_e); }
+static int ra_bar_y(void) { float y0 = 82 - ra_hdr_c() * 16 / 46 + ra_over(); return (int)(y0 + (36 - y0) * ra_edit_e); }
 static int ra_hdr_bot(void) { return ra_bar_y() + 44 + (int)(42 * (1 - ra_edit_e)); }
 static int ra_bottom(void) { return ra_np.have ? RA_MINI_TOP : H; }
 static int ra_top0(int pg) { return pg == RG_ROOT ? 80 + (int)(88 * (1 - ra_edit_e)) : 74; }
-static float ra_maxpos(int pg) { float m = (float)(ra_ch[pg] - (ra_bottom() - ra_top0(pg))); return m > 0 ? m : 0; }
+static struct fling *ra_lim(int pg) { float dim = (float)(ra_bottom() - ra_top0(pg)); return ls_ends(&ra_f[pg], 0, ra_ch[pg] - dim, dim); }
 
 static void ra_hit(int x0, int y0, int x1, int y1, int kind, int idx)
 {
@@ -134,7 +135,7 @@ static void ra_row(uint16_t *d, int y, const struct ra_station *s, int id)
     draw_text(d, 68, y + 26, s->name, 15, cur ? FMC_BLUE : 0xFFFF, W - 68 - 52, 30, H);
     char b[160]; int x = 68;
     ra_qlabel(s, b, sizeof b);
-    if (b[0] && y + 34 >= 30 && y + 51 < H) x += fm_badge(d, 68, y + 34, b, 0) + 6;
+    if (b[0]) x += fm_badge(d, 68, y + 34, b, 0) + 6;
     ra_sub(s, b, sizeof b); if (!b[0]) ra_url_host(s->url, b, sizeof b);
     draw_text(d, x, y + 47, b, 12, FMC_GREY, W - 52 - x, 30, H);
     if (own) fm_glyph_more(d, W - 28, y + 30, fm_pressed(RH_OWNMORE, id) ? rgb(5, 66, 128) : FMC_BLUE);
@@ -148,7 +149,7 @@ static int ra_rows(uint16_t *d, int y, const struct ra_list *l, int slot)
 {
     int y0 = y;
     for (int i = 0; i < l->n; i++, y += RA_RH) ra_row(d, y, &l->it[i], (slot << 16) | i);
-    if (l->state == 1) { if (y + 30 > ra_clip0 && y + 44 < H) fm_spinner_at(d, W / 2, y + 34); y += 70; }
+    if (l->state == 1) { if (y + 44 > ra_clip0 && y + 24 < H) fm_spinner_at(d, W / 2, y + 34); y += 70; }
     else if (l->state == 3) {
         ra_center(d, y + 44, l->err == RSE_NOTLIST ? tr("No es una lista de emisoras") : tr("No se pudo cargar"), 15, FMC_GREY);
         const char *t = tr("Reintentar"); int w = tw_n(t, 15, -1);
@@ -295,24 +296,24 @@ static void ra_seg(uint16_t *d, int y, float a)
 }
 static void ra_render_root(uint16_t *d)
 {
-    float e = ra_edit_e, pos = ra_pos[RG_ROOT], c = ra_hdr_c();
+    float e = ra_edit_e, c = ra_hdr_c(); int pos = fl_px(&ra_f[RG_ROOT]);
     for (int i = 30 * W; i < W * H; i++) d[i] = 0;
-    int hb = ra_hdr_bot(), by = ra_bar_y(), y0 = ra_top0(RG_ROOT) - (int)pos, y = y0;
+    int hb = ra_hdr_bot(), by = ra_bar_y(), y0 = ra_top0(RG_ROOT) - pos, y = y0;
     ra_clip0 = hb; ra_clip1 = ra_bottom();
-    if (e > 0.5f) y += ra_draw_search(d, y); else if (ra_tab == 0) y += ra_draw_favs(d, y); else y += ra_draw_explore(d, y);
+    if (e > 0.5f && (ra_editing || ra_q[0])) y += ra_draw_search(d, y); else if (ra_tab == 0) y += ra_draw_favs(d, y); else y += ra_draw_explore(d, y);
     ra_ch[RG_ROOT] = y - y0 + 16;
 
     /* cabecera, encima de la lista */
     for (int yy = 30; yy < hb && yy < H; yy++) memset(d + yy * W, 0, W * 2);
-    float ta = (1 - e) * (1 - c / 30); if (ta < 0) ta = 0;
-    int tby = 72 - (int)c - (int)(40 * e);                      /* linea base del titulo grande */
-    if (ta > 0.02f && tby - 22 >= 30) draw_text(d, 16, tby, tr("Radio"), 28, mix565(0xFFFF, 0, (unsigned)(255 * ta)), W - 32, 30, H);
+    int tby = 72 - (int)c - (int)(40 * e) + (int)ra_over();     /* linea base del titulo grande */
+    float ta = (tby - 53) / 19.f; if (ta > 1) ta = 1;            /* it is gone before it gets to the status bar */
+    if (ta > 0.02f) draw_text(d, 16, tby, tr("Radio"), 28, mix565(0xFFFF, 0, (unsigned)(255 * ta)), W - 32, 30, H);
     /* al recogerse, el titulo pequeno centrado en la barra (como Musica e iOS): antes no quedaba
      * ningun titulo y el grande se metia bajo la barra de estado (revisor, 12-11) */
     float ia = (1 - e) * (c - 18) / 22.f; if (ia > 1) ia = 1;
     if (ia > 0.02f) { const char *t = tr("Radio"); int tw = tw_n(t, 17, -1); draw_text(d, (W - tw) / 2, 54, t, 17, mix565(0xFFFF, 0, (unsigned)(255 * ia)), W - 32, 30, H); }
     fm_chrome_status(d);
-    int bx1 = W - 16 - (int)(70 * e);
+    int bx1 = W - 16 - (int)(fm_cancel_w() * e);
     fill_rrect(d, 16, by, bx1 - 16, 36, 10, FMC_FIELD, 255);
     fm_glyph_search(d, 32, by + 18, FMC_GREY);
     if (ra_q[0]) draw_text(d, 46, by + 24, ra_q, 16, 0xFFFF, bx1 - 46 - 34, 0, H);
@@ -334,9 +335,9 @@ static void ra_render_root(uint16_t *d)
 }
 static void ra_render_list(uint16_t *d)
 {
-    const struct ra_list *l = &ra_ls[1]; float pos = ra_pos[RG_LIST];
+    const struct ra_list *l = &ra_ls[1]; int pos = fl_px(&ra_f[RG_LIST]);
     for (int i = 30 * W; i < W * H; i++) d[i] = 0;
-    int y0 = 74 - (int)pos, y = y0;
+    int y0 = 74 - pos, y = y0;
     ra_clip0 = 74; ra_clip1 = ra_bottom();
     int tsz = 28; while (tsz > 20 && tw_n(l->title, tsz, -1) > W - 32) tsz -= 2;   /* un titulo largo encoge antes de cortarse */
     draw_text(d, 16, y + 34, l->title, tsz, 0xFFFF, W - 32, 30, H); y += 52;
@@ -349,15 +350,15 @@ static void ra_render_list(uint16_t *d)
     }
     ra_ch[RG_LIST] = y - y0 + 16;
     fm_chrome_status(d);
-    fm_navbar(d, ra_sp > 0 && ra_stack[ra_sp - 1] == RG_SRCS && ra_stack[ra_sp] == RG_LIST ? tr("Fuentes") : tr("Radio"), l->title, pos > 44 ? 1 : pos > 24 ? (pos - 24) / 20 : 0);
+    fm_navbar(d, ra_sp > 0 && ra_stack[ra_sp - 1] == RG_SRCS && ra_stack[ra_sp] == RG_LIST ? tr("Fuentes") : tr("Radio"), l->title, pos > 44 ? 1 : pos > 24 ? (pos - 24) / 20.f : 0);
     ra_mini(d);
     draw_toast(d);
 }
 static void ra_render_ctry(uint16_t *d)
 {
-    float pos = ra_pos[RG_CTRY];
+    int pos = fl_px(&ra_f[RG_CTRY]);
     for (int i = 30 * W; i < W * H; i++) d[i] = 0;
-    int y0 = 74 - (int)pos, y = y0;
+    int y0 = 74 - pos, y = y0;
     ra_clip0 = 74; ra_clip1 = ra_bottom();
     draw_text(d, 16, y + 34, tr("País"), 28, 0xFFFF, W - 32, 30, H); y += 52;
     for (int i = 0; i < ra_nct; i++, y += 44) {
@@ -371,7 +372,7 @@ static void ra_render_ctry(uint16_t *d)
         fm_hline(d, 16, W, y + 43, FMC_SEP);
         ra_hit(0, y, W, y + 44, RH_CTRY, i);
     }
-    if (ra_ct_state == 1) { if (y + 44 < H) fm_spinner_at(d, W / 2, y + 34); y += 70; }
+    if (ra_ct_state == 1) { if (y + 24 < H) fm_spinner_at(d, W / 2, y + 34); y += 70; }
     else if (ra_ct_state == 3) {
         ra_center(d, y + 44, tr("No se pudo cargar"), 15, FMC_GREY);
         const char *t = tr("Reintentar"); int w = tw_n(t, 15, -1);
@@ -381,7 +382,7 @@ static void ra_render_ctry(uint16_t *d)
     }
     ra_ch[RG_CTRY] = y - y0 + 16;
     fm_chrome_status(d);
-    fm_navbar(d, tr("Radio"), tr("País"), pos > 44 ? 1 : pos > 24 ? (pos - 24) / 20 : 0);
+    fm_navbar(d, tr("Radio"), tr("País"), pos > 44 ? 1 : pos > 24 ? (pos - 24) / 20.f : 0);
     ra_mini(d);
     draw_toast(d);
 }
@@ -421,12 +422,11 @@ static void ra_src_status(const struct ra_src *s, char *o, int n, int *warn)
     ra_count(s->n, c, sizeof c);
     snprintf(o, n, "%s · %s", c, s->type == RSRC_M3U ? "M3U" : s->type == RSRC_PLS ? "PLS" : "JSON");
 }
-static int ra_srcs_top(void) { return 74 - (int)ra_pos[RG_SRCS] + 52; }
 static void ra_render_srcs(uint16_t *d)
 {
-    float pos = ra_pos[RG_SRCS];
+    int pos = fl_px(&ra_f[RG_SRCS]);
     for (int i = 30 * W; i < W * H; i++) d[i] = 0;
-    int y0 = 74 - (int)pos, y = y0;
+    int y0 = 74 - pos, y = y0;
     ra_clip0 = 74; ra_clip1 = ra_bottom();
     draw_text(d, 16, y + 34, tr("Fuentes"), 28, 0xFFFF, W - 32, 30, H); y += 52;
     int full = ra_sr.n >= RA_MAXSRC;
@@ -441,7 +441,7 @@ static void ra_render_srcs(uint16_t *d)
         char st[200]; int warn; ra_src_status(s, st, sizeof st, &warn);
         draw_text(d, 72, ry + 45, st, 12, warn ? rgb(255, 159, 10) : FMC_GREY, W - 72 - 84, 30, H);
         if (s->busy) fm_spinner_at(d, W - 92, ry + 30);
-        sp_switch(d, W - 16 - 12 - 51, ry + 15, s->on ? 1.f : 0.f, 0);
+        fm_switch(d, W - 16 - 12 - 51, ry + 15, &s->on);
         fm_hline(d, 72, W - 16, ry + RA_SRH - 1, FMC_SEP);
         ra_hit(16, ry, W - 16 - 72, ry + RA_SRH, RH_SRCROW, i);
         ra_hit(W - 16 - 72, ry, W - 16, ry + RA_SRH, RH_SRCSW, i);
@@ -457,7 +457,7 @@ static void ra_render_srcs(uint16_t *d)
     y += draw_wrapped(0, 32, y, W - 64, tr("RA_SRC_HELP"), 12, 0, 16, 0) + 16;
     ra_ch[RG_SRCS] = y - y0 + 16;
     fm_chrome_status(d);
-    fm_navbar(d, tr("Radio"), tr("Fuentes"), pos > 44 ? 1 : pos > 24 ? (pos - 24) / 20 : 0);
+    fm_navbar(d, tr("Radio"), tr("Fuentes"), pos > 44 ? 1 : pos > 24 ? (pos - 24) / 20.f : 0);
     ra_mini(d);
     draw_toast(d);
 }
@@ -472,4 +472,9 @@ static void ra_render_page(uint16_t *d, int pg, int rec)
     }
     fm_rec = keep;
 }
-static void ra_render(void) { ra_render_page(fr0, ra_stack[ra_sp], 1); if (ra_editing) kb_draw(fr0, -1); }
+static int ra_top(int pg) { return pg == RG_ROOT ? ra_hdr_bot() : 74; }        /* first row of the list that is seen now */
+static void ra_render(void)
+{
+    int pg = ra_stack[ra_sp]; ra_render_page(fr0, pg, 1);
+    if (ra_editing) kb_draw(fr0, -1); else sb_draw(fr0, ra_lim(pg), ra_top(pg), ra_bottom(), 0xFFFF);
+}

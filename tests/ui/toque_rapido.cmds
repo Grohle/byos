@@ -1,0 +1,89 @@
+# a finger that comes down and goes up within one frame ("down" and "up" with nothing between): on a card of the app switcher, on
+# a button of an alert (while it still opens, and at rest), on a row of a sheet and on its Cancel, and on the "..." menu of Now
+# Playing (an option, and outside). Every one of them must do what a slower tap does.
+wait 300
+tap 195 90
+wait 1200
+down 160 476
+move 175 330 260
+wait 700
+up
+wait 900
+rec multitarea
+down 160 260
+up
+wait 1200
+stop
+shot 01_app_otra_vez
+down 160 476
+move 166 200 150
+up
+wait 1500
+tap 53 74
+wait 3200
+tap 160 434
+wait 1000
+tap 266 200
+wait 60
+rec aviso_abriendose
+down 90 300
+up
+wait 900
+stop
+shot 02_aviso_cancelado
+tap 266 200
+wait 900
+rec aviso_quieto
+down 90 300
+up
+wait 900
+stop
+shot 03_aviso_cancelado
+tap 40 62
+wait 900
+tap 160 390
+wait 1000
+down 160 420
+move 160 100 80
+up
+wait 2200
+tap 160 444
+wait 1000
+tap 160 270
+wait 100
+rec hoja_cancelar
+down 160 446
+up
+wait 1000
+stop
+shot 04_hoja_cancelada
+tap 160 270
+wait 900
+rec hoja_fuera
+down 160 120
+up
+wait 900
+stop
+shot 05_hoja_fuera
+down 160 476
+move 166 200 150
+up
+wait 1500
+tap 160 419
+wait 1200
+tap 280 317
+wait 800
+rec menu_fuera
+down 300 120
+up
+wait 700
+stop
+shot 06_sin_menu
+tap 280 317
+wait 60
+rec menu_abriendose
+down 300 60
+up
+wait 900
+stop
+shot 07_sin_menu

@@ -1,12 +1,10 @@
 /* libpop.inc.c - aviso del sistema "Actualizando la biblioteca" (iOS), en lugar del dialogo negro
- * a pantalla completa de HiBy. Lo presenta syspop.inc.c: sube
+ * a pantalla completa de HiBy. Lo presenta syspop.inc.c como la tarjeta de los auriculares: sube
  * desde abajo sobre cualquier pantalla y se queda mientras dure el escaneo (st->lib_scan, lo vigila
- * la libreria); al acabar dice "Biblioteca actualizada" 2,5 s y se va. La X lo cierra (el escaneo
- * sigue) y ese escaneo ya no lo vuelve a mostrar.
- * API para syspop: lib_popup_needed() / _ack() / _dismiss() / _draw(d, progress) / _hit(x, y, p) /
- * _expired(). */
+ * la libreria); al acabar dice "Biblioteca actualizada" 2,5 s y se va (tocarla entonces abre Musica).
+ * La X o empujarla hacia abajo la cierran (el escaneo sigue) y ese escaneo ya no la vuelve a mostrar;
+ * si la quita un aviso mas urgente, vuelve despues. No estorba: el inicio y las apps siguen usandose. */
 #define LP_H 92
-#define LP_W (W - 16)
 static uint32_t lp_seq_dismissed = 0xffffffffu, lp_seq_shown = 0xffffffffu;
 static double lp_t0, lp_done_t, lp_force_t;
 static int lp_saw_scan;
@@ -22,7 +20,8 @@ static int lib_popup_needed(void)
 static void lib_popup_ack(void)
 {
     lp_force_t = 0; lp_seq_shown = st->lib_scan_seq; lp_saw_scan = st->lib_scan;
-    lp_t0 = now_ms(); lp_done_t = 0;
+    static uint32_t of; if (!lp_t0 || of != lp_seq_shown || !lp_saw_scan) { of = lp_seq_shown; lp_t0 = now_ms(); }      /* back after another notice: it goes on counting */
+    lp_done_t = 0;
 }
 static void lib_popup_dismiss(void)
 {
@@ -36,52 +35,38 @@ static int lib_popup_expired(void)
     if (!lp_done_t) lp_done_t = now_ms();
     return now_ms() - lp_done_t > 2500;
 }
-static int lp_top(float progress) { return H - (int)((LP_H + 8) * progress); }
-static void lib_popup_draw(uint16_t *d, float progress)
+static void lib_popup_again(void) { lp_seq_shown = 0xffffffffu; }
+static int lib_over(void)
 {
-    if (progress <= 0) return;
-    if (progress > 1) progress = 1;
-    int k = (int)(10 * progress);                               /* lo de detras se oscurece un poco */
-    if (k > 0) for (int p = 30 * W; p < W * H; p++) d[p] = dim565(d[p], 32 - k);
-    int top = lp_top(progress), x0 = 8;
-    fill_rrect(d, x0, top, LP_W, LP_H, 24, rgb(30, 30, 33), 255);
-    int done = lp_done_t > 0;
-    /* icono de Musica */
-    int a = app_by_id("music");
-    if (a >= 0) blit_scaled(d, &apps[a].icon[2], x0 + 16, top + 16, 44, 44, 255);
-    const char *t1 = done ? tr("Biblioteca actualizada") : tr("Actualizando la biblioteca");
-    draw_text(d, x0 + 74, top + 34, t1, 16, 0xFFFF, LP_W - 74 - 44, 0, H);
-    char sub[64];
-    if (done) snprintf(sub, sizeof sub, "%s", tr("Ya puedes verla en Música"));
-    else { int s = (int)((now_ms() - lp_t0) / 1000); snprintf(sub, sizeof sub, "%s · %d s", tr("Buscando música nueva"), s); }
-    draw_text(d, x0 + 74, top + 55, sub, 13, rgb(152, 152, 159), LP_W - 74 - 44, 0, H);
-    /* barra: indeterminada mientras escanea (un tramo que recorre la pista), llena al acabar */
-    int bx = x0 + 74, bw = LP_W - 74 - 20, by = top + 70;
-    fill_rrect(d, bx, by, bw, 4, 2, rgb(58, 58, 62), 255);
-    if (done) fill_rrect(d, bx, by, bw, 4, 2, rgb(48, 209, 88), 255);
-    else {
-        double ph = fmod((now_ms() - lp_t0) / 1400.0, 1.0);
-        int sw = bw / 3, sx = bx - sw + (int)((bw + sw) * ph);
-        int a0 = sx < bx ? bx : sx, a1 = sx + sw > bx + bw ? bx + bw : sx + sw;
-        if (a1 > a0) fill_rrect(d, a0, by, a1 - a0, 4, 2, rgb(10, 132, 255), 255);
-    }
-    /* cerrar (X) */
-    int cx = x0 + LP_W - 24, cy = top + 22;
-    fill_circle(d, cx, cy, 11, rgb(58, 58, 62), 255);
-    /* mientras sube desde abajo la tarjeta empieza fuera de la pantalla: solo las filas visibles
-     * (sin esto escribia tras el bufer: SIGSEGV del shell al mostrarse, 12-11) */
-    /* trazo de 2 px (el "xmark" de iOS va en negrita; de 1 px ademas desaparecia en la grabacion a
-     * media resolucion segun la fila en que cayera mientras la tarjeta se movia) */
-    for (int i = -4; i <= 4; i++) {
-        int y = cy + i; if (y < 0 || y >= H) continue;
-        for (int w = 0; w < 2; w++) { d[y * W + cx + i + w] = rgb(200, 200, 206); d[y * W + cx - i + w] = rgb(200, 200, 206); }
-    }
+    static int was; if (lib_popup_expired()) return -1;
+    int done = lp_done_t > 0; if (done == was) return 0;
+    was = done; return 1;
 }
-/* 1 = cerrar, 2 = tarjeta, 0 = fuera */
-static int lib_popup_hit(int x, int y, float progress)
+static void lib_size(struct gcard *c) { c->w = W - 16; c->h = LP_H; c->r = 30; }
+static void lib_paint(uint16_t *d, const struct gcard *c)
 {
-    int top = lp_top(progress);
-    if (y < top || y > top + LP_H || x < 8 || x > 8 + LP_W) return 0;
-    if (x > 8 + LP_W - 50 && y < top + 46) return 1;
-    return 2;
+    const int x = c->x + 80, y = c->y, w = c->w - 80 - 46, done = lp_done_t > 0;
+    int a = app_by_id("music"); if (a >= 0) blit_scaled(d, &apps[a].icon[2], c->x + 18, y + 22, 48, 48, 255);
+    const char *t = done ? tr("Biblioteca actualizada") : tr("Actualizando la biblioteca");
+    text_bold(d, x, y + 37, t, text_fit(t, 16, w), 0xFFFF, w);
+    if (done) draw_text(d, x, y + 57, tr("Ya puedes verla en Música"), 13, CARD_SUB, w + 30, 0, H);
+    fill_rrect(d, x, y + 70, c->w - 80 - 24, 5, 2.5f, done ? rgb(48, 209, 88) : 0xFFFF, done ? 255 : 46);
+    card_cross(d, c->x + c->w - 27, y + 27);
+}
+static int lib_live(uint16_t *d, const struct gcard *c)      /* the seconds, and a stretch that runs along the bar */
+{
+    if (lp_done_t > 0) return 0;
+    double t = now_ms(); const int x = c->x + 80, bw = c->w - 80 - 24; char sub[80];
+    int s = (int)((t - lp_t0) / 1000); snprintf(sub, sizeof sub, s < 60 ? "%s · %d s" : "%s · %d:%02d", tr("Buscando música nueva"), s < 60 ? s : s / 60, s % 60);
+    draw_text(d, x, c->y + 57, sub, text_fit(sub, 13, bw), CARD_SUB, bw, 0, H);
+    double p = fmod((t - lp_t0) / 1500.0, 1.0); p = p * p * (3 - 2 * p);
+    int sw = bw / 3, sx = x - sw + (int)((bw + sw) * p), a = sx < x ? x : sx, b = sx + sw > x + bw ? x + bw : sx + sw;
+    if (b - a >= 5) fill_rrect(d, a, c->y + 70, b - a, 5, 2.5f, rgb(10, 132, 255), 255);
+    return 45;
+}
+static int lib_tap(int x, int y)
+{
+    if (x > W - 16 - 54 && y < 54) return 1;
+    if (lp_done_t > 0) { sp_go(-1); return 1; }
+    return sp_cap;                                       /* over a HiBy screen, any touch gives it back */
 }

@@ -1,0 +1,15 @@
+main boot
+main hiby
+main kernel
+main rom
+main repair
+main status
+main log
+main status
+main repair
+main rom
+main kernel
+main hiby
+main boot
+leave-boot -
+= boot

@@ -43,157 +43,297 @@ static void open_cc(void)
     inj_swipe(160, 3, 160, 330, 8, 180);
 }
 
-/* ------------------------------------------------------------------ reproductor desde un borde */
-/* la hoja entra por el lado del gesto siguiendo al dedo: dir 1 derecha, 2 izquierda, 3 arriba */
+/* ------------------------------------------------------------------ one page over another
+ * The page of the player (ours and HiBy's) on its way in or out, from any side: in one piece, with round corners that
+ * go as it gets to its place, over a page that goes back a little: smaller, darker, rounded. The status bar belongs to
+ * neither: its icons stay at the top while the pages pass under them. Past its place (the bounce of a spring) the last
+ * row of the page goes on: there is never a gap. Shown with win_present(); the last frame, the page itself, with present(). */
+#define PGV_R 28.f                        /* its corners on the way */
+#define PGV_BACK .06f                     /* how much smaller what is behind gets, */
+#define PGV_DIM 13                        /* and how much darker, of 32 */
+#define PGV_ROWS (HM_SB_H + 2)
+static void mu_statusbar_body(uint16_t *d);              /* music.inc.c */
+static struct { uint16_t *px; uint32_t h[2], gen; double t; uint8_t bar[2], light[2]; } pgv;      /* px: the icons of the bar on black, and the first rows of both pages without them */
+static int pgv_black(const uint16_t *s) { int b = 0, n = 0; for (int y = 1; y < HM_SB_H; y += 3) for (int x = 2; x < W; x += 6) { n++; b += s[y * W + x] < 0x0841; } return b * 100 >= n * 70; }
+static int pgv_load(void)
+{
+    if (!pgv.px) { if (!(pgv.px = lazy_alloc((void **)&pgv.px, 3 * PGV_ROWS * W * 2, 1))) return 0; pgv.h[0] = pgv.h[1] = 0; pgv.t = 0; }
+    sbl_sample();
+    double t = now_ms(); if (pgv.t > 0 && pgv.gen == sbl_gen && t - pgv.t < 3000) return 1;
+    pgv.gen = sbl_gen; pgv.t = t;
+    mu_statusbar_body(pgv.px);
+    if (!pgv_black(pgv.px)) { const uint16_t *s = sb_source(); if (pgv_black(s)) memcpy(pgv.px, s, HM_SB_H * W * 2); else memset(pgv.px, 0, HM_SB_H * W * 2); }
+    buds_sb_draw(pgv.px);
+    return 1;
+}
+/* the first rows of a page without the icons that are painted in them: across each icon, from what is at its left to what
+ * is at its right (i: 0 the page behind, 1 the one that moves) */
+static const uint16_t *pgv_strip(int i, const uint16_t *page)
+{
+    uint16_t *s = pgv.px + (i + 1) * PGV_ROWS * W; uint32_t h = sbl_hash(page);
+    for (int x = 0; x < W; x += 8) h = (h ^ page[(HM_SB_H + 1) * W + x]) * 16777619u;      /* (that row gives the colour of the bar) */
+    if (h == pgv.h[i]) return s;
+    pgv.h[i] = h; memcpy(s, page, PGV_ROWS * W * 2); statusbar_tint(s);
+    int ink = 0, seen = 0, dark = 0;
+    for (int y = 0; y < HM_SB_H; y++) {
+        const uint16_t *ic = pgv.px + y * W; uint16_t *r = s + y * W;
+        for (int x = 0; x < W; x++) {
+            if (!ic[x]) continue;
+            int a = x > 0 ? x - 1 : 0, b = x + 1; while (b < W && (ic[b] || (b + 1 < W && ic[b + 1]))) b++;
+            if (b < W) b++;
+            uint16_t l = r[a > 0 ? a - 1 : b < W ? b : W - 1], q = r[b < W ? b : a > 0 ? a - 1 : 0];
+            for (int k = a; k < b; k++) {
+                uint16_t m = mix565(q, l, (unsigned)((k - a + 1) * 255 / (b - a + 1)));
+                if ((ic[k] >> 5 & 63) > 40) { int e = lum(r[k]) - lum(m); ink++; if (abs(e) > 30) { seen++; dark += e < 0; } }
+                r[k] = m;
+            }
+            x = b;
+        }
+    }
+    pgv.bar[i] = seen * 2 >= ink && ink; pgv.light[i] = dark * 2 > seen;
+    if (!pgv.bar[i]) { memcpy(s, page, PGV_ROWS * W * 2); statusbar_tint(s); }      /* a page without the bar */
+    return s;
+}
+/* the icons over columns [xa, xb) of a finished frame, k of 32 of them; dark: over a light page */
+static void pgv_icons(uint16_t *d, int xa, int xb, int k, int dark)
+{
+    if (k <= 0) return;
+    for (int y = 0; y < HM_SB_H; y++) {
+        const uint16_t *ic = pgv.px + y * W; uint16_t *o = d + y * W;
+        for (int x = xa; x < xb; x++) {
+            uint16_t p = ic[x]; if (!p) continue; if (k < 32) p = dim565(p, k);
+            unsigned r = p >> 11, g = p >> 5 & 63, b = p & 31, a = r * 2 > g ? r * 2 : g; if (b * 2 > a) a = b * 2;
+            uint16_t q = o[x]; unsigned n = 63 - a, R = (q >> 11) * n / 63, G = (q >> 5 & 63) * n / 63, B = (q & 31) * n / 63;
+            if (!dark) { R += r; G += g; B += b; if (R > 31) R = 31; if (G > 63) G = 63; if (B > 31) B = 31; }
+            o[x] = (uint16_t)(R << 11 | G << 5 | B);
+        }
+    }
+}
+/* two pages side by side (files.inc.c fs_slide_frame): their first rows without the icons (0: both have the player's black bar, which
+ * present() colours), and the icons over the finished frame, where the second page begins at column x */
+static int pgv_pair(const uint16_t *a, const uint16_t *b, const uint16_t **sa, const uint16_t **sb)
+{
+    if ((pgv_black(a) && pgv_black(b)) || !pgv_load()) return 0;
+    *sa = pgv_strip(0, a); *sb = pgv_strip(1, b);
+    return 1;
+}
+static void pgv_pair_icons(uint16_t *d, int x) { pgv_icons(d, 0, x, 32 * pgv.bar[0], pgv.light[0]); pgv_icons(d, x, W, 32 * pgv.bar[1], pgv.light[1]); }
+/* what is behind, s of its size and k of 32 of its light: only the part that is seen, columns [x0, x1) and rows [y0, y1) */
+static void pgv_back(uint16_t *d, const uint16_t *page, const uint16_t *bar, float s, int k, int x0, int x1, int y0, int y1)
+{
+    if (x0 < 0) x0 = 0; if (x1 > W) x1 = W; if (y0 < 0) y0 = 0; if (y1 > H) y1 = H;
+    if (x0 >= x1 || y0 >= y1) return;
+    if (s > .9985f) { for (int y = y0; y < y1; y++) dim_buf(d + y * W + x0, (y < HM_SB_H && bar ? bar : page) + y * W + x0, x1 - x0, k); return; }
+    for (int y = y0; y < y1; y++) memset(d + y * W + x0, 0, (size_t)(x1 - x0) * 2);
+    float r = (1 - s) * 420; if (r > 24) r = 24;
+    int a = x0 > 0 ? (int)((x0 - W / 2.f) / s + W / 2.f) - 30 : 0, b = x1 < W ? (int)((x1 - W / 2.f) / s + W / 2.f) + 30 : W;      /* 30: its other corners stay under the page that moves */
+    if (a < 0) a = 0; if (b > W) b = W; a &= ~1; b = (b + 1) & ~1; if (b > W) b = W;
+    if (bar) { layer_top = HM_SB_H; layer_bar = bar; layer_bark = 0; }
+    layer_blit(d, page, a, 0, b - a, H, r / s, W / 2.f + ((a + b) / 2.f - W / 2.f) * s, H / 2.f, s, s, k * 255 / 32, 0, y0, y1);
+    layer_top = 0; layer_bar = 0;
+}
+/* the lit edge of the page that moves, l of 255: the light comes from above and from the left (gl_light) */
+static void pgv_rim(uint16_t *d, int from, int dx, int dy, float r, float l)
+{
+    static const signed char N[5][2] = { { 0, 0 }, { -1, 0 }, { 1, 0 }, { 0, 1 }, { 0, -1 } };
+    const int rc = (int)ceilf(r), nx = N[from][0], ny = N[from][1]; int e = (int)(gl_light(nx, ny) * l);
+    if (ny) { int y = ny < 0 ? dy : dy + H - 1; if (y >= 0 && y < H) for (int x = rc; x < W - rc; x++) d[y * W + x] = gl_lit(d[y * W + x], e); }
+    else { int x = nx < 0 ? dx : dx + W - 1; if (x >= 0 && x < W) for (int y = rc; y < H - rc; y++) d[y * W + x] = gl_lit(d[y * W + x], e); }
+    for (int j = 0; j < rc; j++) for (int i = 0; i < rc; i++) {
+        float vx = r - (i + .5f), vy = r - (j + .5f), q = sqrtf(vx * vx + vy * vy), z = r - q; if (z < -.5f || z > 1.75f) continue;
+        float c = (z < 0 ? .5f + z : z < .75f ? 1 : 1.75f - z) * l;
+        for (int m = 0; m < 2; m++) {                    /* the two corners of that edge */
+            int fx = nx ? nx : m ? 1 : -1, fy = ny ? ny : m ? 1 : -1, x = fx < 0 ? dx + i : dx + W - 1 - i, y = fy < 0 ? dy + j : dy + H - 1 - j;
+            if (x < 0 || x >= W || y < 0 || y >= H) continue;
+            d[y * W + x] = gl_lit(d[y * W + x], (int)(gl_light(fx * vx / q, fy * vy / q) * c));
+        }
+    }
+}
+/* a frame: `sheet` at px from its place (< 0: past it), corners r; `under` behind it, s of its size and k of 32 of its light */
+static void cover_frame(uint16_t *d, const uint16_t *under, const uint16_t *sheet, int from, float at, float s, int k, float r)
+{
+    const int side = from == PGV_RIGHT || from == PGV_LEFT, lim = side ? W : H, ok = pgv_load(); int off = (int)floorf(at + .5f);
+    if (off > lim) off = lim;
+    const int dx = from == PGV_RIGHT ? off : from == PGV_LEFT ? -off : 0, dy = from == PGV_BOTTOM ? off : from == PGV_TOP ? -off : 0;
+    const uint16_t *b0 = ok && off > 0 ? pgv_strip(0, under) : 0, *b1 = ok && off < lim ? pgv_strip(1, sheet) : sheet;
+    if (off > 0) {
+        int m = (int)ceilf(r) + 1, x0 = 0, x1 = W, y0 = 0, y1 = H;
+        if (from == PGV_RIGHT) x1 = dx + m; else if (from == PGV_LEFT) x0 = W + dx - m; else if (from == PGV_TOP) y0 = H + dy - m; else y1 = dy + m;
+        pgv_back(d, under, b0, s, k, x0, x1, y0, y1);
+        if (off < lim) {
+            const int sh = 24; float v = r / PGV_R; if (v > 1) v = 1;
+            if (r >= 1) glass_shadow(d, dx, side ? -sh / 4 : dy, W, H, r, sh, 9, side ? 0 : from == PGV_TOP ? H + dy - m : 0, side || from == PGV_TOP ? H : dy + m);
+            if (dy + HM_SB_H > 0) layer_blit(d, b1, 0, 0, W, H, r, dx + W / 2.f, dy + H / 2.f, 1, 1, 255, 0, dy, dy + HM_SB_H);
+            layer_blit(d, sheet, 0, 0, W, H, r, dx + W / 2.f, dy + H / 2.f, 1, 1, 255, 0, dy + HM_SB_H, H);
+            if (r >= 2) pgv_rim(d, from, dx, dy, r, 78 * v);
+        }
+    } else for (int y = 0; y < H; y++) {                 /* in its place, or past it */
+        int v = y - dy; if (v < 0) v = 0; if (v > H - 1) v = H - 1;
+        const uint16_t *q = (v < HM_SB_H ? b1 : sheet) + v * W; uint16_t *o = d + y * W;
+        if (dx >= 0) { memcpy(o + dx, q, (size_t)(W - dx) * 2); for (int x = 0; x < dx; x++) o[x] = q[0]; }
+        else { memcpy(o, q - dx, (size_t)(W + dx) * 2); for (int x = W + dx; x < W; x++) o[x] = q[W - 1]; }
+    }
+    if (!ok) return;
+    /* the bar: of the page that is behind it; if only one of the two has it, it comes and goes with that page */
+    float u = off <= 0 ? 1 : 1 - (float)off / lim; int kb = pgv.bar[0] == pgv.bar[1] || off <= 0 ? 32 * pgv.bar[1] : (int)(32 * (pgv.bar[1] ? u : 1 - u));
+    if (off >= lim) kb = 32 * pgv.bar[0];
+    int xm = from == PGV_RIGHT ? dx : from == PGV_LEFT ? W + dx : off > 0 && from == PGV_BOTTOM && off > HM_SB_H / 2 ? W : 0; if (xm > W) xm = W; if (xm < 0) xm = 0;
+    int dk0 = pgv.light[0] && s > .975f, dk1 = pgv.light[1];      /* (a page that has gone back leaves black at the top) */
+    if (from == PGV_LEFT) { pgv_icons(d, 0, xm, kb, dk1); pgv_icons(d, xm, W, kb, dk0); } else { pgv_icons(d, 0, xm, kb, dk0); pgv_icons(d, xm, W, kb, dk1); }
+}
+
+/* the usual frame: everything comes out of how far the page is on its way of span px */
+static void cover_at(uint16_t *d, const uint16_t *under, const uint16_t *sheet, int from, float at, int span)
+{
+    float u = 1 - at / span, r = at / 2; if (u < 0) u = 0; if (u > 1) u = 1; if (r < 0) r = 0; if (r > PGV_R) r = PGV_R;
+    cover_frame(d, under, sheet, from, at, 1 - PGV_BACK * u, 32 - (int)(PGV_DIM * u + .5f), r);
+}
+/* a page that comes in without the one behind it moving: that one only gets darker, k of 32 (cc.inc.c own_top_gesture: from
+ * the top, dy < 0; a spring of theirs may take it past its place; books.inc.c) */
+static void compose_from(uint16_t *dst, const uint16_t *under, const uint16_t *sheet, int from, int at, int k)
+{
+    float r = at / 2.f; if (r < 0) r = 0; if (r > PGV_R) r = PGV_R;
+    cover_frame(dst, under, sheet, from, at < -20 ? -20 : at, 1, k < 0 ? 0 : k > 32 ? 32 : k, r);
+}
 static void compose_slide(uint16_t *dst, const uint16_t *under, const uint16_t *sheet, int dx, int dy, int k)
 {
-    for (int y = 0; y < H; y++) {
-        uint16_t *d = dst + y * W; const uint16_t *u = under + y * W;
-        int sy = y - dy;
-        if (sy < 0 || sy >= H) { for (int x = 0; x < W; x++) d[x] = dim565(u[x], k); continue; }
-        const uint16_t *s = sheet + sy * W;
-        for (int x = 0; x < W; x++) { int sx = x - dx; d[x] = (sx >= 0 && sx < W) ? s[sx] : dim565(u[x], k); }
-    }
-    /* sombra en el borde de la hoja */
-    if (dx > 0) for (int y = 0; y < H; y++) for (int s = 1; s <= 6 && dx - s >= 0; s++) dst[y * W + dx - s] = dim565(dst[y * W + dx - s], 20 + s * 2);
-    if (dx < 0) for (int y = 0; y < H; y++) for (int s = 0; s < 6 && W + dx + s < W; s++) dst[y * W + W + dx + s] = dim565(dst[y * W + W + dx + s], 20 + s * 2);
-    if (dy < 0) for (int s = 0; s < 6 && H + dy + s < H; s++) for (int x = 0; x < W; x++) dst[(H + dy + s) * W + x] = dim565(dst[(H + dy + s) * W + x], 20 + s * 2);
+    if (dx) compose_from(dst, under, sheet, dx > 0 ? PGV_RIGHT : PGV_LEFT, abs(dx), k); else compose_from(dst, under, sheet, PGV_TOP, -dy, k);
 }
-static int np_from_screen(const uint16_t *under);        /* nowui.inc.c */
-/* Reproduciendo (el propio) desde un borde siguiendo al dedo; al soltar a mas del 40 % se abre y
- * al cerrarlo se vuelve a la pantalla de debajo (o al inicio si se sube desde la barra). */
+static void compose_sheet(uint16_t *dst, const uint16_t *under, const uint16_t *sheet, int top, int k)
+{
+    if (top <= 0) { memcpy(dst, sheet, HM_FRAME_BYTES); return; }
+    compose_from(dst, under, sheet, PGV_BOTTOM, top, k);
+}
+
+/* ---- the ride: a page on its way, under the finger or on a spring that takes the finger's speed */
+struct ride {
+    int from, span, open, held;          /* the side it comes from; px of the whole way; going in (1) or away; a finger has it */
+    float off, v;                        /* px left to its place (< 0: past it); px/s, > 0 away */
+    float far, thr, lag;                 /* where it ends when it goes (span: with a bounce there; more: it leaves at speed); let go past thr, it goes; px behind the finger, made up in a moment */
+    const uint16_t *under, *sheet;
+    void (*draw)(struct ride *);         /* a frame, presented (0: under and sheet as they are) */
+    int (*idle)(struct ride *);          /* between frames; 1: there is something new to draw */
+    double t0;                           /* since when it moves on its own */
+};
+static float ride_band(const struct ride *r, float raw)
+{
+    return raw < 0 ? rb_give(raw, 110) : raw <= r->span ? raw : r->far > r->span ? r->span : r->span + rb_give(raw - r->span, 80);
+}
+static float ride_raw(const struct ride *r, float off) { return off < 0 ? rb_pull(off, 110) : off > r->span ? r->span + rb_pull(off - r->span, 80) : off; }
+/* a spring that goes past its end by `most` at the most: thrown harder, it starts slower */
+static void spr_soft(struct spr *s, float most)
+{
+    const float g = s->x != s->to ? (s->x > s->to ? 1 : -1) : s->v < 0 ? 1 : -1;
+    for (int k = 0; k < 14; k++) {
+        struct spr q = *s; float over = 0;
+        for (int i = 0; i < 24; i++) { spr_step(&q, .014f); float o = (q.to - q.x) * g; if (o > over) over = o; }
+        if (over <= most) return;
+        s->v *= .82f;
+    }
+}
+/* until it is in its place (1) or away (0); the last frame is the caller's. A finger that comes down has it where it is; if
+ * the page is all but in its place, or leaving and somewhere else, it is not for the ride: cur_down stays and its next points are there
+ * to be read */
+static int ride_go(struct ride *r)
+{
+    const int side = r->from == PGV_RIGHT || r->from == PGV_LEFT, sg = r->from == PGV_RIGHT || r->from == PGV_BOTTOM ? 1 : -1;
+    struct spr s = spr_make(r->off, 0, .42f, .80f), lag = spr_make(r->lag, 0, .15f, 1); struct fling tr = { .lo = -1e6f, .hi = 1e6f };
+    struct pkt p; double last = now_ms() - 16; float g0 = ride_raw(r, r->off);
+    int held = r->held && cur_down, c0 = side ? cur_x : cur_y, lc = c0, moved = held, first = 1, aim = !held, hurry = 0, new = 1;
+    s.v = r->v; r->t0 = now_ms(); if (held) fl_press(&tr, c0);
+    for (;;) {
+        int got = hurry ? 0 : read_pkt(&p, held && !new ? 15 : 0); while (got && p.down && !fake_home_req && read_pkt(&p, 0)) {}
+        const int c = side ? cur_x : cur_y;
+        if (held) {
+            if (c != lc) {
+                if (first && abs(c - lc) > 6) lag.x -= sg * (c - lc);          /* it moved before we looked: no jump */
+                first = 0; fl_drag(&tr, lc = c); if (abs(c - c0) > 4) moved = 1;
+            }
+            if (!cur_down) {             /* let go: by where it would get to with that speed. A mere tap changes nothing */
+                fl_lift(&tr); held = 0; aim = 1; s.x = r->off; s.v = 0;
+                if (moved) { float v = s.v = -tr.vel * 1000 * sg; r->open = !(r->off > 12 && v > -300 && (v > 550 || r->off + .13f * v > r->thr)); }
+            }
+        } else if (got && p.down) {
+            if (r->open && fabsf(s.x) < 14) { hurry = 1; spr_kind(&s, .10f, 1); }
+            else if (!r->open && (sg > 0 ? s.x - c : c - ((side ? W : H) - s.x)) > 12) { hurry = 1; spr_kind(&s, .16f, 1); }      /* beside a page that is leaving: it is for what is beneath */
+            else { held = 1; moved = 0; first = 1; c0 = lc = c; g0 = ride_raw(r, s.x); lag.x = lag.v = 0; r->thr = r->span * .5f; fl_press(&tr, c); }
+        }
+        if (aim) {
+            aim = 0; r->t0 = now_ms(); s.to = r->open ? 0 : r->far;
+            if (r->open) spr_kind(&s, .42f, .80f); else if (r->far > r->span) spr_kind(&s, .36f, 1); else spr_kind(&s, .40f, .82f);
+            spr_soft(&s, r->open ? 14 : 10);
+        }
+        float dt = mo_dt(&last); int m = 1;
+        if (held) { int l = spr_tick(&lag, dt, .5f); float o = ride_band(r, g0 + sg * (c - c0)) + lag.x; new = l || o != r->off; r->off = o; }
+        else { m = spr_tick(&s, dt, .5f); r->off = s.x; new = 1; if (!r->open && r->far > r->span && s.x >= r->span) m = 0; }
+        r->held = held; r->v = held ? 0 : s.v;
+        if (!m) break;
+        if (r->idle && r->idle(r)) new = 1;
+        if (!new) continue;
+        if (r->draw) r->draw(r); else { cover_at(fr0, r->under, r->sheet, r->from, r->off, r->span); win_present(); }
+    }
+    r->off = r->open ? 0 : r->span; r->v = 0;
+    return r->open;
+}
+/* what the player shows, without the arrow or the bar that ByOS puts over it */
+static void shot(uint16_t *d)
+{
+    memcpy(d, visible(), HM_FRAME_BYTES);
+    if (st->ov_saved) for (uint32_t r = 0; r < st->ov_uh; r++)
+        memcpy(d + (st->ov_uy + r) * W + st->ov_ux, st->ov_under + r * st->ov_uw, st->ov_uw * 2);
+}
+static int capture(int ms) { cmd('C'); double t = now_ms(); while (!st->capture && now_ms() - t < ms) msleep(2); if (!st->capture) lg("captura no disponible"); return st->capture; }
+
+/* ------------------------------------------------------------------ reproductor desde un borde */
+static int np_from_edge(const uint16_t *under, int from, int start);      /* nowui.inc.c */
+/* Now Playing (ours) from a side, with the finger: dir PGV_RIGHT, PGV_LEFT, PGV_TOP (or PGV_BOTTOM). When it is closed what was
+ * under it is there again */
 static void player_from_edge(int dir, int start)
 {
-    if (launcher_on) { render_launcher(img_under, now_ms()); }
-    else memcpy(img_under, visible(), HM_FRAME_BYTES);
-    have_under = 1;
-    if (!np_card(img_sheet)) memset(img_sheet, 0, HM_FRAME_BYTES);
-    const uint16_t *ph = img_sheet;
-    st->ov_on = 0; ov_cur = 0;
-    if (!launcher_on) {
-        cmd('C');
-        double tc = now_ms(); while (!st->capture && now_ms() - tc < 200) msleep(2);
-        if (!st->capture) return;
-    }
-    int span = dir == 3 ? H : W, rev = 0; double vel = 0, lt = now_ms(); int last = start;
-    struct pkt p;
-    for (;;) {
-        int got = read_pkt(&p, 0);
-        while (got && p.down && read_pkt(&p, 0)) {}
-        if (got && !p.down) break;
-        int cur = dir == 3 ? cur_y : cur_x;
-        double t = now_ms(); if (t > lt) { vel = 0.6 * vel + 0.4 * (cur - last) / (t - lt); last = cur; lt = t; }
-        rev = dir == 1 ? start - cur + 12 : cur - start + 12; if (rev < 0) rev = 0; if (rev > span) rev = span;
-        compose_slide(fr0, img_under, ph, dir == 1 ? W - rev : dir == 2 ? rev - W : 0, dir == 3 ? rev - H : 0, 32 - 11 * rev / span);
-        present();
-        if (!cur_down) break;
-        if (!got) msleep(2);
-    }
-    double v = dir == 1 ? -vel : vel;
-    int complete = rev > span * 0.4 || v > 0.35;
-    int from = rev, to = complete ? span : 0; double t0 = now_ms();
-    for (;;) {
-        double t = (now_ms() - t0) / 240.0; if (t > 1) t = 1;
-        int r = from + (int)((to - from) * ease_out(t));
-        compose_slide(fr0, img_under, ph, dir == 1 ? W - r : dir == 2 ? r - W : 0, dir == 3 ? r - H : 0, 32 - 11 * r / span);
-        present();
-        if (t >= 1) break;
-    }
-    if (!complete) { if (launcher_on) launcher_present(); else cmd('R'); return; }
-    static uint16_t *under_copy; if (!under_copy) under_copy = lazy_alloc((void **)&under_copy, HM_FRAME_BYTES, 0);
-    if (!under_copy) { if (launcher_on) launcher_present(); else cmd('R'); return; }
-    memcpy(under_copy, img_under, HM_FRAME_BYTES);
-    int home = np_from_screen(under_copy);
+    static uint16_t *under; if (!under) under = lazy_alloc((void **)&under, HM_FRAME_BYTES, 0);
+    if (!under) { drain_until_up(); return; }
+    if (launcher_on) render_launcher(under, now_ms()); else shot(under);
+    have_under = 0; st->ov_on = 0; ov_cur = 0;
+    if (!launcher_on && !capture(200)) return;
+    int home = np_from_edge(under, dir, start);
     if (home && !launcher_on) { nav_start(NAV_HOME); nav_wait(3000); if (!launcher_resume()) cmd('R'); return; }
     if (launcher_on) launcher_present(); else cmd('R');
 }
 
+/* ------------------------------------------------------------------ HiBy's own Now Playing, as a sheet */
+static const uint16_t *hs_live(const uint16_t *kept) { return nav_done && nav_ok ? fr1 : kept; }      /* the real screen as soon as it is there */
+static void hs_out(struct ride *r) { cover_at(fr0, r->open ? r->under : hs_live(r->under), r->sheet, r->from, r->off, r->span); win_present(); }
+/* cerrar Now Playing (hacia abajo); home = ir al inicio en vez de a la pantalla anterior */
+static void sheet_close(int interactive, int home)
+{
+    shot(img_sheet);
+    memcpy(img_cache_plane, img_sheet, sizeof img_sheet); have_cache_plane = 1;
+    /* debajo: la pantalla desde la que se abrio con el gesto; si no se conoce, el inicio */
+    if (!have_cache_home) for (int i = 0; i < W * H; i++) img_cache_home[i] = 0;
+    const uint16_t *under = (!home && have_under) ? img_under : img_cache_home;
+    st->ov_on = 0; ov_cur = 0;
+    if (!capture(200)) return;
+    nav_start(home ? NAV_HOME : NAV_BACK);
+    struct ride r = { .from = PGV_BOTTOM, .span = H, .open = interactive, .held = interactive, .far = H + 40, .thr = 130, .under = under, .sheet = img_sheet, .draw = hs_out };
+    if (ride_go(&r)) {                                 /* no llega: la hoja vuelve arriba */
+        /* el reproductor ya esta volviendo atras: hay que deshacerlo */
+        memcpy(fr0, img_sheet, HM_FRAME_BYTES); present();
+        nav_wait(2500);
+        uint32_t c = st->cap_frames;
+        inj_swipe(300, 240, 30, 240, 5, 60);
+        settle(c, 700, 150);
+        if (!is_plane(fr1)) memcpy(fr1, img_sheet, sizeof img_sheet);
+        cmd('R');
+        return;
+    }
+    memcpy(fr0, hs_live(under), HM_FRAME_BYTES); present();
+    nav_wait(3000);
+    if (launcher_resume()) { if (!sp_on && !hud_active) mem_trim("inicio"); }   /* de vuelta al inicio: lienzos al sistema ya */
+    else cmd('R');
+}
+
 /* ------------------------------------------------------------------ multitarea */
-#define CARD_S 0.62f
-/* tarjeta i en el carrusel (0 = donde estabas, 1 = Reproduciendo a su izquierda) */
-static void card_geom(int i, double off, float s, double lift, int *x, int *y, int *w, int *h)
-{
-    *w = (int)(W * s); *h = (int)(H * s);
-    double gap = W * CARD_S + 18;
-    double cx = W / 2.0 + (off - i) * gap;
-    *x = (int)(cx - *w / 2.0); *y = (int)((H - *h) / 2.0 + 14 - lift);
-}
-static void card_label(uint16_t *dst, int x, int y, const struct sprite *ic, const char *name)
-{
-    int iw = 22, tw = tw_n(name, 13, -1), tot = (ic ? iw + 6 : 0) + tw, x0 = x - tot / 2;
-    if (ic) blit_scaled(dst, ic, x0, y - 26, iw, iw, 255);
-    draw_text(dst, x0 + (ic ? iw + 6 : 0), y - 10, name, 13, 0xFFFF, 0, 0, H);
-}
-static int sw_player_first;   /* la tarjeta 0 es el reproductor (no hay app reciente) */
-#define SW_HOLD_MS 300    /* pausar el gesto de inicio este tiempo: multitarea (iOS: ~0,3 s) */
-/* muelle con un poco de rebote (encaje de la tarjeta al armar la multitarea) */
-static double ease_back(double t) { const double c = 1.4; t -= 1; return 1 + (c + 1) * t * t * t + c * t * t; }
-static int sw_lift_card;      /* tarjeta que se levanta con "lift" (0 = la de la app) */
-static void switcher_frame(const uint16_t *bg, const uint16_t *c0, const uint16_t *c1, double off, float s0, double lift, int show1, int labels)
-{
-    memcpy(fr0, bg, HM_FRAME_BYTES);
-    const uint16_t *cards[2] = { c0, c1 };
-    for (int i = 1; i >= 0; i--) {
-        if (i == 1 && !show1) continue;
-        float s = i == 0 ? s0 : CARD_S;
-        int x, y, w, h; card_geom(i, off, s, i == sw_lift_card ? lift : 0, &x, &y, &w, &h);
-        if (x > W || x + w < 0 || y + h < 0) continue;
-        /* sombra barata: solo una franja difusa bajo y a los lados de la tarjeta */
-        for (int k = 1; k <= 8; k++) {
-            int yy = y + h + k - 2, a = 22 + k + (k * k) / 8; if (a > 32) a = 32;
-            if (yy >= 0 && yy < H) for (int xx = x + 10; xx < x + w - 10; xx++) if (xx >= 0 && xx < W) fr0[yy * W + xx] = dim565(fr0[yy * W + xx], a);
-        }
-        draw_scaled(fr0, cards[i], x, y, w, h, 20 * s / CARD_S + (1 - s) * 10);
-        if (labels) {
-            int pl = i == 1 || sw_player_first;
-            const struct sprite *ic = pl ? &apps[app_by_id("nowplaying")].icon[0] : (last_app >= 0 ? &apps[last_app].icon[0] : 0);
-            card_label(fr0, x + w / 2, y - 4, ic, pl ? tr("Reproduciendo") : (last_app >= 0 ? app_label(last_app) : tr("HiBy")));
-        }
-    }
-    present();
-}
-/* la tarjeta vuelve a ocupar la pantalla (abrirla) */
-static void card_zoom_in(const uint16_t *bg, const uint16_t *img, int i, double off)
-{
-    int x0, y0, w0, h0; card_geom(i, off, CARD_S, 0, &x0, &y0, &w0, &h0);
-    double t0 = now_ms();
-    for (;;) {
-        double t = (now_ms() - t0) / 240.0; if (t > 1) t = 1;
-        double e = ease_out(t);
-        int w = (int)(w0 + (W - w0) * e), h = (int)(h0 + (H - h0) * e);
-        int x = (int)(x0 + (0 - x0) * e), y = (int)(y0 + (0 - y0) * e);
-        memcpy(fr0, bg, HM_FRAME_BYTES);
-        draw_scaled(fr0, img, x, y, w, h, (float)(20 * (1 - e)));
-        present();
-        if (t >= 1) break;
-    }
-}
-/* la tarjeta se va al inicio: se encoge hacia el icono de su app (o al centro) */
-static void card_to_home(const uint16_t *home, const uint16_t *img, int x0, int y0, int w0, int h0)
-{
-    int tx = W / 2 - L.icon / 2, ty = H / 2 - L.icon / 2;
-    if (last_app >= 0) {
-        for (int i = 0; i < L.dn; i++) if (L.dock[i] == last_app) dock_xy(i, L.dn, &tx, &ty);
-        for (int i = 0; i < L.pn[cur_page]; i++) if (L.page[cur_page][i] == last_app) cell_xy(i, &tx, &ty);
-    }
-    double t0 = now_ms();
-    for (;;) {
-        double t = (now_ms() - t0) / 280.0; if (t > 1) t = 1;
-        double e = ease_out(t);
-        int w = (int)(w0 + (L.icon - w0) * e), h = (int)(h0 + (L.icon - h0) * e);
-        int x = (int)(x0 + (tx - x0) * e), y = (int)(y0 + (ty - y0) * e);
-        int k = 22 + (int)(10 * e);
-        dim_buf(fr0, home, W * H, k);
-        if (t < 0.92) {
-            draw_scaled(fr0, img, x, y, w, h, win_radius(w, h, 1 - e));
-            if (last_app >= 0) { int ia = (int)(255 * (e - 0.55) / 0.45); if (ia > 0) blit_scaled(fr0, &apps[last_app].icon[sz_idx()], x, y, w, h, ia > 255 ? 255 : ia); }
-        }
-        present();
-        if (t >= 1) break;
-    }
-}
-
-
+#include "deck.inc.c"
 static void player_card(uint16_t *d)
 {
     if (np_card(d)) return;                 /* la pagina real de Reproduciendo (nowui) */
@@ -208,180 +348,56 @@ static void player_card(uint16_t *d)
     if (ni.source && ni.artist[0]) draw_text(d, 30, 384, ni.artist, 18, rgb(200, 200, 206), W - 60, 0, H);
 }
 
-/* ------------------------------------------------------------------ multitarea comun */
-/* Carrusel con la app (tarjeta 0, en el centro) y el reproductor a su izquierda (tarjeta 1).
- * Deslizar de lado cambia de tarjeta; arrastrar la de la app hacia arriba la cierra (solo hay
- * una app abierta a la vez); tocar una tarjeta la abre (con su zoom); tocar fuera o subir desde
- * la barra: inicio. Devuelve SW_*; off: tarjeta centrada al salir. */
-enum { SW_HOME, SW_APP, SW_PLAYER, SW_CLOSED };
-static int sw_loop(const uint16_t *bg, const uint16_t *c0, const uint16_t *c1, int has_app, double *poff)
+/* from HiBy's Now Playing, up from its bar: its window goes to the icon of Now Playing, like any other app */
+static void plane_home_body(int sy)
 {
-    double off = *poff; struct pkt p; int ncard = c1 ? 2 : 1, res = -1;
-    while (res < 0) {
-        sw_lift_card = 0;
-        switcher_frame(bg, c0, c1, off, CARD_S, 0, c1 != 0, 1);
-        if (!read_pkt(&p, 300) || !p.down) continue;
-        int tx = p.x, ty = p.y, mode = 0, lx = tx, ly = ty, hit = -1;
-        double o0 = off, vx = 0, vy = 0, lt = now_ms(), lift = 0;
-        if (ty >= YB(456)) { while (cur_down && read_pkt(&p, 1000)) {} res = SW_HOME; break; }
-        for (int i = 0; i < ncard; i++) { int x, y, w, h; card_geom(i, off, CARD_S, 0, &x, &y, &w, &h); if (tx >= x && tx < x + w && ty >= y - 30 && ty < y + h) hit = i; }
-        int closable = hit == 0 && has_app;
-        while (cur_down && read_pkt(&p, 3000)) {   /* hasta soltar: una pausa del dedo no es un toque */
-            int dx = cur_x - tx, dy = cur_y - ty;
-            if (!mode && (abs(dx) > 10 || abs(dy) > 10)) mode = abs(dx) >= abs(dy) ? 1 : hit >= 0 ? 2 : 3;
-            double t = now_ms(); if (t > lt) { vx = 0.6 * vx + 0.4 * (cur_x - lx) / (t - lt); vy = 0.6 * vy + 0.4 * (cur_y - ly) / (t - lt); lx = cur_x; ly = cur_y; lt = t; }
-            if (mode == 1 && ncard > 1) {
-                off = o0 + dx / (W * CARD_S + 18.0); if (off < -0.25) off = -0.25; if (off > 1.25) off = 1.25;
-                switcher_frame(bg, c0, c1, off, CARD_S, 0, 1, 1);
-            } else if (mode == 2) {
-                /* vertical, en los dos sentidos y durante todo el gesto: arriba la tarjeta sube (la
-                 * del reproductor, con goma), abajo baja; la accion se decide al soltar segun donde
-                 * quede y hacia donde se mueva (antes el primer movimiento fijaba el sentido) */
-                lift = -dy;
-                if (lift > 0 && !closable) lift = 40 * (1 - exp(-lift / 80.0));
-                if (lift < 0) lift *= 0.7;
-                sw_lift_card = hit; switcher_frame(bg, c0, c1, off, CARD_S, lift, c1 != 0, 1);
-            }
-        }
-        if (now_ms() - lt > 80) { vx = 0; vy = 0; }
-        if (mode == 2 && (lift < -49 || (vy > 0.5 && lift < 0))) {   /* abajo: salir a esa tarjeta */
-            sw_lift_card = 0; card_zoom_in(bg, hit == 0 ? c0 : c1, hit, off);
-            res = hit == 0 && has_app ? SW_APP : SW_PLAYER; break;
-        }
-        if (mode == 2) {
-            sw_lift_card = hit;
-            int gone = closable && lift > 0 && (lift > 110 || vy < -0.6);
-            double from = lift, to = gone ? H : 0, t0 = now_ms(), dur = gone ? 200 : 220;
-            for (;;) {
-                double t = (now_ms() - t0) / dur; if (t > 1) t = 1;
-                double e = gone ? t * t : ease_out(t);
-                switcher_frame(bg, c0, c1, off, CARD_S, from + (to - from) * e, c1 != 0, 1);
-                if (t >= 1) break;
-            }
-            sw_lift_card = 0;
-            if (gone) { lg("multitarea: app cerrada"); res = SW_CLOSED; }
-            continue;
-        }
-        if (mode == 1 && ncard > 1) {
-            double target = (off > 0.5 || vx > 0.3) && !(vx < -0.3) ? 1 : 0, f = off, t1 = now_ms();
-            for (;;) { double t = (now_ms() - t1) / 200.0; if (t > 1) t = 1; off = f + (target - f) * ease_out(t); switcher_frame(bg, c0, c1, off, CARD_S, 0, 1, 1); if (t >= 1) break; }
-            continue;
-        }
-        if (mode) continue;
-        if (hit < 0) { res = SW_HOME; break; }
-        card_zoom_in(bg, hit == 0 ? c0 : c1, hit, off);
-        res = hit == 0 && has_app ? SW_APP : SW_PLAYER;
-    }
-    sw_lift_card = 0; *poff = off;
-    return res;
+    uint16_t *plane = img_sheet, *home = img_base, *soft = img_under; const int self = app_by_id("nowplaying");
+    shot(plane); V.hidden_app = self;
+    if (launcher_enabled) render_launcher(home, now_ms()); else if (have_cache_home) memcpy(home, img_cache_home, HM_FRAME_BYTES); else memset(home, 0, HM_FRAME_BYTES);
+    glass_blur(home, soft, DK_LIGHT, 256, 0, H); have_under = 0;
+    st->ov_on = 0; ov_cur = 0;
+    if (!capture(200)) return;
+    dk_begin(home, soft, plane, self); dk.player_first = 1;
+    int r = dk_drag(cur_x, sy), q = SW_HOME;
+    if (r == DK_DECK) q = dk_run(1); else if (r == DK_BACK) { dk_back(); q = SW_APP; }
+    if (q == SW_APP || q == SW_PLAYER) { cmd('R'); return; }
+    lg("Now Playing -> inicio");
+    nav_start(NAV_HOME);
+    if (q == SW_CLOSED) { V.hidden_app = -1; if (launcher_enabled) render_launcher(home, now_ms()); home_reveal(home, soft, 0); } else dk_home(0);
+    nav_wait(3000);
+    if (!launcher_resume()) cmd('R');
 }
-/* sin la tarjeta cerrada: el inicio aparece (el fondo oscurecido se aclara) */
-static void sw_reveal_home(const uint16_t *home, int k0)
-{
-    double t0 = now_ms();
-    for (;;) {
-        double t = (now_ms() - t0) / 200.0; if (t > 1) t = 1;
-        int k = k0 + (int)((32 - k0) * ease_out(t));
-        dim_buf(fr0, home, W * H, k);
-        present(); if (t >= 1) break;
-    }
-}
+static void plane_home_drag(int sy) { hb_block++; plane_home_body(sy); hb_block--; V.hidden_app = -1; }
 
+/* from one of HiBy's own pages (Tidal, Qobuz, its settings) */
 static void app_switch_gesture_body(int sy, int sx);
 static void app_switch_gesture(int sy, int sx) { hb_block++; app_switch_gesture_body(sy, sx); hb_block--; }
 static void app_switch_gesture_body(int sy, int sx)
 {
-    sw_player_first = 0;
-    double g_t0 = now_ms();                      /* inicio del gesto: para el lanzamiento rapido */
-    uint16_t *app = img_sheet, *home = img_base, *bg = img_app, *bg2 = img_under;
+    uint16_t *app = img_sheet, *home = img_base, *soft = img_under;
     memcpy(app, visible(), HM_FRAME_BYTES);
     if (st->ov_saved) for (uint32_t r = 0; r < st->ov_uh; r++)
         memcpy(app + (st->ov_uy + r) * W + st->ov_ux, st->ov_under + r * st->ov_uw, st->ov_uw * 2);
+    V.hidden_app = last_app;
     if (launcher_enabled) render_launcher(home, now_ms()); else if (have_cache_home) memcpy(home, img_cache_home, HM_FRAME_BYTES); else memset(home, 0, HM_FRAME_BYTES);
-    dim_buf(bg, home, W * H, 22); dim_buf(bg2, home, W * H, 11);
-    have_under = 0;
-    /* tarjeta del reproductor (el propio): se prepara solo si se mantiene el gesto */
-    static uint16_t *ph_card; if (!ph_card) ph_card = lazy_alloc((void **)&ph_card, W * H * 2, 0);
-    const uint16_t *ph = 0;
+    glass_blur(home, soft, DK_LIGHT, 256, 0, H); have_under = 0;
     st->ov_on = 0; ov_cur = 0;
     cmd('C');
     double tc = now_ms(); while (!st->capture && now_ms() - tc < 400) msleep(2);
     if (!st->capture) { lg("gesto: sin captura en 400 ms"); return; }
-    struct pkt p; double vel = 0, lt = now_ms(), still_t = 0; int ly = sy, lx = sx, armed = 0; double prog = 0, arm_t = 0;
-    /* velocidad real: posicion de hace ~80 ms (historial corto) */
-    double ht[16]; int hy[16], hn = 0;
-    for (;;) {
-        int got = read_pkt(&p, 0);
-        while (got && p.down && read_pkt(&p, 0)) {}
-        if (got && !p.down) break;
-        double t = now_ms();
-        if (t > lt) { vel = 0.6 * vel + 0.4 * (cur_y - ly) / (t - lt); ly = cur_y; lx = cur_x; lt = t; }
-        ht[hn % 16] = t; hy[hn % 16] = cur_y; hn++;
-        double spd = 0;
-        for (int i = 1; i < 16 && i < hn; i++) { int j = (hn - 1 - i) % 16; if (t - ht[j] >= 80) { spd = abs(cur_y - hy[j]) / (t - ht[j]); break; } }
-        prog = (sy - cur_y) / 300.0; if (prog < 0) prog = 0; if (prog > 1.2) prog = 1.2;
-        /* mantener la tarjeta quieta 1 s = multitarea (antes se asoma el reproductor) */
-        /* pausa = dedo casi quieto (el ruido del panel tactil no la rompe: 0,3 px/ms) */
-        if (!armed && prog > 0.12 && hn > 3 && spd < 0.3) { if (!still_t) still_t = t; else if (t - still_t > SW_HOLD_MS) { armed = 1; arm_t = t; lg("multitarea armada"); } }
-        else if (spd >= 0.3) still_t = 0;
-        float s = 1 - 0.40f * (float)(prog > 1 ? 1 : prog);
-        double a = armed ? (t - arm_t) / 200.0 : 0; if (a > 1) a = 1;
-        /* armada: la tarjeta ENCAJA en su tamano de multitarea con un pequeno rebote, aunque el
-         * dedo siga abajo, y el reproductor entra por la izquierda: se nota el "clic" */
-        if (armed) { double k = (t - arm_t) / 260.0; if (k > 1) k = 1; s = (float)(s + (CARD_S - s) * ease_back(k)); }
-        if (!ph && ph_card && (armed || (still_t && t - still_t > 200))) { player_card(ph_card); ph = ph_card; }
-        int peek = ph && (armed || (still_t && t - still_t > 300));
-        /* la tarjeta sigue al dedo (tambien de lado) */
-        double off = (lx - sx) / (W * CARD_S + 18.0);
-        switcher_frame(armed && a > 0.5 ? bg2 : bg, app, ph, off, s, (sy - cur_y) * (armed ? 0.35 * (1 - a * 0.6) : 0.35), peek, armed && a >= 1);
-        if (!cur_down) break;
-    }
-    if (armed) {
-        /* asentar en la multitarea y elegir */
-        double off = 0;
-        { double t0 = now_ms(); int ly0 = sy - cur_y; for (;;) { double t = (now_ms() - t0) / 220.0; if (t > 1) t = 1; double e = ease_out(t);
-            switcher_frame(bg2, app, ph, off, CARD_S, ly0 * 0.35 * 0.4 * (1 - e), 1, 1); if (t >= 1) break; } }
-        lg("multitarea");
-        int r = sw_loop(bg2, app, ph, 1, &off);
+    dk_begin(home, soft, app, last_app);
+    int r = dk_drag(sx, sy);
+    if (r == DK_BACK) { dk_back(); cmd('R'); return; }
+    if (r == DK_DECK) {
+        lg("multitarea"); r = dk_run(1);
         if (r == SW_APP) { cmd('R'); lg("multitarea: donde estabas"); return; }
-        if (r == SW_HOME) {
-            int x, y, w, h; card_geom(off < 0.5 ? 0 : 1, off, CARD_S, 0, &x, &y, &w, &h);
-            nav_start(NAV_HOME); card_to_home(home, off < 0.5 ? app : ph, x, y, w, h);
-            nav_wait(3000); if (!launcher_resume()) cmd('R'); return;
-        }
-        if (r == SW_CLOSED) {   /* cerrar la app de HiBy: el reproductor vuelve a su inicio */
-            nav_start(NAV_HOME); sw_reveal_home(home, 11); last_app = -1;
-            nav_wait(3000); if (!launcher_resume()) cmd('R'); return;
-        }
-        /* reproductor: el propio (la app de HiBy se cierra: solo una a la vez) */
         nav_start(NAV_HOME);
-        int rr = np_app_run(home, -1, -1);
-        nav_wait(3000);
-        (void)rr;
-        if (!launcher_resume()) cmd('R');
-        return;
-    }
-    /* lanzamiento rapido: con pocas muestras la velocidad suavizada salia casi 0 y la app
-     * volvia a su sitio (parpadeo sin ir al inicio). Cuenta tambien la media de todo el gesto. */
-    double gdt = now_ms() - g_t0, gdist = sy - cur_y;
-    int fling = gdist > 40 && gdt > 0 && gdist / gdt > 0.45;
-    if (prog > 0.28 || vel < -0.5 || fling) {
-        lg("gesto: inicio (prog %.2f vel %.2f media %.2f)", prog, vel, gdt > 0 ? gdist / gdt : 0);
-        float s = 1 - 0.40f * (float)(prog > 1 ? 1 : prog);
-        int x, y, w, h; card_geom(0, (lx - sx) / (W * CARD_S + 18.0), s, (sy - cur_y) * 0.35, &x, &y, &w, &h);
-        nav_start(NAV_HOME); card_to_home(home, app, x, y, w, h);
-        nav_wait(3000); if (!launcher_resume()) cmd('R');
-        return;
-    }
-    /* no llega: vuelve a su sitio */
-    double t0 = now_ms(), p0 = prog, o0 = (lx - sx) / (W * CARD_S + 18.0);
-    for (;;) {
-        double t = (now_ms() - t0) / 200.0; if (t > 1) t = 1;
-        double e = ease_out(t), pr = p0 * (1 - e);
-        switcher_frame(bg, app, ph, o0 * (1 - e), 1 - 0.40f * (float)(pr > 1 ? 1 : pr), (sy - cur_y) * 0.35 * (1 - e), 0, 0);
-        if (t >= 1) break;
-    }
-    cmd('R');
+        if (r == SW_HOME) dk_home(0);
+        else if (r == SW_CLOSED) { V.hidden_app = -1; if (launcher_enabled) render_launcher(home, now_ms()); home_reveal(home, soft, 0); last_app = -1; }
+        else np_app_run(home, -1, -1);                   /* Now Playing: the app of HiBy closes (one at a time) */
+    } else { lg("gesto: inicio"); nav_start(NAV_HOME); dk_home(0); }
+    nav_wait(3000);
+    if (!launcher_resume()) cmd('R');
 }
 
 /* ------------------------------------------------------------------ atras (estilo Xiaomi / Android) */
@@ -508,6 +524,8 @@ static void back_gesture(int right, int sx, int sy)
  * claramente horizontal hacia dentro tambien vale desde mas lejos. */
 #define BK_EDGE 34
 #define BK_WIDE 72
+/* what a back gesture let go leaves for the page that goes (page_slide): speed of the finger inwards (px/s) and its bubble */
+static struct { double t; float v, w, ar; int right, cy; } bk_end;
 /* 0 nada; 1/2 borde izquierdo/derecho; 3/4 zona ancha izquierda/derecha; 5 arriba (centro de
  * control / reproductor, como en las apps de HiBy) */
 static void own_top_gesture(int sx, int sy);               /* cc.inc.c */
@@ -553,17 +571,25 @@ static int app_back_gesture(int sx, int sy)
     static uint16_t *old; if (!old) old = lazy_alloc((void **)&old, HM_FRAME_BYTES, 0);
     if (!old) { drain_until_up(); return 1; }
     memcpy(old, fr0, HM_FRAME_BYTES);
-    int py0 = H, py1 = 0, armed = 0, cy = sy; float w = 0, ar = 0;
+    int py0 = H, py1 = 0, armed = 0, cy = sy, lx = cur_x; float w = 0, ar = 0;
+    struct fling sp = { .lo = -1e6f, .hi = 1e6f }; fl_press(&sp, lx);      /* only to know how fast the finger goes */
     while (cur_down) {
         int got = read_pkt(&p, 0); while (got && p.down && read_pkt(&p, 0)) {}
+        if (cur_x != lx) fl_drag(&sp, lx = cur_x);
         float dist = right ? sx - cur_x : cur_x - sx; if (dist < 0) dist = 0;
         if (wide) dist -= 8;                                   /* el arranque ya conto */
         if (dist < 0) dist = 0;
         cy = cur_y < 30 + BK_HH / 2 ? 30 + BK_HH / 2 : cur_y > H - BK_HH / 2 ? H - BK_HH / 2 : cur_y;
         armed = dist > BK_ARM; w = back_w(dist); ar = dist / BK_ARM; if (ar > 1) ar = 1;
-        back_frame(old, right, cy, w, ar, armed, &py0, &py1);
         if (got && !p.down) break;
+        back_frame(old, right, cy, w, ar, armed, &py0, &py1);
         if (!got) msleep(3);
+    }
+    if (armed) {                                              /* the page goes at once; the bubble shrinks over it */
+        fl_lift(&sp); memcpy(fr0, old, HM_FRAME_BYTES);
+        bk_end.t = now_ms(); bk_end.v = (right ? sp.vel : -sp.vel) * 1000; bk_end.w = w; bk_end.ar = ar; bk_end.right = right; bk_end.cy = cy;
+        lg("atras (app): si, %.0f px/s", bk_end.v);
+        return 1;
     }
     double tc = now_ms(); float w0 = w;                       /* la burbuja se recoge */
     for (;;) {
@@ -572,74 +598,169 @@ static int app_back_gesture(int sx, int sy)
         if (t >= 1) break;
     }
     memcpy(fr0, old, HM_FRAME_BYTES);
-    lg("atras (app): %s", armed ? "si" : "no");
-    return armed ? 1 : -1;
+    lg("atras (app): no");
+    return -1;
 }
 
+/* what was being composed stays, as in kb_hide, and nothing floats over the keys: our keyboard is about to move */
+static void kb_settle(void)
+{
+    if (kb_e) kbi_commit(kb_e, kb_cur_lay());
+    kb_menu = kb_sheet = kb_sheet_h = kb_trackpad = kb_tpmode = kb_ov_on = 0; kb_tp_t = 0; kb_pressed = kb_cmp_top = -1;
+}
+/* A search whose next step is another page (a result, or back) leaves its keyboard on the screen: kb_stay() instead of
+ * kb_hide() and kb_end(). page_slide takes it down while the pages move, as in iOS. After that step, kb_gone(). */
+static int kb_stays;
+static void kb_stay(void)
+{
+    if (kb_off >= KB_H) return;
+    if (kb_pg) { kb_hide(); return; }                         /* (the page was pushed up by it: all in one go) */
+    kb_settle(); kb_stays = 1;
+}
+/* A page that comes in from the right (from W to 0) or leaves (0 to W): the push and pop of every app, on a
+ * spring. frame(under, top, off) draws both with the left edge of `top` at off. After the back gesture the
+ * page leaves with the speed of the finger. A finger that comes down meanwhile does not wait for the tail of
+ * the spring: it hurries, and with little left the page is put in its place. */
+static void page_slide(const uint16_t *under, const uint16_t *top, int from, int to, void (*frame)(const uint16_t *, const uint16_t *, int))
+{
+    double t0 = now_ms(), last = t0 - 16;                     /* the first frame already moves */
+    int fly = to > from && bk_end.t > 0 && t0 - bk_end.t < 400, held = cur_down, hurry = 0, go = 1;
+    bk_end.t = 0;
+    const int kb0 = kb_stays && kb_off < KB_H ? kb_off : KB_H, kbd = kb0 < KB_H; kb_stays = 0;
+    struct spr s = spr_make(from, to, 0.40f, 1); if (fly && bk_end.v > 0) s.v = bk_end.v;
+    while (go) {
+        go = spr_tick(&s, mo_dt(&last), 0.7f);
+        struct pollfd pf = { ts, POLLIN, 0 };
+        if (go && !held && poll(&pf, 1, 0) > 0) {
+            if (fabsf(s.x - to) < W / 5.f) { s.x = to; go = 0; } else if (!hurry) { hurry = 1; spr_kind(&s, 0.18f, 1); }
+        }
+        int off = (int)(s.x + 0.5f);
+        frame(under, top, off < 0 ? 0 : off > W ? W : off);
+        if (kbd) {                                            /* on its own time, or with the page if that hurries */
+            double e = (now_ms() - t0 + 16) / KB_T_OPEN, pr = 1 - fabsf(s.x - to) / W; e = kb_curve(e > 1 ? 1 : e);
+            kb_off = kb0 + (int)lround((KB_H - kb0) * (e > pr ? e : pr)); if (kb_off < KB_H) kb_draw_keys(fr0, -1);
+        }
+        double u = (now_ms() - t0) / 120;
+        if (fly && u < 1) back_bubble(fr0, bk_end.right, bk_end.cy, bk_end.w * (1 - (float)ease_out(u)), bk_end.ar * (float)(1 - u), 1);
+        if (fs_bar_done) win_present(); else present();
+    }
+    fs_bar_done = 0; if (kbd) { kb_off = KB_H; kb_spr_free(); }
+}
+/* A list under our keyboard that begins to scroll (from y0 on; fl_press was called when the finger came down): the
+ * keyboard goes away on its own while the list follows the finger, as in iOS, and the list stays with the finger until
+ * it is up. t: its f, draw and anim (scrollbar.inc.c). head(k), or 0: the head of the page on its way from the search
+ * (k = 1) back to the page (0); if it moves the top of the list it is ls_shift() that keeps the rows under the finger.
+ * It ends with the keyboard hidden; kb_end() is the caller's. */
+static void ls_drag_kb(const struct ltouch *t, int y0, void (*head)(float k))
+{
+    if (kb_pg) kb_hide();                                     /* (the page was pushed up by it: all in one go) */
+    struct fling *f = t->f; struct pkt p; int kh = KB_H, o0 = kb_off < kh ? kb_off : kh; double t0 = now_ms() - 11;
+    kb_settle();
+    kh = KB_H; if (o0 > kh) o0 = kh;
+    fl_rebase(f, y0);
+    for (;;) {
+        double u = (now_ms() - t0) / KB_T_CLOSE; float e = u >= 1 ? 1 : (float)kb_curve(u);
+        while (cur_down && read_pkt(&p, 0)) {}
+        if (!f->held) fl_step(f); else if (cur_down) fl_drag(f, cur_y); else fl_lift(f);
+        kb_off = o0 + (int)lround((kh - o0) * e);             /* (first: a list may end at its top, KB_Y) */
+        if (head) head(1 - e);
+        if (t->anim) t->anim();
+        t->draw(t->u, 0); if (kb_off < kh) kb_draw_keys(fr0, -1);
+        present();
+        if (u >= 1) break;
+    }
+    kb_off = kh; kb_pg = 0; kb_spr_free();
+    if (cur_down) ls_drag(t, cur_y); else fl_lift(f);
+}
+/* The keyboard comes up, or goes, while the page changes under it (a search field on its way to the top or back), as in
+ * iOS: one movement, not one after the other. frame(k) draws the page in fr0, without the keyboard, with k (0..1) of
+ * its change done. kb_begin_with() instead of kb_begin(); kb_end_with() instead of kb_hide(), before kb_end(). */
+static void kb_ride(void (*frame)(float k), int to)
+{
+    const int from = kb_off; const double t0 = now_ms() - 16; double t;
+    const int fly = bk_end.t > 0 && t0 - bk_end.t < 400; bk_end.t = 0;      /* after the back gesture: its bubble shrinks over it, as in page_slide */
+    kb_ov_on = 0; kb_cmp_top = -1; kb_pg = 0;
+    do {
+        t = (now_ms() - t0) / KB_T_OPEN; if (t > 1) t = 1;
+        const double k = kb_curve(t), u = (now_ms() - t0) / 120; kb_off = from + (int)lround((to - from) * k);
+        frame((float)k); if (kb_off < KB_H) kb_draw_keys(fr0, -1);
+        if (fly && u < 1) back_bubble(fr0, bk_end.right, bk_end.cy, bk_end.w * (1 - (float)ease_out(u)), bk_end.ar * (float)(1 - u), 1);
+        present();
+    } while (t < 1);
+}
+static void kb_begin_with(struct ebuf *e, void (*redraw)(uint16_t *, int), void (*frame)(float k))
+{
+    kb_fresh(e, fr0, redraw); kb_off = KB_H; kb_ride(frame, 0); kb_full();
+}
+static void kb_end_with(void (*frame)(float k))
+{
+    kb_settle();
+    if (kb_off > KB_H) kb_off = KB_H;
+    kb_ride(frame, KB_H); kb_spr_free();
+}
+/* the step after kb_stay() is done: if no page took the keyboard it goes now, with frame (as in kb_end_with). In any case, kb_end() */
+static void kb_gone(void (*frame)(float k))
+{
+    kb_e = 0;                                                 /* (its text was the caller's) */
+    if (kb_stays) { kb_stays = 0; kb_end_with(frame); }
+    kb_end();
+}
+/* the top of the list went dy px down (up: < 0) with the finger or the inertia on it: the rows stay where they are on screen */
+static void ls_shift(struct fling *f, int dy) { if (f->held || f->mode == 1) { f->pos += dy; f->raw0 += dy; } }
+/* the ends of a list, before every use: they may change while it moves or is held (the content came, a card at the bottom
+ * went, a refresh opened its gap) and what the finger holds does not jump. ls_rest: still, where it is, inside them */
+static struct fling *ls_ends(struct fling *f, float lo, float hi, float dim)
+{
+    if (hi < 0) hi = 0;
+    int ch = lo != f->lo || hi != f->hi || dim != f->dim; f->lo = lo; f->hi = hi; f->dim = dim;
+    if (ch && f->held) fl_rebase(f, cur_y);
+    return f;
+}
+static void ls_rest(struct fling *f) { fl_stop(f); float hi = fl_hi(f); if (f->pos > hi) f->pos = hi; if (f->pos < f->lo) f->pos = f->lo; }
+static void ls_zero(struct fling *f) { fl_stop(f); f->pos = 0; }
+
 /* ------------------------------------------------------------------ multitarea desde el inicio */
-/* Deslizar hacia arriba desde la barra en el inicio (iOS): las tarjetas de la ultima app y del
- * reproductor suben desde abajo siguiendo al dedo; al soltar a media altura quedan en el
- * carrusel; tocar una la abre; tocar fuera o deslizar de nuevo vuelve al inicio. */
+/* From the bar of the home, upwards: the cards of the last app and of Now Playing come up from below with the
+ * finger while the home goes out of focus. Let go half way up they stay (deck.inc.c); a tap outside sends them down. */
 static void launch_app(int a, int ix, int iy);
 static void home_switcher(int sy)
 {
-    uint16_t *home = img_base, *bg = img_under;
-    static uint16_t *appc; if (!appc) appc = lazy_alloc((void **)&appc, HM_FRAME_BYTES, 0);
-    if (!appc) return;
-    render_launcher(home, now_ms());
-    int have_app = 0;
-    if (last_app >= 0 && last_app == own_card_app && own_card) { memcpy(appc, own_card, HM_FRAME_BYTES); have_app = 1; }   /* app propia */
-    else if (last_app >= 0 && app_cache(last_app, 0)) { memcpy(appc, img_app, HM_FRAME_BYTES); have_app = 1; }
-    const uint16_t *ph = 0;   /* siempre el reproductor propio */
-    static uint16_t *ph_card;
-    if (!ph) {
-        if (!ph_card) ph_card = malloc(W * H * 2);
-        if (ph_card) player_card(ph_card);
-        ph = ph_card;
+    uint16_t *home = img_base, *soft = img_under; const uint16_t *page = 0;
+    render_launcher(home, now_ms()); glass_blur(home, soft, DK_LIGHT, 256, 0, H); have_under = 0;
+    if (last_app >= 0 && last_app == own_card_app && own_card) page = own_card;                    /* one of ByOS's apps */
+    else if (last_app >= 0 && app_cache(last_app, 0)) { memcpy(img_sheet, img_app, HM_FRAME_BYTES); page = img_sheet; }
+    dk_begin(home, soft, page, last_app);
+    int have_app = page != 0;
+    if (!page) {                                         /* no last app: Now Playing is the only card */
+        if (!dk_player) dk_player = lazy_alloc((void **)&dk_player, HM_FRAME_BYTES, 0);
+        if (!dk_player) return;
+        player_card(dk_player); dk.pic[0] = dk_player; dk.player_first = 1;
     }
-    /* sin ultima app: el reproductor es la unica tarjeta (en la posicion 0) */
-    const uint16_t *c0 = have_app ? appc : ph, *c1 = have_app ? ph : 0;
-    sw_player_first = !have_app;
-    have_under = 0;
-    struct pkt p; double vel = 0, lt = now_ms(); int ly = sy; double prog = 0;
-    for (;;) {
+    dk_ready(0); if (have_app) dk_add_player();
+    const float far = H * .78f; struct spr up = spr_make(0, 0, .13f, 1); struct pkt p; double last = now_ms() - 16; int gone = 0;
+    #define HSW_FRAME() do { float u = up.x < 0 ? 0 : up.x > 1 ? 1 : up.x; dk.b.k = 32 - (int)(32 * u + .5f); \
+        for (int i_ = 0; i_ < 2; i_++) dk.y[i_].x = dk.y[i_].to = (1 - up.x) * far; dk_draw(); } while (0)
+    while (!gone) {
         int got = read_pkt(&p, 0); while (got && p.down && read_pkt(&p, 0)) {}
-        double t = now_ms(); if (t > lt) { vel = 0.6 * vel + 0.4 * (cur_y - ly) / (t - lt); ly = cur_y; lt = t; }
-        prog = (sy - cur_y) / 260.0; if (prog < 0) prog = 0; if (prog > 1.1) prog = 1.1;
-        int k = 32 - (int)(21 * (prog > 1 ? 1 : prog));
-        dim_buf(bg, home, W * H, k);
-        switcher_frame(bg, c0, c1, 0, CARD_S, -(1 - (prog > 1 ? 1 : prog)) * H * 0.75, c1 != 0, prog > 0.8);
-        if (got && !p.down) break;
-        if (!cur_down) break;
-        if (!got) msleep(2);
+        gone = (got && !p.down) || !cur_down;
+        up.to = (sy - cur_y) / 260.f; if (up.to < 0) up.to = 0; if (up.to > 1) up.to = 1 + rb_give((up.to - 1) * 260, W) / 260;
+        spr_step(&up, mo_dt(&last)); HSW_FRAME();
     }
-    int open = prog > 0.3 || vel < -0.45;
-    double t0 = now_ms(), p0 = prog;
-    for (;;) {
-        double t = (now_ms() - t0) / 220.0; if (t > 1) t = 1;
-        double e = ease_out(t), pr = open ? p0 + (1 - p0) * e : p0 * (1 - e); if (pr > 1) pr = 1;
-        int k = 32 - (int)(21 * pr);
-        dim_buf(bg, home, W * H, k);
-        switcher_frame(bg, c0, c1, 0, CARD_S, -(1 - pr) * H * 0.75, c1 != 0, open && t >= 1);
-        if (t >= 1) break;
-    }
-    if (!open) { sw_player_first = 0; launcher_present(); return; }
+    int open = up.to > .3f || up.v > 1.7f;
+    spr_kind(&up, open ? .42f : .32f, open ? .78f : 1); up.to = open;
+    if (open) dk.lab.to = 1;
+    for (int m = 1; m; ) { float dt = mo_dt(&last); m = spr_tick(&up, dt, .003f) | spr_tick(&dk.lab, dt, .01f); HSW_FRAME(); }
+    if (!open) { launcher_present(); return; }
     lg("multitarea (inicio)");
-    double off = 0;
-    int r = sw_loop(bg, c0, c1, have_app, &off);
-    sw_player_first = 0;
-    if (r == SW_APP) { launch_app(last_app, W / 2 - L.icon / 2, H / 2 - L.icon / 2); return; }
-    if (r == SW_PLAYER) { np_app_run(home, -1, -1); launcher_present(); return; }
-    if (r == SW_CLOSED) { last_app = -1; own_card_app = -1; sw_reveal_home(home, 11); launcher_present(); return; }
-    /* volver al inicio: las tarjetas bajan */
-    double t1 = now_ms();
-    for (;;) {
-        double t = (now_ms() - t1) / 220.0; if (t > 1) t = 1; double e = ease_out(t);
-        int k = 11 + (int)(21 * e);
-        dim_buf(bg, home, W * H, k);
-        switcher_frame(bg, c0, c1, off, CARD_S, -e * H * 0.75, c1 != 0, 0);
-        if (t >= 1) break;
+    int r = dk_run(have_app);
+    if (r == SW_APP) {                                   /* its card fills the screen: the app takes its place */
+        win_full = 1; launch_app(last_app, W / 2 - L.icon / 2, H / 2 - L.icon / 2); win_full = 0; return;
     }
+    if (r == SW_PLAYER) { np_app_run(home, -1, -1); launcher_present(); return; }
+    if (r == SW_CLOSED) { last_app = -1; own_card_app = -1; home_reveal(home, soft, 0); launcher_present(); return; }
+    dk.lab.to = 0; spr_kind(&up, .34f, 1); up.to = 0; last = now_ms() - 16;       /* back to the home: the cards go down */
+    for (int m = 1; m; ) { float dt = mo_dt(&last); m = spr_tick(&up, dt, .003f) | spr_tick(&dk.lab, dt, .01f); HSW_FRAME(); }
+    #undef HSW_FRAME
     launcher_present();
 }
 
@@ -691,7 +812,7 @@ static int edge_dispatch(struct pkt *p, const uint16_t *v, int plane)
     if (act == GA_NONE) { drain_until_up(); return 1; }     /* arriba sin accion: nunca el panel antiguo */
     if (act == GA_BACK) back_gesture(zone == 5, sx, sy);
     else if (act == GA_HOME) app_switch_gesture(sy, sx);
-    else if (act == GA_PLAYER) { if (zone == 1) sheet_open_drag(sy); else player_from_edge(zone == 5 ? 1 : zone == 4 ? 2 : 3, zone == 3 ? sy : sx); }
+    else if (act == GA_PLAYER) player_from_edge(zone == 5 ? PGV_RIGHT : zone == 4 ? PGV_LEFT : zone == 3 ? PGV_TOP : PGV_BOTTOM, zone == 5 || zone == 4 ? sx : sy);
     else if (act == GA_CC) { if (zone == 3) cc_open(sy); else { drain_until_up(); cc_open(-1); } }
     drain_until_up();
     update_overlay();

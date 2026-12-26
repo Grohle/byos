@@ -1,0 +1,20 @@
+# Stage 4: the versions on the card and an install.
+use all
+use card
+decision action rinstall ByOS/payload.alpha4
+[keys]
+key down 3
+expect main rom
+key play
+expect rom rom:ByOS/payload
+shot 50-rom
+key down
+expect rom rom:ByOS/payload.alpha4
+key play
+expect rimg rinstall
+shot 51-version-disponible
+key play
+expect confirm-rinstall cancel
+shot 52-confirmar-instalar
+key down
+key play

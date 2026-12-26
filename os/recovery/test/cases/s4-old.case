@@ -1,0 +1,15 @@
+# A version older than the recovery: the page says why it cannot be installed from here, and has no option.
+use all
+use card
+decision boot
+[keys]
+key down 3
+key play
+key down 2
+expect rom rom:ByOS/ota/previous/payload
+key play
+expect rimg -
+shot 55-version-antigua
+key next
+key up 3
+key play

@@ -1,0 +1,25 @@
+usb: gadget: composite: clear the ep0 requests once freed
+
+configfs reuses the same cdev for every bind. When a later bind fails
+before composite_os_desc_req_prepare(), composite_dev_cleanup() frees the
+previous os_desc_req again.
+---
+--- a/drivers/usb/gadget/composite.c
++++ b/drivers/usb/gadget/composite.c
+@@ -2074,6 +2074,8 @@ void composite_dev_cleanup(struct usb_co
+ 
+ 		kfree(cdev->os_desc_req->buf);
+ 		usb_ep_free_request(cdev->gadget->ep0, cdev->os_desc_req);
++		/* configfs binds the same cdev again */
++		cdev->os_desc_req = NULL;
+ 	}
+ 	if (cdev->req) {
+ 		if (cdev->setup_pending)
+@@ -2081,6 +2083,7 @@ void composite_dev_cleanup(struct usb_co
+ 
+ 		kfree(cdev->req->buf);
+ 		usb_ep_free_request(cdev->gadget->ep0, cdev->req);
++		cdev->req = NULL;
+ 	}
+ 	cdev->next_string_id = 0;
+ 	device_remove_file(&cdev->gadget->dev, &dev_attr_suspended);

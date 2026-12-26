@@ -1,0 +1,16 @@
+# A new version: the red "1" on the home icon, on General and on its row; the short message; the progress card is in lista_ficheros
+wait 300
+set nueva 9
+wait 7500
+shot 01_uno_en_inicio
+tap 53 90
+wait 3500
+shot 02_ajustes
+rec hasta_la_pagina
+tap 160 392
+wait 900
+shot 03_general
+tap 160 178
+wait 900
+stop
+shot 04_pagina

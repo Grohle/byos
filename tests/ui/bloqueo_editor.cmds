@@ -1,0 +1,76 @@
+# the editor, from the lock screen: a long press, styles, thickness, stretch, move, colour, wallpaper, more
+set lock 1
+set blank 1
+wait 900
+set blank 0
+wait 900
+rec 01_enter
+down 160 260
+hold 800
+up
+wait 900
+stop
+shot 02_clock
+rec 03_styles
+tap 118 376
+wait 500
+down 260 376
+move 60 376 160
+up
+wait 800
+stop
+shot 04_style
+rec 05_weight
+down 160 437
+move 270 437 260
+move 60 437 400
+up
+wait 300
+stop
+shot 06_thin
+rec 07_stretch
+down 286 206
+move 286 330 400
+shot 08_tall
+move 286 460 200
+up
+wait 900
+stop
+shot 09_stretched
+rec 10_move
+down 160 150
+move 160 200 200
+move 60 210 200
+shot 11_left
+up
+wait 900
+stop
+shot 12_moved
+tap 124 448
+wait 700
+shot 13_color
+tap 142 361
+wait 500
+shot 14_red
+tap 220 442
+wait 500
+shot 15_solid
+tap 199 312
+wait 600
+shot 16_wall
+tap 230 380
+wait 700
+shot 17_aurora
+tap 271 312
+wait 600
+shot 18_more
+tap 270 360
+wait 600
+tap 160 445
+wait 700
+shot 19_nodate
+rec 20_ok
+tap 280 30
+wait 1200
+stop
+shot 21_locked

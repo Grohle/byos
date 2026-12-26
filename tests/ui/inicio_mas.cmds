@@ -1,0 +1,56 @@
+# home: the menu of an app, the wallpaper held down, an icon to the dock and to a new page, pages and their ends
+wait 300
+rec menu
+down 124 90
+wait 700
+up
+wait 900
+tap 40 420
+wait 700
+stop
+rec dock
+down 160 330
+wait 700
+up
+wait 300
+down 200 90
+wait 250
+move 210 400 420
+wait 400
+up
+wait 900
+stop
+shot 01_dock
+rec pagina
+down 48 160
+wait 250
+move 312 200 300
+wait 1500
+move 60 90 250
+wait 300
+up
+wait 900
+stop
+shot 02_pagina2
+rec paginas
+tap 290 48
+wait 500
+down 60 300
+move 260 306 120
+up
+wait 700
+down 260 300
+move 60 306 110
+up
+wait 180
+down 80 300
+move 250 300 90
+up
+wait 700
+down 60 300
+move 300 306 200
+wait 300
+up
+wait 700
+stop
+shot 03_paginas

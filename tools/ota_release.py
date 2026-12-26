@@ -21,7 +21,7 @@ hibyos-update.json and the release notes, and prints the `gh release create` com
   --min-firmware V      oldest firmware (rootfs) it works on (default: the current firmware
                         version, i.e. --version, if --needs-firmware; else 0.6.0; R1: 0.1.0-alpha)
   --needs-firmware      this release changes the rootfs: devices are told to use the Patcher
-  --repo OWNER/NAME     default Grohle/hibyos
+  --repo OWNER/NAME     default Grohle/byos
   --url-base URL        where the tar will be (default the GitHub release download URL)
   --tag TAG             the GitHub release tag the URLs point at (default vX.Y.Z; R1: r1-vX.Y.Z,
                         so that the R1 line never takes a tag of the R3 II line)
@@ -249,7 +249,7 @@ def main():
     ap.add_argument("--min-version")
     ap.add_argument("--min-firmware")
     ap.add_argument("--needs-firmware", action="store_true")
-    ap.add_argument("--repo", default="Grohle/hibyos")
+    ap.add_argument("--repo", default="Grohle/byos")
     ap.add_argument("--url-base")
     ap.add_argument("--tag")
     ap.add_argument("--out")

@@ -1,0 +1,15 @@
+# A state file that is not what recovery.sh writes: the two exits are still there.
+decision hiby-kernel
+[state]
+=====
+caps=
+idle=abc
+max=-5
+reason=whatever
+battery=999999999999
+rom_verified=maybe
+a line with no equals sign
+[keys]
+expect main boot
+key down
+key play

@@ -1,0 +1,46 @@
+# the code: the swipe brings the pad, half way back, a wrong code, the right one
+set lock 1
+set pin 1234
+set blank 1
+wait 900
+set blank 0
+wait 700
+rec 01_pad
+down 160 440
+move 160 380 90
+move 160 340 90
+shot 02_half
+move 160 420 120
+up
+wait 500
+down 160 440
+move 160 240 160
+up
+wait 700
+stop
+shot 03_pad
+rec 04_wrong
+tap 70 178
+wait 60
+tap 160 250
+wait 60
+tap 250 322
+wait 60
+tap 160 394
+wait 900
+stop
+shot 05_wrong
+rec 06_right
+tap 70 178
+wait 60
+tap 160 178
+wait 60
+tap 250 178
+wait 60
+down 70 250
+hold 40
+shot 07_key
+up
+wait 1100
+stop
+shot 08_open

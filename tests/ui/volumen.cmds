@@ -1,0 +1,71 @@
+# The volume pill: it comes in, thickens while the wheel turns, gives at both ends, leaves; over the home, over an app that scrolls
+wait 300
+set volui 1
+set vol 60
+note the volume limit asks first: go on
+vol +
+wait 1500
+tap 160 290
+wait 2500
+rec entra
+vol +
+wait 90
+vol +
+wait 90
+vol +
+wait 90
+vol +
+wait 250
+shot 01_gira
+wait 700
+shot 02_quieta
+wait 1400
+stop
+set vol 98
+rec tope
+vol +
+wait 80
+vol +
+wait 80
+vol +
+wait 80
+vol +
+wait 80
+vol +
+wait 60
+shot 03_tope
+wait 700
+stop
+wait 1500
+set vol 3
+rec fondo
+vol -
+wait 80
+vol -
+wait 80
+vol -
+wait 80
+vol -
+wait 80
+vol -
+wait 60
+shot 04_fondo
+wait 700
+stop
+wait 1500
+set vol 45
+tap 40 90
+wait 1200
+rec sobre_ajustes
+vol +
+wait 120
+vol +
+wait 120
+down 160 380
+move 160 200 200
+up
+wait 300
+shot 05_ajustes
+wait 2000
+stop
+shot 06_sin

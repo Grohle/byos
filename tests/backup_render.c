@@ -21,6 +21,7 @@
 #include <unistd.h>
 #define W 320
 #define H 480
+#define HM_SB_H 30
 struct sprite { int w, h; uint16_t *rgb; uint8_t *a; };
 static inline uint16_t rgb(int r, int g, int b) { return (uint16_t)((r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)); }
 static uint16_t fb[W * H], status[W * H], *fr1 = status;
@@ -30,7 +31,9 @@ static void lg(const char *f, ...) { (void)f; }
 static int load_sprite(const char *n, struct sprite *s) { (void)n; (void)s; return 0; }
 static void blit(uint16_t *d, const struct sprite *s, int x, int y, int k, int a) { (void)d; (void)s; (void)x; (void)y; (void)k; (void)a; }
 static void draw_toast(uint16_t *d) { (void)d; }
-static float sw_pos(const int *iv) { return *iv ? 1.f : 0.f; }
+static void draw_badge(uint16_t *d, float cx, float cy, float k, int n) { (void)d; (void)cx; (void)cy; (void)k; (void)n; }
+static const char *v_news(void) { return 0; }
+#include "motion.inc.c"
 static int ss_sel_y = -1;
 #include "i18n.inc.c"
 #include "text.inc.c"
@@ -62,7 +65,7 @@ static void save(const char *name)
     static unsigned char px[W * H * 3];
     for (int i = 0; i < W * H; i++) { uint16_t p = fb[i]; px[i * 3] = (unsigned char)((p >> 11) * 255 / 31); px[i * 3 + 1] = (unsigned char)(((p >> 5) & 63) * 255 / 63); px[i * 3 + 2] = (unsigned char)((p & 31) * 255 / 31); }
     char p[300]; snprintf(p, sizeof p, "%s/%s_%s.png", outdir(), cur_lang, name);
-    stbi_write_png(p, W, H, 3, px, W * 3);
+    stbi_write_png(p, W, H, 3, px, W * 3); fake_now += 2000;      /* the next picture, 2 s later: the knobs are where they go */
 }
 static void shot(void (*build)(struct spage *), const char *back, float scroll, const char *scr, const char *name)
 {

@@ -1,0 +1,9 @@
+use all
+use card
+decision action savelog
+[keys]
+key down 6
+key play
+expect log savelog
+shot 16-registro-guardar
+key play

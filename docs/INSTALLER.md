@@ -118,12 +118,14 @@ does it again byte by byte with `dd`. A payload in the old format (full files, n
 
 | When | Command | What it does |
 |---|---|---|
-| `hiby_player.sh`, before the theme and the player | `boot` | If the SD is already mounted and its version differs, installs. If ByOS is **not** installed, waits up to 15 s for the SD (the boot animation keeps running). Installed and no SD: exits immediately (0 ms wait). It also enables the home-screen mirror, removes a half-finished `theme2`, puts back HiBy's settings if they were lost (below), turns on HiBy's dark theme (unless the user picked the light one in HiBy) and prepares HiBy's light theme (below). |
-| `S95hibymod`, with the SD mounted (~8 s) | `late` | If the SD version differs, installs and S95 **reboots** (the SD is mounted ~4 s after the player starts, so an update costs one reboot). |
-| ADB | `install` / `status` | Force the installation / show versions and the tail of the log. |
-| hibyshell (1.2.4+), first start of a version with the same version on the card | `verify` | Changes nothing: compares every installed file with the card's payload (md5 against `MANIFEST.md5`; derived files: sha256 against `derive/INDEX`; theme files the mirror home replaced against the mirror's copy). Exit 0 all match (the shell writes `verified`), 1 some differ (logged; the shell reinstalls from the card once, within `heal_tries`), 2 cannot check now. |
+| `hiby_player.sh`, before the theme and the player | `boot` | If the SD is already mounted and its version differs, installs. If ByOS is **not** installed, waits up to 15 s for the SD (the boot animation keeps running) and mounts it itself (revision 8), installs, with a progress bar under the animation, and lets it go. Installed and no SD: exits immediately (0 ms wait), unless `late` left the installation for this start (revision 9, below). Finishes an installation that a power cut stopped half way. It also enables the home-screen mirror, removes a half-finished `theme2`, puts back HiBy's settings if they were lost (below), turns on HiBy's dark theme (unless the user picked the light one in HiBy) and prepares HiBy's light theme (below). If an installation holds the player back while ADB is set to USB, `S95hibymod` finds no USB gadget and changes it to Wi-Fi: the choice is noted (`/data/.hibymod_adbkeep`) and put back once the player runs, or at the next start. |
+| `S95hibymod`, with the SD mounted (~8 s) | `late` | If the SD version differs, installs and the player **restarts** (the SD is mounted ~4 s after the player starts, so an update costs one restart). Since revision 8 the installer itself asks `hibyguard` for the restart; `/sbin/reboot`, which S95 used before, switches the R3 II off. With the cable in, or without room while the player runs (revision 9), it does not install: it leaves a note and restarts the player, and `boot` installs. Exit 0 the player has to restart (installed, or left for that start), 1 nothing to do or it failed, 3 the card went away half way, 4 no room, 5 another installation is running. |
+| hibyshell, when a card that was lent to a computer comes back | `late` | The same, without the restart (the shell does it). With the cable in, only once the card has stayed for 6 s. After a 3 the shell runs it again when the card is back. |
+| ADB, Settings (update from the Internet) | `install` | Installs even if the version is the same; same exit codes. |
+| ADB | `status` | Shows versions and the tail of the log. |
+| hibyshell (1.2.4+), first start of a version with the same version on the card | `verify` | Changes nothing and runs at low priority, because the player is still starting: compares every installed file with the card's payload (md5 against `MANIFEST.md5`; derived files: sha256 against `derive/INDEX`; theme files the mirror home replaced against the mirror's copy). Exit 0 all match (the shell writes `verified`), 1 some differ (logged; the shell reinstalls from the card once, within `heal_tries`), 2 cannot check now. |
 
-Never in safe mode; `/data/.hibymod_noinstall` disables it. Log in `ByOS/install.log`
+Never in safe mode; `/data/.hibymod_noinstall` disables it (and with it everything else `boot` does, the ByOS kernel included). Log in `ByOS/install.log`
 on the SD (and `/tmp/hibymod/install.txt`).
 
 Players (revision 5, kept in 6): the installer reads the player from `/usr/share/web/hostname` (`R1` =
@@ -137,34 +139,87 @@ payload carries its theme in theme2 (`make_payload.py --model r1`). `dark_theme`
 1 on the R1 (same offsets; the colour flag at 0x3e0 is cleared on both). The R3 II path is the
 one of revision 4.
 
-Installation steps:
-1. Verifies `MANIFEST.md5`, builds the files of `derive/` (previous section) and checks the
-   free space. If that fails, it touches nothing and records the version and the revision of
-   the installer (`rev N`, its `HIBYOS_SYS_REV`) in `install_failed`. The same installer
-   does not retry that version in a loop (`install` forces it); an installer with another
-   revision tries again, because it may know how to install what the older one could not.
-2. Deletes `payload_version` (if interrupted, it is repeated on the next boot).
-3. `theme/layout/theme3` and `theme/litegui/theme3`: stock copy if they are missing or
-   incomplete (if the theme is already mounted on top, it reads `/usr/resource` through a read-only
-   `mount -o bind /`). Whatever was ours and is no longer in the payload reverts to stock.
-4. Copies each file to `.new`, compares it and renames it (binaries in use are not broken;
-   identical files are not rewritten). Binaries → `shell/`, library → `preload/hibymod_disp.so`.
-5. `mirror_bak/` and `launcher_view.bak` (normal home screen if the launcher does not start) and
-   `payload_mirror/`. If `theme/.../launcher/mirror.png` exists, the mirror is applied.
-6. Deletes `shell/cache/` (app screenshots, regenerated).
-7. `preload_ok` only on the first installation, with the library already verified and without
-   `/data/.hibymod_nopreload` (command `SIN_LAUNCHER`).
-8. Wallpapers to `/Pictures` on the SD if missing; `payload_files`, `payload_subs` and finally
-   `payload_version`.
+Installation steps (revision 9; `do_install_locked`):
+1. Copies `MANIFEST.md5` to memory and checks that it is whole, checks every file of the payload against it, copies
+   the recipes of `derive/` to memory and builds their files there (previous section). From here on nothing is
+   decided from what the card shows: the card can go away at any moment (next section).
+2. Makes the list of everything this version installs (`plan`) and compares it with what is installed, in one pass:
+   only the files that differ are written. Checks the free space ("No room" below).
+3. `theme/layout/theme3` and `theme/litegui/theme3`: stock copy if they are missing; if they are there but were never
+   finished (no `.hibyos_complete`), the stock files that are not whole are copied again, by md5 (if the theme is already
+   mounted on top, it reads `/usr/resource` through a `mount -o bind /`). `sync`, and only then `.hibyos_complete`. An
+   installation of the same version again looks at them too.
+4. Copies every file that changes next to the installed one, as `NAME.new`, checks all of them against the list and
+   writes `stage/ready`. Until then nothing of the installed version has been touched, and a card that goes away or
+   any error removes the copies.
+5. `stage_commit`, which does not need the card: makes the lists in memory and counts them, as in the steps before (when
+   a memory is full, busybox's `cut` or `grep` writes a short list and says nothing, and a list that is empty here would mean
+   that every installed file is left over), deletes `payload_version`, renames the copies over the installed files
+   (binaries in use are not broken; all but `sys/`), and only then removes what is no longer in the payload (a theme file
+   goes back to the stock one). Binaries are in `shell/`, the library in `preload/hibymod_disp.so`, `mirror_bak/` and
+   `launcher_view.bak` are the normal home screen for when the launcher does not start.
+6. Draws the home picture and applies the mirror (below); deletes `shell/cache/` (app screenshots, regenerated);
+   `preload_ok` only on the first installation and without `/data/.hibymod_nopreload` (command `SIN_LAUNCHER`).
+7. The installer itself (`sys/`), `payload_files`, `payload_subs` and finally `payload_version`. Wallpapers to `/Pictures`
+   on the SD if missing. `sys/` goes last so that until then the installer in charge of the next start is the one that
+   knows how to finish this job (the payload may bring an older one). A power cut between the renames of its two files leaves
+   that start to the firmware's own installer, since the hash does not fit: one of before revision 9 finds every new file in
+   its place and no `payload_version`, and completes it from the card as any other installation.
+
+If steps 5 to 7 fail, nothing is thrown away: they are tried once more at once, and then at every start (`stage_finish`).
+If steps 1 to 4 fail for any reason other than the card going away, nothing has changed, and `install_failed` gets the
+version, the revision of the installer (`rev N`), how many times (`tries N`), a hash of the payload's listing
+(`look`) and, if there was no room, how much it needs (`room KB`). The same version is tried three times at most; an
+installer with another revision, or a payload that was copied again, starts over; one that needed room is tried as soon as
+there is; `install` forces it.
+
+A power cut loses what had not been synced: UBIFS keeps the name and leaves the file empty. So whatever replaces
+something else is on the flash before it does (`sync` before `stage/ready`, before the renames of the mirror home, before
+those of `sys/`, before `payload_version`).
+
+### No room
+All the new files next to the old ones take up to 15 MB. While the player runs there are 3 to 7 free: `fast/`, the quick copy of
+the player, takes most of the rest, and the programs that are replaced keep theirs until they end. If they do not fit then,
+the installation is left for the next start (`at_boot`, as with the cable in) and the answer is 0: whoever called
+restarts the player. `boot` removes `fast/` (`S95hibymod` makes it again) and installs. Only if it has been left twice already, or if
+there is no room before the player either, the files are replaced one by one; that needs room for the biggest one and, with
+the player running, for the programs. If not even that: exit code 4, nothing changed.
+
+### The card can go away
+HiBy's player lends the card to a computer some 7 s after it starts with the cable in, and once more when ADB joins the
+USB gadget; and anybody can pull it out. Until revision 8 the installer read its list of files from the card again after
+checking it. On an R3 II (26-12-2026) the card was lent during that check, which still passed (a card unmounted lazily
+stays readable for a process that is inside it), the list came out empty, and every installed file was deleted as "no
+longer in this version". Now:
+
+- every list lives in memory and every copied file is checked against it, so it does not matter when the card goes, or
+  whether it comes back changed;
+- a card that went away is not a failure of the payload: exit code 3, no `install_failed`, and it is tried again when the
+  card is back. While it reads the card the installer looks 5 times a second whether it is still mounted and lets it go at once:
+  the computer must not find it open here;
+- a power cut before `stage/ready` leaves the version there was; after it, the next `boot` finishes the installation without
+  the card (`stage_resume`). First it checks that every file of that version is there and right, as `NAME.new` or in its
+  place (`stage_whole`, against `stage/want`): leftovers of an installation that an older installer did not know about are
+  removed, not applied. A later revision has to keep that format: the installer that finishes may be the one before;
+- files that have to be replaced one by one ("No room") are checked one by one, and nothing is deleted until all are in
+  place. The newer of the two installers goes in first (or leaves last), together with the list that vouches for it;
+- at start-up with the cable in there is no time to install before the card is lent. `late` writes `at_boot` and restarts
+  the player; `boot` then mounts the card itself and installs before the player starts, when nobody can take the card.
+  At most twice per version, and not for a version that has failed;
+- while `boot` installs, that start is off `hiby_player.sh`'s counter of failed starts (`count_off`). With two, `sys/` is not
+  used and the installer in charge is the one of the firmware: after a power cut in the middle it would be one that
+  knows nothing of `stage/`. Three times in a row at most for the same version (`boot_tries`), so that an
+  installation that always takes the player down still ends in safe mode.
 
 **User state that is left untouched**: `shell/launcher.conf`, `shell/wall_custom.raw`,
 `shell/mirror*.sig`, `launcher/mirror.png`, `power.conf`, `audio.conf`, `apps/`, `appdata/`,
 `archivos/`, `fondos/`, `override/`, the wallpapers on the SD and the music database.
 
 ### Mirror home screen
-On the first boot `mirror.png` does not exist yet: the stock home screen uses the theme's normal
-view and icons (and `home.sig`). hibyshell generates `mirror.png` and `mirror.next.sig`; on the
-next boot `boot` applies the mirror view and transparent icons (`mirror_on`).
+Since revision 8 the installation draws `mirror.png` (`hibyshell --draw-home`) and applies the mirror
+view and transparent icons (`mirror_on`) at once. If it could not be drawn, the stock home screen
+uses the theme's normal view and icons (and `home.sig`) until the next start: hibyshell generates
+`mirror.png` and `mirror.next.sig`, and the next `boot` applies them.
 
 ### HiBy's settings (`user.ini`), revision 6 (R3 II)
 The player rewrites `/usr/data/user.ini` in place on every change, without `fsync`, and
@@ -201,8 +256,8 @@ the rule of the R1 port: `dark_theme` writes 1 at every start, `state/theme_ligh
 `stock_binds` does nothing.
 
 ### Restarts the installer asks for
-`restart_player` (after an install that left no 8 MiB block) restarts through `hibyguard` or the
-watchdog. Such a restart is not a failed start: the safe-mode counter that `hiby_player.sh`
+`restart_player` (after an install that left no 8 MiB block) restarts through `hibyguard`: the one
+running, or `hibyguard reboot` when none is yet (a first installation). Such a restart is not a failed start: the safe-mode counter that `hiby_player.sh`
 raised for this start is lowered once (`boot_uncount`, `/tmp/hibymod/boot_ok`; the guard does the
 same for every requested restart, `src/hibyguard.c`).
 
@@ -210,7 +265,9 @@ same for every requested restart, `src/hibyguard.c`).
 
 - **Fresh install**: copy `r3ii_2025.upt` and `ByOS/` to the SD → update the
   firmware from the SD. On first boot it is installed before the player.
-- **Update**: replace `ByOS/` on the SD and reboot: S95 installs and reboots by itself.
+- **Update**: replace `ByOS/` on the SD and reboot: S95 installs and reboots by itself (with the cable in it reboots
+  first and installs before the player starts). If the folder was replaced from a computer through the player, it is
+  installed when the card comes back.
 - **No SD or no payload**: boots like the stock firmware + patches; it is installed as
   soon as the folder appears (S95, with one reboot).
 
@@ -218,8 +275,16 @@ same for every requested restart, `src/hibyguard.c`).
 
 ```
 python tools\make_payload.py --expect out\sd_expect
-wsl -d Ubuntu -- bash /mnt/c/Users/alber/Downloads/Hiby/hibymod/tools/simtest_install.sh
+wsl -d Ubuntu -- bash tools/simtest_all.sh
 ```
+`tools/simtest_all.sh` runs the parts of `tools/simtest_install.sh` at the same time (`SIM_PART`, `SIM_SLICE`), each in
+its own folder. Part E (`tools/simtest_away.inc.sh`) takes the card away, takes it away and gives it back, and cuts the
+power (what was not synced is lost) just before every single command of an installation, one run for each
+(`tools/simstep.c` counts them), and checks that the installed version is as it was or the new one is complete, and that the
+next start finishes the job. Part F fills the internal memory, and then the one of `/tmp`, at any of those moments (it needs `unshare -Urm`).
+`SIM_INST` runs the same tests on another installer: with that of revision 8 part E fails. Case 36 goes back to 1.2.7
+(its installer comes from git, or from `SIM_OLD_INST`) and forward again, with the power cut at any moment.
+
 Covers: from scratch, same version (no writes), no SD, mirror, update with the theme
 mounted while preserving state, corrupted payload, first boot without SD, SD without payload,
 `SIN_LAUNCHER`, migration of the current development device, and for `derive/`: a player
@@ -246,7 +311,37 @@ simulation compares the rebuilt files with them byte by byte. Environment of the
 `hibyos_install.sh` carries `# HIBYOS_SYS_REV=N`; a payload brings the newest installer in
 `sys/` and the installer in the firmware hands over to it when it is newer (docs/OTA.md).
 
-- **Revision 7** (current, ByOS 1.2.7): `boot` first runs `/usr/data/hibymod/kernel/byoskernel.sh boot`
+- **Revision 9** (current, ByOS 1.2.8): "The card can go away" above. Also:
+  - a payload whose installer is newer than the one installed is installed by its own (checked against the list and run
+    from memory, `hand_over`). Until now every update was installed by the installer of the version before, so a fix
+    of the installer only counted from the next update on;
+  - one pass of `md5sum` and `awk` instead of several processes per file: an update of one program runs about 220
+    commands instead of about 1500;
+  - an installer started from the card (the shell's repair) moves to memory first, so that it does not keep the card open;
+  - `mirror_on` stays while an update puts the mirror home in place. It used to go away for about a second, and a running
+    shell that looked just then took it for a first start and restarted the player in the middle of the installation
+    (VM, 26-12). The shell of 1.2.8 does not do that during an installation either (`first_setup_tick`);
+  - exit codes 4 and 5: an update from the Internet that has no room is not tried again with the installer of the
+    firmware, which asked for less and could leave it half done, and one that finds another installation running
+    waits for it.
+- **Revision 8** (never published):
+  - the picture of the home screen that HiBy shows behind its own transitions is drawn during the
+    installation (`hibyshell --draw-home`, `mirror_draw`; if it fails, the shell draws it after
+    starting, as before), so an update never shows the home of the version before and a clean
+    installation needs no second start for it;
+  - a first installation mounts the card itself at `boot` (`sd_early`: HiBy only mounts it when its
+    player starts), installs and unmounts it before the player starts. With HiBy's kernel, which cannot
+    compact memory, no 8 MiB block is left then and the installer restarts the player once. No guard is
+    running yet at that point, and that restart used to end in `/sbin/reboot`, that is, in a player that
+    switched itself off after its first installation (VM 25-12): now the guard just installed does it;
+  - an installation that holds the start says so on the screen: the installer writes a percentage in
+    `/tmp/hibyos_boot_install` (`splash_on`, `prog`), and `hibyboot` keeps the start animation going, with
+    "Installing ByOS" (`usr/share/hibyos/install.png`, made by `theme/installcap.py`) and a bar under it,
+    until the file is gone. If the animation had already ended (32 s), the installer starts it again.
+    `hibyboot` is part of the firmware: with one made by an older patcher the animation ends as before;
+  - after an update found on the card (`late`) the player restarts by itself. `/sbin/reboot` switches
+    the R3 II off: the restart goes through `hibyguard`.
+- **Revision 7** (ByOS 1.2.7): `boot` first runs `/usr/data/hibymod/kernel/byoskernel.sh boot`
   if that file exists (the ByOS kernel started from RAM, `os/kernel44/ramboot`). No payload carries
   it, so on every other player nothing changes.
 - **Revision 6**: revisions 5 of both branches together. ByOS 1.2.6's boot health

@@ -1,0 +1,99 @@
+# Music: the search that comes in with its keyboard, and the pages of lyrics and covers of a song's menu. With tests/ui_apps.sh
+wait 300
+tap 232 419b
+wait 1500
+# in with the keyboard in one movement; Cancel takes both away
+rec buscar
+tap 292 58
+wait 900
+stop
+shot 01_buscar
+rec cancelar
+tap 285 100
+wait 800
+stop
+# a letter, a result that opens a page: the keyboard leaves with the search
+tap 292 58
+wait 900
+tap 20 325b
+wait 900
+shot 02_resultados
+rec artista
+tap 160 202
+wait 1200
+stop
+shot 03_artista
+down 4 240
+move 150 242 120
+up
+wait 900
+# the field again, and the Search key
+rec campo
+tap 120 100
+wait 600
+stop
+rec tecla
+tap 280 424b
+wait 600
+stop
+# the side gesture with the keyboard up is Cancel
+tap 120 100
+wait 700
+rec gesto
+down 4 200
+move 150 204 140
+up
+wait 800
+stop
+shot 04_biblioteca
+# a song held: its lyrics on the network, a page that comes up; a preview over it, back, Cancel
+tap 160 285
+wait 900
+down 160 250
+hold 600
+up
+wait 700
+shot 05_menu
+rec letras
+tap 100 402b
+wait 1200
+stop
+shot 06_letras
+rec previa
+tap 160 250
+wait 1500
+stop
+shot 07_previa
+rec previa_atras
+down 4 240
+move 150 242 120
+up
+wait 700
+stop
+rec letras_fuera
+tap 40 62
+wait 700
+stop
+# its covers, that scroll
+down 160 250
+hold 600
+up
+wait 700
+rec portadas
+tap 100 446b
+wait 2500
+stop
+shot 08_portadas
+rec portadas_mover
+down 160 300
+move 160 180 100
+up
+wait 1200
+stop
+rec portadas_fuera
+down 4 240
+move 150 242 120
+up
+wait 900
+stop
+shot 09_canciones

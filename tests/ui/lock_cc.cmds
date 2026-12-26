@@ -1,0 +1,82 @@
+# the Control Centre over the lock screen: it opens, closes and leaves the lock screen as it was; the panel goes off with
+# it open; then a tile that opens Settings: the code first, then Settings over the home screen
+set lock 1
+set pin 1234
+set blank 1
+wait 600
+set blank 0
+wait 300
+shot 00_locked
+rec 01_cc
+down 60 6
+moves 60 330 260
+up
+wait 700
+stop
+shot 02_cc_open
+down 160 470
+moves 160 200 220
+up
+wait 700
+shot 03_locked_again
+# off with it open
+down 60 6
+moves 60 330 260
+up
+wait 700
+shot 04_cc_open
+set blank 1
+wait 900
+set blank 0
+wait 200
+shot 05_off_with_it_open
+# Files in it opens an app: the code first, and then over the home screen
+down 60 6
+moves 60 330 260
+up
+wait 700
+tap 258 344
+wait 600
+shot 06_code_first
+tap 70 178
+wait 100
+tap 160 178
+wait 100
+tap 250 178
+wait 100
+rec 07_opens_files
+tap 70 250
+wait 1500
+stop
+shot 08_files
+# the same inside an app: it closes, unseen
+down 60 6
+moves 60 330 260
+up
+wait 700
+shot 09_cc_in_files
+down 160 470
+moves 160 200 220
+up
+wait 700
+set blank 1
+wait 600
+set blank 0
+wait 300
+down 60 6
+moves 60 330 260
+up
+wait 700
+tap 50 420
+wait 600
+tap 70 178
+wait 100
+tap 160 178
+wait 100
+tap 250 178
+wait 100
+rec 10_opens_settings
+tap 70 250
+wait 2500
+stop
+shot 11_settings

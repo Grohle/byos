@@ -1,0 +1,102 @@
+# Now Playing: the lyrics follow the song and the finger, the page of lyrics found on the network, and the way out by the bar. With tests/ui_apps.sh
+wait 400
+tap 160 419b
+wait 1500
+tap 52 466b
+wait 1200
+# a verse that changes by itself
+rec verso
+wait 5600
+stop
+# moved with the finger, held, let go still: they stay there, and go back to the verse a while later
+rec mover
+down 160 300
+move 160 180 260
+hold 200
+up
+wait 600
+shot 01_movida
+wait 3600
+stop
+# thrown to the end
+rec final
+down 160 320
+move 160 130 90
+up
+wait 2600
+stop
+shot 02_final
+wait 3000
+# caught in motion
+rec coger
+down 160 320
+move 160 190 90
+up
+wait 250
+down 160 250
+hold 400
+up
+wait 700
+stop
+# Change lyrics: the page comes up; past its top; thrown to the end
+tap 280 71
+wait 900
+rec cambiar
+tap 60 230
+wait 2500
+stop
+shot 03_lista
+rec lista_arriba
+down 160 230
+move 160 400 300
+hold 60
+up
+wait 1000
+stop
+rec lista_final
+down 160 420
+move 160 200 110
+up
+wait 2200
+stop
+# a row held and dragged does not open; a tap does
+down 160 250
+hold 200
+shot 04_fila
+move 200 400 120
+up
+wait 2300
+rec previa
+tap 160 420
+wait 1500
+stop
+shot 05_previa
+rec previa_atras
+down 4 240
+move 150 242 120
+up
+wait 900
+stop
+rec lista_fuera
+down 8 300
+move 150 300 160
+up
+wait 1200
+stop
+shot 06_letra
+# up from the bar: half way and back, and out with the speed of the finger
+rec barra
+down 160 474b
+move 160 400b 120
+hold 60
+move 160 470b 120
+up
+wait 700
+stop
+rec salir
+down 160 474b
+move 160 300 160
+up
+wait 900
+stop
+shot 07_inicio

@@ -1,0 +1,46 @@
+# the editor from Settings: it comes out of the preview, a picture, "Cancelar" and "Listo"; and the code pad over the page
+set lock 1
+tap 52 92
+wait 900
+down 160 400
+moves 160 250 300
+hold 80
+up
+wait 700
+tap 160 380
+wait 700
+shot 01_page
+rec 02_edit
+tap 160 378
+wait 1300
+stop
+shot 03_editor
+tap 199 312
+wait 700
+shot 04_wall
+tap 254 380
+wait 900
+shot 05_picker
+tap 60 140
+wait 2500
+shot 06_picked
+rec 07_cancel
+tap 60 30
+wait 1300
+stop
+shot 08_page
+tap 160 378
+wait 1300
+tap 124 312
+wait 500
+shot 09_color
+tap 232 398
+wait 600
+tap 220 442
+wait 600
+shot 10_blue
+rec 11_ok
+tap 280 30
+wait 1300
+stop
+shot 12_page

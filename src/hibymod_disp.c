@@ -648,6 +648,7 @@ static void scan_start(void)
 enum { CS_PLAYER, CS_SHELL };
 #define CF_OUT 1                              /* composicion para el panel: capa, esquinas y su registro */
 static int comp_req, comp, comp_n, comp_shown = -1, comp_src = CS_PLAYER, comp_cr = -1;
+static uint32_t comp_veil;                    /* v11: lk_veil as of the last composition */
 static uint32_t comp_st[2][2] = { { 0, PH }, { 0, PH } };   /* filas [y0,y1) por rehacer en cada bufer de barrido */
 #ifdef HM_MODEL_R1
 static unsigned char *pl_nat;                 /* R1: the player's last frame at panel size (frames[1] is logical) */
@@ -692,6 +693,7 @@ static void comp_decide(int fd)
     comp_var = v; comp_var.xoffset = 0;
     comp = 1;
     st->comp_on = (uint32_t)comp_n;
+    st->caps |= HM_CAP_BLANK;                  /* v11: the FBIOBLANK hook works with the compositor only */
     comp_log("compositor: %u bufers en el fb, el reproductor usa 1, barrido en %d", n, comp_n);
 }
 
@@ -755,6 +757,11 @@ static int compose(unsigned char *d, int src, uint32_t Y0, uint32_t Y1, int fl)
     if (Y0 >= Y1 || (src == CS_SHELL && !frames) || (src == CS_PLAYER && !pl_nat)) return 0;
     const unsigned char *lp = plf();
     int home = src == CS_PLAYER && lp && st->home_sub_on && home_map() && is_home_frame(lp);
+    if ((fl & CF_OUT) && comp_veil) {             /* v11: black until the lock screen is painted */
+        for (uint32_t Y = Y0; Y < Y1; Y++) memset(d + Y * fline, 0, PW * 2);
+        st->ov_saved = 0;
+        return home;
+    }
     uint32_t ox = 0, oy = 0, ow = 0, oh = 0, cr = 0;
     if ((fl & CF_OUT) && src == CS_PLAYER && st->ov_on) {
         wait_even(&st->ov_seq);
@@ -800,6 +807,11 @@ static int compose(unsigned char *d, int src, uint32_t y0, uint32_t y1, int fl)
     const unsigned char *s = src == CS_SHELL ? frames : plf();
     if (!s || y0 >= y1) return 0;
     int home = src == CS_PLAYER && st->home_sub_on && home_map() && is_home_frame(s);
+    if ((fl & CF_OUT) && comp_veil) {             /* v11: black until the lock screen is painted */
+        for (uint32_t y = y0; y < y1; y++) memset(d + y * fline, 0, HM_W * 2);
+        st->ov_saved = 0;
+        return home;
+    }
     uint32_t ox = 0, oy = 0, ow = 0, oh = 0, cr = 0;
     if ((fl & CF_OUT) && src == CS_PLAYER && st->ov_on) {
         wait_even(&st->ov_seq);
@@ -839,6 +851,7 @@ static int comp_present(void)
         comp_shown = -1; comp_mark(0, PH);
     }
     if ((int)st->corner_r != comp_cr) { comp_cr = (int)st->corner_r; comp_mark(0, PH); }
+    if (st->lk_veil != comp_veil) { comp_veil = st->lk_veil; comp_mark(0, PH); }   /* read once per composition */
     int t = comp_n == 2 && comp_shown == 1 ? 2 : 1, k = t - 1;
     uint32_t y0 = comp_st[k][0], y1 = comp_st[k][1];
     int inplace = real == t;                  /* escribir en el que se ve: tras el fin de fotograma */
@@ -1167,6 +1180,7 @@ static void shell_release(void)
     up[2].type = EV_SYN; up[2].code = SYN_REPORT;
     write(uin, up, sizeof up);
     pthread_mutex_lock(&mu);
+    st->lk_arm = st->lk_veil = 0;             /* v11: nobody is left to paint a lock screen: never a black panel for good */
     if (comp) {
         st->capture = 0; st->held = 0; st->ov_on = 0;
         comp_src = CS_PLAYER; comp_mark(0, PH);
@@ -1227,6 +1241,7 @@ static void *input_thread(void *arg)
             ssize_t r = read(cl, ev, sizeof ev);
             if (r <= 0) {
                 close(cl); cl = -1; st->input_mode = 1;
+                st->lk_arm = 0;                                /* v11: the next shell arms again, if it knows how; the veil stays with the capture */
                 /* el shell murio: soltar el toque a medias; su imagen se queda SHELL_GRACE_S */
                 { struct input_event up[3]; memset(up, 0, sizeof up);
                   up[0].type = EV_KEY; up[0].code = BTN_TOUCH; up[0].value = 0;
@@ -1274,9 +1289,18 @@ static void *boot_release(void *arg)
 static void *watchdog(void *arg)
 {
     (void)arg;
-    uint32_t last = 0; int still = 0;
+    uint32_t last = 0; int still = 0, veil = 0;
     for (;;) {
         sleep(1);
+        /* v11: a veil nobody will lift (the shell that came back after a crash has no lock screen: an
+         * older one, or a safe start without it): the panel gets its picture back */
+        if (!st->lk_veil || st->lk_arm) veil = 0;
+        else if (++veil > SHELL_GRACE_S) {
+            pthread_mutex_lock(&mu);
+            st->lk_veil = 0; if (comp) comp_present();
+            pthread_mutex_unlock(&mu);
+            veil = 0;
+        }
         if (st->input_mode != 2 || !st->shell_pid) { still = 0; continue; }
         uint32_t b = st->shell_beat;
         if (b != last) { last = b; still = 0; continue; }
@@ -1950,10 +1974,20 @@ int ioctl(int fd, unsigned long req, ...)
          * presented while the shell holds the panel, and the DPU only starts scanning again at a
          * pan: the panel stayed dark until the next touch made the shell present (R1 VM; the App
          * Store on the R3 II VM in the 1.2.4 run). Present the current composition at once. */
-        int r = r_ioctl(fd, req, arg);
-        if (!r && (int)(intptr_t)arg == FB_BLANK_UNBLANK) {
+        int on = (int)(intptr_t)arg == FB_BLANK_UNBLANK;
+        if (!on) {
+            /* v11: the panel goes off. Said before it does, and with the lock screen in use the veil
+             * falls in this same call: from here to the shell's first lock screen frame the panel can
+             * only get black (hm_shared.h). The player lights the panel >= 100 ms after its unblank. */
             pthread_mutex_lock(&mu);
-            comp_mark(0, PH); comp_present();
+            if (!st->blank_on) { st->blank_on = 1; st->blank_seq++; if (st->lk_arm && st->input_mode == 2) st->lk_veil = 1; }
+            pthread_mutex_unlock(&mu);
+        }
+        int r = r_ioctl(fd, req, arg);
+        if (on) {
+            pthread_mutex_lock(&mu);
+            st->blank_on = 0;
+            if (!r) { comp_mark(0, PH); comp_present(); }
             pthread_mutex_unlock(&mu);
         }
         return r;
@@ -2262,7 +2296,7 @@ int snd_pcm_drop(void *pcm)
  * no tocar la que suena) usando la conexion SQLite del propio reproductor y su cerrojo.
  * Todas las direcciones se comprueban (firma de 16 bytes y punteros del contexto) antes de
  * llamar a nada: con otro firmware la orden responde rc=-ENOEXEC y no hace nada.
- * Peticion:  HMPL1 / id=N / index=I / [title=..] [mode=0..3] [pos=MS] [unscanned=1] [check=1] [drop=1]
+ * Peticion:  HMPL1 / id=N / index=I / [title=..] [mode=0..3] [pos=MS] [unscanned=1] [again=1] [check=1] [drop=1]
  *            [list=RUTA_DE_LISTA]  o  f=RUTA (una por linea, en orden; opcional "cue|ruta")
  * Respuesta: PL_RES  "id=N rc=R rows=M index=I slot=S ms=T msg" */
 #define PL_REQ "/tmp/hibymod_playreq"
@@ -2520,18 +2554,43 @@ static void pl_result(int id, int rc, int rows, int idx, int slot, uint32_t ms, 
     if (f >= 0) { if (write(f, "pl: ", 4) < 0 || write(f, l, n) < 0) {} r_close(f); }
 }
 
+/* "Play song i" means "pause, or go on" to the player when that song is the one it has already (play_index 0x43e8a0 -> 0x43dfc0
+ * asks 0x437800, R1 0x427920: same path, same cue number), and with the player stopped it means "the next one". So "Play" on an
+ * album whose first song was on paused it, and after a library scan the list began with its second song. `again`: with another cue
+ * number in the place of the current one (parameter 0x11) the song is not that one any more and it starts, from pos or from its
+ * beginning. -1000 is no song's number: below zero, as without a cue (the clock that looks for the end of a cue track, 0x434984,
+ * lets it be), and not the one before any other (0x437c34 would go on without opening the file again). */
+#ifdef HM_MODEL_R1
+#define PL_CUE_SET 0x78c62cu, 0x4268ecu            /* the case of 0x11 in set_param's jump table, and in get_param's */
+#define PL_CUE_GET 0x78c6b0u, 0x426c5cu
+#else
+#define PL_CUE_SET 0x7f1c78u, 0x4367e4u
+#define PL_CUE_GET 0x7f1cf4u, 0x436b38u
+#endif
+static int pl_word(uint32_t a, uint32_t v) { return pl_mapped(a, 4, 0) && *(const uint32_t *)(uintptr_t)a == v; }
+static int pl_start(int i, int pos, int again)
+{
+    static int can = -1; int cue = -1;
+    if (can < 0) can = pl_word(PL_CUE_SET) && pl_word(PL_CUE_GET);
+    if (again && can) { PLF(1, pl_getp_t)(0x11, &cue, 0); PLF(0, pl_setp_t)(0x11, (const void *)(intptr_t)-1000, 0); }
+    int r = PLF(2, pl_play_t)(i, pos, 0x10002);
+    if (r && again && can) PLF(0, pl_setp_t)(0x11, (const void *)(intptr_t)cue, 0);      /* nothing started: as it was */
+    return r;
+}
 static void *pl_thread(void *arg)
 {
     (void)arg;
     uint32_t t0 = np_now();
-    int id = -1, idx = 0, mode = -1, pos = -1, unscanned = 0, rows = 0, slot = 0, rc = 0, n = 0, check = 0, drop = 0;
+    int id = -1, idx = 0, mode = -1, pos = -1, unscanned = 0, rows = 0, slot = 0, rc = 0, n = 0, check = 0, drop = 0, again = 0;
     static char cmsg[160];
     char title[64] = "", list[1024] = "";
     const char *msg = "";
     char *buf = 0;
     struct pl_ent *e = 0;
     static hw16 lw[1024];
-    if ((rc = pl_check())) { msg = rc == -ENOEXEC ? "firmware distinto: no se llama a nada" : "reproductor sin iniciar"; goto out; }
+    /* right after a start the player has not opened its database yet: a song asked for then waits for it (the shell waits 5 s) */
+    for (int k = 0; (rc = pl_check()) == -EAGAIN && k < 20; k++) usleep(200000);
+    if (rc) { msg = rc == -ENOEXEC ? "firmware distinto: no se llama a nada" : "reproductor sin iniciar"; goto out; }
     int f = r_open(PL_REQ, O_RDONLY);
     if (f < 0) { rc = -ENOENT; msg = PL_REQ; goto out; }
     struct stat sb;
@@ -2553,6 +2612,7 @@ static void *pl_thread(void *arg)
         else if (!strncmp(l, "list=", 5)) snprintf(list, sizeof list, "%s", l + 5);
         else if (!strcmp(l, "check=1")) check = 1;
         else if (!strcmp(l, "drop=1")) drop = 1;
+        else if (!strcmp(l, "again=1")) again = 1;
         else if (!strncmp(l, "f=", 2) && n < PL_MAX_ENTRIES) {
             char *p = l + 2, *bar = strchr(p, '|');
             e[n].cue = -1;
@@ -2624,7 +2684,7 @@ static void *pl_thread(void *arg)
     const char *tpath = (req_idx >= 0 && req_idx < n) ? e[req_idx].path : "";
     if (pos > 0 && tpath[0]) np_start_note(tpath, pos);
     else np_start_note(0, 0);
-    rc = PLF(2, pl_play_t)(idx, pos >= 0 ? pos : -1, 0x10002);
+    rc = pl_start(idx, pos >= 0 ? pos : -1, again);
     msg = rc ? "play_index fallo" : "ok";
 out:
     pl_result(id, rc, rows, idx, slot, np_now() - t0, msg);
@@ -3444,7 +3504,7 @@ static int qc_queue(const struct pl_ent *e, int append, int dup, int unscanned, 
         PLF(0, pl_setp_t)(0x15, lw, 0);
         PLF(0, pl_setp_t)(0x08, (const void *)(intptr_t)rows, 0);
         PLF(0, pl_setp_t)(0x10, (const void *)(intptr_t)ci, 0);
-        int r = PLF(2, pl_play_t)(ci < 0 ? 0 : ci, pos > 0 ? pos : -1, 0x10002);
+        int r = pl_start(ci < 0 ? 0 : ci, pos > 0 ? pos : -1, 1);          /* (the song that is on: it would only pause) */
         if (r) { *msg = "copiada; play_index fallo"; return -EIO; }
         *msg = "ok (lista copiada a hibymod\\q1)";
         /* pos con estas banderas: SIN VERIFICAR (al encender se usa 0x40000). Si al cargar la pista

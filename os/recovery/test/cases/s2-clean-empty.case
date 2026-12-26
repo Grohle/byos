@@ -1,0 +1,20 @@
+# Nothing to delete: the confirmation has only the way back.
+use stage1
+use stage2
+decision boot
+[keys]
+key down 3
+expect main repair
+key play
+key down
+expect repair clean
+key play
+expect confirm-clean cancel
+shot 64-liberar-espacio-nada-que-borrar
+key down
+expect confirm-clean cancel
+key play
+expect repair clean
+key next
+key up 3
+key play

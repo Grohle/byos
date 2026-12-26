@@ -88,6 +88,8 @@ static void lg(const char *fmt, ...)
     va_end(a);
 }
 
+#include "motion.inc.c"               /* springs, rubber band and list scroll, shared by every screen */
+
 static struct hm_state *st;
 static uint16_t *fr0, *fr1;          /* fr0: imagen del shell (privada); fr1: ultimo fotograma del reproductor */
 static uint16_t *fr0_shm;            /* frames[0] compartido (lo que la libreria pone en pantalla) */
@@ -96,9 +98,18 @@ static int fifo = -1, sock = -1, ts = -1, keys = -1;
 static pthread_mutex_t sock_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static int hd_held;                  /* dlgpop.inc.c: the library froze the panel for a HiBy dialog */
+/* the lock screen (lock.inc.c): it runs inside read_pkt, wherever the user was */
+#define HM_LOCK 1
+static int lk_on, lk_syn;            /* locked now; packets left of the lift the app underneath gets afterwards */
+static int lk_mutes(void), lk_tick(void), lk_main(void), lk_boot(void), lk_screen_on(void);
+static int sp_press;                 /* syspop.inc.c: the button of a notice under the finger, -1 none */
+static void lk_direct_p(void), lk_unveil(void), lk_service(void);
+static int hiby_down;                /* a finger HiBy has down (inj) */
+static int down_x, down_y;           /* where the finger came down (read_pkt) */
 static void cmd(char c)
 {
     if (c == 'C' || c == 'R' || c == 'H') hd_held = 0;   /* the shell decides the panel again */
+    if (c == 'P') lk_direct_p();
     if (write(fifo, &c, 1) != 1) lg("fifo: %s", strerror(errno));
 }
 #ifdef HM_MODEL_R1
@@ -146,15 +157,18 @@ static uint16_t *fb_shown(void)
 #endif
 
 static int dirty_y0, dirty_y1;
+static void pw_tick(void);           /* power.inc.c */
 static void lib_popup_force(void);   /* libpop.inc.c */
 static int vl_in_effect(void); static void vl_key_event(int code), vl_tick(void), vl_init(void), vl_service(void);   /* vollimit.inc.c */
 static void vl_wheel_key(int up), vl_wheel_tick(void);   /* vollimit.inc.c: la rueda no cambio el volumen */
-static int sp_on;                  /* aviso del sistema en pantalla (syspop.inc.c) */   /* presentacion parcial: solo estas filas cambiaron */
+/* un aviso del sistema en pantalla (syspop.inc.c); sobre una pantalla de HiBy congelada; todo toque es suyo; pide un fotograma; lo que abre al tocarlo */
+static int sp_on, sp_cap, sp_modal, sp_need, sp_open_req;
+static int sp_slice(void); static void sp_go(int what);
 static void present(void);
 static void syspop_tick(void);
 static void sync_tick(void);         /* ByOS Sync: control pipe of hibysync (sync.inc.c) */
+static void sys_restart(void);       /* a real restart ("reboot" switches the player off) */
 static int oom_adj_pid(int pid);
-static void syspop_after_present(void);
 /* pildora de volumen (mas abajo): se mueve desde read_pkt y se pinta encima en present() */
 static int hud_active, hud_in;
 /* inside Tidal or Qobuz (HiBy's own apps), from the ByOS icon until the home screen: ByOS keeps
@@ -168,10 +182,11 @@ static void hud_key(int code);
 static int hud_step(void);
 static int hud_update(int present_it);
 struct pkt;
+static int lk_syn_pkt(struct pkt *p, int timeout_ms);
 static int syspop_touch(const struct pkt *p);
 static void pw_frame_cap(void);
 static void cc_open(int start_y);
-static int cc_conf_line(char *rest);
+static int cc_conf_line(char *rest), cc_noise_back(void);
 static void lcd_boost(void);
 static int hz_hold;
 static void cc_conf_save(FILE *f);
@@ -213,12 +228,18 @@ static void perf_frame(double t_in, double t_out, int rows)
  * (launch_app); hb_block: gesto o panel del sistema en curso. */
 static int hb_apps, hb_block; static double hb_k, hb_lt, hb_after;
 static void homebar_layer(uint16_t *shm_dst, const uint16_t *src, int *dy0, int *dy1);
+#define TOAST_ROWS 112                   /* the rows the short message (alert.inc.c) can touch, with its shadow */
+static int toast_state(void);            /* 0 none, 1 still, 2 moving */
+static void toast_over(uint16_t *d, const uint16_t *src), toast_tick(void);
 static int homebar_moving(void);
+static void buds_sb_draw(uint16_t *bar);   /* buds.inc.c: headphone battery in the bar */
+static int sb_raw;                       /* this frame's first rows are not a bar: windows in motion (window.inc.c) */
 static void statusbar_tint(uint16_t *d)
 {
     int dark = 0;
     for (int y = 2; y < HM_SB_H; y += 3) for (int x = 1; x < W; x += 5) { uint16_t q = d[y * W + x]; if ((q >> 11) < 2 && ((q >> 5) & 63) < 4 && (q & 31) < 2) dark++; }
     if (dark < 10 * 64 * 80 / 100) return;                      /* no es la barra negra del reproductor */
+    buds_sb_draw(d);                                            /* bateria de los auriculares (hueco del codec) */
     const uint16_t *ref = d + (HM_SB_H + 1) * W;
     int lum = 0; for (int x = 0; x < W; x += 8) { uint16_t q = ref[x]; lum += (q >> 11) * 2 + ((q >> 5) & 63) + (q & 31) * 2 / 2; }
     lum /= W / 8;                                               /* ~0..157 */
@@ -314,7 +335,7 @@ static void sbl_tick(void)
     static uint32_t gen_done;
     sbl_sample();
     if (sbl_gen == gen_done) return;
-    if (!st->capture || st->held || present_direct || sp_on || hud_cap) return;   /* not ours, or composed by a card */
+    if (!st->capture || st->held || present_direct || (sp_on && (sp_cap || sp_modal)) || hud_cap) return;   /* not ours, or composed by a card */
     gen_done = sbl_gen;
     /* with the volume pill up (the wheel just changed the volume) its next frame is made from fr0
      * (hud_frame): it carries the new bar by itself */
@@ -322,8 +343,13 @@ static void sbl_tick(void)
 }
 static void present(void)
 {
+    if (lk_mutes()) { dirty_y0 = dirty_y1 = 0; st->shell_beat++; return; }
     if (present_direct) {
-        fb_put(fr0);
+        if (!lk_on) fb_put(fr0);
+        else {                                       /* the lock screen over a Store app: the cards and the pill too, and frames[0] is what the library shows when it lights the panel */
+            if (!syspop_owns_frame() && !hud_owns_frame()) { memcpy(fr0_shm, fr0, HM_FRAME_BYTES); if (toast_state()) toast_over(fr0_shm, fr0); }
+            lk_unveil(); fb_put(fr0_shm);
+        }
         dirty_y0 = dirty_y1 = 0; st->shell_beat++;
         msleep(12);                                  /* ritmo de unos 60 Hz */
         return;
@@ -337,7 +363,7 @@ static void present(void)
      * fotograma sin la tarjeta o mezclado (soak 12-11, aviso de la biblioteca) */
     if (syspop_owns_frame() || hud_owns_frame()) {
         dirty_y0 = dirty_y1 = 0;
-        cmd('P');
+        lk_unveil(); cmd('P');
         while (st->presents == p && now_ms() - t < 80) msleep(1);
         if (perf_on) perf_frame(t, now_ms(), prow);
         return;
@@ -345,19 +371,21 @@ static void present(void)
     /* a bar copied (or processed) from an older HiBy bar, e.g. from a page the app cached: the
      * current one (sbl_rebind); then the bar's rows go to the panel whole */
     if ((dirty_y1 <= dirty_y0 || dirty_y0 < HM_SB_H) && sbl_rebind(fr0) && dirty_y1 > dirty_y0) { dirty_y0 = 0; if (dirty_y1 < HM_SB_H) dirty_y1 = HM_SB_H; }
+    const int tst = toast_state();                   /* the short message goes over the copy: its rows whole when they are touched or it moves */
+    if (tst && dirty_y1 > dirty_y0 && (tst == 2 || dirty_y0 < TOAST_ROWS)) { dirty_y0 = 0; if (dirty_y1 < TOAST_ROWS) dirty_y1 = TOAST_ROWS; }
     st->fr0_seq++;                                   /* impar: copiando */
     __sync_synchronize();
     if (dirty_y1 > dirty_y0) memcpy(fr0_shm + dirty_y0 * W, fr0 + dirty_y0 * W, (dirty_y1 - dirty_y0) * W * 2);
     else memcpy(fr0_shm, fr0, HM_FRAME_BYTES);
-    if (dirty_y1 <= dirty_y0 || dirty_y0 < HM_SB_H + 1) statusbar_tint(fr0_shm);   /* barra del color de la app */
+    if (!sb_raw && (dirty_y1 <= dirty_y0 || dirty_y0 < HM_SB_H + 1)) statusbar_tint(fr0_shm);   /* barra del color de la app */
     homebar_layer(fr0_shm, fr0, &dirty_y0, &dirty_y1);                    /* barra de inicio de las apps */
+    if (tst && (dirty_y1 <= dirty_y0 || !dirty_y0)) toast_over(fr0_shm, fr0);
     st->dirty_y0 = dirty_y0; st->dirty_y1 = dirty_y1;
     __sync_synchronize();
     st->fr0_seq++;                                   /* par: lista */
-    syspop_after_present();                          /* aviso del sistema encima (syspop.inc.c) */
     hud_after_present();                             /* pildora de volumen encima */
     dirty_y0 = dirty_y1 = 0;                         /* la siguiente, completa salvo que se diga */
-    cmd('P');
+    lk_unveil(); cmd('P');
     while (st->presents == p && now_ms() - t < 80) msleep(1);
     if (perf_on) perf_frame(t, now_ms(), prow);
 }
@@ -366,6 +394,7 @@ static void present(void)
 static double hiby_touch_ms;   /* ultimo toque (reenviado o sintetico) que se mando a HiBy */
 static void inj(const struct input_event *e, int n)
 {
+    for (int i = 0; i < n; i++) if (e[i].type == EV_KEY && e[i].code == BTN_TOUCH) hiby_down = e[i].value;
     pthread_mutex_lock(&sock_mu);
     if (sock >= 0 && write(sock, e, n * sizeof *e) < 0) lg("socket: %s", strerror(errno));
     pthread_mutex_unlock(&sock_mu);
@@ -489,13 +518,15 @@ static void inj_swipe(int x1, int y1, int x2, int y2, int steps, int ms)
 
 /* ------------------------------------------------------------------ imagenes */
 static inline int lum(uint16_t p) { return ((p >> 11) * 8 * 3 + ((p >> 5) & 63) * 4 * 6 + (p & 31) * 8) / 10; }
-/* k 0..32: cada canal * k / 32 (truncado). Los tres canales se separan en una palabra de 32
- * bits (g arriba, r y b abajo con huecos) y se multiplican de una vez: un solo producto en
- * vez de tres, mismo resultado bit a bit. Es lo mas usado en las animaciones (fondos). */
+/* k 0..32: cada canal * k / 32, redondeado (truncado, los grises oscuros salian verdosos: el verde tiene un bit
+ * mas y perdia menos). Los tres canales se separan en una palabra de 32 bits (g arriba, r y b abajo con
+ * huecos) y se multiplican de una vez: un solo producto en vez de tres. Es lo mas usado en las animaciones (fondos). */
+#define PX_HA 0x02008010u                /* half a level of each channel, for the two halves of a pair of pixels (glass.inc.c: PX_A, PX_B) */
+#define PX_HB 0x04008010u
 static inline uint16_t dim565(uint16_t p, int k)
 {
     uint32_t x = ((uint32_t)p | (uint32_t)p << 16) & 0x07E0F81Fu;
-    x = (x * (uint32_t)k >> 5) & 0x07E0F81Fu;
+    x = ((x * (uint32_t)k + PX_HA) >> 5) & 0x07E0F81Fu;
     return (uint16_t)(x | x >> 16);
 }
 /* n pixeles de src oscurecidos en dst (k >= 32: copia; puede ser dst == src) */
@@ -503,9 +534,19 @@ static void dim_buf(uint16_t *dst, const uint16_t *src, int n, int k)
 {
     if (k >= 32) { if (dst != src) memcpy(dst, src, (size_t)n * 2); return; }
     if (k <= 0) { memset(dst, 0, (size_t)n * 2); return; }
-    for (int i = 0; i < n; i++) dst[i] = dim565(src[i], k);
+    typedef uint32_t __attribute__((may_alias)) two; int i = 0;      /* two pixels at a time: two thirds of the time */
+    if (!(((uintptr_t)dst ^ (uintptr_t)src) & 2)) {
+        if ((uintptr_t)dst & 2 && n > 0) { dst[0] = dim565(src[0], k); i = 1; }
+        for (; i + 1 < n; i += 2) { uint32_t p = *(const two *)(const void *)(src + i); *(two *)(void *)(dst + i) = (((p & 0x07E0F81Fu) * (uint32_t)k + PX_HA) >> 5 & 0x07E0F81Fu) | (((p >> 5 & 0x07C0F83Fu) * (uint32_t)k + PX_HB) & 0xF81F07E0u); }
+    }
+    for (; i < n; i++) dst[i] = dim565(src[i], k);
 }
-static inline uint16_t rgb(int r, int g, int b) { return (uint16_t)((r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)); }
+/* A grey stays a grey, neutral or a little cool: cut channel by channel, the (28, 28, 30) of the cards was seen green (24, 28, 24) */
+static inline uint16_t rgb(int r, int g, int b)
+{
+    if (r == g && b >= g && b - g <= 4) { const int q = (g * 63 + 127) / 255; return (uint16_t)(q >> 1 << 11 | q << 5 | (q < 62 ? (q + 1) >> 1 : 31)); }
+    return (uint16_t)((r >> 3) << 11 | (g >> 2) << 5 | (b >> 3));
+}
 
 /* firma de la pantalla de inicio (puntos x y r g b tolerancia) */
 static int home_sig[8][6], home_sig_n;
@@ -800,6 +841,7 @@ static struct { int bottom_app, bottom_home, top, left, right, chevron, top_r; }
 static int last_app = -1;   /* ultima app abierta desde el launcher */
 static void gestures_conf_line(char *k, char *v);
 static void gestures_conf_save(FILE *f);
+enum { PGV_RIGHT = 1, PGV_LEFT, PGV_TOP, PGV_BOTTOM };       /* the side a page comes from (gestures.inc.c) */
 static void player_from_edge(int dir, int start);
 static void open_cc(void);
 static int launcher_resume(void);
@@ -851,45 +893,8 @@ static void homebar_layer(uint16_t *shm_dst, const uint16_t *src, int *dy0, int 
 static uint16_t img_under[W * H], img_sheet[W * H], img_cache_plane[W * H], img_cache_home[W * H];
 static int have_cache_plane, have_cache_home, have_under;
 
-/* hoja con su borde superior en "top" sobre "under" oscurecido (k 32 = sin oscurecer) */
-static void compose_sheet(uint16_t *dst, const uint16_t *under, const uint16_t *sheet, int top, int k)
-{
-    const int R = 14;
-    if (top < 0) top = 0;
-    if (top > H) top = H;
-    for (int y = 0; y < top; y++) {
-        const uint16_t *o = under + y * W; uint16_t *d = dst + y * W;
-        if (k >= 32) memcpy(d, o, W * 2); else for (int i = 0; i < W; i++) d[i] = dim565(o[i], k);
-    }
-    for (int y = top; y < H; y++) {
-        int r = y - top;
-        uint16_t *d = dst + y * W;
-        /* la hoja en movimiento no lleva barra de estado propia (iOS): sus 30 primeras filas son
-         * su fondo (la fila 30), y la barra es la de debajo, fija arriba (mas abajo). Antes se
-         * veian dos barras, una encima de otra, al arrastrar Reproduciendo (revisor, 12-11) */
-        memcpy(d, sheet + (top > 0 && r < HM_SB_H ? HM_SB_H : r) * W, W * 2);
-        if (r < R && top > 0) {
-            int c = R - r, cut = R - (int)(sqrtf((float)(R * R - c * c)) + 0.5f);
-            const uint16_t *o = under + y * W;
-            for (int i = 0; i < cut; i++) { d[i] = dim565(o[i], k); d[W - 1 - i] = dim565(o[W - 1 - i], k); }
-        }
-    }
-    if (top > 0)                                        /* la barra de estado: la de debajo, siempre arriba */
-        for (int y = top; y < HM_SB_H && y < H; y++) { const uint16_t *o = under + y * W; uint16_t *d = dst + y * W; for (int i = 0; i < W; i++) d[i] = dim565(o[i], k); }
-    /* sombra suave alrededor del borde redondeado de la hoja (no una franja recta) */
-    if (top <= 0) return;
-    for (int y = top - 6 > 0 ? top - 6 : 0; y < top + R && y < H; y++) {
-        uint16_t *d = dst + y * W;
-        for (int i = 0; i < W; i++) {
-            if (y >= top && i == R) i = W - R;               /* filas de las esquinas: solo las esquinas */
-            int cx = i < R ? R : i >= W - R ? W - 1 - R : -1;
-            float dist;
-            if (cx < 0) dist = (float)(top - y);
-            else { float dx = (float)(i - cx), dy = (float)(y - (top + R)); if (dy > 0) dy = 0; dist = sqrtf(dx * dx + dy * dy) - R; }
-            if (dist > 0 && dist <= 6) d[i] = dim565(d[i], 32 - (int)((7 - dist) * 2));
-        }
-    }
-}
+/* a sheet with its top edge at `top` over `under`, darkened (k of 32 of its light) */
+static void compose_sheet(uint16_t *dst, const uint16_t *under, const uint16_t *sheet, int top, int k);      /* gestures.inc.c */
 
 /* ------------------------------------------------------------------ navegacion en segundo plano */
 enum { NAV_NONE, NAV_TO_PLANE, NAV_BACK, NAV_HOME, NAV_APP, NAV_STOCKPLAY };
@@ -1014,6 +1019,7 @@ static unsigned touch_drops;          /* veces que el nucleo descarto eventos (S
 /* tras SYN_DROPPED: el estado real de la tactil (dedo y posicion) leido del nucleo */
 static void touch_resync(void)
 {
+    fl_at = 0;                            /* (a point without a time: motion.inc.c) */
     unsigned long keys[KEY_MAX / (8 * sizeof(long)) + 1]; memset(keys, 0, sizeof keys);
     if (ioctl(ts, EVIOCGKEY(sizeof keys), keys) >= 0)
         cur_down = (keys[BTN_TOUCH / (8 * sizeof(long))] >> (BTN_TOUCH % (8 * sizeof(long)))) & 1;
@@ -1033,7 +1039,7 @@ static int fake_pkt(struct pkt *p)
      * de cierre salia de golpe 100 px arriba en el primer fotograma (revisor, 12-11) */
     static const int ys[] = { YB(476), YB(474), YB(470), YB(463), YB(453), YB(440), YB(424), YB(405), YB(383), YB(358), YB(330), YB(299), YB(266), YB(232), YB(197), YB(160) };
     enum { NFK = (int)(sizeof ys / sizeof ys[0]) };
-    int n = 0, k = fk_step++;
+    int n = 0, k = fk_step++; fl_at = 0;
     if (k < NFK) {
         cur_down = 1; cur_x = 160; cur_y = ys[k];
         if (k == 0) n += mkev(&p->ev[n], EV_KEY, BTN_TOUCH, 1);
@@ -1053,9 +1059,14 @@ static int fake_pkt(struct pkt *p)
 }
 static double last_touch_ms;          /* ultimo toque leido (para tareas en reposo) */
 static double last_pkt_ms;            /* ultimo paquete tactil leido (dedo quieto: user_activity) */
+#ifndef TS_NOW_MS                     /* the clock of the kernel's touch events, ms (the simulator has its own) */
+static double kb_now_real(void);
+#define TS_NOW_MS() kb_now_real()
+#endif
 static int read_pkt(struct pkt *p, int timeout_ms)
 {
     p->n = 0;
+    if (lk_syn) { fl_at = 0; return lk_syn_pkt(p, timeout_ms); }
     if (fake_home_req) return fake_pkt(p);
 #ifdef HM_MODEL_R1
     int pos = 0;                          /* hyn_ts: a position arrived in this packet */
@@ -1064,8 +1075,12 @@ static int read_pkt(struct pkt *p, int timeout_ms)
         struct pollfd pf = { ts, POLLIN, 0 };
         int left = p->n ? 50 : timeout_ms, r;
         do {   /* en tramos cortos para mantener el latido (y mover los avisos del sistema) */
-            int lim = sp_on || hud_active || homebar_moving() ? 16 : 250, slice = left > lim ? lim : left;
+            /* the panel went off: the lock screen runs here, on top of whoever is waiting (lock.inc.c) */
+            if (!p->n && lk_tick()) { fl_at = 0; return lk_syn ? lk_syn_pkt(p, timeout_ms) : fake_home_req ? fake_pkt(p) : 0; }
+            int lim = toast_state() == 2 ? 1 : hud_active || homebar_moving() ? 16 : toast_state() ? 50 : 250; if (sp_on && sp_slice() < lim) lim = sp_slice();
+            int slice = left > lim ? lim : left; const double s0 = now_ms();
             if ((poke_at || al_owed) && slice > 50) slice = 50;    /* el aviso diferido sale a tiempo */
+            const int again = cur_down && !p->n && !hiby_down ? fl_again() : -1; if (again >= 0 && slice > again) slice = again;      /* a finger that has stopped (motion.inc.c) */
             /* a finger held still (long press, a drag that pauses): the panel must not go off
              * under it. Only within 10 s of its last packet: a lift the kernel lost must never
              * keep the panel on for good */
@@ -1081,10 +1096,11 @@ static int read_pkt(struct pkt *p, int timeout_ms)
                 if (!(pk[0].revents & POLLIN)) r = 0;
             }
             pf.revents = pk[0].revents;
-            left -= slice;
+            if (r == 0 && again >= 0 && fl_repeat()) { p->x = cur_x; p->y = cur_y; p->down = 1; return 1; }      /* its last point once more, without events: the list goes exactly under it */
             if (r == 0 && timeout_ms > 0 && hud_active && !hud_in) hud_step();
             else if (r == 0 && timeout_ms != 0 && homebar_moving()) present_rows(BAR_Y - 2, H);   /* la barra de inicio sube/baja aunque la app este quieta */
-            if (r == 0 && timeout_ms > 0) { syspop_tick(); sync_tick(); vl_wheel_tick(); vl_service(); sbl_tick(); }
+            if (r == 0 && timeout_ms > 0) { syspop_tick(); sync_tick(); vl_wheel_tick(); vl_service(); sbl_tick(); toast_tick(); pw_tick(); if (lk_on) lk_service(); }
+            { int d = (int)(now_ms() - s0); left -= d > slice ? d : slice; }      /* (a notice in motion waits for the panel in there) */
         } while (r == 0 && left > 0);
         if (r <= 0) return 0;
         struct input_event e;
@@ -1125,11 +1141,12 @@ static int read_pkt(struct pkt *p, int timeout_ms)
              * later: one packet with both, else the press would start at the previous touch's place */
             if (cur_down && !pos && p->n < 24) continue;
 #endif
-            p->x = cur_x; p->y = cur_y; p->down = cur_down;
+            p->x = cur_x; p->y = cur_y; p->down = cur_down; fl_point(TS_NOW_MS() - (e.input_event_sec * 1e3 + e.input_event_usec / 1e3), cur_down);
             /* v10: every packet is user activity, wherever it goes next (ByOS, HiBy, a Store
              * app, a card): 'A' at most every 2 s (user_activity) */
             { static int was; last_pkt_ms = now_ms();
-              user_activity(!p->down ? "touch: lift" : !was ? "touch: press" : "touch: move"); was = p->down; }
+              user_activity(!p->down ? "touch: lift" : !was ? "touch: press" : "touch: move"); if (!was) { down_x = p->x; down_y = p->y; } was = p->down; }
+            if (lk_on && p->down && !lk_screen_on()) { p->n = 0; return 0; }      /* the panel is off: a touch in the pocket is nobody's */
             if (sp_on && syspop_touch(p)) { p->n = 0; return 0; }      /* el toque era del aviso */
             /* Las apps propias y las hojas leen el tactil con sus propios bucles y nunca pasan
              * por el bucle principal, donde estaba el unico aviso de actividad: dentro de
@@ -1140,6 +1157,24 @@ static int read_pkt(struct pkt *p, int timeout_ms)
             return 1;
         }
     }
+}
+/* the finger, for a notice that keeps a gesture to itself (syspop.inc.c, called from inside read_pkt): 1 when it has moved or lifted */
+static int touch_more(int timeout_ms)
+{
+    struct pollfd pf = { ts, POLLIN, 0 }; struct input_event e; int any = 0; static double seen; double t = now_ms();
+    st->shell_beat++; user_activity("touch on a system card");      /* read here, not by read_pkt: still the user's (Auto-Lock) */
+    while (cur_down && poll(&pf, 1, any ? 0 : timeout_ms) > 0) {
+        if (read(ts, &e, sizeof e) != sizeof e) break;
+        if (e.type == EV_KEY && e.code == BTN_TOUCH) cur_down = e.value;
+        else if (e.type == EV_ABS && e.code == ABS_MT_POSITION_X) cur_x = TS_IN(e.value);
+        else if (e.type == EV_ABS && e.code == ABS_MT_POSITION_Y) cur_y = TS_IN(e.value);
+        else if (e.type == EV_SYN && e.code == SYN_DROPPED) touch_resync();
+        any = 1; seen = last_pkt_ms = now_ms(); fl_at = 0;
+    }
+    if (!any && cur_down && t - seen > 3000 && t - last_pkt_ms > 3000) { seen = t; touch_resync(); }      /* a lift the kernel lost */
+    if (cur_down && st->lk_arm && !lk_screen_on()) { cur_down = 0; sp_press = -1; }      /* the panel went off: the gesture is over and has pressed nothing; the lock screen waits for it (lock.inc.c) */
+    if (!cur_down) last_touch_ms = now_ms();
+    return any;
 }
 static void fwd(const struct pkt *p) { if (p->n) hiby_touch_ms = now_ms(); inj(p->ev, p->n); }
 /* Bufers de trabajo de pantalla completa (300 KB) que antes se reservaban al primer uso y no se
@@ -1161,18 +1196,27 @@ static void drop_pages(void *p, size_t n)
     void *r = mmap((void *)a, e - a, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
     if (r == MAP_FAILED) return;
 }
-static void **lazy_slot[32]; static int lazy_n;
+static void **lazy_slot[32]; static int lazy_n; static uint8_t lazy_pin[32];      /* lazy_pin: made while locked, not freed until it is unlocked (lazy_unpin) */
 static void *lazy_alloc(void **slot, size_t n, int zero)
 {
     void *p = zero ? calloc(1, n) : malloc(n);
     if (!p) return 0;
     int k = 0; while (k < lazy_n && lazy_slot[k] != slot) k++;
     if (k == lazy_n && lazy_n < 32) lazy_slot[lazy_n++] = slot;
+    if (k < 32) lazy_pin[k] = (uint8_t)lk_on;
     return p;
 }
 static void lazy_release(void)
 {
-    for (int k = 0; k < lazy_n; k++) if (*lazy_slot[k]) { free(*lazy_slot[k]); *lazy_slot[k] = 0; }
+    for (int k = 0; k < lazy_n; k++) if (*lazy_slot[k] && !(lk_on && lazy_pin[k])) { free(*lazy_slot[k]); *lazy_slot[k] = 0; }
+}
+/* unlocked: what the lock screen asked for goes back at once (the app underneath may stay for hours), unless a card or the pill is using it */
+static void lazy_unpin(void)
+{
+    for (int k = 0; k < lazy_n; k++) {
+        if (lazy_pin[k] && *lazy_slot[k] && !sp_on && !hud_active) { free(*lazy_slot[k]); *lazy_slot[k] = 0; }
+        lazy_pin[k] = 0;
+    }
 }
 /* misma pagina: menos del 3 % de muestras distintas por debajo de la barra de estado */
 static int same_page(const uint16_t *a, const uint16_t *b)
@@ -1192,154 +1236,8 @@ static void drain_until_up(void)
 /* ------------------------------------------------------------------ hoja de Now Playing */
 static double ease_out(double t) { return 1 - (1 - t) * (1 - t) * (1 - t); }
 
-/* anima el borde de la hoja de "from" a "to" (px) con oscurecimiento acorde */
-static void animate_sheet(const uint16_t *under, const uint16_t *sheet, int from, int to, int ms, int live)
-{
-    double t0 = now_ms();
-    for (;;) {
-        double t = (now_ms() - t0) / ms; if (t > 1) t = 1;
-        int top = from + (int)((to - from) * ease_out(t));
-        int k = 32 - (11 * (H - top)) / H;
-        compose_sheet(fr0, under, live ? fr1 : sheet, top, k);
-        present();
-        if (t >= 1) break;
-    }
-}
-
-static int sheet_open_drag(int start_y)
-{
-    double t0 = now_ms();
-    memcpy(img_under, visible(), sizeof img_under);
-    if (st->ov_saved) {   /* quitar la flecha de la imagen de fondo */
-        /* la libreria guarda lo que tapa la capa: restaurarlo en nuestra copia */
-        for (uint32_t r = 0; r < st->ov_uh; r++)
-            memcpy(img_under + (st->ov_uy + r) * W + st->ov_ux, st->ov_under + r * st->ov_uw, st->ov_uw * 2);
-    }
-    have_under = 1;
-    st->ov_on = 0; ov_cur = 0;
-    cmd('C');
-    double tc = now_ms();
-    while (!st->capture && now_ms() - tc < 200) msleep(2);
-    if (!st->capture) { lg("captura no disponible"); return 0; }
-    nav_start(NAV_TO_PLANE);
-    const uint16_t *placeholder = have_cache_plane ? img_cache_plane : 0;
-    if (!placeholder) { for (int i = 0; i < W * H; i++) img_sheet[i] = rgb(18, 18, 20); placeholder = img_sheet; }
-    struct pkt p; int top = H, lasty = start_y; double lastt = now_ms(); double vel = 0;
-    /* la hoja sigue al dedo */
-    for (;;) {
-        int got = read_pkt(&p, 0);
-        while (got && p.down && read_pkt(&p, 0)) {}
-        if (got) {
-            if (!p.down) break;
-            double t = now_ms();
-            if (t > lastt) vel = 0.6 * vel + 0.4 * (p.y - lasty) / (t - lastt);
-            lasty = p.y; lastt = t;
-        }
-        int want = lasty - 18; if (want < 0) want = 0;
-        top = want;
-        int ready = nav_done && nav_ok;
-        int k = 32 - (11 * (H - top)) / H;
-        compose_sheet(fr0, img_under, ready ? fr1 : placeholder, top, k);
-        present();
-        if (!cur_down) break;
-    }
-    int complete = vel < -0.25 || top < H * 0.55;
-    lg("hoja: suelta en %d, vel %.2f -> %s", top, vel, complete ? "abrir" : "cancelar");
-    if (complete) {
-        int dur = 180 + top / 3;
-        double ta = now_ms();
-        for (;;) {   /* sube con lo que haya; si llega Now Playing a mitad, cambia a la imagen real */
-            double t = (now_ms() - ta) / dur; if (t > 1) t = 1;
-            int tt = top - (int)(top * ease_out(t));
-            int ready = nav_done && nav_ok;
-            compose_sheet(fr0, img_under, ready ? fr1 : placeholder, tt, 32 - (11 * (H - tt)) / H);
-            present();
-            if (t >= 1) break;
-        }
-        int ok = nav_wait(2500);
-        if (ok == 1) {
-            fr1_copy(img_cache_plane, 0, H); have_cache_plane = 1;
-            if (launcher_on) { memcpy(img_cache_home, img_under, sizeof img_cache_home); have_cache_home = 1; launcher_on = 0; launcher_park_publish(); }
-            cmd('R');
-            lg("Now Playing abierto en %.0f ms", now_ms() - t0);
-            return 1;
-        }
-        /* no hay musica cargada o no se pudo: la hoja vuelve a bajar */
-        animate_sheet(img_under, placeholder, 0, H, 260, 0);
-        if (ok == -1) nav_wait(3000);
-        if (!is_home(fr1) && is_plane(fr1)) { uint32_t c = st->cap_frames; inj_tap(SK_PLANE_BACK_X, SK_PLANE_BACK_Y); settle(c, 500, 100); }
-        if (!launcher_resume()) { memcpy(fr1, img_under, sizeof img_under); cmd('R'); }
-        return 0;
-    }
-    animate_sheet(img_under, placeholder, top, H, 200, 0);
-    int ok = nav_wait(3000);
-    if (ok == 1) {   /* el reproductor ya habia llegado a Now Playing: volver atras sin que se vea */
-        fr1_copy(img_cache_plane, 0, H); have_cache_plane = 1;
-        nav_start(NAV_BACK); nav_wait(2000);
-    }
-    if (!launcher_resume()) cmd('R');
-    return 0;
-}
-
-/* cerrar Now Playing (hacia abajo); home = ir al inicio en vez de a la pantalla anterior */
-static void sheet_close(int interactive, int home)
-{
-    memcpy(img_sheet, visible(), sizeof img_sheet);
-    if (st->ov_saved) for (uint32_t r = 0; r < st->ov_uh; r++)
-        memcpy(img_sheet + (st->ov_uy + r) * W + st->ov_ux, st->ov_under + r * st->ov_uw, st->ov_uw * 2);
-    memcpy(img_cache_plane, img_sheet, sizeof img_sheet); have_cache_plane = 1;
-    /* debajo: la pantalla desde la que se abrio con el gesto; si no se conoce, el inicio */
-    if (!have_cache_home) for (int i = 0; i < W * H; i++) img_cache_home[i] = 0;
-    const uint16_t *under = (!home && have_under) ? img_under : img_cache_home;
-    st->ov_on = 0; ov_cur = 0;
-    cmd('C');
-    double tc = now_ms();
-    while (!st->capture && now_ms() - tc < 200) msleep(2);
-    if (!st->capture) return;
-    nav_start(home ? NAV_HOME : NAV_BACK);
-    int top = 0;
-    if (interactive) {
-        struct pkt p; int y0 = cur_y, lasty = cur_y; double lastt = now_ms(), vel = 0;
-        for (;;) {
-            int got = read_pkt(&p, 0);
-            while (got && p.down && read_pkt(&p, 0)) {}
-            if (got) {
-                if (!p.down) break;
-                double t = now_ms();
-                if (t > lastt) vel = 0.6 * vel + 0.4 * (p.y - lasty) / (t - lastt);
-                lasty = p.y; lastt = t;
-            }
-            top = lasty - y0; if (top < 0) top = 0;
-            compose_sheet(fr0, under, img_sheet, top, 32 - (11 * (H - top)) / H);
-            present();
-            if (!cur_down) break;
-        }
-        if (!(vel > 0.25 || top > 140)) {          /* no llega: la hoja vuelve arriba */
-            /* el reproductor ya esta volviendo atras: hay que deshacerlo */
-            animate_sheet(under, img_sheet, top, 0, 180, 0);
-            nav_wait(2500);
-            uint32_t c = st->cap_frames;
-            inj_swipe(300, 240, 30, 240, 5, 60);
-            settle(c, 700, 150);
-            if (!is_plane(fr1)) memcpy(fr1, img_sheet, sizeof img_sheet);
-            cmd('R');
-            return;
-        }
-    }
-    double ta = now_ms(); int dur = 230;
-    for (;;) {
-        double t = (now_ms() - ta) / dur; if (t > 1) t = 1;
-        int tt = top + (int)((H - top) * ease_out(t));
-        /* si la pantalla de destino ya esta lista, se ve la real debajo */
-        const uint16_t *u = (nav_done && nav_ok) ? fr1 : under;
-        compose_sheet(fr0, u, img_sheet, tt, 32 - (11 * (H - tt)) / H);
-        present();
-        if (t >= 1) break;
-    }
-    nav_wait(3000);
-    if (launcher_resume()) { if (!sp_on && !hud_active) mem_trim("inicio"); }   /* de vuelta al inicio: lienzos al sistema ya */
-    else cmd('R');
-}
+/* HiBy's own Now Playing: up from the bottom edge, down to close it, home from its bar (gestures.inc.c: the ride of a page) */
+static void sheet_close(int interactive, int home);
 
 /* ------------------------------------------------------------------ estado de la musica */
 static int player_pid;
@@ -1379,17 +1277,12 @@ static int music_session(void)
     return found;
 }
 
-/* ------------------------------------------------------------------ aviso de volumen (prototipo) */
-/* Pildora de cristal vertical en el borde derecho, nivel blanco desde abajo; aparece
- * ensanchandose (12 -> 16 px), el nivel se anima y se desvanece a los 1,4 s sin teclas. */
-#define HUD_X 289
-#define HUD_Y 40      /* justo bajo la barra de estado: a la altura de la rueda fisica y lejos del teclado (peticion del usuario) */
-#define HUD_W 28
-#define HUD_H 160
-#define HUD_PILL_H 150
-static uint16_t hud_rgb[HUD_W * HUD_H];
-static uint8_t hud_a[HUD_W * HUD_H];
-static struct sprite spr_hud = { HUD_W, HUD_H, hud_rgb, hud_a };
+/* ------------------------------------------------------------------ aviso de volumen
+ * La pildora de ByOS es una capsula de cristal junto a la rueda (volpill.inc.c: como se mueve y se dibuja); aqui, cuando y
+ * sobre que se presenta. */
+#define HUD_Y 36                         /* the rows it can touch, with its shadow */
+#define HUD_H 176
+static void hud_pill(uint16_t *d), hud_poke(int up, int first); static int hud_move(float dt, double idle);
 static double hud_last_key = -1e9, hud_shown_at = -1e9;
 static double hud_level = -1;            /* nivel dibujado (0..1), se acerca al real */
 static int vol_fd = -1;
@@ -1417,59 +1310,6 @@ static int read_volume(void)
     return (u >= 0 && u <= 100) ? u : -1;
 }
 static int vol_guess = 30;
-static double hud_bump, hud_bump_t = -1e9;
-static void hud_draw(double vis, double width, double level)
-{
-    memset(hud_a, 0, sizeof hud_a);
-    double right = HUD_W - 3, left = right - width, top = (HUD_H - HUD_PILL_H) / 2.0, bot = top + HUD_PILL_H;
-    double r = width / 2, fill_top = bot - HUD_PILL_H * level;
-    for (int y = 0; y < HUD_H; y++) {
-        for (int x = 0; x < HUD_W; x++) {
-            /* distancia con signo a la pildora (rectangulo redondeado), con suavizado */
-            double cx = x + 0.5, cy = y + 0.5;
-            double qx = fabs(cx - (left + right) / 2) - (width / 2 - r);
-            double qy = fabs(cy - (top + bot) / 2) - (HUD_PILL_H / 2.0 - r);
-            double ox = qx > 0 ? qx : 0, oy = qy > 0 ? qy : 0;
-            double d = sqrt(ox * ox + oy * oy) + (qx > qy ? (qx < 0 ? qx : 0) : (qy < 0 ? qy : 0)) - r;
-            /* below 1/255 the pill adds nothing visible: count it as outside, so the pixel gets its
-             * shadow. The right edge column (x 314) sits at d = 0.5 exactly and the rounding of d
-             * changed with the swell width: cov came out 0 (shadow) or 1e-16 (alpha 0, no shadow)
-             * frame after frame, a line blinking at the pill's edge (11-12, fbrec + frames[0] samples) */
-            double cov = 0.5 - d; if (cov < 1.0 / 255) cov = 0; if (cov > 1) cov = 1;
-            /* sombra exterior suave */
-            double sh = 0; if (d > 0 && d < 3) sh = (1 - d / 3) * 0.35;
-            int i = y * HUD_W + x;
-            if (cov <= 0) {
-                if (sh > 0) { hud_rgb[i] = 0; hud_a[i] = (uint8_t)(sh * 255 * vis); }
-                continue;
-            }
-            double f = cy - fill_top; if (f < 0) f = 0; if (f > 1) f = 1;    /* parte llena */
-            /* cristal: gris translucido con borde claro; relleno blanco */
-            int edge = d > -1.2;
-            int gr = edge ? 150 : 92, ga = edge ? 150 : 165;
-            int rr = (int)(gr + (255 - gr) * f), aa = (int)(ga + (250 - ga) * f);
-            hud_rgb[i] = rgb(rr, rr, rr + (f < 1 ? 6 : 0) > 255 ? 255 : rr + (f < 1 ? 6 : 0));
-            hud_a[i] = (uint8_t)(aa * cov * vis);
-        }
-    }
-    /* altavoz abajo, dentro de la pildora (oscuro sobre el relleno, claro sobre el cristal) */
-    if (width > 13) {
-        /* on whole pixels: a fractional centre moving with the width changed the (unsmoothed) glyph
-         * from frame to frame, so the speaker shimmered between shapes */
-        double cx = floor((left + right) / 2) + 0.5, cy = floor(bot - 11) + 0.5;
-        for (int y = (int)cy - 5; y <= (int)cy + 5; y++) for (int x = (int)cx - 5; x <= (int)cx + 5; x++) {
-            if (x < 0 || x >= HUD_W || y < 0 || y >= HUD_H) continue;
-            double px = x + 0.5 - cx, py = y + 0.5 - cy, on = 0;
-            if (px >= -4.5 && px <= -2 && fabs(py) <= 1.6) on = 1;                       /* cuerpo */
-            if (px > -2 && px <= 0.8 && fabs(py) <= 1.6 + (px + 2) * 1.2) on = 1;        /* cono */
-            if (level > 0.01) { double rr2 = sqrt((px - 0.5) * (px - 0.5) + py * py); if (px > 1.8 && rr2 > 2.6 && rr2 < 3.8 && fabs(py) < px * 1.3) on = 1; }
-            if (!on) continue;
-            int i = y * HUD_W + x; int filled = y + 0.5 > fill_top;
-            hud_rgb[i] = filled ? rgb(70, 70, 76) : 0xFFFF;
-            hud_a[i] = (uint8_t)(235 * vis);
-        }
-    }
-}
 /* ---- una sola forma de presentar la pildora, en cualquier pantalla:
  *  - inicio de ByOS: launcher_present_hud (solo sus filas);
  *  - app de ByOS (st->capture): encima de lo que presenta la app (gancho de present() y, si la
@@ -1560,7 +1400,7 @@ static int vs_live_or_grace(double t)     /* 1 live, 2 in its grace (draw the co
 }
 static void hud_overlay(uint16_t *d)
 {
-    if (vol_ui) { blend_sprite(d, &spr_hud, HUD_X, HUD_Y); return; }
+    if (vol_ui) { hud_pill(d); return; }
     double t = now_ms();
     int s = vs_live_or_grace(t);
     if (s == 1) {
@@ -1654,6 +1494,7 @@ static void hud_compose_present_ex(const uint16_t *src, int pill)
     if (!hud_cap) {
         statusbar_tint(hud_tmp);
         int a = 0, b = 0; homebar_layer(hud_tmp, src, &a, &b);
+        toast_over(hud_tmp, src);
     } else if (cap_ov == &spr_bar && spr_bar.w) blend_sprite(hud_tmp, &spr_bar, (W - spr_bar.w) / 2, BAR_Y);   /* la barra de las pantallas de HiBy */
     if (pill) hud_overlay(hud_tmp);
     st->fr0_seq++; __sync_synchronize();
@@ -1664,6 +1505,7 @@ static void hud_compose_present_ex(const uint16_t *src, int pill)
 static int hud_main;                        /* 1: llamada desde el bucle principal (se ve el inicio) */
 static void hud_frame(void)
 {
+    if (sp_on && !sp_cap) { sp_need = 1; return; }          /* a notice makes the frame, with the pill in it (syspop.inc.c) */
     /* el atajo de solo filas del inicio vale SOLO si lo que se ve es el inicio (bucle principal):
      * con una app o el Centro de control abiertos encima, launcher_on sigue a 1 y pintaba la
      * franja del inicio por encima de la app */
@@ -1689,6 +1531,7 @@ static void hud_frame(void)
 static void hud_end(void)
 {
     if (hud_cap) { hud_cap = 0; cap_ov_restore(); cmd('R'); double t = now_ms(); while ((st->capture || st->held) && now_ms() - t < 200) msleep(2); return; }
+    if (sp_on && !sp_cap) { sp_need = 1; return; }
     if (st->capture && !(launcher_on && hud_main)) {       /* app de ByOS: su imagen, con las mismas capas */
         uint32_t p = st->presents; double t = now_ms();
         /* con la barra de estado y la de inicio como cualquier fotograma de la app: la imagen
@@ -1712,34 +1555,22 @@ static void hud_after_present(void)
     if (hud_update(0)) hud_compose_present(fr0);   /* avanza aunque la app no deje tiempo libre */
     hud_in = 0;
 }
-static void hud_upload(void)
-{
-    if (st->capture || st->held) return;
-    st->ov_seq++; __sync_synchronize();
-    memcpy(st->ov_rgb, hud_rgb, sizeof hud_rgb); memcpy(st->ov_a, hud_a, sizeof hud_a);
-    st->ov_x = HUD_X; st->ov_y = HUD_Y; st->ov_w = HUD_W; st->ov_h = HUD_H;
-    st->ov_on = 1;
-    __sync_synchronize(); st->ov_seq++;
-    ov_cur = &spr_hud; ov_cx = HUD_X; ov_cy = HUD_Y;
-    uint32_t p = st->presents; double t = now_ms();
-    cmd('O');
-    while (st->presents == p && now_ms() - t < 60) msleep(1);   /* al ritmo del panel */
-}
 static void update_overlay(void);
 static int hiby_modal;                      /* un dialogo de HiBy en pantalla: todo es suyo */
+static double hud_lt;                       /* its last step */
 static void hud_key(int code)
 {
     double t = now_ms(); vol_key_t = t;
-    if (sp_on) { lcd_boost(); return; }           /* su ventana es modal: la rueda no la atraviesa */
+    if (sp_on && (sp_modal || sp_cap)) { lcd_boost(); return; }           /* su ventana es modal: la rueda no la atraviesa */
     vl_service();                                 /* desarma el aviso oculto de HiBy si aun lo estaba */
     vl_key_event(code);                           /* limite de volumen: ventana propia al pasar de 50 */
     if (!hiby_modal) vl_wheel_key(code == HM_KEY_VUP);   /* por si el reproductor no la aplica */
     if (hiby_modal) { lcd_boost(); lg("volumen: tecla %d (dialogo de HiBy en pantalla)", code); return; }
     /* indicador de HiBy: en sus pantallas lo dibuja el reproductor; nada que hacer aqui */
     if (!vol_ui && !st->capture) { lcd_boost(); lg("volumen: tecla %d (indicador de HiBy)", code); return; }
-    if (!hud_active) { hud_shown_at = t; hud_active = 1; hud_bump = 0; int v = read_volume(); if (v >= 0) vol_guess = v; hud_level = vol_guess / 100.0; }
+    const int first = !hud_active; if (first) { hud_shown_at = t; hud_lt = t - 16; hud_active = 1; int v = read_volume(); if (v >= 0) vol_guess = v; hud_level = vol_guess / 100.0; }
     hud_last_key = t; lcd_boost();
-    hud_bump_t = t;                                 /* la pildora se ensancha un instante (iOS), suave */
+    hud_poke(code == HM_KEY_VUP, first);
     /* sin barra de estado (Now Playing): se sigue el paso de la rueda */
     if (!st->vol_now && ocr_volume(st->capture ? fr1 : visible()) < 0) { vol_guess += code == HM_KEY_VUP ? 1 : -1; if (vol_guess < 0) vol_guess = 0; if (vol_guess > 100) vol_guess = 100; }
     lg("volumen: tecla %d (pans al bufer visible: %u)", code, st->same_pans);
@@ -1759,21 +1590,14 @@ static int hud_update(int present_it)
     /* suavizado exponencial (tau 45 ms): estable con cualquier intervalo entre fotogramas y sin
      * pasarse. El muelle de antes, con 40-90 ms entre llamadas, se pasaba y oscilaba (0,03 -> 0,20
      * -> 0,04 en 90 ms con el volumen bajando de 8 a 7: la barra subia y bajaba sola) */
-    static double lt; double dms = lt ? t - lt : 16; lt = t; if (dms > 200) dms = 200; if (dms < 0) dms = 0;
+    double dms = t - hud_lt; hud_lt = t; if (dms > 200) dms = 200; if (dms < 0) dms = 0;
     hud_level += (target - hud_level) * (1 - exp(-dms / 45.0));
     if (fabs(target - hud_level) < 0.002) hud_level = target;
     if (hud_level < 0) hud_level = 0; if (hud_level > 1) hud_level = 1;
-    /* the swell (iOS): grows while keys keep coming and relaxes after, never restarting. The old
-     * pulse, sin(pi*u) from 0 on every key, made the width saw-tooth on a quick wheel turn (the pill
-     * "flickering by itself", owner 12-11; seen frame by frame with the scan log) */
-    { double tgt = t - hud_bump_t < 160 ? 1 : 0, tau = tgt > hud_bump ? 55.0 : 140.0;
-      hud_bump += (tgt - hud_bump) * (1 - exp(-dms / tau)); if (fabs(tgt - hud_bump) < 0.01) hud_bump = tgt; }
-    double in = (t - hud_shown_at) / 220.0; if (in > 1) in = 1;
-    double idle = t - hud_last_key;
-    double out = idle < 1400 ? 1 : 1 - (idle - 1400) / 300.0;
+    double idle = t - hud_last_key; int on = hud_move((float)(dms / 1000), idle);
     /* indicador de HiBy: dura lo que su dialogo (aparece unos ms despues de la tecla) */
-    if (!vol_ui) out = (idle < 600 || vs_live_or_grace(t)) && idle < 6000 ? 1 : 0;
-    if (out <= 0) {
+    if (!vol_ui) on = (idle < 600 || vs_live_or_grace(t)) && idle < 6000;
+    if (!on) {
         hud_active = 0;
         if (!present_it) return 0;            /* la app presentara su siguiente fotograma sin pildora */
         if (launcher_on && hud_main) { launcher_present_hud(); return 0; }
@@ -1781,11 +1605,8 @@ static int hud_update(int present_it)
         update_overlay();
         return 0;
     }
-    double e = ease_out(in);
-    double o = out < 1 ? out : 1;
-    if (perf_on) { static double lt2; if (t - lt2 > 40) { lt2 = t; lg("hud: v=%d raw=%u/%u nivel=%.2f vis=%.2f via=%s cap=%d capt=%d main=%d hb=%.2f", vol_guess, st->vol_now, st->vol_max, hud_level, e * out,
+    if (perf_on) { static double lt2; if (t - lt2 > 40) { lt2 = t; lg("hud: v=%d raw=%u/%u nivel=%.2f via=%s cap=%d capt=%d main=%d hb=%.2f", vol_guess, st->vol_now, st->vol_max, hud_level,
         present_it ? "propio" : "app", hud_cap, (int)st->capture, hud_main, hb_k); } }
-    hud_draw(e * out, (12 + 5 * e + 3 * hud_bump) * (0.7 + 0.3 * o), hud_level);
     if (present_it) { hud_in = 1; hud_frame(); hud_in = 0; }
     return 1;
 }
@@ -1867,7 +1688,6 @@ static void boot_gate_tick(void)
 static int boot_gate_up(void) { boot_gate_tick(); return boot_gate; }
 
 /* ------------------------------------------------------------------ launcher */
-static void draw_toast(uint16_t *dst);
 static int back_zone(int sx, int sy);
 #define G_TOP 48        /* zona de arriba (centro de control / reproductor): el dedo real llega a y 34-39 */
 static int np_card(uint16_t *d);
@@ -1884,7 +1704,13 @@ static int park_on;
 static const char *v_sync_root(void);
 #include "i18n.inc.c"
 #include "text.inc.c"
+static inline uint16_t mix565(uint16_t c, uint16_t d, unsigned a);      /* launcher_touch.inc.c */
+#include "glass.inc.c"                 /* Liquid Glass: panes, blur and shadows */
 #include "launcher.inc.c"
+#include "window.inc.c"                /* the windows of the apps in motion */
+#include "scrollbar.inc.c"             /* scroll indicator of every list (struct fling) */
+#include "alert.inc.c"                 /* alerts, option sheets, progress and short messages, in glass */
+#include "volpill.inc.c"               /* the volume indicator: a capsule of glass next to the wheel */
 #include "launcher_touch.inc.c"
 #include "settings.inc.c"
 #include "kb_ime.inc.c"                 /* teclado: distribuciones de los 13 idiomas, hangul, kana, pinyin */
@@ -1920,12 +1746,13 @@ static void mem_trim(const char *why);
 #include "wireless.inc.c"
 #include "freemusic.inc.c"
 #include "radio.inc.c"                 /* app Radio (emisoras por internet; ayudante hibynet radio) */
+#include "buds.inc.c"                  /* Ajustes > Auriculares (headphones; daemon hibybudsd) */
 #include "autoeq.inc.c"                /* sonix gap (15-12): PEQ > Buscar en AutoEq (perfil por modelo de auriculares) */
 #include "dacamp.inc.c"                /* dac app (15-12): el modo DAC USB como un ampli de valvulas */
 #include "podcast.inc.c"               /* Podcasts (15-12): directorio, suscripciones, descargas, escucha */
 #include "ytmusic.inc.c"               /* Música online: interfaz sin servicio; lo pone un paquete con provides=onlinemusic (docs/YT_MUSIC.md) */
 #include "ccbt.inc.c"                  /* modulo de Bluetooth del centro de control */
-#include "ccair.inc.c"                 /* modo avion y boton de Wi-Fi del centro de control */
+#include "ccair.inc.c"                 /* modo avion y control de ruido del centro de control */
 #include "libpop.inc.c"                /* aviso "Actualizando la biblioteca" (lo presenta syspop) */
 #include "vollimit.inc.c"              /* limite de volumen seguro de la UE y su aviso */
 #include "pwrpop.inc.c"                /* el boton de encendido mantenido: ventana "Apagando" */
@@ -1935,7 +1762,17 @@ static void mem_trim(const char *why);
 #include "sync.inc.c"                  /* ByOS Sync: demonio hibysync, pagina de Ajustes y avisos de emparejamiento */
 #include "cfgsync.inc.c"               /* Companion inbox: settings, audio content and the Spotify hand-off from the apps (docs/COMPANION_SYNC.md) */
 #include "backup.inc.c"                /* Ajustes > General > Copia de seguridad: ByOS backups on the card (backup_core.inc.c) */
+static void starts_tick(void), starts_write(int n), guard_tick(void), park_tick(void), wifi_tcpack_off(void), sd_return_tick(void), mem_guard(void);
+static int starts_pending, rejuv_cool(double t, double gap_ms);
+#include "lock.inc.c"                  /* the lock screen: when, over what, the code, its page of Settings */
+#include "lockclock.inc.c"             /* the clock of the lock screen: figures that stretch */
+#include "lock_ui.inc.c"               /* the lock screen: its look */
 #include "health.inc.c"                /* a good start (safe-mode counter) and HiBy's settings kept safe (user.ini) */
+/* the red circle on an app of the home: "1" on Ajustes while a newer ByOS waits (ota_net.inc.c) */
+static int app_badge(int a) { return apps[a].act == ACT_SETTINGS && ota_st.news ? 1 : 0; }
+/* the main loop has the next frame of the home to draw: icons or pages on the move, the home bar of an app that has just gone */
+static int home_moves(void) { return home_anim() || homebar_moving(); }
+static int home_badge_new(void) { static int seen; int n = ota_st.news; if (n == seen) return 0; seen = n; return 1; }
 
 /* ------------------------------------------------------------------ volumen de la barra */
 /* Lee la cifra del volumen de la barra de estado del reproductor (fondo negro): cada
@@ -1990,86 +1827,11 @@ static int ocr_volume(const uint16_t *img)
     return nd && val <= 100 ? val : -1;
 }
 
-/* ------------------------------------------------------------------ Now Playing -> inicio */
-/* Desde la flecha inferior de Now Playing, hacia arriba: la tarjeta se encoge siguiendo al
- * dedo (como cerrar una app en iOS) y deja ver el inicio; al soltar se completa o vuelve. */
-static void plane_frame(const uint16_t *home_dim, const uint16_t *plane, double p)
-{
-    if (p < 0) p = 0; if (p > 1) p = 1;
-    double s = 1 - 0.62 * p;
-    int w = (int)(W * s), h = (int)(H * s);
-    int x = (W - w) / 2, y = (int)((H - h) * 0.42 - 40 * p);
-    memcpy(fr0, home_dim, HM_FRAME_BYTES);
-    draw_scaled(fr0, plane, x, y, w, h, (float)(28 * p + (p > 0 ? 6 : 0)));
-}
-static void plane_home_drag(int sy)
-{
-    uint16_t *plane = img_sheet, *home = img_base, *home_dim = img_app;
-    memcpy(plane, visible(), HM_FRAME_BYTES);
-    if (st->ov_saved) for (uint32_t r = 0; r < st->ov_uh; r++)        /* sin la flecha */
-        memcpy(plane + (st->ov_uy + r) * W + st->ov_ux, st->ov_under + r * st->ov_uw, st->ov_uw * 2);
-    if (launcher_enabled) render_launcher(home, now_ms());
-    else if (have_cache_home) memcpy(home, img_cache_home, HM_FRAME_BYTES);
-    else memset(home, 0, HM_FRAME_BYTES);
-    dim_buf(home_dim, home, W * H, 22);
-    have_under = 0;
-    cmd('C');
-    double tc = now_ms(); while (!st->capture && now_ms() - tc < 200) msleep(2);
-    if (!st->capture) return;
-    ov_cur = 0;
-    struct pkt p; double vel = 0, lt = now_ms(); int ly = sy; double prog = 0;
-    for (;;) {
-        int got = read_pkt(&p, 0);
-        while (got && p.down && read_pkt(&p, 0)) {}
-        if (got) {
-            if (!p.down) break;
-            double t = now_ms(); if (t > lt) vel = 0.6 * vel + 0.4 * (p.y - ly) / (t - lt);
-            ly = p.y; lt = t;
-        }
-        prog = (sy - ly) / 340.0;
-        plane_frame(home_dim, plane, prog);
-        present();
-        if (!cur_down) break;
-    }
-    if (prog > 0.22 || vel < -0.45) {
-        lg("Now Playing -> inicio");
-        nav_start(NAV_HOME);
-        double t0 = now_ms(), p0 = prog < 0 ? 0 : prog;
-        for (;;) {   /* la tarjeta se va hacia el centro y el inicio recupera su brillo */
-            double t = (now_ms() - t0) / 240.0; if (t > 1) t = 1;
-            double e = ease_out(t), pr = p0 + (1.0 - p0) * e;
-            int k = 22 + (int)(10 * e);
-            dim_buf(fr0, home, W * H, k);
-            if (t < 1) {
-                double s = (1 - 0.62 * pr) * (1 - 0.7 * e);      /* encoge mas al final */
-                int w = (int)(W * s), h = (int)(H * s);
-                int x = (W - w) / 2, y = (int)((H - h) * 0.42 - 40 * pr);
-                draw_scaled(fr0, plane, x, y, w, h, (float)(34 * pr));
-            }
-            present();
-            if (t >= 1) break;
-        }
-        memcpy(fr0, home, HM_FRAME_BYTES); present();
-        nav_wait(3000);
-        if (!launcher_resume()) cmd('R');
-        return;
-    }
-    double t0 = now_ms(), p0 = prog;   /* no llega: vuelve con un pequeno rebote */
-    for (;;) {
-        double t = (now_ms() - t0) / 220.0; if (t > 1) t = 1;
-        double e = 1 - (1 - t) * (1 - t) * (1 - t);
-        plane_frame(home_dim, plane, p0 * (1 - e));
-        present();
-        if (t >= 1) break;
-    }
-    cmd('R');
-}
-
 static int launcher_resume(void)
 {
     if (!launcher_enabled || !is_home(fr1)) { launcher_on = 0; return 0; }
-    launcher_on = 1; widgets_on = 0; stream_orig = 0;
-    V.scroll = cur_page * W; V.pressed_app = -1; V.drag_app = -1; V.edit = 0;
+    launcher_on = 1; widgets_on = 0; stream_orig = 0; hi_reset();
+    V.scroll = cur_page * W; V.pressed_app = -1; V.drag_app = V.lift_app = V.hidden_app = -1; V.edit = 0;
     launcher_present();
     lg("launcher de vuelta");
     return 1;
@@ -2242,6 +2004,8 @@ static void first_setup_tick(void)
      * ByOS theme installed, mirror_save() does nothing and MIRROR_PNG never appears: no restart. */
     if (mirror_dirty && !launcher_on) mirror_save();
     if (access(MIRROR_PNG, F_OK) || !access("/usr/data/hibymod/mirror_on", F_OK) || !access(FIRST_SETUP_DONE, F_OK)) return;
+    /* an installation is putting its files in place: that one is not a first start, and no moment to restart */
+    if (access("/usr/data/hibymod/payload_version", F_OK) || !access("/tmp/hibymod/install.lock", F_OK)) return;
     if (st->pcm_open && t - st->pcm_last_ms < 2000) return;          /* sonando: esperar */
     int f = open(FIRST_SETUP_DONE, O_WRONLY | O_CREAT | O_TRUNC, 0644); if (f < 0) return; close(f);
     lg("primera puesta en marcha: espejo del inicio listo, reiniciando para activarlo");
@@ -2272,6 +2036,7 @@ static const struct guard_rule guard_rules[] = {
     { "hibyshell", -800, -99 },
     { "adbd", -500, -99 }, { "wpa_supplicant", -500, -99 }, { "sys_server", -500, -99 },
     { "dbus-daemon", -500, -99 }, { "bluetoothd", -400, -99 }, { "bluealsa", -400, -99 },
+    { "hibybudsd", -200, -99 },
     { "hibywall", 600, 10 }, { "hibynet", 600, 10 }, { "hibytag", 600, 10 }, { "hibymix", 600, 10 },
     { "hibysync", 600, 19 },          /* ByOS Sync: only its nice; it owns its oom_score_adj (-700 with a session, 600 idle) */
 };
@@ -2362,82 +2127,6 @@ static int proc_kill_name(const char *comm)
     }
     if (d) closedir(d);
     return killed;
-}
-/* ------------------------------------------------------------------ the Headphones app is gone
- * A player that updates from a version that had it can still have its daemon running (hibybudsd was
- * started detached and outlives the shell that started it) with its dbus-monitor child, the daemon's
- * files in /tmp, its data folder and, if the install had no file list to compare with, its binary
- * and sprites. All of that goes once, here. On every later start nothing is left, so this is a
- * dozen failed access() calls; the pass over /proc and the waiting are in a thread of their own.
- * The shell restarts in place (execv, same pid), so the daemon can still be its child: every pid
- * is also waited for, or the dead daemon would stay as a zombie until the next reboot. */
-#define BUDS_OLD_DATA "/usr/data/hibymod/buds"
-static const char *const buds_old_files[] = {
-    "/tmp/hibybudsd.pid", "/tmp/hibybuds.cmd", "/tmp/hibybuds.evt", "/tmp/hibybuds.state", "/tmp/hibybudsd.log",
-    ASSETS "/hibybudsd", ASSETS "/hibybuds.fake", ASSETS "/cc_buds.ov",
-    ASSETS "/icons/headphones_48.ov", ASSETS "/icons/headphones_56.ov", ASSETS "/icons/headphones_64.ov" };
-/* the arguments the daemon gave its dbus-monitor, as /proc/<pid>/cmdline has them: a dbus-monitor
- * that lost its parent is ended only if it carries exactly these (never another program's) */
-static const char buds_old_mon[] = "/usr/bin/dbus-monitor\0--system\0"
-    "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'\0"
-    "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.ObjectManager'";
-static int buds_old_comm(int pid, const char *comm)
-{
-    char pth[48], c[32] = ""; snprintf(pth, sizeof pth, "/proc/%d/comm", pid);
-    int f = open(pth, O_RDONLY | O_CLOEXEC); if (f < 0) return 0;
-    ssize_t n = read(f, c, sizeof c - 1); close(f); if (n <= 0) return 0;
-    c[n] = 0; if (c[n - 1] == '\n') c[n - 1] = 0;
-    return !strcmp(c, comm);
-}
-static void *buds_old_thread(void *a)
-{
-    (void)a; thread_nice(10);
-    int pids[12], np = 0, nd = 0, mpid[8], mpp[8], mown[8], nm = 0, ended = 0, left = 0;
-    DIR *d = opendir("/proc"); struct dirent *e;
-    while (d && (e = readdir(d))) {
-        if (e->d_name[0] < '1' || e->d_name[0] > '9') continue;
-        char pth[48], b[512], stt = 0; int pid = atoi(e->d_name), pp = -1;
-        snprintf(pth, sizeof pth, "/proc/%d/stat", pid);
-        int f = open(pth, O_RDONLY | O_CLOEXEC); if (f < 0) continue;
-        ssize_t n = read(f, b, sizeof b - 1); close(f); if (n <= 0) continue;
-        b[n] = 0; char *c0 = strchr(b, '('), *c1 = strrchr(b, ')');           /* "pid (comm) state ppid ..." */
-        if (!c0 || !c1 || c1 < c0 || sscanf(c1 + 1, " %c %d", &stt, &pp) != 2) continue;
-        *c1 = 0; c0++;
-        if (stt == 'Z') { if (!strcmp(c0, "hibybudsd")) waitpid(pid, 0, WNOHANG); continue; }   /* already dead: only collect it if it is ours */
-        if (!strcmp(c0, "hibybudsd")) { if (nd < 4) pids[nd++] = pid; }
-        else if (!strcmp(c0, "dbus-monitor") && nm < 8) {
-            snprintf(pth, sizeof pth, "/proc/%d/cmdline", pid);
-            f = open(pth, O_RDONLY | O_CLOEXEC); n = f >= 0 ? read(f, b, sizeof b) : -1; if (f >= 0) close(f);
-            mpid[nm] = pid; mpp[nm] = pp; mown[nm++] = n == (ssize_t)sizeof buds_old_mon && !memcmp(b, buds_old_mon, sizeof buds_old_mon);
-        }
-    }
-    if (d) closedir(d);
-    /* its dbus-monitor: the daemon's child, or an orphan (the daemon was killed before) with the
-     * daemon's own arguments. Any other dbus-monitor stays */
-    np = nd;
-    for (int i = 0; i < nm; i++) { int child = 0; for (int k = 0; k < nd; k++) child |= mpp[i] == pids[k]; if (child || (mpp[i] == 1 && mown[i])) pids[np++] = mpid[i]; }
-    for (int i = 0; i < np; i++) if (!kill(pids[i], SIGTERM)) ended++;
-    /* on SIGTERM the daemon ends its monitor and leaves; one that is inside a BlueZ call gets 2 s */
-    for (int w = 0; w < 20 && np; w++) { int alive = 0; for (int i = 0; i < np; i++) { waitpid(pids[i], 0, WNOHANG); alive |= !kill(pids[i], 0); } if (!alive) break; msleep(100); }
-    for (int i = 0; i < np; i++) if (buds_old_comm(pids[i], i < nd ? "hibybudsd" : "dbus-monitor")) { kill(pids[i], SIGKILL); waitpid(pids[i], 0, 0); }   /* (not ours: ECHILD at once) */
-    for (unsigned i = 0; i < sizeof buds_old_files / sizeof *buds_old_files; i++) if (unlink(buds_old_files[i]) && errno != ENOENT) left++;
-    /* the data folder held files only (known devices, preferences, a log): they go one by one and
-     * then the folder; never a walk down a tree. Anything else in it stays, and the log says so */
-    DIR *bd = opendir(BUDS_OLD_DATA);
-    if (bd) {
-        while ((e = readdir(bd))) { char p[400]; if (e->d_name[0] == '.' && (!e->d_name[1] || (e->d_name[1] == '.' && !e->d_name[2]))) continue; snprintf(p, sizeof p, BUDS_OLD_DATA "/%s", e->d_name); unlink(p); }
-        closedir(bd);
-        if (rmdir(BUDS_OLD_DATA)) left++;
-    }
-    lg("auriculares: app retirada, restos borrados (%d procesos terminados%s)", ended, left ? "; algo no se pudo borrar" : "");
-    return 0;
-}
-static void buds_old_cleanup(void)
-{
-    int any = !access(BUDS_OLD_DATA, F_OK);
-    for (unsigned i = 0; !any && i < sizeof buds_old_files / sizeof *buds_old_files; i++) any = !access(buds_old_files[i], F_OK);
-    if (!any) return;
-    pthread_t th; if (!pthread_create(&th, 0, buds_old_thread, 0)) pthread_detach(th);
 }
 #define SVC_SWEEP(n) ((n) == 2 || ((n) > 2 && (n) % 30 == 2))   /* rounds of 20 s with the setting off */
 static void svc_demand_tick(void)
@@ -2685,7 +2374,7 @@ static void mem_trim(const char *why)
     have_under = 0; drop_pages(img_under, sizeof img_under); drop_pages(img_sheet, sizeof img_sheet);
     /* img_app/img_base: solo son lienzos de apertura/guardado; en edicion img_app guarda el
      * fondo y no se sueltan hasta salir de ella. */
-    if (!V.edit && V.drag_app < 0) { drop_pages(img_app, sizeof img_app); drop_pages(img_base, sizeof img_base); }
+    if (!home_anim() && V.drag_app < 0) { drop_pages(img_app, sizeof img_app); drop_pages(img_base, sizeof img_base); }
     shell_trim_extra();
     memg_trims++; memg_last_t = now_ms(); memg_last_before = kb; memg_last_after = mem_avail_kb();
     /* se cuenta siempre (pagina Memoria), pero si no solto nada no hace falta escribirlo en el
@@ -2741,7 +2430,7 @@ static int rejuv_cool(double t, double gap_ms)
 static void maybe_rejuvenate(int avail_kb)
 {
     double t = now_ms();
-    if (t - shell_t0 < 120000 || !launcher_on || V.edit || V.drag_app >= 0 || hud_active || cur_down || sp_on) return;
+    if (t - shell_t0 < 120000 || !launcher_on || home_anim() || V.drag_app >= 0 || hud_active || cur_down || sp_on) return;
     /* ByOS Sync pairing, installing, or a RESCAN/UPDATE request read but not handled yet (its
      * alert waits for the screen): later. A transfer goes on: sync_handover. */
     if (SY.sas_sid || SY.pair_ui || SY.up_phase != UP_NONE || SY.rescan_req || SY.up_req) return;
@@ -2830,12 +2519,14 @@ static pid_t card_installer(const char *mode)
     char *argv[] = { "/bin/sh", FS_SD HM_PAYLOAD "/sys/hibyos_install.sh", (char *)mode, 0 };
     char *envp[] = { "HIBYOS_SELF=sys", "PATH=/usr/bin:/bin:/usr/sbin:/sbin", 0 };
     if (posix_spawn(&p, argv[0], 0, 0, argv, envp)) p = 0;
+    /* nobody waits for the check of the first start, and it reads every file while the player is starting (3 s more) */
+    else if (!strcmp(mode, "verify")) setpriority(PRIO_PROCESS, (id_t)p, 15);
     return p;
 }
 static void sd_return_tick(void)
 {
     enum { CK_LATE, CK_REPAIR, CK_VERIFY };
-    static double next; static int prev = -1, seen, kind; static pid_t child;
+    static double next; static int prev = -1, seen, kind, heal_done; static pid_t child;
     static char vver[32];
     double t = now_ms(); if (t < next) return; next = t + 2000;
     if (child > 0) {
@@ -2853,7 +2544,12 @@ static void sd_return_tick(void)
                 lg("sd: ByOS %s does not match the card (install.log names the files); reinstalling it from the card once", vver);
             } else if (rc == 1) {
                 lg("sd: ByOS %s does not match the card, but the repair limit is reached (Settings: reinstall from the card)", vver);
-            } else lg("sd: could not check ByOS %s against the card now (verify exit %d); at the next start", vver, rc);
+            } else {                                          /* with the cable in, the computer takes the card at about 17 s of every start */
+                static int again;
+                int more = rc == 2 && sd_mounted() != 1 && ++again <= 3;
+                if (more) heal_done = 0;
+                lg("sd: could not check ByOS %s against the card now (verify exit %d); %s", vver, rc, more ? "again when it is back" : "at the next start");
+            }
             return;
         }
         if (rc == 0) {
@@ -2862,7 +2558,15 @@ static void sd_return_tick(void)
             ota_st.restart = OTA_RS_REBOOT;
             progress_card(tr("Reiniciando para actualizar…"), 0, 1);
             act_ota_restart();
-        } else lg(kind == CK_REPAIR ? "sd: the reinstall from the card failed (see install.log)" : "sd: card back, nothing newer to install");
+        } else if (rc == 3) {                                 /* the card went away half way: nothing changed, and again when it is back */
+            static int again;
+            int more = kind == CK_LATE && ++again <= 5;
+            if (more) prev = 0;
+            lg("sd: the card went away before ByOS was installed from it%s", more ? "; it goes on when the card is back" : "");
+        } else if (rc == 4) lg("sd: no room in the internal memory for the ByOS on the card (see install.log)");
+        else if (rc == 5) lg("sd: another installation is running");
+        else if (kind == CK_REPAIR) lg("sd: the reinstall from the card failed (see install.log)");
+        else lg(access("/usr/data/hibymod/install_failed", F_OK) ? "sd: card back, nothing newer to install" : "sd: card back, and the ByOS on it could not be installed (see install.log)");
         return;
     }
     int m = sd_mounted();
@@ -2872,7 +2576,6 @@ static void sd_return_tick(void)
      * already in place. If the card still holds that version and its installer is a newer
      * revision (it has the install lock), run that one once. At most twice per player. */
     if (m == 1 && !child) {
-        static int heal_done;
         if (!heal_done) {
             heal_done = 1;
             char fv[32] = "", fr[32] = "", sv[32] = "", sl[96] = "";
@@ -2935,10 +2638,34 @@ static void sd_return_tick(void)
     if (m == 1) seen = 1;
     prev = m;
 }
+/* hibyshell --draw-home [next]: draws the ByOS home into HiBy's home picture (mirror.png, with its
+ * signature) and exits. The installer runs it as soon as a version's files are in place (mirror_draw in
+ * hibyos_install.sh), because HiBy's player reads that picture only when it starts. There is no player,
+ * screen or shared state here: the drawing code gets a private, zeroed copy of all that ("nothing
+ * playing, no volume card, empty status bar"; the picture starts below the bar anyway).
+ * Without "next" the player has not started yet: picture and signature are for this very start. */
+static int draw_home_main(int next)
+{
+    static uint16_t none[W * H];
+    logfp = fopen("/tmp/hibymod/shell.log", "a");
+    st = calloc(1, HM_STATE_SIZE);
+    if (!st || access(MIRROR_DIR, F_OK)) return 1;
+    fr0 = fr1 = fr0_shm = none;
+    fifo = open("/dev/null", O_WRONLY | O_CLOEXEC);
+    if (!text_init()) return 1;
+    register_installed_apps();
+    lconf_load0(); lconf_strip_removed();
+    load_wall(); load_icons(); relabel_apps();
+    mirror_save();
+    /* a signature waiting for "the next start" (load_home_sig): that is this one */
+    if (!next && !access(ASSETS "/mirror.next.sig", F_OK) && rename(ASSETS "/mirror.next.sig", ASSETS "/mirror.sig")) return 1;
+    return access(MIRROR_PNG, F_OK) != 0;
+}
 int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
     if (argc > 1 && !strcmp(argv[1], "--abdl")) return ab_worker_main();   /* descargas de Libros (books_ab.inc.c) */
+    if (argc > 1 && !strcmp(argv[1], "--draw-home")) return draw_home_main(argc > 2 && !strcmp(argv[2], "next"));
     signal(SIGPIPE, SIG_IGN);
     logfp = fopen("/tmp/hibymod/shell.log", "a");
     /* Sobrecompromiso permitido (lo mismo que hibymod_tune.sh del firmware, para quien aun no lo
@@ -2986,7 +2713,7 @@ int main(int argc, char **argv)
     strcpy(a.sun_path, HM_SOCK);
     if (connect(sock, (struct sockaddr *)&a, sizeof a)) { lg("socket: %s", strerror(errno)); return 1; }
     ts = open_touch();
-    /* los procesos que lance el shell (hibynet, hibymix...) no deben
+    /* los procesos que lance el shell (hibynet, hibymix, el demonio de auriculares...) no deben
      * heredar la tactil: el "grab" es del fichero abierto y un hijo que sobreviva al shell la
      * dejaria capturada (el shell siguiente no podria leerla) */
     { int fds[] = { ts, fbf, fifo, sock }; for (unsigned i = 0; i < 4; i++) if (fds[i] >= 0) fcntl(fds[i], F_SETFD, FD_CLOEXEC); }
@@ -3005,7 +2732,7 @@ int main(int argc, char **argv)
     {   /* animacion de arranque: pedir el final, esperar al fundido (<= 1,5 s) y soltar al reproductor */
         int f = open("/tmp/hibyos_boot_stop", O_WRONLY | O_CREAT | O_TRUNC, 0644); if (f >= 0) close(f);
         double tb = now_ms(); while (!access("/tmp/hibyos_boot", F_OK) && now_ms() - tb < 1500) msleep(20);
-        if (st->held || st->capture) cmd('R');      /* tambien la captura que dejo un shell anterior caido */
+        if (!lk_boot() && (st->held || st->capture)) cmd('R');      /* tambien la captura que dejo un shell anterior caido */
     }
     lconf_load();
     if (lconf_order_migrated) { lconf_order_migrated = 0; lconf_save(); }   /* orden oficial: una vez */
@@ -3018,7 +2745,7 @@ int main(int argc, char **argv)
     npx_start();
     scr_start();                     /* scrobbling: hilo de envio (no hace nada sin cuenta) */
     audio_boot();
-    buds_old_cleanup();              /* app Auriculares retirada: su demonio y sus ficheros, una vez */
+    buds_preload();                  /* auriculares: hilo + demonio hibybudsd (avisos, widget, Ajustes) */
     load_wall();
     load_icons();
     relabel_apps();
@@ -3050,6 +2777,8 @@ int main(int argc, char **argv)
     uint32_t home_frames = st->frames, last_cap = st->cap_frames;
     for (;;) {
         double t = now_ms();
+        if (lk_main()) { next_poll = 0; continue; }                                   /* it was locked (lock.inc.c): look at everything again */
+        if (sp_open_req) { int r = sp_open_req; sp_open_req = 0; if (r < 0) cc_open_app("music"); else cc_open_settings(r - 1); continue; }   /* toque en un aviso (sp_go) */
         if (t >= next_poll) {
             int m = music_session();
             if (m != music_on) lg("musica: %s (pid %d)", m ? "si" : "no", player_pid);
@@ -3063,7 +2792,7 @@ int main(int argc, char **argv)
         pw_tick();
         sd_return_tick();
         struct pollfd pf[2] = { { ts, POLLIN, 0 }, { keys, POLLIN, 0 } };
-        int pr = poll(pf, keys >= 0 ? 2 : 1, hud_active || (pend_kind && !fake_home_req) ? 0 : sp_on ? 16 : launcher_on ? (V.edit ? 0 : now_ms() < toast_until ? 30 : 250) : 60);
+        int pr = poll(pf, keys >= 0 ? 2 : 1, hud_active || (pend_kind && !fake_home_req) ? 0 : sp_on ? sp_slice() : launcher_on ? (home_moves() ? 0 : toast_state() == 2 ? 1 : toast_state() ? 50 : 250) : 60);
         if (keys >= 0 && pr > 0 && (pf[1].revents & POLLIN)) {
             struct input_event ke[16];
             ssize_t n = read(keys, ke, sizeof ke);
@@ -3084,6 +2813,7 @@ int main(int argc, char **argv)
             }
             continue;
         }
+        usb_gone_tick();
         if (hiby_modal_tick()) {
             /* dialogo de HiBy (p. ej. el aviso de volumen alto): ni inicio, ni pildora, ni barra
              * de inicio, ni gestos de borde; cada toque va entero al reproductor */
@@ -3094,10 +2824,10 @@ int main(int argc, char **argv)
             continue;
         }
         if (hud_active) { hud_main = 1; hud_step(); hud_main = 0; }
-        /* avisos del sistema (biblioteca, volumen alto) tambien en el inicio en reposo y
+        /* avisos del sistema (auriculares, biblioteca, volumen alto) tambien en el inicio en reposo y
          * sobre las pantallas de HiBy: antes solo se movian dentro de las apps (read_pkt) */
         syspop_tick();
-        if (sp_on) {
+        if (sp_on && (sp_modal || sp_cap || !launcher_on)) {      /* (con los que solo informan el inicio sigue usandose debajo) */
             if (pr > 0 && (pf[0].revents & POLLIN)) { struct pkt sp; read_pkt(&sp, 0); }   /* el toque lo atiende syspop_touch */
             continue;
         }
@@ -3110,7 +2840,8 @@ int main(int argc, char **argv)
                 int vol_band = now_ms() - vol_key_t < 2500 && is_home_below(fr1, VS_Y + VS_H);
                 if (!is_home(fr1) && !vs_visible() && !vol_band && !st->lib_scan && !hd_busy()) { lg("el reproductor cambio de pantalla"); launcher_leave(); }
                 else launcher_statusbar();
-            } else if (now_ms() < toast_until + 40 || V.edit) launcher_present();   /* aviso o temblor */
+            } else if (home_moves() || home_badge_new()) launcher_present();               /* iconos en movimiento, el "1" de Ajustes */
+            else if (toast_state() == 2) toast_tick();
             else if (widgets_on && (wg_fresh || npx_changed || now_ms() - WD.t > 10000 || (int)(time(0) / 60) != wg_cache_min)) launcher_present();
             else if (mirror_dirty && pr == 0 && !hud_active) mirror_save();      /* en reposo */
             else if (wg_page_on && !wg_cache_ok && pr == 0 && !hud_active && !widgets_on) { if (!WD.t) wg_refresh(); wg_compose(); }   /* widgets listos de antemano (no si la pagina esta desactivada) */
@@ -3150,7 +2881,7 @@ int main(int argc, char **argv)
             continue;
         }
         poke_service();
-        if (pr <= 0 || !(pf[0].revents & POLLIN)) { if (!cur_down) { if (!hud_active) lazy_release(); if (!hud_active) { mem_guard(); wifi_tcpack_off(); first_setup_tick(); guard_tick(); park_tick(); vl_service(); sync_tick(); podcast_bg_tick(); cfg_tick(); bak_tick(); zr_tick(0); } } continue; }
+        if (pr <= 0 || !(pf[0].revents & POLLIN)) { if (!cur_down) { if (!hud_active) lazy_release(); if (!hud_active) { mem_guard(); wifi_tcpack_off(); first_setup_tick(); guard_tick(); park_tick(); vl_service(); sync_tick(); podcast_bg_tick(); cfg_tick(); bak_tick(); zr_tick(0); ota_auto_tick(); lconf_service(); } } continue; }
         struct pkt p;
         if (!read_pkt(&p, 300)) continue;
         if (launcher_on && p.down && p.n) { launcher_touch(&p); last_cap = st->cap_frames; continue; }

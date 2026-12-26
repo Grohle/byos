@@ -26,9 +26,10 @@
 ByOS (formerly HiByOS) is a community firmware for the **HiBy R3 II (2025)** digital audio player. It keeps
 HiBy's own music player and audio path exactly as they are and builds a new system around
 them:
-- an iOS-style home screen with a dock of four apps and a widgets page;
+- an iOS-style home screen with a dock for up to four apps and a widgets page;
 - system-wide gestures and a multitasking switcher;
-- a Control Center with Airplane Mode, Bluetooth and a wide player;
+- a lock screen with a clock you can stretch, your own wallpaper and an optional code;
+- a Control Center with Airplane Mode, headphone noise control, Bluetooth and a wide player;
 - a new Music app with synced lyrics, cover-art search, a tag editor, history and Last.fm /
   ListenBrainz scrobbling;
 - its own sound editors (equalizer, MSEB, parametric EQ with AutoEq profiles) and a
@@ -92,7 +93,7 @@ known limitations: see the **[app index](apps/README.md)**.
 | <img src="docs/media/apps/icons/ytmusic_64.png" width="32" alt=""> | [Online Music](apps/ytmusic/README.md) | **Available in the App Store, not built in.** Search and listen on the HiBy through its DAC: an independent third-party client for YouTube Music that runs on the device (no relay, PC or account needed; search, shelves, albums, artists, playlists), plus an optional LAN relay for personal account cookies | Beta (App Store) |
 | <img src="docs/media/apps/icons/dac_64.png" width="32" alt=""> | DAC ([docs/DAC_APP.md](docs/DAC_APP.md)) | USB DAC mode as a tube amp: tubes that warm up, nixie sample rate, VU needles on the real signal, gain and filter knobs | New in 1.1 |
 | <img src="docs/media/apps/icons/wavify_64.png" width="32" alt=""> | Wavify ([research](docs/research_spotify_client.md)) | The HiBy as a Spotify Connect speaker (Premium), your playlists and playlist import | Prototype (not on the home screen yet) |
-| <img src="docs/media/apps/icons/settings_64.png" width="32" alt=""> | [Settings](apps/settings/README.md) | Player and system settings, USB DAC, home screen, gestures, Control Center, keyboard, backups, updates (the old Customize app is now part of it) | Beta |
+| <img src="docs/media/apps/icons/settings_64.png" width="32" alt=""> | [Settings](apps/settings/README.md) | Player and system settings, USB DAC, headphones, home screen, gestures, Control Center, keyboard, backups, updates (the old Customize app is now part of it) | Beta |
 | <img src="docs/media/apps/icons/wireless_64.png" width="32" alt=""> | [Wireless](apps/wireless/README.md) | Wi-Fi and Bluetooth | Beta |
 | <img src="docs/media/apps/icons/appstore_64.png" width="32" alt=""> | [Apps](apps/store/README.md) | App store: repositories, `.hpk` files, SD card installs, backups, updates of the included apps | Beta |
 | <img src="docs/media/apps/icons/navegador_64.png" width="32" alt=""> | [Browser](apps/navegador/README.md) | NetSurf web browser | Experimental (blocked) |
@@ -344,6 +345,23 @@ The player applies the command once and renames the file to `<name>.done`.
 
 ### A new system on top of the stock player
 
+- **Glass and springs** (new in 1.2.8). The Control Center, alerts, menus, notices, the volume
+  indicator and the lock screen are panes of clear glass that bend and light up the picture
+  behind them. What moves, moves on springs and follows your finger: the Control Center comes
+  down control by control and stretches if you pull further, apps open out of their icon and go
+  back into it, lists give and bounce back at either end, and the volume indicator gives like
+  rubber at its limit. A finger can catch any animation half way.
+- **Lock screen** (new in 1.2.8, Settings › Lock Screen; off until you turn it on). When the screen
+  comes back on you see the date, a large clock and what is playing, with its controls; swipe up
+  and everything is as you left it.
+  - **Edit it** by touching and holding it, or with *Customize* in Settings: drag the corner of the
+    clock to stretch it and the clock itself to move it; 8 styles, 16 colours, glass or solid,
+    thickness and alignment; wallpaper: the home screen's, Aurora or any picture from the card's
+    `Pictures` folder.
+  - **Code** (optional) of 4 or 6 digits, asked at once or 1 minute to 1 hour after the screen goes
+    off. Wrong codes bring longer and longer waits. If you forget it, create an empty file called
+    `reset-pin` in the card's `ByOS` folder with a computer: the code is removed and nothing else is
+    lost. It keeps the player from curious hands; it does not encrypt the card.
 - **Boot animation.** The ByOS logo animation loops on a black background while the
   system starts, and hands over to the home screen without a visible cut.
 - **Home screen.**
@@ -351,7 +369,8 @@ The player applies the command once and renames the file to `<name>.done`.
   - long-press an app for its menu: **Open**, **Edit Home Screen** and **Uninstall**;
   - wallpapers from the SD card (9 included);
   - 3 to 5 columns and three icon sizes;
-  - an edit mode with the jiggle animation;
+  - an edit mode with the jiggle animation: the icon you hold follows your finger and swings with
+    it, and the others make room;
   - apps fill the grid from the top left, with no empty pages.
 - **Widgets page** (swipe right from home):
   - small and medium iOS-style widgets: battery rings, now playing, listening stats,
@@ -373,7 +392,14 @@ The player applies the command once and renames the file to `<name>.done`.
   - a brightness slider that behaves like iOS;
   - **Airplane Mode**: turns Wi-Fi and Bluetooth off and, when you turn it off, back on only
     the ones that were on. If you are using ADB over Wi-Fi it asks first;
-  - a **Bluetooth** module that shows whether Bluetooth is on: tap it to switch it;
+  - **Noise Control**: tap it for the next noise mode of your connected headphones (only the
+    modes they support: off, noise cancelling, transparency, adaptive). Touch and hold it for
+    a card with all of them, under their brand's names (AirPods: Noise Cancellation, Adaptive,
+    Transparency; Bose: Quiet, Immersion, Aware), and a link to **Settings › Headphones**.
+    Without headphones, or with a model that has no noise control, it is dimmed and tells you
+    why when tapped;
+  - a **Bluetooth** module that shows whether Bluetooth is on or, with headphones connected,
+    their name and battery: tap it to switch Bluetooth;
   - round controls: **USB only (don't charge the battery)**, **power mode**, **USB DAC**,
     Wireless, **DAC filter**, Files and Settings.
 
@@ -431,7 +457,7 @@ The player applies the command once and renames the file to `<name>.done`.
 - **Backups** (new in 1.2, Settings › General › Back up). Saves your ByOS and player
   settings, home screen and widgets, Control Center, gestures, keyboard, EQ, MSEB and PEQ
   presets, Vinyl's music sources, app store repositories, radio stations, podcasts, reading
-  positions, listening history and the data of installed apps to
+  positions, listening history, headphones and the data of installed apps to
   `ByOS/backup/` on the SD card, by hand or every week. Restore one on the HiBy, or keep and
   restore them from the ByOS app on the computer or the phone, and from Google Drive. Before a
   restore ByOS saves the current state, so a restore can be undone.
@@ -448,7 +474,9 @@ The player applies the command once and renames the file to `<name>.done`.
   - the time;
   - icons at the same height;
   - a rounded battery;
-  - no icon when Wi-Fi or Bluetooth are off.
+  - no icon when Wi-Fi or Bluetooth are off;
+  - on ByOS's own screens, the battery of the connected headphones, in its own space (since
+    1.2.1 it no longer touches the HiBy Link or volume icons).
 - **Volume indicator** (Settings › Sound › Volume Indicator): **HiBy** (default) shows the
   player's own volume bar on every screen, ByOS's included; **ByOS** shows an iOS volume
   pill that follows the real level (50 or 100 steps). The pill is still being polished.
@@ -493,6 +521,16 @@ The player applies the command once and renames the file to `<name>.done`.
 - **Radio.** Internet radio stations from the community Radio Browser directory, a built-in
   list of European public radio (RNE, Radio France, ARD, RAI, BBC and more, HLS streams
   included), station lists you add yourself and your own stations; see [docs/RADIO.md](docs/RADIO.md).
+- **Headphones** (Settings › Headphones, between Bluetooth and Streaming; since 1.2, missing
+  in 1.2.7). Battery, noise control, EQ, gestures and the other options of AirPods and Beats,
+  Galaxy Buds, Nothing and CMF, Soundcore, Bose, Huawei and OPPO headphones, whatever each
+  model supports. Sony and some other models are read-only for now, and any other Google Fast
+  Pair headset shows its battery. The row in Settings shows the connected headphones' name,
+  and an iOS-style battery card appears when they connect (tap it to open the page). Soundcore
+  covers 38 models (case battery and EQ presets where the model reports them). The battery
+  also shows in the status bar and in the Batteries widget, and the noise control in the
+  Control Center. Since 1.2.8 it is only a page of Settings: it has no icon on the home
+  screen, in the dock or in Apps. See [Settings](apps/settings/README.md#headphones).
 - **App Store.** Install `.hpk` apps from online repositories (this project's by default,
   others can be added) or from the SD card. Every install asks whether it goes on the card or
   on the player, showing the free space of each, and warns before leaving less than the
@@ -571,7 +609,7 @@ rendered from the app's screens on a PC. More on [ByOS for Windows](desktop/READ
 | Library and cover cache on the SD card | Faster with big libraries and less wear on the internal memory |
 | USB only, no charging | The device runs from USB without charging the battery, for long sessions plugged in |
 | Charge limit (new in 1.1) | Settings › Battery & Power: stop charging at 80, 85 or 90 % and resume 5 points below, to spare the battery when the player lives on the charger |
-| Power modes | **Low power**: 30 fps animations and brightness capped at 40 %. **Normal** and **Performance**: animations at the panel's full rate |
+| Power modes | **Low power**: 30 fps animations and brightness capped at 40 %. **Normal**: animations at the panel's full rate |
 | Real-time audio | The player's audio thread runs with real-time priority, so the interface never interrupts playback |
 
 **No overclock, on purpose.** The CPU already runs at 1104 MHz, 10 % above the X1600's
@@ -673,12 +711,17 @@ Raising the clock brings a high risk of instability for no visible gain. See
   <img src="docs/media/apps/podcasts/04_sources.png" width="160" alt="Podcast sources: RSS, OPML and directories">
   <img src="docs/media/apps/settings/24_backup.png" width="160" alt="Back up">
 </p>
+<p align="center">
+  <img src="docs/media/apps/headphones/08_airpods_noise_control.png" width="160" alt="Headphones: battery and noise control (PC render)">
+</p>
 
 These screenshots were taken in English on a real HiBy R3 II (2025) running ByOS, with
 the player's own music library. Network names and addresses are blurred. The renders (the
-podcast catalogue and sources, the Back up page, and the ByOS app pictures in the section
-above) come from the same drawing code
-run on a PC, with example data. More screenshots on each [app's page](apps/README.md).
+podcast catalogue and sources, the Back up page, the Headphones page with simulated
+headphones, and the ByOS app pictures in the section above) come from the same drawing code
+run on a PC, with example data. The home screen pictures are from earlier versions and still
+show the Headphones icon, which is gone: it is a page of Settings now. More screenshots on
+each [app's page](apps/README.md).
 
 ## Installing apps
 
@@ -764,7 +807,7 @@ bash tools/wsl/zbuild_shell.sh       # bin/hibyshell (the interface)
 bash tools/wsl/zbuild_boot.sh        # bin/hibyboot (boot animation)
 bash tools/wsl/zbuild_so.sh src/hibymod_disp.c bin/hibymod_disp.so
 bash tools/wsl/zbuild_mix.sh; bash tools/wsl/zbuild_tag.sh; bash tools/wsl/zbuild_wall.sh; bash tools/wsl/zbuild_net.sh
-bash tools/wsl/zbuild_all.sh         # every binary of the SD payload at once (bin/)
+bash tools/wsl/zbuild_all.sh         # every binary of the SD payload at once (bin/, out/agent_buds/)
 bash tools/wsl/zbuild_all.sh --model r1   # the HiBy R1 build (-DHM_MODEL_R1) into bin_r1/
 
 python3 tools/bootanim.py theme/bootanim/source.mp4 theme/bootanim   # animation (HBA1)
@@ -880,6 +923,8 @@ This is a work in progress, tested on one player. What is known not to work well
   computer acting as Bluetooth headphones and with the warning forced on, not yet with every
   pair of headphones. If the wheel still does nothing, the ByOS log (`hibymod/logs/`) says
   what the player was doing: please attach it to an issue.
+- The noise-control card in the Control Center was checked with simulated AirPods and Bose
+  headphones; the mode names come from each brand's own apps.
 
 **Memory and smoothness**
 - The player has 57 MB of RAM, no swap, and HiBy's own player uses about 12 MB of it. Inside
@@ -899,7 +944,8 @@ This is a work in progress, tested on one player. What is known not to work well
   turned off or falls back to HiBy's own screen; their documents list how to check them.
 - **USB cable and the SD card:** in HiBy's storage mode the player lends the card to the computer,
   so while HiBy's USB screen is up the apps that use the card (Podcasts, Music, backups, installs
-  from the card) can't see it. Leave that screen with the back arrow. Install ByOS with the cable
+  from the card) can't see it. Eject the card on the computer and ByOS leaves that screen by itself
+  (or unplug the cable, or tap the back arrow once it is ejected). Install ByOS with the cable
   unplugged.
 - **Podcasts while an episode streams:** the mini-player shows the file's code name instead of
   the episode title.

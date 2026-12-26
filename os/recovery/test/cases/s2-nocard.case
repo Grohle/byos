@@ -1,0 +1,31 @@
+# "Sin tarjeta" is a normal state: every screen says what it cannot do without it.
+use all
+use nocard
+decision boot
+[keys]
+key down 2
+key play
+expect kernel img:byos-7.4.1
+shot 26-kernel-sin-tarjeta
+key next
+key down
+expect main rom
+key play
+expect rom byosoff
+shot 56-rom-sin-tarjeta
+key next
+key down
+expect main repair
+key play
+expect repair hibyui
+shot 66-reparar-sin-tarjeta
+key next
+key down 2
+expect main log
+key play
+expect log -
+shot 17-registro-sin-tarjeta
+key next
+key up 6
+expect main boot
+key play

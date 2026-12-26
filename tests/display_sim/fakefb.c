@@ -10,6 +10,8 @@
  * Every scanned frame is analysed: the test images carry an id in pixel x=4 of every row
  * (player frames 1..1023, shell frames 0x8000|n), so a frame with two ids is a tear, and a single
  * different frame between two equal ones is a flash. Report: FAKEFB_OUT (on SIGTERM or exit).
+ * The panel goes off and on (FBIOBLANK, and FAKE_LIGHT for the backlight): "ms EV what" lines in the
+ * sequence, and OFF on the frames that were not scanned whole with the panel on.
  * Paths under /usr/data/hibymod are redirected to FAKE_DATA. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -42,6 +44,8 @@ static pthread_mutex_t pan_mu = PTHREAD_MUTEX_INITIALIZER, st_mu = PTHREAD_MUTEX
 static pthread_cond_t eof_cv = PTHREAD_COND_INITIALIZER;
 static volatile uint32_t pend_y, frame_no;
 static long long t0;
+#define FAKE_LIGHT 0x46ff               /* a request of the fake player: its backlight */
+static volatile int fb_blank, fb_blanks;
 static int (*r_open)(const char *, int, ...), (*r_openat)(int, const char *, int, ...), (*r_access)(const char *, int);
 static FILE *(*r_fopen)(const char *, const char *);
 static int (*r_ioctl)(int, unsigned long, ...);
@@ -77,7 +81,8 @@ static void report(void)
 }
 static void on_term(int s) { (void)s; report(); _exit(0); }
 
-static void analyse(const uint16_t *img, int buf)
+static void event(const char *what) { if (seqf) fprintf(seqf, "%lld EV %s\n", now_ns() / 1000000, what); }
+static void analyse(const uint16_t *img, int buf, int off)
 {
     uint16_t id = 0; int mixed = 0;
     for (int y = 0; y < H; y++) {
@@ -97,7 +102,7 @@ static void analyse(const uint16_t *img, int buf)
     prev2 = prev1; prev1 = cur;
     pthread_mutex_unlock(&st_mu);
     int ov = img[150 * W + 295] == 0xffff;     /* the fake shell's overlay (x 280-309, y 100-159) */
-    if (seqf) fprintf(seqf, "%lld %d %04x %d%s\n", now_ns() / 1000000, buf, id, ov, mixed ? " TORN" : "");
+    if (seqf) fprintf(seqf, "%lld %d %04x %d%s%s\n", now_ns() / 1000000, buf, id, ov, mixed ? " TORN" : "", off ? " OFF" : "");
 }
 
 /* the DPU: scans the latched buffer continuously */
@@ -116,14 +121,14 @@ static void *dpu(void *a)
         pthread_cond_broadcast(&eof_cv); /* the previous frame ended: pans waiting for it return */
         pthread_mutex_unlock(&st_mu);
         const uint8_t *b = mem + (size_t)y * W * 2;
-        int row = 0;
+        int row = 0, off = fb_blank, blanks = fb_blanks;
         while (row < H) {                /* read each row once its scan time has passed */
             long long t = now_ns(), due = fs + (VIS0 + row) * LINE_NS;
             if (t < due) { sleep_until(due < t + 300000 ? due : t + 300000); continue; }
             int upto = (int)((t - fs) / LINE_NS) - VIS0 + 1; if (upto > H) upto = H;
             for (; row < upto; row++) memcpy(img + row * W, b + (size_t)row * W * 2, W * 2);
         }
-        analyse(img, (int)(y / H));
+        analyse(img, (int)(y / H), off || fb_blank || blanks != fb_blanks);
     }
     return 0;
 }
@@ -194,5 +199,7 @@ int ioctl(int fd, unsigned long req, ...)
         pthread_mutex_unlock(&pan_mu);
         return 0;
     }
-    return 0;                              /* FBIOBLANK and the rest */
+    if (req == FBIOBLANK) { int on = !(int)(intptr_t)arg; if (on) { event("unblank"); fb_blank = 0; } else { fb_blank = 1; fb_blanks++; event("blank"); } }
+    if (req == FAKE_LIGHT) event(arg ? "light" : "dark");
+    return 0;                              /* and the rest */
 }

@@ -1,0 +1,4 @@
+# Stage 4 adds: ROM versions, HiBy's interface once, ByOS off and on.
+[state]
+caps=rom,rinstall,rreinstall,hibyui,byosoff,fullos
+sys_rev=8

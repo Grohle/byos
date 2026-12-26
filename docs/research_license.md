@@ -478,9 +478,9 @@ Where the risk is [I]:
   Prefer "iOS-inspired" once, in descriptive text, never in the project name, tagline or
   release titles. Note that Apple uses "iOS" under licence from Cisco [K].
 
-### 4.4 Product names and drawings in the Headphones app
+### 4.4 Product names and drawings in Settings > Headphones
 
-Naming compatible products ("AirPods Pro", "Galaxy Buds", "WF-1000XM5") to say what the app
+Naming compatible products ("AirPods Pro", "Galaxy Buds", "WF-1000XM5") to say what the page
 works with is referential use, which Apple's own guidelines accept in phrases such as
 "compatible with" as long as there is no "sense of endorsement, sponsorship, or false
 association" [S]. Keep names in plain text, never logos. Our own vector drawings of the

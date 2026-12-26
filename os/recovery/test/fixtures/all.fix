@@ -1,0 +1,9 @@
+# Everything the menu can show (stages 1 to 4), plus what "free space" would delete.
+use stage1
+use stage2
+use stage3
+use stage4
+[clean]
+1210|Cachés de ByOS|ByOS caches
+540|Volcados de pruebas del kernel|Kernel test dumps
+96|Copia de kernel a medias|Unfinished kernel copy

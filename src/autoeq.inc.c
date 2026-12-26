@@ -38,10 +38,10 @@ static void aeq_draw(uint16_t *d)
 {
     int y = SE_TOP + 10 - (int)se_scroll;
     /* campo de busqueda (tocarlo: escribir otro nombre) */
-    se_card(d, y, ROWH);
+    se_card(d, y, ROWH); se_light(d, y, ROWH, AEQ_ID_FIELD);
     if (y + ROWH > SE_TOP) {
         float cx = 36, cy = y + ROWH / 2.f;                   /* lupa */
-        fill_circle(d, cx, cy - 1, 6.5f, SE_GREY, 255); fill_circle(d, cx, cy - 1, 4.8f, SE_CARD, 255);
+        fill_circle(d, cx, cy - 1, 6.5f, SE_GREY, 255); fill_circle(d, cx, cy - 1, 4.8f, se_lit == AEQ_ID_FIELD ? rgb(58, 58, 60) : SE_CARD, 255);
         se_line(d, cx + 4.5f, cy + 3.5f, cx + 8.5f, cy + 7.5f, 1.2f, SE_GREY, 255);
         if (aeq_q[0]) se_text(d, 52, y + 28, aeq_q, 15, 0xFFFF, W - 52 - 32);
         else se_text(d, 52, y + 28, tr("Modelo de auriculares"), 15, SE_GREY, W - 52 - 32);
@@ -72,9 +72,10 @@ static void aeq_draw(uint16_t *d)
         if (ry > H) break;
         if (i) se_hsep(d, 32, ry);
         if (ry + 58 < SE_TOP) continue;
-        int busy = (st == AQ_GET && aeq_sel == i);
-        se_text(d, 32, ry + 25, aeq_r[i].name, 15, 0xFFFF, W - 32 - 32 - (busy ? 30 : 0));
-        se_text(d, 32, ry + 44, aeq_r[i].sub, 12, SE_GREY, W - 64);
+        se_light(d, ry, 58, AEQ_ID_RES + i);
+        int busy = (st == AQ_GET && aeq_sel == i), tw = W - 32 - 46 - (busy ? 16 : 0);      /* clear of the arrow */
+        se_text(d, 32, ry + 25, aeq_r[i].name, 15, 0xFFFF, tw);
+        se_text(d, 32, ry + 44, aeq_r[i].sub, 12, SE_GREY, tw);
         if (busy) aeq_spinner(d, W - 44.f, ry + 29.f, 9);
         else for (int k = 0; k < 6; k++) { se_px(d, W - 38 + k, ry + 23 + k, rgb(99, 99, 102), 255); se_px(d, W - 38 + k, ry + 35 - k, rgb(99, 99, 102), 255); }
         se_hit(16, ry, W - 16, ry + 58, AEQ_ID_RES + i, SEK_TAP);
@@ -207,7 +208,7 @@ static int aeq_search_bundle(void)
     return n;
 }
 
-/* short model names (a Bluetooth name) in AutoEq's words: "Bose QC45" -> "Bose QuietComfort 45",
+/* the short model names of buds_all.inc.c in AutoEq's words: "Bose QC45" -> "Bose QuietComfort 45",
  * "Bose NC Headphones 700" -> "Bose Noise Cancelling Headphones 700"; a trailing " 2" (2nd
  * generation) is dropped, AutoEq rarely has it */
 static void aeq_expand(char *q, int cap)
@@ -247,16 +248,6 @@ static void *aeq_thread(void *a)
 {
     int job = (int)(intptr_t)a;
     if (job == 1) {
-        if (!aeq_q[0]) {
-            /* no query and the widgets page had no name to lend (page off, or not shown since the
-             * headphones connected): ask BlueZ once, here, off the interface thread */
-            struct wdata *w = calloc(1, sizeof *w);
-            if (w) {
-                wg_bt_scan(w);
-                if (w->nbt > 0 && w->bt[0].name[0]) { char q[sizeof aeq_q]; snprintf(q, sizeof q, "%s", w->bt[0].name); aeq_expand(q, sizeof q); snprintf(aeq_q, sizeof aeq_q, "%s", q); }
-                free(w);
-            }
-        }
         int nb = aeq_search_bundle();
         if (nb) aeq_state = AQ_SEARCH;                              /* already shown while the catalogue loads */
         if (!aeq_q[0]) { lg("autoeq: %d perfiles incluidos", nb); aeq_state = AQ_DONE; return 0; }   /* empty: just the bundled list */
@@ -350,11 +341,12 @@ static void aeq_tap(const struct se_hit *h, int x, int y)
 }
 static void aeq_drag(const struct se_hit *h, int sx, int sy, int ph) { (void)h; (void)sx; (void)sy; (void)ph; }
 static void aeq_draw_fn(uint16_t *d) { aeq_tick(); aeq_draw(d); }
-/* nombre de los auriculares Bluetooth conectados para empezar la busqueda: el que ya tiene la
- * pagina de widgets (sin coste); si no lo tiene, aeq_thread se lo pide a BlueZ */
+/* nombre de los auriculares conectados (hibybudsd; si no, los de BlueZ) para empezar la busqueda */
 static void aeq_guess(void)
 {
     if (aeq_q[0]) return;
+    struct buds_st s;
+    if (buds_status(&s) && s.conn != BS_NONE && (s.model[0] || s.name[0])) { snprintf(aeq_q, sizeof aeq_q, "%s", s.model[0] ? s.model : s.name); aeq_expand(aeq_q, sizeof aeq_q); return; }
     if (WDs.nbt > 0 && WDs.bt[0].name[0]) { snprintf(aeq_q, sizeof aeq_q, "%s", WDs.bt[0].name); aeq_expand(aeq_q, sizeof aeq_q); }
 }
 static void aeq_open(void)

@@ -1,0 +1,39 @@
+# what is playing: the card, its bar, pause, next, a drag of the bar, and a tap that opens the player
+set lock 1
+set play 1
+wait 1500
+set blank 1
+wait 900
+set blank 0
+wait 900
+shot 01_card
+rec 02_pause
+tap 160 419
+wait 700
+stop
+shot 03_paused
+rec 04_seek
+down 120 396
+move 200 396 260
+shot 05_bar
+up
+wait 700
+stop
+rec 06_next
+tap 234 419
+wait 700
+stop
+rec 07_lift
+down 200 345
+move 200 200 200
+shot 08_dragging
+move 200 330 160
+hold 100
+up
+wait 700
+stop
+rec 09_player
+tap 150 340
+wait 1400
+stop
+shot 10_player

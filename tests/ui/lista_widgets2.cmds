@@ -1,0 +1,61 @@
+# the edit mode of the widgets: the same scroll (past both ends, thrown, caught), a widget carried to the edge
+# that makes the page go, one taken away at the bottom (the page comes back to its new end), and out
+wait 300
+down 60 300
+move 270 306 120
+up
+wait 900
+down 90 110
+wait 700
+up
+wait 500
+shot 01_edicion
+rec tirar
+down 160 200
+move 160 400 240
+wait 200
+up
+wait 900
+stop
+rec lanzar
+down 160 400
+move 160 120 90
+up
+wait 1400
+stop
+shot 02_fondo
+rec parar
+down 160 150
+move 160 420 80
+up
+wait 60
+down 160 300
+wait 900
+up
+wait 300
+stop
+shot 03_parada
+rec llevar
+down 90 200
+wait 450
+move 160 462 300
+wait 900
+move 160 300 200
+up
+wait 700
+stop
+shot 04_movido
+down 160 400
+move 160 60 90
+up
+wait 1300
+rec quitar
+tap 26 200
+wait 1200
+stop
+shot 05_quitado
+rec salir
+tap 290 48
+wait 900
+stop
+shot 06_pagina

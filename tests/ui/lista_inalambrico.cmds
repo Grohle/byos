@@ -1,0 +1,60 @@
+# Settings > Wi-Fi: push, thrown to the end, pull to refresh, the switch tapped and dragged, a page over it (only the current network and
+# "Other..." are there without a wpa_supplicant), Bluetooth
+wait 300
+tap 53 74
+wait 3200
+rec empujar
+tap 160 122
+wait 900
+stop
+shot 01_wifi
+rec lanzar
+down 160 400
+move 160 100 100
+up
+wait 2200
+stop
+shot 02_wifi_fin
+tap 160 14
+wait 900
+rec refrescar
+down 160 240
+move 160 450 420
+hold 200
+up
+wait 3600
+stop
+rec info
+tap 280 166
+wait 900
+stop
+shot 03_red
+rec info_corta
+down 160 420
+move 160 200 200
+hold 100
+up
+wait 700
+stop
+rec volver
+down 4 260
+move 170 265 120
+up
+wait 900
+stop
+rec interruptor
+tap 266 122
+wait 2600
+stop
+shot 04_apagado
+rec arrastrar_int
+down 252 122
+wait 150
+move 280 122 180
+hold 150
+move 250 122 180
+hold 100
+move 284 122 160
+up
+wait 700
+stop

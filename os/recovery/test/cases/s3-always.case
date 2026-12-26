@@ -1,0 +1,19 @@
+# An image that passed its trial can become the usual kernel.
+use all
+use card
+decision action kalways byos-7.4.0
+[keys]
+key down 2
+key play
+key down
+expect kernel img:byos-7.4.0
+key play
+expect kimg ktrial
+shot 30-imagen-probada
+key down
+expect kimg kalways
+key play
+expect confirm-kalways cancel
+shot 31-confirmar-usar-siempre
+key down
+key play

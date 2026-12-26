@@ -36,7 +36,7 @@ mkdir -p $D
 PIDS=""
 cleanup() { kill $SRV $PIDS 2>/dev/null || true; [ -n "$KEEP" ] && cp -r $D $B/last; rm -rf $D; }
 trap cleanup EXIT
-sleep 0.7
+for i in $(seq 1 100); do (exec 3<>/dev/tcp/127.0.0.1/$PORT) 2>/dev/null && break; sleep 0.1; done      # the server is up (a busy PC needs more than a moment)
 U=http://127.0.0.1:$PORT
 fails=0
 ok() { echo "  ok: $1"; }

@@ -65,6 +65,7 @@ static void lconf_save(void) { lconf_saves++; }
 #include "kb_render_extract.inc"         /* fill_rrect, fill_circle (from the shell, as is) */
 #include "kb_ime.inc.c"
 #include "keyboard.inc.c"
+static void fs_modal(const uint16_t *u, const uint16_t *t, int dir) { (void)u; (void)t; (void)dir; }
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"

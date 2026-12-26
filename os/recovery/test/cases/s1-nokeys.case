@@ -1,0 +1,9 @@
+# No key device answers: say so for 5 s and let the start go on.
+use stage1
+decision idle nokeys
+ends-at 5000
+[keys]
+nokeys
+sleep 1000
+expect notice-nokeys
+shot 95-sin-teclas

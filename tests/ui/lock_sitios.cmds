@@ -1,0 +1,106 @@
+# the lock screen everywhere else: a HiBy screen, a Store app, the pill, the shortest off-on, an older library, the
+# player that has just started, a second off while locked and with the code half typed
+set volui 1
+set lock 1
+set hiby 1
+wait 300
+shot 00_hiby
+set blank 1
+wait 20
+set blank 0
+shot 01_hiby_20ms_later
+wait 300
+shot 02_hiby_locked
+vol +
+wait 600
+shot 03_pill_on_the_lock_screen
+wait 2200
+down 160 440
+move 160 250 160
+up
+wait 600
+shot 04_hiby_again
+set hiby 0
+wait 300
+# with the pill up over a HiBy screen
+set hiby 1
+wait 200
+vol +
+wait 500
+shot 05_hiby_pill
+set blank 1
+wait 600
+set blank 0
+wait 100
+shot 06_locked_from_the_pill
+down 160 440
+move 160 250 160
+up
+wait 700
+shot 07_hiby_again
+set hiby 0
+wait 300
+# with a card up: it goes; and one that comes while it is locked
+set scan 1
+wait 900
+shot 08_card
+set blank 1
+wait 600
+set blank 0
+wait 100
+shot 08_card_locked
+set scan 0
+wait 300
+set scan 1
+wait 1000
+shot 08_card_on_the_lock_screen
+down 160 300
+move 160 90 160
+up
+wait 700
+shot 08_open_with_the_card
+set scan 0
+wait 3500
+shot 08_card_gone
+# a Store app
+set pin 1234
+set ext 1
+wait 300
+shot 10_store_app
+set blank 1
+wait 600
+set blank 0
+wait 200
+shot 11_store_app_locked
+down 160 440
+move 160 250 160
+up
+wait 500
+shot 12_store_app_pad
+tap 70 178
+wait 100
+tap 160 178
+wait 150
+# off with the code half typed: from the beginning
+set blank 1
+wait 600
+set blank 0
+wait 100
+shot 13_from_the_beginning
+down 160 440
+move 160 250 160
+up
+wait 500
+shot 14_pad_empty
+tap 70 178
+wait 100
+tap 160 178
+wait 100
+tap 250 178
+wait 100
+tap 70 250
+wait 800
+shot 15_store_app_again
+set ext 0
+wait 400
+shot 16_home

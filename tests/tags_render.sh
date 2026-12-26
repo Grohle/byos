@@ -9,6 +9,8 @@ X=/tmp/tags_render_extract.inc
 # funciones de dibujo del shell, copiadas tal cual (desde "static ... nombre(" hasta la "}" de la columna 0)
 ext() { awk -v n="$2" '{sub(/\r$/, "")} !p && $0 ~ "^static[^(]*[ *]"n"\\(" && $0 !~ /\);[ \t]*$/ {p=1; print; if ($0 ~ /}[ \t]*$/) p=0; next} p {print} p && /^}/ {p=0}' "$1"; }
 {
+  awk '{sub(/\r$/, "")} /^#define AA_BLEND/ {p=1} p {print} p && !/\\$/ {p=0}' $S/launcher.inc.c
+  ext $S/launcher.inc.c aa_span
   ext $S/launcher.inc.c fill_rrect
   grep -m1 '^static int wrap_cw;' $S/settings_app.inc.c
   ext $S/settings_app.inc.c wrap_cjk; ext $S/settings_app.inc.c wrap_nostart; ext $S/settings_app.inc.c wrap_emit; ext $S/settings_app.inc.c draw_wrapped

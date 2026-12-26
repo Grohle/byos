@@ -1,0 +1,45 @@
+# Edit mode > Settings pill > Home Screen page > wallpaper: the wallpaper grid and the page opened from the home screen itself
+# (SIM_FILES with some 25 pictures in /Pictures to have something to scroll)
+wait 300
+set edit 1
+wait 500
+rec inicio
+tap 58 48
+wait 900
+stop
+shot 01_pagina
+down 160 420
+move 160 180 400
+hold 200
+up
+wait 900
+shot 02_bajada
+rec rejilla
+tap 160 328
+wait 900
+stop
+shot 03_rejilla
+rec tirar
+down 160 200
+move 160 380 200
+hold 60
+up
+wait 800
+down 160 420
+move 160 100 100
+up
+wait 1900
+stop
+shot 04_fin
+tap 40 30
+wait 900
+shot 05_toda
+rec elegir
+tap 160 200
+wait 1800
+stop
+rec volver
+tap 290 30
+wait 900
+stop
+shot 06_vuelta

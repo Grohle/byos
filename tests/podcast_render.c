@@ -25,6 +25,7 @@
 /* layouts that follow the screen height (hibyshell.c, since the R1 port); at H = 480 both are y */
 #define YB(y) ((y) + (H - 480))
 #define YM(y) ((y) + (H - 480) / 2)
+#define HM_SB_H 30
 struct sprite { int w, h; uint16_t *rgb; uint8_t *a; };
 static double fake_ms = 1000;
 static double now_ms(void) { return fake_ms; }
@@ -42,6 +43,9 @@ static void fr1_copy(uint16_t *d, int y0, int y1) { memcpy(d + (size_t)y0 * W, f
 static char toast_msg[160];
 static void draw_toast(uint16_t *d);
 static void kb_draw(uint16_t *d, int pressed) { (void)d; (void)pressed; }
+static int cur_y;
+#include "motion.inc.c"
+static void sb_draw(uint16_t *d, const struct fling *f, int y0, int y1, uint16_t c) { (void)d; (void)f; (void)y0; (void)y1; (void)c; }   /* still: no indicator */
 #include "i18n.inc.c"
 #include "text.inc.c"
 #include "podcast_render_extract.inc"
@@ -179,7 +183,7 @@ int main(void)
     static const char *const lc[] = { "es", "en", "de", "ja" };
     for (int li = 0; li < 4; li++) {
         ui_lang = langs[li]; char n[64];
-        memset(pd_pos, 0, sizeof pd_pos); pd_edit_e = 0; pd_editing = 0; pd_sq[0] = 0; pd_tab_t0 = -1e9;
+        memset(pd_f, 0, sizeof pd_f); pd_edit_e = 0; pd_editing = 0; pd_sq[0] = 0; pd_tab_t0 = -1e9;
         memset(&pd_cur, 0, sizeof pd_cur); pd_S->n = 0; pd_nup = 0; pd_nq = 0;
         /* empty Library */
         pd_tab = 0; snprintf(n, sizeof n, "%s_01_empty", lc[li]); if (li < 2) frame(PG_ROOT, n);
@@ -200,8 +204,8 @@ int main(void)
         fake_np = (struct pd_npi){ 1, 1, 0, 600000, 1860000, "/sd/x.mp3" };
         pd_q[0] = (struct pd_dl){ .key = 1, .state = PQ_RUN, .got = 12 << 20, .total = 40 << 20 }; snprintf(pd_q[0].title, sizeof pd_q[0].title, "Cables caros"); pd_nq = 1;
         snprintf(n, sizeof n, "%s_02_library", lc[li]); frame(PG_ROOT, n);
-        pd_pos[PG_ROOT] = 260; snprintf(n, sizeof n, "%s_03_library_scrolled", lc[li]); if (li == 0) frame(PG_ROOT, n);
-        pd_pos[PG_ROOT] = 0;
+        pd_f[PG_ROOT].pos = 260; snprintf(n, sizeof n, "%s_03_library_scrolled", lc[li]); if (li == 0) frame(PG_ROOT, n);
+        pd_f[PG_ROOT].pos = 0;
         /* Discover */
         pd_tab = 1; snprintf(n, sizeof n, "%s_04_discover", lc[li]); frame(PG_ROOT, n);
         /* search */
@@ -226,8 +230,8 @@ int main(void)
         pd_q[1] = (struct pd_dl){ .key = pd_se[4].key, .state = PQ_RUN, .got = 14 << 20, .total = 32160000 }; snprintf(pd_q[1].title, sizeof pd_q[1].title, "%s", pd_se[4].title); snprintf(pd_q[1].show, sizeof pd_q[1].show, "%s", SHOWS[0][0]); pd_nq = 2;
         pd_shw.id = pd_sid; pd_shw.state = 2;
         snprintf(n, sizeof n, "%s_06_show", lc[li]); frame(PG_SHOW, n);
-        pd_pos[PG_SHOW] = 230; snprintf(n, sizeof n, "%s_07_show_scrolled", lc[li]); if (li == 0) frame(PG_SHOW, n);
-        pd_pos[PG_SHOW] = 0;
+        pd_f[PG_SHOW].pos = 230; snprintf(n, sizeof n, "%s_07_show_scrolled", lc[li]); if (li == 0) frame(PG_SHOW, n);
+        pd_f[PG_SHOW].pos = 0;
         /* the episode page: resume */
         pd_ee = pd_se[1]; snprintf(n, sizeof n, "%s_08_episode", lc[li]); frame(PG_EP, n);
         /* streaming: waiting for the lead */
@@ -249,7 +253,7 @@ int main(void)
         /* the catalog, sources, pickers (es, en; de for the long help texts) */
         if (li < 3) {
             static struct pd_dir keep0[4], keep1[8]; memcpy(keep0, pd_ls[0].it, sizeof keep0); memcpy(keep1, pd_ls[1].it, sizeof keep1);
-            memset(&pd_cur, 0, sizeof pd_cur); pd_sp = 0; memset(pd_pos, 0, sizeof pd_pos);
+            memset(&pd_cur, 0, sizeof pd_cur); pd_sp = 0; memset(pd_f, 0, sizeof pd_f);
             snprintf(pd_ulang, sizeof pd_ulang, "%s", lc[li]);
             pd_SR_ok = 1; pd_srcs_default(&pd_SR);
             pd_src_add(&pd_SR, "Radio France", "https://www.radiofrance.fr/podcasts.opml");
@@ -257,27 +261,27 @@ int main(void)
             if (li < 2) {
                 disc_from_catalog(lc[li], 0);
                 pd_tab = 1; snprintf(n, sizeof n, "%s_11_discover_catalog", lc[li]); frame(PG_ROOT, n);
-                pd_pos[PG_ROOT] = 330; snprintf(n, sizeof n, "%s_12_discover_catalog_rows", lc[li]); frame(PG_ROOT, n);
-                pd_pos[PG_ROOT] = 0;
+                pd_f[PG_ROOT].pos = 330; snprintf(n, sizeof n, "%s_12_discover_catalog_rows", lc[li]); frame(PG_ROOT, n);
+                pd_f[PG_ROOT].pos = 0;
                 pd_SR.filt = 1; snprintf(pd_SR.lang, sizeof pd_SR.lang, "fr"); pd_SR.cat = 'h'; disc_from_catalog("fr", 'h');
                 snprintf(n, sizeof n, "%s_13_discover_french_history", lc[li]); frame(PG_ROOT, n);
                 pd_pick_mode = 0; snprintf(n, sizeof n, "%s_14_pick_language", lc[li]); frame(PG_DPICK, n);
                 pd_pick_mode = 1; snprintf(n, sizeof n, "%s_15_pick_category", lc[li]); frame(PG_DPICK, n);
-                pd_pos[PG_DPICK] = 400; snprintf(n, sizeof n, "%s_16_pick_category_end", lc[li]); if (li == 0) frame(PG_DPICK, n);
-                pd_pos[PG_DPICK] = 0; pd_SR.filt = 0;
+                pd_f[PG_DPICK].pos = 400; snprintf(n, sizeof n, "%s_16_pick_category_end", lc[li]); if (li == 0) frame(PG_DPICK, n);
+                pd_f[PG_DPICK].pos = 0; pd_SR.filt = 0;
                 /* search: the catalog's rows at once, the directories still answering */
                 pd_tab = 0; pd_edit_e = 1; snprintf(pd_sq, sizeof pd_sq, "%s", li ? "history" : "historia");
                 { unsigned g = pd_list_begin(0, pd_sq, 1); (void)g; int idx[40]; int m = pd_cat_search(&pd_C, pd_sq, pd_ulang, idx, 40); for (int i = 0; i < m; i++) { pd_cat_dir(&pd_C.e[idx[i]], &pd_ls[0].it[i]); if (i % 3) cover(pd_ls[0].it[i].img, i); } pd_ls[0].n = m; }
                 snprintf(n, sizeof n, "%s_17_search_catalog", lc[li]); frame(PG_ROOT, n);
-                pd_pos[PG_ROOT] = 64 * pd_ls[0].n - 200; if (pd_pos[PG_ROOT] < 0) pd_pos[PG_ROOT] = 0;
+                pd_f[PG_ROOT].pos = 64 * pd_ls[0].n - 200; if (pd_f[PG_ROOT].pos < 0) pd_f[PG_ROOT].pos = 0;
                 snprintf(n, sizeof n, "%s_18_search_catalog_more", lc[li]); frame(PG_ROOT, n);
-                pd_pos[PG_ROOT] = 0; pd_edit_e = 0; pd_sq[0] = 0;
+                pd_f[PG_ROOT].pos = 0; pd_edit_e = 0; pd_sq[0] = 0;
             }
             /* Sources */
             pd_SR.on[PDS_APPLE] = 0;
             snprintf(n, sizeof n, "%s_19_sources", lc[li]); frame(PG_SOURCES, n);
-            pd_pos[PG_SOURCES] = 220; snprintf(n, sizeof n, "%s_20_sources_scrolled", lc[li]); frame(PG_SOURCES, n);
-            pd_pos[PG_SOURCES] = 0;
+            pd_f[PG_SOURCES].pos = 220; snprintf(n, sizeof n, "%s_20_sources_scrolled", lc[li]); frame(PG_SOURCES, n);
+            pd_f[PG_SOURCES].pos = 0;
             /* a source's list: loading, then its shows */
             snprintf(pd_list_name, sizeof pd_list_name, "Radio France");
             pd_list_begin(2, pd_SR.s[0].url, 1);

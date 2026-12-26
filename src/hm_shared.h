@@ -15,11 +15,13 @@
  * 320x533 screen and the library scales it by 1.5 into the panel (src/hm_scale.h). HM_W/HM_H are
  * always the shell's (logical) screen, frames[] and HM_HOME use it; HM_PW/HM_PH are the panel. */
 #ifdef HM_MODEL_R1
+#define HM_MODEL_NAME "HiBy R1"
 #define HM_W 320
 #define HM_H 533
 #define HM_PW 480
 #define HM_PH 800
 #else
+#define HM_MODEL_NAME "HiBy R3 II"
 #define HM_W 320
 #define HM_H 480
 #define HM_PW HM_W
@@ -85,7 +87,7 @@ struct hm_state {
     uint16_t ov_rgb[HM_OV_MAX];
     uint8_t ov_a[HM_OV_MAX];
     uint16_t ov_under[HM_OV_MAX];
-    /* vigilancia: el shell incrementa shell_beat al menos cada 300 ms; si se para 4 s,
+    /* vigilancia: el shell incrementa shell_beat al menos cada 300 ms; si se para 10 s,
      * la libreria lo mata (el kernel suelta su EVIOCGRAB) y vuelve el paso directo */
     volatile uint32_t shell_beat, shell_pid;
     /* cerrojos de secuencia (impar = escribiendo): el shell escribe frames[0] y la capa;
@@ -186,8 +188,19 @@ struct hm_state {
      *  Auto Power-Off idle counters), checked against this player build; the shell then sends 'A'
      *  instead of its input-event notice. */
     volatile uint32_t caps;
+    /* v11: the panel going off and on, and the lock screen (src/lock.inc.c). Added AT THE END: an
+     * older shell never arms, an older library leaves them 0 (no HM_CAP_BLANK in caps: the shell then
+     * reads the backlight file instead).
+     *  blank_on: 1 while the player keeps the panel off (its FBIOBLANK); blank_seq: +1 each time it
+     *    goes off.
+     *  lk_arm: the shell sets it while the lock screen is in use. When the panel then goes off, lk_veil
+     *    goes to 1 in that same call, and while it is 1 every picture the library gives to the panel is
+     *    black, whoever presents, until the shell has painted its lock screen and sets it back to 0: what
+     *    was on screen can never come back for a frame, however late the shell is. */
+    volatile uint32_t blank_on, blank_seq, lk_arm, lk_veil;
 };
 #define HM_CAP_ACTIVITY 1u
+#define HM_CAP_BLANK 2u             /* the four fields above are alive (compositor on) */
 #define HM_NP_MAGIC 0x3650504eu   /* "NPP6" */
 #define HM_NP_SLOTS 8
 #define HM_HOME "/dev/shm/hibymod_home"   /* imagen actual del launcher (RGB565 320x480) */

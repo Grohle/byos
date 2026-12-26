@@ -24,7 +24,7 @@ lives in `/usr/data/hibymod` and is installed from the payload by `hibyos_instal
 online update can replace all of it:
 
 - the shell and its helpers: `hibyshell`, `hibywall`, `hibymix`, `hibytag`, `hibynet`,
-  `cacert.pem`;
+  `hibybudsd` (Settings › Headphones), `cacert.pem`;
 - the display/input shim `hibymod_disp.so` (`preload/`);
 - shell assets (`shell/*.ov`, icons, `wall.raw`, `home.sig`);
 - our theme files (`theme/`, laid over the device's own stock `theme3`), the home mirror
@@ -136,10 +136,10 @@ One GitHub release per version, tag `vX.Y.Z`, marked **latest**, with two assets
  "min_version": "0.6.0",
  "min_firmware": "0.6.0",
  "needs_firmware": false,
- "firmware_url": "https://github.com/Grohle/hibyos/releases/tag/v0.6.2",
+ "firmware_url": "https://github.com/Grohle/byos/releases/tag/v0.6.2",
  "restart": "shell",
  "payload": {"name": "hibyos-payload-0.6.2.tar",
-             "url": "https://github.com/Grohle/hibyos/releases/download/v0.6.2/hibyos-payload-0.6.2.tar",
+             "url": "https://github.com/Grohle/byos/releases/download/v0.6.2/hibyos-payload-0.6.2.tar",
              "size": 4718592, "sha256": "…64 hex…", "compression": "none"},
  "changelog": {"en": ["…", "…"], "es": "…", "fr": "…"},
  "signature": "ed25519:…128 hex…"
@@ -155,7 +155,7 @@ One GitHub release per version, tag `vX.Y.Z`, marked **latest**, with two assets
 | `payload` | `url` https (or http: integrity comes from the signature), `size` ≤ 64 MB, `sha256`. |
 | `changelog` | Per language (`es`, `en`, `fr` required; any of the shell's codes optional), string or list of bullets. Fallback: current language, `en`, `es`, first. |
 
-Devices fetch `https://github.com/Grohle/hibyos/releases/latest/download/hibyos-update.json`
+Devices fetch `https://github.com/Grohle/byos/releases/latest/download/hibyos-update.json`
 (GitHub redirects it to the latest release's asset; `hibynet` follows up to 8 redirects).
 Pre-releases are never "latest", so they never reach devices.
 
@@ -278,10 +278,18 @@ R1) while the stable apps keep it "coming soon" (`tools/models.json` `"supported
 
 Settings › General › Software Update (`src/ota.inc.c`):
 
-- **Installed version** (payload) and **Firmware** (rootfs).
-- **Check for Updates**: downloads the JSON in the background (`hibynet`, 25 s timeout per
-  network call), verifies it and shows a "ByOS X.Y.Z" group (size, button, what will
-  restart) and a **WHAT'S NEW** text section with the changelog in the current language. Errors: no Internet, server unreachable, not signed by ByOS, invalid.
+- **Installed Version** (the payload's `VERSION`) and **Latest Version** (the newest one on GitHub,
+  as of the last check). The version of the flashed system image is not shown here: it only
+  changes with the Patcher, so it is normally older than ByOS itself (Settings › General › Info
+  and `hibysync` report the payload's version too, `byos_version()`).
+- **The page checks when it opens** (`OTA_OP_OPEN`): what the last check left on the card is shown
+  at once, and GitHub is asked again unless that was less than 60 s ago. An update that was
+  already found stays on the page meanwhile, and if that check fails nothing changes. Without
+  Wi-Fi it says so and goes on by itself when Wi-Fi comes back with the page open.
+- **Check for Updates** asks again on demand: it downloads the JSON in the background (`hibynet`,
+  25 s timeout per network call), verifies it and shows a "ByOS X.Y.Z" group (size, button, what
+  will restart) and a **WHAT'S NEW** text section with the changelog in the current language. Errors:
+  no Internet, server unreachable, not signed by ByOS, invalid.
 - **Download and Install**: confirmation alert (with "the HiBy will restart" or "the interface
   will restart; music keeps playing"), then a progress bar with MB done. Checks first and again
   before installing: SD present (and not exported over USB storage: then it is unmounted),
@@ -306,11 +314,16 @@ Settings › General › Software Update (`src/ota.inc.c`):
   touches its own folder of `ota/previous/` (`payload` or `payload-r1`, kept as
   `<folder>.old` while an install runs): on a card used by an R3 II and an R1, an update on one
   keeps the other's rollback copy.
-- **Check Automatically** (weekly, only on Wi-Fi while charging, never installs): implemented
-  (`ota_auto_tick()`), shown only when the shell's main loop calls it: add
-  `ota_auto_tick();` to the main loop and build with `-DOTA_AUTO_TICK_WIRED`. The result is
-  `ota_st.state == OS_AVAILABLE` (shown on this page); a badge on the Settings icon would be
-  part of that integration.
+- **Check Automatically** (on by default; `ota_auto_tick()` from the shell's idle loop): once a day,
+  on Wi-Fi and with the card in; a check that fails is tried again an hour later. It only looks,
+  it never downloads or installs. 20 s after the shell starts, what the last check left on the card
+  is read again (no network), so the marks below survive a restart. When a newer version is
+  waiting:
+  - a red **1** on the Settings icon of the home screen, on **General** and on **Software Update**
+    (`ota_st.news`), until it is installed;
+  - one notice per version, "ByOS X.Y.Z available" (`ota_note_*`, shown by `src/syspop.inc.c`); a tap
+    opens this page. It is not repeated for a version already announced or already seen here
+    (`told` in `ota.conf`), and it waits while the screen is locked.
 - Strings: `otr()` looks up `src/lang/ota_tr.inc.c` (13 languages per row) and falls back to
   `tr()`, so `i18n.inc.c` did not need changes. The navigation title uses a short form
   (`OTA_TITLE`) so that neither it nor the back label is cut in any language.
@@ -324,7 +337,9 @@ Never touched by an update (from [INSTALLER.md](INSTALLER.md)): `shell/launcher.
 wallpapers and the music database.
 
 Files: `SD/ByOS/ota/hibyos-update.json` (last verified), `ota/*.tar(.part)`,
-`ota/stage/`, `ota/previous/`; `/usr/data/hibymod/ota.conf` (`auto`, `last_check`).
+`ota/stage/`, `ota/previous/`; `/usr/data/hibymod/ota.conf`: `daily 0|1` (check once a day; on when missing), `last_check EPOCH`,
+`beta 0|1` (the channel; without the line, the payload's own) and `told VERSION` (the last one
+announced).
 
 ## 5. Release procedure (owner)
 
@@ -357,7 +372,7 @@ Each release:
    `python tools\ota_sign.py verify out\release\vX.Y.Z\hibyos-update.json`, then run the
    printed command:
    ```
-   gh release create vX.Y.Z out\release\vX.Y.Z\hibyos-payload-X.Y.Z.tar out\release\vX.Y.Z\hibyos-update.json --repo Grohle/hibyos --title "ByOS X.Y.Z" --notes-file out\release\vX.Y.Z\notes.md --latest
+   gh release create vX.Y.Z out\release\vX.Y.Z\hibyos-payload-X.Y.Z.tar out\release\vX.Y.Z\hibyos-update.json --repo Grohle/byos --title "ByOS X.Y.Z" --notes-file out\release\vX.Y.Z\notes.md --latest
    ```
    Also attach the usual `ByOS/` SD folder zip for fresh installs if you wish.
 
@@ -368,11 +383,12 @@ Settings › General › Software Update has a **Beta Updates** switch (`beta 0|
 built for: `make_payload.py --channel beta` writes `shell/channel` = `beta`.
 
 - **Stable** reads `releases/latest/download/hibyos-update.json` (the release marked *latest*).
-- **Beta** reads `releases/download/ota-beta/hibyos-update.json`: a fixed pre-release named
+- **Beta** reads the stable document **and** `releases/download/ota-beta/hibyos-update.json`, and offers
+  the newer of the two (since 1.2.8; before, only the second). It is a fixed pre-release named
   `ota-beta` whose only asset is a copy of the newest signed `hibyos-update.json`, beta **or**
   stable. Each beta release (pre-release, `--latest=false`) and each stable release replaces it:
   ```
-  gh release upload ota-beta out\release\vX.Y.Z\hibyos-update.json --clobber --repo Grohle/hibyos
+  gh release upload ota-beta out\release\vX.Y.Z\hibyos-update.json --clobber --repo Grohle/byos
   ```
   The JSON's URLs point at the real release's assets, so nothing else is copied there.
 
@@ -380,6 +396,7 @@ The apps included with ByOS (Podcasts, DAC, Free Music, Books) are part of the
 shell, so they are updated with ByOS: the App Store shows **UPDATE** on them and a **ByOS X.Y.Z**
 row in its Updates list when this page has an update, and that button opens this page. The store
 checks quietly when it is opened if the last check is more than 6 hours old (Wi-Fi and SD only).
+Headphones is updated with ByOS too, but it is a page of Settings and has no row in the store.
 
 To pull a broken release: publish a fixed higher version (devices never downgrade on their own),
 or mark an older release as latest only if users should be offered *Install Anyway*.

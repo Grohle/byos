@@ -1,0 +1,12 @@
+use all
+use card
+decision action clean
+[keys]
+key down 4
+key play
+key down 2
+expect repair clean
+key play
+key down
+expect confirm-clean yes
+key play

@@ -15,6 +15,7 @@ ext() { awk -v n="$2" '{sub(/\r$/, "")} !p && $0 ~ "^static[^(]*[ *]"n"\\(" && $
   ext $S/launcher.inc.c aa_span
   ext $S/launcher.inc.c fill_circle
   ext $S/launcher.inc.c fill_rrect
+  ext $S/cc.inc.c blend565
   # settings_app.inc.c from the top to the end of sp_render (types, wrapping, switches, rows, page)
   awk '{sub(/\r$/, "")} /^\/\* fila en \(x,y\) o -1 \*\// {exit} {print}' $S/settings_app.inc.c
 } > $X/ota_render_extract.inc

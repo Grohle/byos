@@ -1010,7 +1010,7 @@
      ],
      "expected": [
       "USB only: green when on; caption; when plugged in, charging stops within 7 s",
-      "Power: Normal → Performance (red) → Saving (yellow, brightness capped at 40, 30 fps) → Normal",
+      "Power: Normal → Saving (yellow, brightness capped at 40, 30 fps) → Normal",
       "Filter: cycles through 8 (or 2) filters with their names",
       "Navigation tiles open the right page with the icon zoom; Wi-Fi tile opens Wireless"
      ],
@@ -2214,7 +2214,7 @@
     },
     {
      "id": "sysui.power.modes",
-     "title": "Power modes: Saving (30 fps cap, brightness 40), Normal, Performance",
+     "title": "Power modes: Saving (30 fps cap, brightness 40) and Normal",
      "priority": "P1",
      "preconditions": [
       "/tmp/hibymod/perf present"
@@ -12198,7 +12198,7 @@
      "name": "Battery & Power page",
      "how_to_reach": "Settings > Battery & Power (scroll root ~100 px), or a Control Center power tile long-press (mode 3)",
      "controls": [
-      "Power mode choice 160,142 (Saver/Normal/Performance)",
+      "Power mode choice 160,142 (Saver/Normal)",
       "USB only (do not charge) toggle (~y 270 after the POWER_HELP footer)"
      ],
      "code_refs": [
@@ -14008,12 +14008,12 @@
     },
     {
      "id": "settings.power.modes",
-     "title": "Power mode Saver/Normal/Performance",
+     "title": "Power mode Saver/Normal",
      "priority": "P1",
      "preconditions": [],
      "steps": [
       "Battery & Power > Power mode > Saver: scroll a page, measure the frame rate",
-      "Normal, then Performance"
+      "Normal"
      ],
      "expected": [
       "Saver: ~30 fps cap, brightness ≤40 (restored on Normal)",

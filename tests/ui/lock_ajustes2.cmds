@@ -1,0 +1,135 @@
+# Settings > Pantalla de bloqueo with a code: the panel goes off in the middle of the code pad that changes it (both go
+# on), when the code is asked, its own wallpaper, and the switch, that asks for the code and takes it away
+set lock 1
+set pin 1234
+tap 52 92
+wait 900
+down 160 400
+moves 160 250 300
+hold 80
+up
+wait 700
+tap 160 380
+wait 700
+down 160 400
+moves 160 180 300
+hold 80
+up
+wait 700
+tap 160 338
+wait 600
+shot 01_sheet
+tap 160 346
+wait 500
+shot 02_current
+tap 70 178
+wait 80
+tap 160 178
+wait 200
+shot 03_two_digits
+set blank 1
+wait 700
+set blank 0
+wait 300
+shot 04_locked
+down 160 440
+move 160 250 160
+up
+wait 400
+tap 70 178
+wait 80
+tap 160 178
+wait 80
+tap 250 178
+wait 80
+tap 70 250
+wait 900
+shot 05_pad_as_it_was
+tap 250 178
+wait 80
+tap 70 250
+wait 1300
+shot 06_next
+# six digits
+tap 160 378
+wait 900
+tap 70 178
+wait 80
+tap 160 178
+wait 80
+tap 250 178
+wait 80
+tap 70 250
+wait 80
+tap 160 250
+wait 80
+shot 07_five_of_six
+tap 250 250
+wait 1100
+tap 70 178
+wait 80
+tap 160 178
+wait 80
+tap 250 178
+wait 80
+tap 70 250
+wait 80
+tap 160 250
+wait 80
+tap 250 250
+wait 1200
+shot 08_changed
+wait 2500
+# when it is asked
+tap 160 382
+wait 700
+shot 09_when
+tap 160 180
+wait 500
+shot 10_after_a_minute
+tap 40 62
+wait 700
+# its own wallpaper
+tap 160 210
+wait 900
+shot 11_wallpaper
+tap 160 378
+wait 900
+shot 12_aurora
+tap 160 450
+wait 1200
+shot 13_pictures
+tap 160 184
+wait 1500
+shot 14_picked
+wait 2500
+tap 40 62
+wait 900
+shot 15_page
+# the switch: it asks for the code, and takes it away
+tap 270 122
+wait 700
+shot 17_switch_asks
+tap 250 394
+wait 600
+shot 18_cancelled
+tap 270 122
+wait 700
+tap 70 178
+wait 80
+tap 160 178
+wait 80
+tap 250 178
+wait 80
+tap 70 250
+wait 80
+tap 160 250
+wait 80
+tap 250 250
+wait 900
+shot 19_off
+set blank 1
+wait 700
+set blank 0
+wait 300
+shot 20_no_lock_screen

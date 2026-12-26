@@ -1,0 +1,89 @@
+# the edit mode of the widgets as a page of Settings (Home Screen > Edit Widgets): in, scrolled past its end, back with the
+# finger (let go half way, then done), the Control Centre over it, the gallery inside, home from both
+wait 300
+tap 53 74
+wait 900
+down 160 420
+move 160 150 200
+hold 200
+up
+wait 900
+tap 160 390
+wait 900
+down 160 420
+move 160 150 200
+hold 200
+up
+wait 900
+down 160 420
+move 160 150 200
+hold 200
+up
+wait 900
+rec entra
+tap 160 210
+wait 900
+stop
+shot 01_edicion
+rec fin
+down 160 420
+move 160 120 80
+up
+wait 1400
+stop
+rec atras_no
+down 6 250
+move 130 254 160
+wait 60
+move 40 254 160
+up
+wait 800
+stop
+shot 02_sigue
+rec atras
+down 6 250
+move 220 254 140
+up
+wait 900
+stop
+shot 03_ajustes
+tap 160 210
+wait 900
+rec centro
+down 260 4
+move 260 280 160
+up
+wait 900
+down 160 470
+move 160 200 140
+up
+wait 900
+stop
+shot 04_tras_cc
+tap 36 48
+wait 900
+rec casa_no
+down 160 472
+move 160 380 160
+wait 60
+move 160 466 200
+up
+wait 900
+stop
+shot 05_galeria
+tap 290 70
+wait 700
+rec listo
+tap 290 48
+wait 900
+stop
+shot 06_ajustes
+tap 160 210
+wait 900
+rec casa
+down 160 472
+move 160 200 130
+up
+wait 1200
+stop
+shot 07_inicio

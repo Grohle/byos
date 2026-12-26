@@ -34,7 +34,7 @@ static int lang_system(void)
     int fd = open("/usr/data/user.ini", O_RDONLY);
     int32_t v = -1;
     if (fd >= 0) { if (pread(fd, &v, 4, 8) != 4) v = -1; close(fd); }
-    return v >= 0 && v < 13 ? HIBY_LANG[v] : LANG_ES;
+    return v >= 0 && v < 13 ? HIBY_LANG[v] : LANG_EN;       /* first start of a new player: no file yet, nothing chosen */
 }
 
 static const char *const TR[][3] = {
@@ -149,7 +149,6 @@ static const char *const TR[][3] = {
     { "Eliminar", "Delete", "Supprimer" },
     { "No se pudo renombrar", "Couldn't rename", "Impossible de renommer" },
     { "Renombrado", "Renamed", "Renommé" },
-    { "Eliminar carpeta", "Delete folder", "Supprimer le dossier" },
     { "Eliminando…", "Deleting…", "Suppression…" },
     { "No se pudo eliminar del todo", "Couldn't delete everything", "Suppression incomplète" },
     { "Eliminado", "Deleted", "Supprimé" },
@@ -258,7 +257,6 @@ static const char *const TR[][3] = {
     { "Panel de HiBy", "HiBy panel", "Panneau HiBy" },
     { "Batería y energía", "Battery & Power", "Batterie et énergie" },
     { "Ahorro", "Low power", "Économie" },
-    { "Rendimiento", "Performance", "Performance" },
     { "Solo USB (no cargar)", "USB only (don't charge)", "USB seul (sans charge)" },
     { "Sonando", "Playing", "En lecture" },
     { "En pausa", "Paused", "En pause" },
@@ -266,9 +264,8 @@ static const char *const TR[][3] = {
     { "Carga de la batería activada", "Battery charging on", "Charge de la batterie activée" },
     { "Modo Ahorro", "Low Power Mode", "Mode Économie" },
     { "Modo Normal", "Normal Mode", "Mode Normal" },
-    { "Modo Rendimiento", "Performance Mode", "Mode Performance" },
     { "CC_HELP", "Choose the controls shown in Control Center (swipe down from the top).", "Choisissez les commandes du Centre de contrôle (balayez depuis le haut)." },
-    { "POWER_HELP", "Low Power: animations at 30 fps and brightness capped at 40 %. Normal: 45 fps, the panel's maximum, like HiBy's firmware. Performance: for now the same as Normal (the screen stays at 45 Hz for safety). In every mode audio has real-time priority: animations never take CPU from it.", "Économie : animations à 30 i/s et luminosité limitée à 40 %. Normal : 45 i/s, le maximum de l'écran, comme le firmware HiBy. Performance : pour l'instant identique à Normal (l'écran reste à 45 Hz par sécurité). Dans tous les modes, l'audio a la priorité temps réel : les animations ne lui prennent jamais de CPU." },
+    { "POWER_HELP", "Low Power: animations at 30 fps and brightness capped at 40 %. Normal: 45 fps, the panel's maximum, like HiBy's firmware. In both modes audio has real-time priority: animations never take CPU from it.", "Économie : animations à 30 i/s et luminosité limitée à 40 %. Normal : 45 i/s, le maximum de l'écran, comme le firmware HiBy. Dans les deux modes, l'audio a la priorité temps réel : les animations ne lui prennent jamais de CPU." },
     { "NOCHARGE_HELP", "The HiBy runs from USB power without charging the battery: good for long sessions plugged in (DAC, desk).", "Le HiBy fonctionne sur l'alimentation USB sans charger la batterie : idéal pour de longues sessions branché (DAC, bureau)." },
     { "Arriba, izquierda", "Top, left", "Haut, gauche" },
     { "Arriba, derecha", "Top, right", "Haut, droite" },
@@ -584,7 +581,7 @@ static const char *tr_es_long(const char *k)
     if (!strcmp(k, "REBOOT_HELP")) return "Algunos cambios se aplican al reiniciar el HiBy.";
     if (!strcmp(k, "ABOUT_HELP")) return "ByOS es un firmware comunitario y gratuito para el HiBy R3 II, dirigido por Grohle y construido en su mayor parte por agentes de IA. Sin relación con HiBy.";
     if (!strcmp(k, "CC_HELP")) return "Elige los controles del Centro de control (desliza desde arriba).";
-    if (!strcmp(k, "POWER_HELP")) return "Ahorro: animaciones a 30 fps y brillo como mucho al 40 %. Normal: 45 fps, el máximo del panel, como el firmware de HiBy. Rendimiento: de momento igual que Normal (la pantalla se queda a 45 Hz por seguridad). En todos los modos el audio tiene prioridad de tiempo real: las animaciones nunca le quitan CPU.";
+    if (!strcmp(k, "POWER_HELP")) return "Ahorro: animaciones a 30 fps y brillo como mucho al 40 %. Normal: 45 fps, el máximo del panel, como el firmware de HiBy. En los dos modos el audio tiene prioridad de tiempo real: las animaciones nunca le quitan CPU.";
     if (!strcmp(k, "NOCHARGE_HELP")) return "El HiBy funciona con la corriente del USB sin cargar la batería: ideal para sesiones largas enchufado (DAC, escritorio).";
     if (!strcmp(k, "ADB_HELP_OFF")) return "ADB permite que un ordenador controle el HiBy (herramientas de desarrollo). Déjalo desactivado si no lo usas.";
     if (!strcmp(k, "LANG_SYS_HELP")) return "Sigue el idioma elegido en los ajustes del propio HiBy.";
@@ -618,6 +615,7 @@ static const struct trp *const TRX[LANG_N] = { 0, 0, 0, TR_DE, TR_IT, TR_JA, TR_
 #include "lang/books_tr.inc.c"           /* app Libros: { clave, es, en, ... uk } */
 #include "lang/freemusic_tr.inc.c"       /* app Musica libre: { clave, es, en, ... uk } */
 #include "lang/tags_tr.inc.c"            /* editor de etiquetas: { clave, es, en, ... uk } */
+#include "lang/buds_tr.inc.c"            /* Ajustes > Auriculares: { clave, es, en, ... uk } */
 #include "lang/radio_tr.inc.c"           /* app Radio: { clave, es, en, ... uk } */
 #include "lang/dac_tr.inc.c"             /* dac app (15-12): { clave, es, en, ... uk } */
 #include "lang/sonix_tr.inc.c"           /* sonix gap (15-12): limite de carga, AutoEq, Historial */
@@ -637,6 +635,7 @@ static const char *tr_lang(const char *s, int l)
     { const char *x = btr_lookup(s, l); if (x) return x; }     /* app Libros */
     { const char *x = fmtr_lookup(s, l); if (x) return x; }    /* app Musica libre */
     { const char *x = tgtr_lookup(s, l); if (x) return x; }    /* editor de etiquetas */
+    { const char *x = budtr_lookup(s, l); if (x) return x; }   /* Ajustes > Auriculares */
     { const char *x = ratr_lookup(s, l); if (x) return x; }    /* app Radio */
     { const char *x = dactr_lookup(s, l); if (x) return x; }   /* dac app (15-12) */
     { const char *x = sxtr_lookup(s, l); if (x) return x; }    /* sonix gap (15-12) */

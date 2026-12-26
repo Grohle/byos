@@ -1,0 +1,51 @@
+{
+ "format": 1,
+ "product": "hibyos",
+ "version": "1.2.7",
+ "date": "2026-12-25",
+ "min_version": "0.6.0",
+ "min_firmware": "0.6.0",
+ "needs_firmware": false,
+ "firmware_url": "https://github.com/Grohle/hibyos/releases/tag/v1.2.7",
+ "restart": "reboot",
+ "payload": {
+  "name": "hibyos-payload-1.2.7.tar",
+  "url": "https://github.com/Grohle/hibyos/releases/download/v1.2.7/hibyos-payload-1.2.7.tar",
+  "size": 9728000,
+  "sha256": "ddffe246071daeb2450da562e949eb090023607b93aff27357f0224cb2de0800",
+  "compression": "none"
+ },
+ "changelog": {
+  "en": [
+   "ByOS 1.2.7: the new stable version.",
+   "Memory: wallpaper and library helpers no longer push the player out of memory (this could restart the HiBy), and ByOS stops emptying caches when you press play, so going back to an app is quicker.",
+   "Music: the library is loaded whole or not at all; an interrupted read is retried instead of showing half of your music, and leaving Music while it loads no longer leaks memory.",
+   "USB: while the card is open on the computer ByOS steps aside, and comes back by itself afterwards.",
+   "The loading screen at start-up can no longer be swiped away.",
+   "Internal storage: ByOS no longer writes a log line every second while music plays.",
+   "The Headphones app is gone, with its background helper and the Noise Control tile. Pairing, codecs and battery level stay in Settings › Wireless and in the Batteries widget; old backups still restore.",
+   "Settings › General: compressed memory (zram) size, for players that run the experimental ByOS kernel. It is not part of this update."
+  ],
+  "es": [
+   "ByOS 1.2.7: la nueva versión estable.",
+   "Memoria: los ayudantes del fondo de pantalla y de la biblioteca ya no dejan sin memoria al reproductor (podía reiniciar el HiBy), y ByOS ya no vacía las cachés al darle a reproducir, así que volver a una app es más rápido.",
+   "Música: la biblioteca se carga entera o no se carga; una lectura interrumpida se repite en vez de mostrar media biblioteca, y salir de Música mientras carga ya no pierde memoria.",
+   "USB: mientras la tarjeta está abierta en el ordenador ByOS se aparta, y vuelve solo al terminar.",
+   "La pantalla de carga del arranque ya no se puede quitar deslizando.",
+   "Memoria interna: ByOS ya no escribe una línea de registro cada segundo mientras suena música.",
+   "La app Auriculares desaparece, con su ayudante en segundo plano y la casilla Control de ruido. El emparejamiento, los códecs y la batería siguen en Ajustes › Inalámbrico y en el widget Baterías; las copias antiguas se siguen restaurando.",
+   "Ajustes › General: tamaño de la memoria comprimida (zram), para reproductores con el kernel experimental de ByOS. No forma parte de esta actualización."
+  ],
+  "fr": [
+   "ByOS 1.2.7 : la nouvelle version stable.",
+   "Mémoire : les assistants du fond d'écran et de la bibliothèque n'épuisent plus la mémoire du lecteur (le HiBy pouvait redémarrer), et ByOS ne vide plus les caches au lancement de la lecture : revenir à une app est plus rapide.",
+   "Musique : la bibliothèque est chargée en entier ou pas du tout ; une lecture interrompue est relancée au lieu d'afficher la moitié de votre musique, et quitter Musique pendant le chargement ne perd plus de mémoire.",
+   "USB : tant que la carte est ouverte sur l'ordinateur, ByOS s'efface, puis revient tout seul.",
+   "L'écran de chargement du démarrage ne peut plus être balayé.",
+   "Stockage interne : ByOS n'écrit plus une ligne de journal par seconde pendant la lecture.",
+   "L'app Casques disparaît, avec son assistant en arrière-plan et la case Contrôle du bruit. L'appairage, les codecs et la batterie restent dans Réglages › Sans fil et dans le widget Batteries ; les anciennes sauvegardes se restaurent toujours.",
+   "Réglages › Général : taille de la mémoire compressée (zram), pour les lecteurs avec le noyau expérimental de ByOS. Il ne fait pas partie de cette mise à jour."
+  ]
+ },
+ "signature": "ed25519:0d10a315a350c810e4705244971cdafe2ab968d06cb13a6dabd0564e25d348f149b90b371ebb7a17d994b3c38e97fe69531b49c4a0ad50b42b08e20c1f0c650c"
+}

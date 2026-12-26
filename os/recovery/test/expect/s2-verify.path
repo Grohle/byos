@@ -1,0 +1,7 @@
+main boot
+main hiby
+main kernel
+main rom
+main repair
+repair verify
+= action verify

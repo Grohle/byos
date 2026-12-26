@@ -1,0 +1,12 @@
+main boot
+main hiby
+main kernel
+main rom
+rom rom:ByOS/payload
+rom rom:ByOS/payload.alpha4
+rom rom:ByOS/ota/previous/payload
+rom verify
+rom byoson
+confirm-byos-on cancel
+confirm-byos-on yes
+= action byos-on

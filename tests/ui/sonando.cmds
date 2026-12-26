@@ -1,0 +1,88 @@
+# Now Playing opened from the home: it comes up, is pulled down and let go half way, closes with a flick, is caught in the air,
+# pause and play, the buttons, the progress bar, the back gesture, the home gesture
+wait 300
+rec abre
+tap 160 419
+wait 900
+stop
+shot 01_sonando
+rec tira_y_vuelve
+down 160 110
+move 166 205 170
+move 168 172 90
+up
+wait 900
+stop
+rec tira_arriba
+down 160 200
+move 164 120 160
+wait 80
+up
+wait 600
+stop
+rec cierra
+down 160 110
+move 168 250 110
+up
+wait 900
+stop
+shot 02_inicio
+rec coge_en_el_aire
+tap 160 419
+wait 110
+down 160 330
+wait 160
+move 160 400 160
+move 162 340 90
+up
+wait 900
+stop
+rec pausa
+tap 160 422
+wait 1100
+tap 160 422
+wait 1100
+stop
+rec botones
+down 240 422
+wait 260
+up
+wait 500
+down 80 422
+wait 120
+up
+wait 500
+tap 24 422
+wait 500
+tap 296 422
+wait 500
+stop
+wait 2600
+rec barra
+down 140 368
+wait 200
+move 236 368 420
+wait 140
+move 318 366 240
+wait 260
+up
+wait 900
+stop
+shot 03_barra
+wait 2800
+rec atras
+down 4 250
+move 120 256 160
+up
+wait 900
+stop
+tap 160 419
+wait 1200
+rec al_inicio
+down 160 476
+move 168 380 160
+move 176 300 90
+up
+wait 1200
+stop
+shot 04_inicio

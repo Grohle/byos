@@ -1,0 +1,12 @@
+# ByOS kernel switched off: compressed memory cannot be chosen, the switch reads "Sí".
+use stage1
+use stage2
+decision action hiby-always off
+[state]
+chain=off
+[keys]
+key down 2
+key play
+expect kernel hibyalways
+shot 22-kernel-de-byos-desactivado
+key play

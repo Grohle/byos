@@ -1,0 +1,15 @@
+main boot
+main hiby
+main kernel
+kernel img:byos-7.4.1
+main kernel
+main rom
+main repair
+repair verify
+repair hibyui
+repair clean
+repair layout
+repair forget
+confirm-forget cancel
+confirm-forget yes
+= action forget

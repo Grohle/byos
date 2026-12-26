@@ -1,0 +1,26 @@
+# Nine versions, one with a long name.
+use all
+use long
+decision boot
+elided ok
+[keys]
+key down 3
+key play
+shot 59c-rom-lista-larga
+key down 2
+expect rom rom:ByOS/payload.pruebas-biblioteca
+key play
+expect rimg rinstall
+shot 59d-version-nombre-largo
+key play
+expect confirm-rinstall cancel
+shot 59e-confirmar-nombre-largo
+key next
+key down 3
+expect main log
+key play
+key down 12
+shot 18-registro-largo
+key next
+key up 6
+key play

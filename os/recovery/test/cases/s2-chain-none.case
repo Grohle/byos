@@ -1,0 +1,15 @@
+# No ByOS kernel on this player.
+use stage1
+use stage2
+decision boot
+[state]
+chain=none
+kernel=
+[keys]
+key down 2
+key play
+expect kernel -
+shot 24-kernel-sin-instalar
+key next
+key up 2
+key play

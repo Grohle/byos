@@ -90,8 +90,7 @@ struct ym_detail {
 struct ym_nav {
     int page;
     struct ym_detail det;
-    float pos, vel;
-    int ch;
+    int ch;                        /* height of what the page shows (its scroll is ym_f[], ytmusic_ui.inc.c) */
     double t0;
 };
 

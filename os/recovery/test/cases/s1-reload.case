@@ -1,0 +1,16 @@
+# The snapshot changes while a screen is open (the card is pulled out): the screen follows.
+use stage1
+decision boot
+[keys]
+key down 2
+key play
+expect status
+state card=0
+state battery=12
+state usb=1
+sleep 1500
+shot 13-estado-tras-un-cambio
+key prev
+expect main status
+key up 2
+key play

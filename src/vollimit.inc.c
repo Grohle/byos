@@ -3,8 +3,8 @@
  * - Activado por defecto. Con el limite, el volumen maximo del reproductor (volmax, ajuste 0x10)
  *   se pone a 50: la propia rueda no pasa de ahi, sin saltos audibles ni correcciones a destiempo.
  * - Al intentar subir por encima (rueda hacia arriba estando en 50) aparece SU PROPIA VENTANA,
- *   centrada y modal como la de "Apagando" (no la tarjeta de abajo de la biblioteca): "Volumen
- *   alto" con Mantener / Subir el volumen. Se queda hasta que se responde.
+ *   centrada y modal como la de "Apagando" (no la tarjeta de abajo compartida con auriculares y
+ *   biblioteca): "Volumen alto" con Mantener / Subir el volumen. Se queda hasta que se responde.
  *   Subir devuelve volmax a 100 hasta que se acumulen 20 horas de escucha; entonces se vuelve a
  *   limitar (el reproductor baja a 50) y se vuelve a preguntar, como pide la norma.
  * - El nivel se sigue tambien por los pasos de la rueda (estimacion local): el publicado por la
@@ -62,13 +62,15 @@ static void vl_apply(void)
     if (ps_api < 0) return;      /* the library cannot set it on this player yet (-ENOEXEC): no retry 4 times a second */
 #endif
     /* el aviso negro de HiBy: el reproductor lo vuelve a armar al arrancar; desarmado aqui */
-    if (!ps_unsup[PS_VOLWARN] && ps_ok[PS_VOLWARN] && ps_sh[PS_VOLWARN] == 1 && !ps_busy()) {
+    static double warn_t = -1e9, max_t = -1e9; static int max_v = -1; const double t = now_ms();      /* a player that does not answer is not asked again at every turn */
+    if (!ps_unsup[PS_VOLWARN] && ps_ok[PS_VOLWARN] && ps_sh[PS_VOLWARN] == 1 && !ps_busy() && t - warn_t > 3000) {
+        warn_t = t;
         lg("volumen: aviso de HiBy armado: se desarma (lo sustituye el limite de ByOS)");
         ps_set_now(PS_VOLWARN, 0);
         return;
     }
     int want = vl_want_max();
-    if (ps_sh[PS_VOLMAX] != want && !ps_busy()) { lg("volumen: limite %s (volmax %d -> %d)", vl_in_effect() ? "puesto" : "quitado", ps_sh[PS_VOLMAX], want); ps_set_now(PS_VOLMAX, want); vl_est = -1; }
+    if (ps_sh[PS_VOLMAX] != want && !ps_busy() && (want != max_v || t - max_t > 3000)) { max_v = want; max_t = t; lg("volumen: limite %s (volmax %d -> %d)", vl_in_effect() ? "puesto" : "quitado", ps_sh[PS_VOLMAX], want); ps_set_now(PS_VOLMAX, want); vl_est = -1; }
 }
 static void vl_init(void)
 {
@@ -106,18 +108,11 @@ static void vl_key_event(int code)
     } else if (vl_est > 0) vl_est--;
     vl_est_t = t;
 }
-/* sonando de verdad: PCM abierto, sin pausa y escrito hace menos de 1,5 s (solo lee el estado
- * compartido de la libreria) */
-static int vl_playing(void)
-{
-    struct hm_state *s = np_map();
-    return s && s->pcm_open && !s->pcm_paused && np_ms() - s->pcm_last_ms < 1500;
-}
 /* cada 10 s (guard_tick): tiempo de escucha, las 20 h y que volmax siga como debe */
 static void vl_tick(void)
 {
     if (!vl_loaded) return;
-    if (vl_on && vl_ack && vl_playing()) {
+    if (vl_on && vl_ack && bu_playing()) {
         vl_listen += 10;
         if (vl_listen >= VL_REARM_S) {
             vl_ack = 0; vl_listen = 0; vl_save();
@@ -172,57 +167,27 @@ static void vl_set_warn(int on)
     vl_warn = !!on; vl_est = -1; vl_save(); vl_apply();
 }
 
-/* ---- ventana propia del aviso (la presenta syspop.inc.c, sp_kind 2, centrada y modal) ---- */
+/* ---- su aviso (lo presenta syspop.inc.c, sp_kind 2: una alerta modal) ---- */
 static uint32_t vp_shown;
 static int vol_popup_needed(void) { return vl_pop_req && now_ms() - vl_pop_req < 2000 && vp_shown != (uint32_t)vl_pop_req; }
 static void vol_popup_ack(void) { vp_shown = (uint32_t)vl_pop_req; }
 /* sin respuesta se mantiene; solo se cierra al pulsar o si el ajuste se apaga mientras tanto */
-static int vol_popup_expired(double t_open) { (void)t_open; return !vl_on || !vl_warn; }
+static int vol_over(void) { return !vl_on || !vl_warn ? -1 : 0; }
 static void vl_popup_dismiss(void) { vl_est = -1; }
-#define VW_W 276
-#define VW_H 202
-static int vp_window_top(float progress) { return (H - VW_H) / 2 + (int)((1 - progress) * 18); }
-static void vp_speaker(uint16_t *d, int cx, int cy, uint16_t bg, uint16_t fg)
+static void vp_extra(uint16_t *d, const struct al *a)      /* a speaker with a "!" on the orange of iOS's warnings, and the level */
 {
-    fill_circle(d, cx, cy, 21, bg, 255);                              /* naranja de aviso de iOS */
-    fill_rrect(d, cx - 11, cy - 5, 6, 10, 1, fg, 255);                 /* altavoz: caja + cono */
-    for (int i = 0; i < 9; i++) fill_rrect(d, cx - 6 + i, cy - 5 - i * 6 / 9, 1, 10 + i * 12 / 9, 0, fg, 255);
-    fill_rrect(d, cx + 7, cy - 7, 3, 9, 1, fg, 255);                   /* "!" */
-    fill_circle(d, cx + 8.5f, cy + 6, 1.8f, fg, 255);
+    const float cx = a->c.x + AL_PAD + 22, cy = a->y_top + 24; const int x = (int)cx, y = (int)cy;
+    fill_circle(d, cx, cy, 22, rgb(255, 159, 10), 255);
+    fill_rrect(d, x - 11, y - 5, 6, 10, 1, 0xFFFF, 255);                /* altavoz: caja + cono */
+    for (int i = 0; i < 9; i++) fill_rrect(d, x - 6 + i, y - 5 - i * 6 / 9, 1, 10 + i * 12 / 9, 0, 0xFFFF, 255);
+    fill_rrect(d, x + 7, y - 7, 3, 9, 1, 0xFFFF, 255); fill_circle(d, x + 8.5f, y + 6, 1.8f, 0xFFFF, 255);
+    draw_text(d, a->c.x + AL_PAD + 56, y + 5, tr("Por encima de 50"), 13, CARD_SUB, AL_W - 2 * AL_PAD - 56, 0, H);
 }
-static void vol_popup_draw(uint16_t *d, float progress)
+static struct al *vol_alert(void)
 {
-    if (progress <= 0) return;
-    if (progress > 1) progress = 1;
-    dim_buf(d, d, W * H, 32 - (int)(12 * progress));                  /* como la ventana de apagado */
-    int x = (W - VW_W) / 2, y = vp_window_top(progress);
-    fill_rrect(d, x, y, VW_W, VW_H, 22, rgb(38, 38, 40), (int)(235 * progress));
-    if (progress < 0.35f) return;
-    int k = (int)(32 * progress);
-    uint16_t fg = blend565(rgb(38, 38, 40), 0xFFFF, k);
-    uint16_t sub = blend565(rgb(38, 38, 40), rgb(152, 152, 159), k);
-    uint16_t bodyc = blend565(rgb(38, 38, 40), rgb(220, 220, 225), k);
-    uint16_t orange = blend565(rgb(38, 38, 40), rgb(255, 159, 10), k);
-    vp_speaker(d, x + 44, y + 51, orange, fg);
-    draw_text(d, x + 76, y + 36, tr(vl_pop_rearm ? "Volumen limitado de nuevo" : "Volumen alto"), 16, fg, VW_W - 92, 0, H);
-    draw_text(d, x + 76, y + 58, tr("Por encima de 50"), 12, sub, VW_W - 92, 0, H);
-    draw_wrapped(d, x + 16, y + 88, VW_W - 32, tr(vl_pop_rearm ? "VOLPOP_REARM" : "VOLPOP_BODY"), 13, bodyc, 17, 1);
-    /* botones */
-    int by = y + VW_H - 50, bw = (VW_W - 16 * 2 - 10) / 2;
-    fill_rrect(d, x + 16, by, bw, 36, 18, blend565(rgb(38, 38, 40), rgb(58, 58, 62), k), 255);
-    fill_rrect(d, x + 16 + bw + 10, by, bw, 36, 18, blend565(rgb(38, 38, 40), rgb(10, 132, 255), k), 255);
-    const char *b1 = tr("Mantener"), *b2 = tr("Subir el volumen");
-    int w1 = tw_n(b1, 15, (int)strlen(b1)), w2 = tw_n(b2, 15, (int)strlen(b2));
-    draw_text(d, x + 16 + (bw - w1) / 2, by + 24, b1, 15, 0xFFFF, bw - 8, 0, H);
-    draw_text(d, x + 16 + bw + 10 + (bw - (w2 < bw - 8 ? w2 : bw - 8)) / 2, by + 24, b2, 15, 0xFFFF, bw - 8, 0, H);
+    static struct al a;
+    a = (struct al){ .title = tr(vl_pop_rearm ? "Volumen limitado de nuevo" : "Volumen alto"), .msg = tr(vl_pop_rearm ? "VOLPOP_REARM" : "VOLPOP_BODY"),
+                     .b = { tr("Mantener"), tr("Subir el volumen") }, .nb = 2, .top = 60, .extra = vp_extra };
+    return &a;
 }
-/* 1 = mantener (cerrar), 3 = subir, 2 = resto de la ventana o fuera (modal: se consume y no cierra) */
-static int vol_popup_hit(int x, int y, float progress)
-{
-    (void)progress;
-    int x0 = (W - VW_W) / 2, y0 = (H - VW_H) / 2;
-    if (x < x0 || x > x0 + VW_W || y < y0 || y > y0 + VW_H) return 2;
-    int by = y0 + VW_H - 50, bw = (VW_W - 16 * 2 - 10) / 2;
-    if (y >= by - 6 && y <= by + 42) return x < x0 + 16 + bw + 5 ? 1 : 3;
-    return 2;
-}
+static int vol_tap(int b, int y) { (void)y; if (b == 1) vl_accept(); return 1; }

@@ -1,0 +1,86 @@
+# The tag editor with a whole album: the caption, two songs' values, "Rename files" pushed from the side, thrown past its end, its options, back by the side
+# SIM_FILES needs usr/data/hibymod/archivos/Un disco with songs that have tags (the fourth folder)
+wait 300
+tap 124 74
+wait 900
+tap 160 200
+wait 900
+tap 160 280
+wait 900
+down 160 118
+wait 600
+up
+wait 500
+tap 160 172
+wait 200
+tap 160 226
+wait 200
+tap 160 280
+wait 200
+tap 160 334
+wait 200
+tap 40 452
+wait 1400
+shot 01_album
+down 160 420
+move 160 60 60
+up
+wait 1800
+shot 02_final
+rec 03_renombrar
+tap 160 434
+wait 1000
+stop
+shot 03_renombrar
+tap 160 208
+wait 500
+shot 04_patron
+rec 05_lanzar
+down 160 420
+move 160 100 70
+up
+wait 1800
+stop
+shot 05_vista_previa
+rec 06_pasado_abajo
+down 160 400
+move 160 200 200
+wait 150
+shot 06_pasado_abajo
+up
+wait 800
+stop
+tap 160 12
+wait 1200
+shot 07_arriba
+rec 08_aceptar
+tap 290 62
+wait 1000
+stop
+shot 08_formulario
+tap 160 12
+wait 1200
+down 160 300
+move 160 232 120
+wait 200
+up
+wait 600
+down 80 408
+wait 120
+shot 09_boton_pulsado
+move 80 440 60
+up
+wait 900
+shot 10_no_era
+rec 11_salir
+down 160 476
+move 160 380 60
+up
+wait 900
+stop
+shot 11_pregunta
+rec 12_descartar
+tap 160 378
+wait 1400
+stop
+shot 12_lista

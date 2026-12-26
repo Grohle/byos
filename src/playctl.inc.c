@@ -154,6 +154,8 @@ static int pc_list_write(const char *const *paths, int n, int index, const char 
     if (mode >= 0 && (mode & 0xff) <= 3) fprintf(f, "mode=%d\n", mode & 0xff);   /* 0xff = no tocar */
     if (mode >= 0 && (mode & PC_UNSCANNED)) fprintf(f, "unscanned=1\n");
     if (pc_req_pos > 0) fprintf(f, "pos=%d\n", pc_req_pos);
+    if (!list || *list != '\001') fprintf(f, "again=1\n");      /* the song that is on already: from pos or its beginning (without
+                                                                   this the player only pauses it; hibymod_disp.c pl_start) */
     if (list && !strcmp(list, "\001check")) fprintf(f, "check=1\n");
     else if (list && !strcmp(list, "\001drop")) fprintf(f, "drop=1\n");
     else if (list) fprintf(f, "list=%s\n", list);

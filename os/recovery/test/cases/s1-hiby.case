@@ -1,0 +1,8 @@
+# The second exit: this start stays on HiBy's kernel.
+use stage1
+decision hiby-kernel
+[keys]
+key down
+expect main hiby
+key play
+shot 91-arrancando-kernel-hiby

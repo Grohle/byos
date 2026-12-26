@@ -1,0 +1,108 @@
+mmc: core: stop the DMA of a failed request on the Ingenic MSC hosts
+
+soc_msc.ko (binary, both the card and the Wi-Fi chip) ends a data request that failed
+or timed out without stopping its descriptor DMA: the controller keeps the address of
+buffers that go back to their owner. The core resets the controller before anybody
+touches those buffers again, and counts the failures (mmc_core.msc_failed).
+---
+--- a/drivers/mmc/core/core.c
++++ b/drivers/mmc/core/core.c
+@@ -29,6 +29,7 @@
+ #include <linux/random.h>
+ #include <linux/slab.h>
+ #include <linux/of.h>
++#include <linux/io.h>
+ 
+ #include <linux/mmc/card.h>
+ #include <linux/mmc/host.h>
+@@ -426,6 +427,74 @@
+ }
+ 
+ /*
++ * soc_msc.ko, the binary driver of both Ingenic MSC hosts, ends a data request
++ * that failed or timed out without stopping its descriptor DMA, so the
++ * controller still holds the address of buffers that go back to their owner.
++ * Stop it here: ->request() has returned, and neither a retry nor the owner
++ * has touched the buffers yet. The reset also empties the FIFO; the clock
++ * divider, the sampling edges and the SDIO interrupt stay as they were.
++ */
++#define MSC_CTRL		0x00
++#define MSC_CTRL_CLOCK_START	0x02
++#define MSC_CTRL_RESET		BIT(3)
++#define MSC_STAT		0x04
++#define MSC_STAT_RESETTING	BIT(15)
++#define MSC_CLKRT		0x08
++#define MSC_IMASK		0x24
++#define MSC_IFLG		0x28
++#define MSC_INT_SDIO		BIT(7)
++#define MSC_LPM			0x40
++#define MSC_LPM_LPM		BIT(0)
++#define MSC_DMAC		0x44
++
++/* Failed data requests since boot, for when the log has wrapped. */
++static unsigned int msc_failed;
++module_param(msc_failed, uint, 0444);
++
++static void mmc_msc_quiesce(struct mmc_host *host, struct mmc_request *mrq)
++{
++	void __iomem *io;
++	unsigned long flags;
++	u32 clkrt, lpm, imask;
++	int cnt = 1000;
++
++	if (!mrq->data || (!mrq->cmd->error && !mrq->data->error))
++		return;
++	if (strncmp(dev_name(mmc_dev(host)), "md_ingenic,mmc", 14))
++		return;
++	/* Without a card the clocks of the controller are off. */
++	if (host->ops->get_cd && !host->ops->get_cd(host))
++		return;
++
++	msc_failed++;
++	io = *(void __iomem **)mmc_priv(host);	/* first member of its host */
++
++	local_irq_save(flags);
++	clkrt = __raw_readl(io + MSC_CLKRT);
++	lpm = __raw_readl(io + MSC_LPM);
++	imask = __raw_readl(io + MSC_IMASK);
++
++	__raw_writel(0, io + MSC_DMAC);
++	__raw_writel(MSC_CTRL_RESET, io + MSC_CTRL);
++	__raw_writel(__raw_readl(io + MSC_CTRL) & ~MSC_CTRL_RESET,
++		     io + MSC_CTRL);
++	while ((__raw_readl(io + MSC_STAT) & MSC_STAT_RESETTING) && --cnt)
++		udelay(1);
++
++	__raw_writel(lpm, io + MSC_LPM);
++	if (!(lpm & MSC_LPM_LPM))
++		__raw_writel(MSC_CTRL_CLOCK_START, io + MSC_CTRL);
++	__raw_writel(imask | ~MSC_INT_SDIO, io + MSC_IMASK);
++	__raw_writel(0xffffffff, io + MSC_IFLG);
++	__raw_writel(clkrt, io + MSC_CLKRT);
++	local_irq_restore(flags);
++
++	pr_warn("%s: CMD%u failed (%d/%d), DMA stopped%s\n",
++		mmc_hostname(host), mrq->cmd->opcode, mrq->cmd->error,
++		mrq->data->error, cnt ? "" : ", reset did not end");
++}
++
++/*
+  * mmc_wait_for_data_req_done() - wait for request completed
+  * @host: MMC host to prepare the command.
+  * @mrq: MMC request to wait for
+@@ -456,6 +525,7 @@
+ 			context_info->is_done_rcv = false;
+ 			context_info->is_new_req = false;
+ 			cmd = mrq->cmd;
++			mmc_msc_quiesce(host, mrq);
+ 
+ 			if (!cmd->error || !cmd->retries ||
+ 			    mmc_card_removed(host->card)) {
+@@ -491,6 +561,7 @@
+ 		wait_for_completion(&mrq->completion);
+ 
+ 		cmd = mrq->cmd;
++		mmc_msc_quiesce(host, mrq);
+ 
+ 		/*
+ 		 * If host has timed out waiting for the sanitize

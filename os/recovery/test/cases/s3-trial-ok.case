@@ -1,0 +1,16 @@
+# The start after a trial: the result page opens by itself.
+use all
+use card
+decision action kalways byos-7.4.0
+[state]
+reason=trial
+screen=trial
+trial_label=byos-7.4.0
+trial_result=ok
+[keys]
+expect trial kalways
+shot 44-resultado-prueba-bien
+key play
+expect confirm-kalways cancel
+key down
+key play

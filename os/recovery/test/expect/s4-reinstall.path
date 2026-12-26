@@ -1,0 +1,9 @@
+main boot
+main hiby
+main kernel
+main rom
+rom rom:ByOS/payload
+rimg rreinstall
+confirm-rreinstall cancel
+confirm-rreinstall yes
+= action rreinstall ByOS/payload

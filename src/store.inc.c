@@ -101,6 +101,7 @@ static void ext_app_protect(int pid)
     if (write(f, b, 4) != 4) lg("app externa: oom_score_adj no se pudo escribir");
     close(f);
 }
+static int ext_app_pid, ext_app_quit;      /* the one that runs now; ext_app_quit = 1 closes it (the lock screen: lock.inc.c) */
 static void run_ext_app(int a, int ix, int iy)
 {
     struct hpk_info *pk = apps[a].ext;
@@ -117,17 +118,9 @@ static void run_ext_app(int a, int ix, int iy)
     if (!app_touch_create()) { toast(tr("No se pudo abrir")); launcher_present(); return; }
     /* el icono crece hasta negro (la app dibujara su primera imagen) */
     render_launcher(img_base, now_ms());
-    double t0 = now_ms();
     static uint16_t *black; if (!black) black = lazy_alloc((void **)&black, (size_t)(W * H) * (2), 1);
     const uint16_t *blk = black; if (!blk) { memset(img_sheet, 0, HM_FRAME_BYTES); blk = img_sheet; }   /* sin memoria: un bufer comun */
-    for (;;) {
-        double t = (now_ms() - t0) / 300.0; if (t > 1) t = 1; double e = ease_out(t);   /* igual que el resto de apps */
-        int w = (int)(L.icon + (W - L.icon) * e), h = (int)(L.icon + (H - L.icon) * e);
-        int x = (int)(ix * (1 - e)), y = (int)(iy * (1 - e));
-        zoom_frame(fr0, img_base, 32 - (int)(8 * e), blk, x, y, w, h, win_radius(w, h, e));
-        int ia = (int)(255 * (1 - e * 2.2)); if (ia > 0) blit_scaled(fr0, &apps[a].icon[sz_idx()], x, y, w, h, ia);
-        present(); if (t >= 1) break;
-    }
+    const int la = last_app; last_app = a; app_zoom_open(img_base, blk, ix, iy); last_app = la;     /* (its icon is drawn on the window while it is small) */
     /* retener al reproductor y ceder la pantalla; su barra de estado se guarda para despues */
     static uint16_t sbar[30 * W]; memcpy(sbar, fr1, sizeof sbar);
     cmd('H');
@@ -148,11 +141,13 @@ static void run_ext_app(int a, int ix, int iy)
     lg("abrir app externa %s", pk->id);
     if (posix_spawn(&pid, exe, 0, 0, argv, envp)) { lg("no se pudo lanzar %s", exe); toast(tr("No se pudo abrir")); pid = -1; }
     else ext_app_protect(pid);
+    ext_app_pid = pid; ext_app_quit = 0;
     /* reenviar la tactil a la app; la barra de inicio la cierra */
     struct pkt p; double term_t = 0; int stt = 0;
     while (pid > 0) {
         if (waitpid(pid, &stt, WNOHANG) == pid) break;
         if (term_t && now_ms() - term_t > 1000) { kill(pid, SIGKILL); waitpid(pid, &stt, 0); break; }
+        if (ext_app_quit) { ext_app_quit = 0; if (!term_t) { kill(pid, SIGTERM); term_t = now_ms(); } }
         if (!read_pkt(&p, 50)) continue;
         int ez = p.down && !term_t && p.y < YB(456) ? back_zone(p.x, p.y) : 0;
         if (ez == 5 || (ez && !pk->back_app)) {
@@ -188,6 +183,7 @@ static void run_ext_app(int a, int ix, int iy)
         }
         if (p.n) write(app_uin, p.ev, p.n * sizeof p.ev[0]);
     }
+    ext_app_pid = 0;
     if (hold) hz_hold--;
     lg("app externa cerrada");
     /* volver: la ultima imagen de la app se encoge hasta su icono */
@@ -196,16 +192,10 @@ static void run_ext_app(int a, int ix, int iy)
     cmd('R');
     double tr0 = now_ms(); while (st->held && now_ms() - tr0 < 200) msleep(2);
     launcher_on = 0;
-    launcher_enter_ex(1);
+    launcher_enter_ex(2);                    /* (not drawn yet: the home would flash before the window shrinks) */
     memcpy(fr1, sbar, sizeof sbar);          /* la app piso los bufers: barra de estado anterior */
     render_launcher(img_base, now_ms());
-    t0 = now_ms();
-    for (;;) {
-        double t = (now_ms() - t0) / 280.0; if (t > 1) t = 1; double e = 1 - ease_out(t);
-        int w = (int)(L.icon + (W - L.icon) * e), h = (int)(L.icon + (H - L.icon) * e);
-        zoom_frame(fr0, img_base, 32 - (int)(8 * e), img_sheet, (int)(ix * (1 - e)), (int)(iy * (1 - e)), w, h, win_radius(w, h, e));
-        present(); if (t >= 1) break;
-    }
+    last_app = a; app_zoom_close(img_base, img_sheet, ix, iy); last_app = la;
     /* 99 = la app se cerro sola por falta de memoria (vigilante del Navegador) */
     if (pid > 0 && !term_t && WIFEXITED(stt) && WEXITSTATUS(stt) == 99) toast(tr("La app se cerró por falta de memoria"));
     launcher_present();
@@ -1182,7 +1172,7 @@ enum { HT_APP = 1, HT_PILL, HT_SD, HT_INST, HT_INSTPILL, HT_REPO, HT_ADDREPO, HT
 struct st_hit { short x0, y0, x1, y1; int kind, idx; };
 static struct st_hit st_hits[96]; static int st_nhit, st_rec;
 static int st_tab = T_TODAY, st_detail = -1, st_press_kind, st_press_idx = -1;
-static float st_pos[T_N + 1], st_vel; static int st_content_h[T_N + 1];
+static struct fling st_f[T_N + 1]; static int st_content_h[T_N + 1];      /* the scroll and the height of each tab; the last one, the page of an app */
 static char st_q[64], st_lq[64];
 static uint16_t *st_pageA, *st_pageB;
 static int st_upd_on; static double st_upd_t0, st_upd_end;  /* actualizacion pedida (boton, tirar o primera vez) */
@@ -1486,7 +1476,7 @@ static void st_ota_poll(int *dirty)
     double tn = now_ms(); if (tn < next) return; next = tn + 3000;
     /* buscar en silencio si hace mas de 6 h (la carga inicial ya termino) */
     if (!ota_st.busy && (long long)time(0) - ota_st.last_check > 6 * 3600 && ota_wifi_up() && ota_sd_ok()) {
-        ota_st.quiet = 1; ota_start(OTA_OP_CHECK);
+        ota_start(OTA_OP_AUTO);
     }
 }
 /* fila "ByOS x.y.z" (pestana de instaladas) cuando hay actualizacion del sistema */
@@ -1686,14 +1676,21 @@ static void st_draw_tabbar(uint16_t *d)
 }
 static void st_chrome(uint16_t *d, const char *title, int back)
 {
-    memcpy(d, fr1, 30 * W * 2);
-    memset(d + 30 * W, 0, (ST_TOP - 30) * W * 2);
+    memcpy(d, fr1, HM_SB_H * W * 2);
+    memset(d + HM_SB_H * W, 0, (ST_TOP - HM_SB_H) * W * 2);
     if (back) {
         const char *bt = tr(st_tab == T_TODAY ? "Hoy" : st_tab == T_APPS ? "Apps" : st_tab == T_SEARCH ? "Buscar" : "Instaladas");
         int c = st_press_kind == HT_BACK ? rgb(5, 66, 128) : rgb(10, 132, 255);
         for (float k = -1; k <= 1.001f; k += .1f) fill_circle(d, 18 + 8 * fabsf(k), 55 + 9 * k, 1.4f, c, 255);   /* chevron < */
         draw_text(d, 32, 61, bt, 17, c, 120, 0, H);
         st_hit_add(0, 30, 140, ST_TOP, HT_BACK, 0);
+        float up = (st_f[T_N].pos - 24) / 20;                /* the name goes to the bar as it leaves the page (iOS) */
+        if (up > 0.01f) {
+            int x0 = tw_n(bt, 17, -1), tw = tw_n(title, 16, -1), av; if (x0 > 120) x0 = 120;
+            x0 += 44; av = W - 16 - x0; if (tw > av) tw = av;
+            int tx = (W - tw) / 2; if (tx < x0) tx = x0;
+            draw_text(d, tx, 61, title, 16, mix565(0xFFFF, 0, up > 1 ? 255 : (unsigned)(255 * up)), av, 0, H);
+        }
     } else {
         draw_text(d, 16, 80, title, 28, 0xFFFF, W - 70, 0, H);
         if (st_tab != T_SEARCH) {
@@ -1711,15 +1708,16 @@ static void st_chrome(uint16_t *d, const char *title, int back)
     draw_toast(d);
 }
 static float st_minpos(int page) { return page < T_N && page == st_ptr_tab ? -(float)ST_PTR_GAP : 0; }
+static int st_page(void) { return st_detail >= 0 ? T_N : st_tab; }
+static struct fling *st_lim(int pg) { return ls_ends(&st_f[pg], st_minpos(pg), (float)(st_content_h[pg] - ST_VIEW), ST_VIEW); }
 static void st_render_tab(uint16_t *d, int rec)
 {
     st_rec = rec; if (rec) st_nhit = 0;
     memset(d + ST_TOP * W, 0, (ST_TABY - ST_TOP) * W * 2);
-    float pos = st_pos[st_tab];
-    int y0 = ST_TOP - (int)pos, h = 0;
+    int pos = fl_px(&st_f[st_tab]), y0 = ST_TOP - pos, h = 0;
     /* tirar para actualizar: el indicador aparece en el hueco (radios uno a uno; gira al actualizar) */
     if (pos < -2 && st_tab != T_SEARCH) {
-        int gap = (int)-pos, cy = ST_TOP + (gap < ST_PTR_GAP ? gap : ST_PTR_GAP) / 2 + (gap > ST_PTR_GAP ? (gap - ST_PTR_GAP) / 3 : 0);
+        int gap = -pos, cy = ST_TOP + (gap < ST_PTR_GAP ? gap : ST_PTR_GAP) / 2 + (gap > ST_PTR_GAP ? (gap - ST_PTR_GAP) / 3 : 0);
         int spin = (st_upd_on && st_ptr_tab == st_tab) || now_ms() - st_upd_end < 400;
         int n = (int)(gap * 8.0f / ST_PTR_ARM); if (n > 8) n = 8;
         spn_fade = gap >= 34 ? 256 : gap * 256 / 34;
@@ -1756,7 +1754,7 @@ static void st_render_detail(uint16_t *d, int rec)
     if (st_detail < 0 || st_detail >= st_napp) { st_chrome(d, "", 1); st_rec = 0; return; }
     struct st_app *a = &st_apps[st_detail];
     st_big_prep(st_detail);
-    int y = ST_TOP + 14 - (int)st_pos[T_N];
+    int y = ST_TOP + 14 - fl_px(&st_f[T_N]);
     st_icon_box(d, st_big.w ? &st_big : 0, 16, y, 96);
     draw_text(d, 126, y + 26, a->name, 21, 0xFFFF, W - 140, ST_TOP, ST_TABY);
     draw_text(d, 126, y + 46, a->author[0] ? a->author : st_repos[a->repo].name, 13, rgb(142, 142, 147), W - 140, ST_TOP, ST_TABY);
@@ -1801,65 +1799,50 @@ static void st_render_detail(uint16_t *d, int rec)
         draw_text(d, W - 16 - vw, y + 26, kv[k], 14, rgb(220, 220, 226), W - 160, ST_TOP, ST_TABY);
         st_hline(d, 16, W - 16, y + 39, rgb(38, 38, 40));
     }
-    st_content_h[T_N] = y + 20 - (ST_TOP - (int)st_pos[T_N]);
+    st_content_h[T_N] = y + 20 - (ST_TOP - fl_px(&st_f[T_N]));
     st_chrome(d, a->name, 1);
     st_rec = 0;
 }
-static double st_last_render;
+static struct { int n; double r, rmax, t; } st_prof;                     /* (shell.log) */
 static void st_render_current(void)
 {
     double t0 = now_ms();
     st_nspin = 0; st_spin_rec = 1; st_spin_drawn = -1;
     if (st_detail >= 0) st_render_detail(fr0, 1); else st_render_tab(fr0, 1);
     st_spin_rec = 0;
-    st_last_render = now_ms() - t0;
+    const struct fling *f = st_lim(st_page()); if (fl_hi(f) > 0) sb_draw(fr0, f, ST_TOP, ST_TABY, 0xFFFF);     /* (not for the gap of a refresh) */
+    double t1 = now_ms(), r = t1 - t0; st_prof.n++; st_prof.r += r; if (r > st_prof.rmax) st_prof.rmax = r;
+    if (t1 - st_prof.t > 3000) {
+        if (st_prof.n >= 10) lg("perfil tienda: %d fot, dibujo %.1f ms (max %.1f)", st_prof.n, st_prof.r / st_prof.n, st_prof.rmax);
+        memset(&st_prof, 0, sizeof st_prof); st_prof.t = t1;
+    }
 }
 
 /* ------------------------------------------------------------------ transiciones */
-/* empujar/sacar la ficha: la de arriba entra desde la derecha con sombra, la de abajo se
- * desplaza un 30 % y se oscurece (como UINavigationController). x = borde izquierdo de la ficha */
-static void st_compose(const uint16_t *under, const uint16_t *top, int x)
+/* the page of an app comes in and goes away as everywhere (page_slide); the tab bar stays where it is */
+static void st_slide_frame(const uint16_t *under, const uint16_t *top, int x)
 {
-    if (x < 0) x = 0; if (x > W) x = W;
-    double e = (double)x / W;
-    int ux = -(int)((W - x) * 0.3), k = 32 - (int)(8 * (1 - e));
-    for (int y = 0; y < H; y++) {
-        uint16_t *o = fr0 + y * W;
-        if (y < 30 || y >= ST_TABY) { memcpy(o, (x < W / 2 ? top : under) + y * W, W * 2); continue; }
-        const uint16_t *u = under + y * W, *t = top + y * W;
-        for (int i = 0; i < x; i++) { int sx = i - ux; o[i] = sx < W ? dim565(u[sx], k) : 0; }
-        if (x < W) memcpy(o + x, t, (W - x) * 2);
-        for (int s = 1; s <= 8 && x - s >= 0; s++) o[x - s] = dim565(o[x - s], 32 - (9 - s) * 2 * (int)(e * 10 + 1) / 11);
-    }
+    fs_slide_frame(under, top, x);
+    memcpy(fr0 + ST_TABY * W, top + ST_TABY * W, (size_t)(H - ST_TABY) * W * 2);
 }
 static void st_push(int i)
 {
     double ts = now_ms();
-    st_render_tab(st_pageA, 0);
-    st_detail = i; st_pos[T_N] = 0; st_press_kind = 0; st_press_idx = -1;
+    memcpy(st_pageA, fr0, HM_FRAME_BYTES);           /* what is on screen, with the row still lit (iOS) */
+    ls_rest(st_lim(st_tab)); ls_zero(&st_f[T_N]);
+    st_detail = i; st_press_kind = 0; st_press_idx = -1;
     st_render_detail(st_pageB, 0);
     lg("tienda: ficha preparada en %.1f ms", now_ms() - ts);
-    double t0 = now_ms();
-    for (;;) {
-        double t = (now_ms() - t0) / 320.0; if (t > 1) t = 1;
-        st_compose(st_pageA, st_pageB, (int)(W * (1 - ease_out(t))));
-        present(); if (t >= 1) break;
-    }
+    page_slide(st_pageA, st_pageB, W, 0, st_slide_frame);
+    sb_flash(&st_f[T_N]);
 }
-/* sacar la ficha desde x0 (arrastre del borde) */
-static void st_pop_from(int x0, int done)
+static void st_pop(void)
 {
     st_press_kind = 0; st_press_idx = -1;
     st_render_detail(st_pageB, 0);
     int keep = st_detail; st_detail = -1; st_render_tab(st_pageA, 0); st_detail = keep;
-    double t0 = now_ms(), ms = done ? 260.0 * (W - x0) / W + 60 : 220.0 * x0 / W + 60;
-    for (;;) {
-        double t = (now_ms() - t0) / ms; if (t > 1) t = 1; double e = ease_out(t);
-        int x = done ? x0 + (int)((W - x0) * e) : (int)(x0 * (1 - e));
-        st_compose(st_pageA, st_pageB, x);
-        present(); if (t >= 1) break;
-    }
-    if (done) st_detail = -1;
+    page_slide(st_pageA, st_pageB, 0, W, st_slide_frame);
+    st_detail = -1; sb_flash(&st_f[st_tab]);
 }
 
 /* ------------------------------------------------------------------ acciones */
@@ -1968,40 +1951,13 @@ static void store_detail(int i, int *quit)
     st_inst_sync();
 }
 
-/* ------------------------------------------------------------------ desplazamiento (iOS)
- * Goma de iOS fuera de los limites: f(d) = (1 - 1 / (d * 0.55 / D + 1)) * D; la posicion "cruda"
- * del dedo se guarda para que retomar un rebote no salte. */
-static float st_rb(float x, float lo, float hi)
-{
-    const float D = ST_VIEW, c = .55f;
-    if (x < lo) { float d = lo - x; return lo - (1 - 1 / (d * c / D + 1)) * D; }
-    if (x > hi) { float d = x - hi; return hi + (1 - 1 / (d * c / D + 1)) * D; }
-    return x;
-}
-static float st_unrb(float v, float lo, float hi)
-{
-    const float D = ST_VIEW, c = .55f;
-    if (v < lo) { float e = (lo - v) / D; if (e > .95f) e = .95f; return lo - (1 / (1 - e) - 1) * D / c; }
-    if (v > hi) { float e = (v - hi) / D; if (e > .95f) e = .95f; return hi + (1 / (1 - e) - 1) * D / c; }
-    return v;
-}
-static float st_maxpos(void) { int pg = st_detail >= 0 ? T_N : st_tab; float m = (float)(st_content_h[pg] - ST_VIEW); return m < 0 ? 0 : m; }
-
 /* ------------------------------------------------------------------ medidas (shell.log) */
-static struct { int n; double r, rmax, p, t; } st_prof;
 static double st_resp_t, st_resp_ev; static const char *st_resp_what;
 static void st_frame_present(int full)
 {
     double t0 = now_ms();
     if (full) st_render_current();
     double t1 = now_ms(); present(); double t2 = now_ms();
-    if (full) {
-        st_prof.n++; st_prof.r += t1 - t0; st_prof.p += t2 - t1; if (t1 - t0 > st_prof.rmax) st_prof.rmax = t1 - t0;
-        if (t2 - st_prof.t > 3000) {
-            if (st_prof.n >= 10) lg("perfil tienda: %d fot, dibujo %.1f ms (max %.1f), presentar %.1f ms", st_prof.n, st_prof.r / st_prof.n, st_prof.rmax, st_prof.p / st_prof.n);
-            memset(&st_prof, 0, sizeof st_prof); st_prof.t = t2;
-        }
-    }
     if (st_resp_what) {
         struct timeval tv; gettimeofday(&tv, 0);
         double ev = st_resp_ev > 0 ? tv.tv_sec * 1e3 + tv.tv_usec / 1e3 - st_resp_ev : -1;
@@ -2016,18 +1972,51 @@ static void st_resp_mark(const struct pkt *p, const char *what)
 }
 
 /* ------------------------------------------------------------------ bucle */
-enum { TS_IDLE, TS_PRESS, TS_DRAG, TS_TAB, TS_BOTTOM };
 static int st_gone;                 /* salio con el gesto de inicio: el inicio ya esta en pantalla */
-static int st_pend_tab = -1;        /* pestana tocada en la franja inferior: se elige al soltar */
-static int st_totop;                /* animando hacia arriba (pestana activa tocada) */
+static int st_down_kind, st_down_idx;                       /* what is under the finger: st_press_* only while it is lit */
+static void st_lit(void *u, int lit)
+{
+    (void)u; st_press_kind = lit ? st_down_kind : 0; st_press_idx = lit ? st_down_idx : -1; st_render_current();
+}
 static void st_select_tab(int t)
 {
     if (st_detail >= 0) {
-        if (t == st_tab) { st_pop_from(0, 1); return; }       /* la pestana activa: vuelve a su raiz */
+        if (t == st_tab) { st_pop(); return; }               /* la pestana activa: vuelve a su raiz */
         st_detail = -1;
-    } else if (t == st_tab) { st_vel = 0; st_totop = 1; return; }
-    st_tab = t; st_vel = 0;
+    } else if (t == st_tab) { struct fling *f = st_lim(t); if (f->pos > f->lo) fl_to(f, f->lo); return; }     /* and there, to the top */
+    else ls_rest(st_lim(st_tab));
+    st_tab = t; sb_flash(&st_f[t]);
 }
+/* one turn of the work behind the page (it never waits), also with a finger on it: 1, draw it again */
+static int st_turn(void)
+{
+    int ch = st_jobs_poll();
+    if (st_icons_pending && st_icons_step(1)) ch = 1;
+    if (st_inst_gen_seen != inst_gen) { st_inst_sync(); ch = 1; }
+    st_ota_poll(&ch);
+    double tn = now_ms(); int pg = st_page(); const struct fling *f = &st_f[pg];
+    /* pull to refresh: it starts once pulled far enough, without waiting for the release */
+    if (f->held && f->pos <= -ST_PTR_ARM && pg != T_SEARCH && pg < T_N && st_ptr_tab != pg) {
+        if (!st_upd_on) { st_refresh(); st_upd_start("tirar"); }
+        st_ptr_tab = pg; ch = 1;
+    }
+    if (st_upd_on && !st_updating() && tn - st_upd_t0 > ST_UPD_MIN_MS) {
+        int err = 0, ok = 0; for (int r = 0; r < st_nrepo; r++) { if (st_repos[r].err) err++; else ok++; }
+        lg("tienda: actualizacion terminada en %.0f ms (%d apps, %d repos con error)", tn - st_upd_t0, st_napp, err);
+        if (err && !ok && st_napp) toast(tr("Sin conexión"));
+        st_upd_on = 0; st_upd_end = tn; st_ptr_tab = -1; ch = 1;     /* the gap closes on its spring */
+    }
+    st_lim(pg);
+    return ch;
+}
+static int st_fades(void) { double t = now_ms(); return t < toast_until + 40 || t - st_upd_end < 450; }
+static int st_held_anim(void)
+{
+    int ch = st_turn();
+    if (st_press_kind == HT_APP) st_big_prep(st_press_idx);          /* la ficha, lista antes de soltar */
+    return ch | st_fades() | (st_nspin > 0 || st_bg.pid || st_dl.pid);
+}
+static void st_zoom_idle(void) { if (st_icons_pending) st_icons_step(1); }
 static void store_app_ui(int ix, int iy)
 {
     double to = now_ms();
@@ -2044,168 +2033,73 @@ static void store_app_ui(int ix, int iy)
     st_inst_gen_seen = -1; st_inst_sync();     /* la tarjeta pudo cambiar desde la ultima vez */
     st_detail = -1; st_press_kind = 0; st_press_idx = -1; st_open_after = -1; st_gone = 0; st_open_ota = 0; st_ota_seen = -1;
     ota_init();                                                 /* lo ultimo que se supo del OTA; st_ota_poll busca si toca */
-    st_ptr_tab = -1; st_upd_on = 0; st_vel = 0; st_tabbar_key = -1; st_totop = 0;
-    for (int k = 0; k <= T_N; k++) if (st_pos[k] < 0) st_pos[k] = 0;
-    st_pos[T_N] = 0;
+    st_ptr_tab = -1; st_upd_on = 0; st_tabbar_key = -1;
+    for (int k = 0; k <= T_N; k++) { fl_stop(&st_f[k]); if (st_f[k].pos < 0 || k == T_N) st_f[k].pos = 0; }
     /* red: solo la primera vez (sin nada en la cache); despues, al pedirlo */
     if (!st_have_cache() && !access(NETBIN, X_OK)) { st_refresh(); st_upd_start("primera vez, sin cache"); }
     lg("tienda: abrir: datos %.1f ms, %d iconos en %.1f ms, SD %.1f ms, %d apps", td - to, nic, ti - td, now_ms() - ti, st_napp);
     /* abrir: la tienda crece desde su icono */
     render_launcher(img_base, now_ms());
     st_render_tab(st_pageB, 1);
-    double t0 = now_ms();
-    for (;;) {
-        double t = (now_ms() - t0) / 300.0; if (t > 1) t = 1; double e = ease_out(t);
-        int w = (int)(L.icon + (W - L.icon) * e), h = (int)(L.icon + (H - L.icon) * e);
-        zoom_frame_app(fr0, img_base, 32 - (int)(8 * e), st_pageB, (int)(ix * (1 - e)), (int)(iy * (1 - e)), w, h, win_radius(w, h, e));
-        present(); if (t >= 1) break;
-        if (st_icons_pending) st_icons_step(1);
-    }
-    struct pkt p; int quit = 0, dirty = 1, ts = TS_IDLE, was_down = cur_down, moving = 0;
-    int sx = 0, sy = 0, kind = 0, idx = -1, prev_tab = 0, prev_detail = -1;
-    float raw0 = 0, vy = 0; double tdown = 0, tmove = 0, tlast = now_ms(); int ly = 0;
-    if (cur_down) ts = TS_TAB;                                  /* el dedo del toque que abrio: ignorar */
+    app_zoom(img_base, st_pageB, ix, iy, 1, st_zoom_idle);
+    sb_flash(&st_f[st_tab]);
+    struct pkt p; int quit = 0, dirty = 1, old = cur_down, self = app_by_id("appstore");      /* old: a finger that has already done its work (it opened the app, it changed the tab) */
     while (!quit) {
-        /* ---- trabajos de red y datos (no bloquean) */
-        if (st_jobs_poll()) dirty = 1;
-        if (st_icons_pending && st_icons_step(1)) dirty = 1;
-        if (st_inst_gen_seen != inst_gen) { st_inst_sync(); dirty = 1; }
-        st_ota_poll(&dirty);
-        double tn = now_ms();
-        if (st_upd_on && !st_updating() && tn - st_upd_t0 > ST_UPD_MIN_MS) {
-            int err = 0, ok = 0; for (int r = 0; r < st_nrepo; r++) { if (st_repos[r].err) err++; else ok++; }
-            lg("tienda: actualizacion terminada en %.0f ms (%d apps, %d repos con error)", tn - st_upd_t0, st_napp, err);
-            if (err && !ok && st_napp) toast(tr("Sin conexión"));
-            st_upd_on = 0; st_upd_end = tn; st_ptr_tab = -1; dirty = 1;
-            if (ts != TS_DRAG) moving = 1;                       /* el hueco se cierra con un muelle */
-        }
-        /* ---- fisica: inercia, rebote y volver arriba */
-        double dt = tn - tlast; if (dt > 50) dt = 50; tlast = tn;
-        int pg = st_detail >= 0 ? T_N : st_tab;
-        float *pos = &st_pos[pg], lo = st_minpos(pg), hi = st_maxpos();
-        if (ts != TS_DRAG && ts != TS_PRESS && !moving && (*pos < lo - .5f || *pos > hi + .5f)) moving = 1;
-        if (st_totop) {                                     /* tocar la pestana activa: arriba */
-            if (ts == TS_DRAG || st_detail >= 0) st_totop = 0;
-            else { *pos += (float)((lo - *pos) * (1 - exp(-dt / 55.0))); if (fabsf(*pos - lo) < 0.5f) { *pos = lo; st_totop = 0; } dirty = 1; }
-        }
-        if (moving && ts != TS_DRAG && !st_totop) {
-            if (*pos < lo || *pos > hi) {
-                float tgt = *pos < lo ? lo : hi;
-                *pos += (float)((tgt - *pos) * (1 - exp(-dt / 70.0))); st_vel *= 0.5f;
-                if (fabsf(*pos - tgt) < 0.5f) { *pos = tgt; st_vel = 0; }
-            } else { *pos += st_vel * (float)dt; st_vel *= (float)pow(0.998, dt); }
-            if (fabsf(st_vel) < 0.02f && *pos >= lo && *pos <= hi) { moving = 0; st_vel = 0; }
-            dirty = 1;
-        }
-        int anim = moving || st_totop || now_ms() < toast_until + 40 || now_ms() - st_upd_end < 450;
+        if (st_turn()) dirty = 1;
+        struct fling *f = st_lim(st_page()); int roll = fl_step(f), anim = roll || st_fades();
         /* ---- pintar: completo si algo cambio; si solo gira un indicador, solo sus filas */
-        if (dirty || anim) { st_frame_present(1); dirty = 0; }
-        else if (st_spin_patch(now_ms())) {}
+        if (dirty || anim || (sb_active(f) && !sb_fade(fr0, f))) { st_frame_present(1); dirty = 0; }
+        else st_spin_patch(now_ms());
         /* ---- entrada: sin esperar si hay animacion; si no, hasta el proximo paso del indicador */
-        int wait = anim ? 0 : st_nspin ? 30 : (st_bg.pid || st_dl.pid) ? 50 : 250;
-        while (!quit && read_pkt(&p, wait)) {
-            wait = 0;
-            int down_edge = p.down && !was_down, up_edge = !p.down && was_down;
-            was_down = p.down;
-            if (down_edge) {
-                sx = p.x; sy = p.y; tdown = tmove = now_ms(); ly = sy; vy = 0; moving = 0; st_vel = 0;
-                pg = st_detail >= 0 ? T_N : st_tab; pos = &st_pos[pg];
-                kind = st_hit_at(sx, sy, &idx);
-                if (sy >= ST_TABY) {
-                    /* barra de pestanas: la pestana cambia al bajar el dedo (iOS); en su franja
-                     * inferior, subir el dedo es el gesto de inicio (se deshace el cambio) */
-                    prev_tab = st_tab; prev_detail = st_detail;
-                    /* en la franja inferior puede ser el gesto de inicio: la pestana cambia al
-                     * soltar (como iOS); cambiarla al bajar el dedo y deshacerla despues hacia que
-                     * la tarjeta de cierre mostrara otra pestana (revisor, 12-11) */
-                    st_pend_tab = sy >= YB(456) && kind == HT_TAB ? idx : -1;
-                    if (kind == HT_TAB && sy < YB(456)) { st_select_tab(idx); st_resp_mark(&p, "pestana"); }
-                    ts = sy >= YB(456) ? TS_BOTTOM : TS_TAB; dirty = 1;
-                    break;
-                }
-                if (back_zone(sx, sy)) {                 /* en la raiz: salir de la app */
-                    /* borde en la ficha: respuesta inmediata del boton o fila, y despues decide
-                     * app_back_gesture si es "atras" (fr0 = la ficha sin pulsar) */
-                    st_press_kind = kind; st_press_idx = idx;
-                    if (kind) { st_resp_mark(&p, "pulsar (borde)"); st_frame_present(1); }
-                    st_press_kind = 0; st_press_idx = -1; st_render_current();
-                    int bk = app_back_gesture(sx, sy);
-                    was_down = cur_down;
-                    if (bk > 0 && st_detail < 0) { quit = 1; break; }
-                    if (bk > 0) { st_pop_from(0, 1); ts = TS_IDLE; dirty = 1; break; }
-                    if (bk < 0) { ts = TS_IDLE; dirty = 1; break; }
-                    st_press_kind = kind; st_press_idx = idx;
-                }
-                st_press_kind = kind; st_press_idx = idx; ts = TS_PRESS;
-                if (kind) { st_resp_mark(&p, "pulsar"); dirty = 1; }
-                if (kind == HT_APP) { st_frame_present(1); dirty = 0; st_big_prep(idx); }   /* la ficha, lista antes de soltar */
-                if (!cur_down) up_edge = 1;                      /* ya se solto (decision del borde) */
-                else break;
+        if (!read_pkt(&p, anim ? 0 : sb_wait(f, st_nspin ? 30 : (st_bg.pid || st_dl.pid) ? 50 : 250))) continue;
+        if (!p.down || old) { old = p.down; continue; }
+        /* ---- a finger */
+        int sx = p.x, sy = p.y, idx = -1, kind = st_hit_at(sx, sy, &idx);
+        dirty = 1;
+        if (sy >= ST_TABY) {                                    /* la barra de pestanas: cambia al bajar el dedo (iOS) */
+            if (sy >= YB(456)) {                                /* in its lower strip the finger may be going home: first see that it does not rise */
+                int up = 0; double t0 = now_ms();
+                while (cur_down && !up && now_ms() - t0 < 400) { read_pkt(&p, 20); up = sy - cur_y > 12; }
+                if (up) { st_render_current(); if (own_home_gesture(sx, sy, self)) { st_gone = 1; break; } old = cur_down; continue; }
             }
-            if (p.down && !down_edge) {
-                if (ts == TS_BOTTOM && sy - cur_y > 12 && now_ms() - tdown < 400) {
-                    /* inicio: la ventana sigue al dedo (multitarea si se mantiene) */
-                    st_tab = prev_tab; st_detail = prev_detail;
-                    st_render_current();
-                    if (own_home_gesture(sx, sy, app_by_id("appstore"))) { st_gone = 1; quit = 1; break; }
-                    was_down = cur_down; ts = TS_IDLE; dirty = 1; break;
-                }
-                if (ts == TS_PRESS || ts == TS_DRAG) {
-                    if (ts == TS_PRESS && (abs(cur_y - sy) > 8 || abs(cur_x - sx) > 12)) {
-                        ts = TS_DRAG; st_press_kind = 0; st_press_idx = -1;
-                        lo = st_minpos(pg); hi = st_maxpos();
-                        raw0 = st_unrb(*pos, lo, hi) + (float)(cur_y - sy);
-                    }
-                    if (ts == TS_DRAG) {
-                        lo = st_minpos(pg); hi = st_maxpos();
-                        *pos = st_rb(raw0 - (float)(cur_y - sy), lo, hi);
-                        double t = now_ms(); if (t - tmove >= 8) { vy = 0.6f * vy + 0.4f * (float)((ly - cur_y) / (t - tmove)); tmove = t; ly = cur_y; } if (vy > 4) vy = 4; if (vy < -4) vy = -4;
-                        /* tirar para actualizar: al pasar el umbral empieza (sin esperar a soltar) */
-                        if (pg < T_N && pg != T_SEARCH && *pos <= -ST_PTR_ARM && st_ptr_tab != pg) {
-                            if (!st_upd_on) { st_refresh(); st_upd_start("tirar"); }
-                            st_ptr_tab = pg; raw0 = st_unrb(*pos, st_minpos(pg), hi) + (float)(cur_y - sy);
-                        }
-                        dirty = 1;
-                    }
-                }
-            }
-            if (up_edge) {
-                int t0s = ts; ts = TS_IDLE;
-                if (t0s == TS_BOTTOM && st_pend_tab >= 0) { st_select_tab(st_pend_tab); st_resp_mark(&p, "pestana"); }
-                st_pend_tab = -1;
-                if (t0s == TS_DRAG) {
-                    if (now_ms() - tmove > 80) vy = 0;
-                    st_vel = vy; moving = 1; tlast = now_ms(); dirty = 1;
-                    continue;
-                }
-                if (t0s != TS_PRESS) { dirty = 1; continue; }
-                int k = st_press_kind, i = st_press_idx;
-                st_press_kind = 0; st_press_idx = -1; dirty = 1;
-                switch (k) {
-                case HT_BACK: if (st_detail >= 0) st_pop_from(0, 1); break;
-                case HT_APP: st_push(i); break;
-                case HT_PILL: case HT_INSTPILL: st_action_pill(i, &quit); break;
-                case HT_SD: store_detail(i, &quit); break;
-                case HT_INST: installed_detail(i); if (st_open_after >= 0) quit = 1; st_inst_sync(); break;
-                case HT_SYS: case HT_SYSPILL: st_sys_tap(i, k == HT_SYSPILL, &quit); break;
-                case HT_OSUPD: st_open_ota = 1; quit = 1; break;
-                case HT_REPO: st_repo_menu(i); break;
-                case HT_ADDREPO: st_add_repo(); break;
-                case HT_REFRESH: if (!st_upd_on) { st_refresh(); st_upd_start("boton"); } break;
-                case HT_SEARCH: {
-                    char q[64]; snprintf(q, sizeof q, "%s", st_q);
-                    if (line_edit(tr("Buscar"), tr("Nombre o descripción"), q, sizeof q) || !q[0]) {
-                        snprintf(st_q, sizeof st_q, "%s", q); st_lower(st_q, st_lq, sizeof st_lq); st_pos[T_SEARCH] = 0;
-                    }
-                    break;
-                }
-                default: break;
-                }
-                was_down = cur_down;
-                st_resp_what = 0;
-                break;                                       /* tras una accion, pintar ya */
-            }
+            if (kind == HT_TAB) { st_select_tab(idx); st_resp_mark(&p, "pestana"); }
+            old = cur_down; continue;
         }
+        const int row = kind == HT_APP || kind == HT_PILL || kind == HT_INSTPILL; char id[HPK_ID_MAX + 1] = "";
+        if (row) snprintf(id, sizeof id, "%s", st_apps[idx].id);
+        st_down_kind = kind; st_down_idx = idx;
+        struct ltouch lt = { .f = f, .draw = st_lit, .anim = st_held_anim, .top = ST_TOP, .bot = ST_TABY, .self = self, .back = 1, .press = kind != 0 };
+        int r = ls_touch(&lt, sx, sy);
+        if (row && strcmp(id, st_apps[idx].id)) kind = -1;      /* the index was read again with the finger down: that row is another app now */
+        if (kind != HT_APP || r != LT_TAP) { st_press_kind = 0; st_press_idx = -1; }      /* (the row that opens a page stays lit under it) */
+        if (r == LT_TAP && kind > 0) {
+            if (kind != HT_APP) { st_render_current(); present(); }
+            switch (kind) {
+            case HT_BACK: if (st_detail >= 0) st_pop(); break;
+            case HT_APP: st_push(idx); break;
+            case HT_PILL: case HT_INSTPILL: st_action_pill(idx, &quit); break;
+            case HT_SD: store_detail(idx, &quit); break;
+            case HT_INST: installed_detail(idx); if (st_open_after >= 0) quit = 1; st_inst_sync(); break;
+            case HT_SYS: case HT_SYSPILL: st_sys_tap(idx, kind == HT_SYSPILL, &quit); break;
+            case HT_OSUPD: st_open_ota = 1; quit = 1; break;
+            case HT_REPO: st_repo_menu(idx); break;
+            case HT_ADDREPO: st_add_repo(); break;
+            case HT_REFRESH: if (!st_upd_on) { st_refresh(); st_upd_start("boton"); } break;
+            case HT_SEARCH: {
+                char q[64]; snprintf(q, sizeof q, "%s", st_q);
+                if (line_edit(tr("Buscar"), tr("Nombre o descripción"), q, sizeof q) || !q[0]) {
+                    snprintf(st_q, sizeof st_q, "%s", q); st_lower(st_q, st_lq, sizeof st_lq); ls_zero(&st_f[T_SEARCH]);
+                }
+                break;
+            }
+            default: break;
+            }
+            st_resp_what = 0;
+        }
+        if (r == LT_TAP && !kind && sy < ST_TOP && f->pos > f->lo) fl_to(f, f->lo);      /* the title, like the status bar: to the top */
+        if (r == LT_HOME) { st_gone = 1; break; }
+        if (r == LT_BACK) { if (st_detail < 0) break; st_pop(); }
+        old = cur_down;
     }
     drain_until_up();
     if (st_dl.pid) { st_job_kill(&st_dl); st_dl_app = -1; }        /* salir cancela la descarga */
@@ -2213,7 +2107,7 @@ static void store_app_ui(int ix, int iy)
     for (int r = 0; r < st_nrepo; r++) st_repos[r].busy = 0;
     for (int i = 0; i < st_napp; i++) if (st_apps[i].ic_state == 1 && !st_apps[i].ic.w) st_apps[i].ic_state = 0;
     st_upd_on = 0; st_ptr_tab = -1;
-    for (int k = 0; k <= T_N; k++) if (st_pos[k] < 0) st_pos[k] = 0;
+    for (int k = 0; k <= T_N; k++) { fl_stop(&st_f[k]); if (st_f[k].pos < 0) st_f[k].pos = 0; }
     sprite_free(&st_big); st_big_for[0] = 0;
     have_under = 0;
     if (st_open_ota) {                                            /* ACTUALIZAR una incluida: Ajustes > Actualizacion */
@@ -2232,12 +2126,6 @@ static void store_app_ui(int ix, int iy)
     memcpy(st_pageB, fr0, HM_FRAME_BYTES);
     st_detail = -1;
     render_launcher(img_base, now_ms());
-    double t0b = now_ms();
-    for (;;) {
-        double t = (now_ms() - t0b) / 280.0; if (t > 1) t = 1; double e = 1 - ease_out(t);
-        int w = (int)(L.icon + (W - L.icon) * e), h = (int)(L.icon + (H - L.icon) * e);
-        zoom_frame_app(fr0, img_base, 32 - (int)(8 * e), st_pageB, (int)(ix * (1 - e)), (int)(iy * (1 - e)), w, h, win_radius(w, h, e));
-        present(); if (t >= 1) break;
-    }
+    app_zoom_close(img_base, st_pageB, ix, iy);
     launcher_present();
 }

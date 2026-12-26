@@ -1,0 +1,162 @@
+# Books, Audiobooks and the Explore tab: a book's page, the public domain's catalogue with its search, languages, downloads. With tests/ui_apps.sh
+wait 600
+tap 88 419b
+wait 900
+rec pestana
+tap 160 440b
+wait 600
+stop
+shot 01_audiolibros
+rec arriba
+down 100 200
+move 100 330 200
+hold 130
+up
+wait 600
+stop
+rec final
+down 160 380
+move 160 120 80
+up
+wait 1400
+stop
+tap 160 12
+wait 900
+rec entrar
+tap 100 200
+wait 800
+stop
+shot 02_libro
+rec capitulos
+down 160 380
+move 160 200 160
+hold 130
+up
+wait 200
+down 160 380
+move 160 120 60
+up
+wait 300
+down 160 300
+hold 60
+up
+wait 300
+down 160 380
+move 160 120 60
+up
+wait 1200
+tap 160 12
+wait 900
+down 160 200
+move 160 360 180
+up
+wait 700
+stop
+rec atras
+down 4 250
+move 130 250 120
+up
+wait 800
+stop
+# Explore: its two catalogues, the list that goes on loading
+tap 267 440b
+wait 1200
+shot 03_explorar
+rec segmento
+tap 230 110
+wait 900
+tap 90 110
+wait 900
+stop
+rec lista
+down 160 300
+move 160 430 160
+hold 130
+up
+wait 600
+down 160 380
+move 160 120 60
+up
+wait 200
+down 160 380
+move 160 120 60
+up
+wait 1500
+stop
+rec estado
+tap 160 12
+wait 900
+stop
+# its search: the field goes up to the head with the keyboard; Cancel goes back to where it was
+rec buscar
+tap 100 154
+wait 800
+stop
+tap 20 325b
+wait 120
+tap 60 325b
+wait 1500
+shot 04_resultados
+rec buscar_mover
+down 160 230
+move 160 120 160
+hold 130
+up
+wait 500
+stop
+tap 100 56
+wait 900
+rec resultado
+tap 160 200
+wait 900
+stop
+shot 05_resultado
+down 4 240
+move 150 242 120
+up
+wait 900
+rec cancelar
+tap 290 56
+wait 900
+stop
+# the language, another page
+rec idioma
+tap 60 200
+wait 900
+stop
+shot 06_idioma
+rec idioma_atras
+down 4 250
+move 130 250 120
+up
+wait 800
+stop
+down 4 250
+move 120 252 140
+up
+wait 900
+# the Gutenberg icon: Explore and the downloads on their own
+rec gutenberg
+tap 195 165
+wait 1500
+stop
+rec gut_arriba
+down 160 300
+move 160 420 160
+hold 130
+up
+wait 600
+stop
+shot 07_gutenberg
+rec descargas
+tap 240 440b
+wait 900
+stop
+shot 08_descargas
+rec descargas_corta
+down 160 200
+move 160 330 160
+hold 60
+up
+wait 700
+stop

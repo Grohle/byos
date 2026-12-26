@@ -51,8 +51,10 @@ static void lg(const char *fmt, ...)
 #define SYNC_SOFTWARE "hibysync 0.1.0"
 #ifdef HM_MODEL_R1
 #define SYNC_MODEL "R1"                    /* HELLO's MODEL: the companion apps name the update after it */
+#define SYNC_NAME "HiBy R1"
 #else
 #define SYNC_MODEL "R3II-2025"
+#define SYNC_NAME "HiBy R3 II"
 #endif
 #define MAX_SESS 2
 #define MAX_PEERS 8
@@ -328,7 +330,10 @@ static void first_line(const char *p, char *out, int cap)
     int k = 0; for (int i = 0; b[i] && b[i] != '\n' && k < cap - 1; i++) if (!isspace((unsigned char)b[i])) out[k++] = b[i];
     out[k] = 0;
 }
-static void firmware_version(char *out, int cap)   /* "ByOS X.Y.Z" line of /usr/bin/hibymod, as the OTA page */
+/* the flashed image's version ("ByOS X.Y.Z" line of /usr/bin/hibymod), only to refuse an update that needs a
+ * newer image. It is not sent to the apps: updates never change it, and beside BYOS_VERSION the computer and
+ * the phone showed an old number ("Firmware 1.2.1") for ever. TLV FIRMWARE is optional in the protocol. */
+static void firmware_version(char *out, int cap)
 {
     out[0] = 0;
     size_t n; char *b = ota_read_file(SP.cli, 256 * 1024, &n); if (!b) return;
@@ -1295,7 +1300,6 @@ static void do_status(struct sess *s, uint32_t st_, struct brd *r)
     uint8_t o[128]; struct bwr w; bwr_init(&w, o, sizeof o);
     bwr_u8(&w, b >= 0 && b <= 100 ? (uint32_t)b : 255); bwr_u8(&w, read_long(SP.usb, 0) == 1); bwr_u8(&w, (uint32_t)sd_state(0));
     if (G.byos_version[0]) bwr_tlv(&w, TLV_BYOS_VERSION, G.byos_version, strlen(G.byos_version));
-    if (G.firmware[0]) bwr_tlv(&w, TLV_FIRMWARE, G.firmware, strlen(G.firmware));
     tx_end(s, T_STATUS_R, st_, o, w.n);
 }
 
@@ -1486,7 +1490,7 @@ static void on_hello(struct sess *s, const uint8_t *p, size_t n)
     if (v < lo) { fatal(s, 0, E_VERSION); return; }
     btp_sha256(p, n, s->hc);
     versions_refresh();
-    struct btp_hello_info h = { hello_flags(s), CAP_ALL, SYNC_SOFTWARE, G.name, G.byos_version, G.firmware, SYNC_MODEL, G.device_id };
+    struct btp_hello_info h = { hello_flags(s), CAP_ALL, SYNC_SOFTWARE, G.name, G.byos_version, "", SYNC_MODEL, G.device_id };
     uint8_t *q = tx_payload(s); size_t l = btp_hello_device(q, tx_room(s), &h);
     btp_sha256(q, l, s->hd);
     tx_commit(s, T_HELLO, 0, 0, l);
@@ -2101,7 +2105,7 @@ int main(int argc, char **argv)
 {
     paths_init();
     if (argc < 2) { usage(); return 2; }
-    snprintf(G.name, sizeof G.name, "HiBy R3 II");
+    snprintf(G.name, sizeof G.name, SYNC_NAME);
     if (!strcmp(argv[1], "id")) {
         if (key_load_or_create()) { fprintf(stderr, "no device key\n"); return 1; }
         char hx[17]; hexs(G.device_id, 8, hx); printf("%s\n", hx); return 0;

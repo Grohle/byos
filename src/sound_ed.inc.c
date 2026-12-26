@@ -31,6 +31,7 @@ static float seq_tab[10][10];            /* curvas de los 10 estilos (dB) */
 static int seq_off[10];                  /* nivel de cada estilo (user.ini+0x3e8) */
 static int seq_drag = -1;                /* banda que se arrastra (-1 ninguna) */
 static float seq_chip_x;                 /* desplazamiento de la fila de estilos */
+static int seq_lit = -1;                 /* the style with the finger on it */
 static int sem_v[10], sem_range = 40;    /* MSEB: 0..margen */
 static int sem_drag = -1;
 struct sep_band { float f, q, g; int mode, on; };
@@ -56,10 +57,16 @@ static void sep_defaults(void)
 static float seq_val(int p, int i) { return seq_tab[p][i] + seq_off[p]; }   /* lo que suena (dB) */
 
 /* ------------------------------------------------------------------ zonas tactiles del ultimo dibujo */
-enum { SEK_TAP, SEK_HSLIDE, SEK_VSLIDE, SEK_2D, SEK_HSCROLL };
+enum { SEK_TAP, SEK_HSLIDE, SEK_VSLIDE, SEK_2D, SEK_HSCROLL, SEK_SWITCH };
 struct se_hit { short x0, y0, x1, y1, id; char kind; };
 static struct se_hit se_h[80]; static int se_nh;
-static float se_scroll;
+static float se_scroll;                  /* whole px; < 0 past the top */
+static int se_lit = -1;                  /* id with the finger on it: its row (or ficha) is drawn lit */
+/* what moves on a spring here (knobs, the pill of a segmented control, the bands) is known to sw_at() by the address
+ * of its id; se_forget(): another page, with other things under the same ids */
+#define SE_KEYS 64
+static const int se_key[SE_KEYS];
+static void se_forget(void) { for (int i = 0; i < (int)(sizeof sw_a / sizeof *sw_a); i++) if (sw_a[i].iv >= se_key && sw_a[i].iv < se_key + SE_KEYS) sw_a[i].iv = 0; }
 static void se_hit(int x0, int y0, int x1, int y1, int id, int kind)
 {
     if (y0 < SE_TOP) y0 = SE_TOP;
@@ -68,7 +75,16 @@ static void se_hit(int x0, int y0, int x1, int y1, int id, int kind)
 }
 
 /* ------------------------------------------------------------------ piezas de dibujo */
-static void se_card(uint16_t *d, int y, int h) { if (y < H && y + h > SE_TOP) fill_rrect(d, 16, y, W - 32, h, 10, SE_CARD, 255); }
+static int se_cy0, se_cy1;               /* the last card: where its corners are */
+static void se_card(uint16_t *d, int y, int h) { se_cy0 = y; se_cy1 = y + h; if (y < H && y + h > SE_TOP) fill_rrect(d, 16, y, W - 32, h, 10, SE_CARD, 255); }
+/* the row of that id lit, if the finger is on it: round only where the card is */
+static void se_light(uint16_t *d, int y, int h, int id)
+{
+    if (id != se_lit || y >= H || y + h <= SE_TOP) return;
+    const int a = y <= se_cy0, b = y + h >= se_cy1; const uint16_t c = rgb(58, 58, 60);
+    fill_rrect(d, 16, y, W - 32, h, a || b ? 10 : 0, c, 255);
+    if (a != b) fill_rrect(d, 16, a ? y + h - 12 : y, W - 32, 12, 0, c, 255);
+}
 static void se_hsep(uint16_t *d, int x0, int y) { if (y >= SE_TOP && y < H) for (int x = x0; x < W - 16; x++) d[y * W + x] = SE_SEP; }
 static void se_text(uint16_t *d, int x, int base, const char *s, int size, uint16_t c, int maxw) { draw_text(d, x, base, s, size, c, maxw, SE_TOP, H); }
 static void se_text_r(uint16_t *d, int xr, int base, const char *s, int size, uint16_t c) { se_text(d, xr - tw_n(s, size, -1), base, s, size, c, 0); }
@@ -91,42 +107,46 @@ static void se_toggle_row(uint16_t *d, int y, const char *title, int on, int dis
 {
     (void)first; (void)last;
     se_text(d, 32, y + 28, title, 15, dis ? rgb(99, 99, 102) : 0xFFFF, W - 32 - 51 - 12 - 32 - 8);
-    if (y + 6 >= SE_TOP) sp_switch(d, W - 16 - 12 - 51, y + 6, on ? 1.f : 0.f, dis);
-    se_hit(16, y, W - 16, y + ROWH, id, SEK_TAP);
+    const struct swanim *e = sw_at(&se_key[id], on ? 1.f : 0.f, 0.82f);
+    if (y + 40 > SE_TOP && y < H) sp_switch_g(d, W - 16 - 12 - 51, y + 6, e->k.x, dis, sw_unit(e->g.x));
+    se_hit(16, y, W - 16, y + ROWH, id, SEK_SWITCH);
 }
 static void se_action_row(uint16_t *d, int y, const char *title, uint16_t c, int id)
 {
+    se_light(d, y, ROWH, id);
     se_text(d, 32, y + 28, title, 15, c, W - 64);
     se_hit(16, y, W - 16, y + ROWH, id, SEK_TAP);
 }
-/* control segmentado de iOS (oscuro) */
+/* control segmentado de iOS (oscuro): the pill goes to the chosen one on a spring, and gives a little under the finger */
 static void se_seg(uint16_t *d, int x, int y, int w, int h, const char *const *opt, int n, int sel, int dim, int id0)
 {
     if (y + h < SE_TOP || y > H) return;
     fill_rrect(d, x, y, w, h, 8, rgb(48, 48, 51), 255);
-    float cw = (float)w / n;
+    float cw = (float)w / n; const struct swanim *e = sw_at(&se_key[id0], (float)sel, 1);
+    const float u = e->k.x; const int in = 2 + (int)(1.6f * sw_unit(e->g.x)), pw = (int)cw - 2 * in;
+    for (int i = 1; i < n; i++) if (i < u - .02f || i > u + 1.02f) for (int yy = y + 8; yy < y + h - 8; yy++) se_px(d, x + (int)(cw * i), yy, rgb(99, 99, 102), 160);
+    fill_rrect(d, x + (int)(cw * u + .5f) + in, y + in, pw, h - 2 * in, 7, dim ? rgb(72, 72, 76) : rgb(99, 99, 104), 255);
     for (int i = 0; i < n; i++) {
         int cx0 = x + (int)(cw * i), cx1 = x + (int)(cw * (i + 1));
-        if (i == sel) { fill_rrect(d, cx0 + 2, y + 2, cx1 - cx0 - 4, h - 4, 7, 0, 40); fill_rrect(d, cx0 + 2, y + 2, cx1 - cx0 - 4, h - 4, 7, dim ? rgb(72, 72, 76) : rgb(99, 99, 104), 255); }
-        else if (i && i != sel && i - 1 != sel) for (int yy = y + 8; yy < y + h - 8; yy++) se_px(d, cx0, yy, rgb(99, 99, 102), 160);
         const char *t = opt[i]; int sz = 13; while (sz > 11 && tw_n(t, sz, -1) > cx1 - cx0 - 10) sz--;
         int tw = tw_n(t, sz, -1); if (tw > cx1 - cx0 - 8) tw = cx1 - cx0 - 8;
-        se_text(d, (cx0 + cx1 - tw) / 2, y + h / 2 + sz / 2 - 1, t, sz, dim ? rgb(150, 150, 154) : 0xFFFF, cx1 - cx0 - 8);
+        se_text(d, (cx0 + cx1 - tw) / 2, y + h / 2 + sz / 2 - 1, t, sz, dim || (se_lit == id0 + i && i != sel) ? rgb(150, 150, 154) : 0xFFFF, cx1 - cx0 - 8);
         se_hit(cx0, y, cx1, y + h, id0 + i, SEK_TAP);
     }
 }
-/* deslizador horizontal; f en 0..1, fc = origen del relleno (0 izquierda, .5 centro) */
-static void se_hslider(uint16_t *d, int x0, int x1, int cy, float f, float fc, int dim)
+/* deslizador horizontal; f en 0..1, fc = origen del relleno (0 izquierda, .5 centro). The knob goes to its place on a
+ * spring, or stays under the finger that drags it (between two values too) */
+static void se_hslider(uint16_t *d, int x0, int x1, int cy, float f, float fc, int dim, int id)
 {
+    float g; f = sl_knob(&se_key[id], sw_unit(f), &g);
     if (cy < SE_TOP - 16 || cy > H + 16) return;
-    if (f < 0) f = 0; if (f > 1) f = 1;
     float kx = x0 + f * (x1 - x0), ox = x0 + fc * (x1 - x0);
     fill_rrect(d, x0, cy - 2, x1 - x0, 4, 2, SE_TRACK, 255);
     if (fc > 0) fill_rrect(d, (int)ox - 1, cy - 6, 2, 12, 1, rgb(110, 110, 115), 255);
     int a = (int)(kx < ox ? kx : ox), b = (int)(kx < ox ? ox : kx);
     if (b - a > 0) fill_rrect(d, a, cy - 2, b - a + (fc > 0 ? 0 : 2), 4, 2, dim ? rgb(60, 80, 110) : SE_BLUE, 255);
-    fill_circle(d, kx, cy + 1.5f, 14, 0, 70);
-    fill_circle(d, kx, cy, 13.5f, dim ? rgb(150, 150, 154) : 0xFFFF, 255);
+    fill_circle(d, kx, cy + 1.5f, 14 + 1.5f * g, 0, 70);
+    fill_circle(d, kx, cy, 13.5f + 1.5f * g, dim ? rgb(150, 150, 154) : 0xFFFF, 255);
 }
 /* fila de deslizador con titulo y valor arriba (y opcionalmente los extremos abajo): alto 64/74 */
 static int se_slider_row(uint16_t *d, int y, const char *title, const char *val, float f, float fc, const char *lo, const char *hi, int dim, int id)
@@ -135,7 +155,7 @@ static int se_slider_row(uint16_t *d, int y, const char *title, const char *val,
     int vw = val ? tw_n(val, 15, -1) : 0;
     se_text(d, 32, y + 24, title, 15, dim ? rgb(150, 150, 154) : 0xFFFF, W - 64 - vw - 10);
     if (val) se_text_r(d, W - 32, y + 24, val, 15, SE_GREY);
-    se_hslider(d, 34, W - 34, y + 44, f, fc, dim);
+    se_hslider(d, 34, W - 34, y + 44, f, fc, dim, id);
     if (lo) {
         int lw = (W - 64) / 2 - 4;
         se_text(d, 32, y + 68, lo, 11, SE_GREY, lw);
@@ -149,8 +169,8 @@ static int se_slider_row(uint16_t *d, int y, const char *title, const char *val,
 /* barra de navegacion de Ajustes (fija), con boton a la derecha opcional */
 static void se_navbar(uint16_t *d, const char *title, const char *back, const char *right)
 {
-    memcpy(d, fr1, 30 * W * 2);
-    for (int yy = 30; yy < SE_TOP; yy++) for (int x = 0; x < W; x++) d[yy * W + x] = rgb(12, 12, 13);
+    memcpy(d, fr1, HM_SB_H * W * 2);
+    for (int yy = HM_SB_H; yy < SE_TOP; yy++) for (int x = 0; x < W; x++) d[yy * W + x] = rgb(12, 12, 13);
     for (int x = 0; x < W; x++) d[(SE_TOP - 1) * W + x] = rgb(38, 38, 40);
     for (int i = 0; i < 9; i++) { fill_rrect(d, 12 + i, 62 - i, 3, 3, 1.2f, SE_BLUE, 255); fill_rrect(d, 12 + i, 62 + i, 3, 3, 1.2f, SE_BLUE, 255); }
     int tw = tw_n(title, 17, -1); if (tw > 160) tw = 160;
@@ -184,7 +204,7 @@ static int seq_chips_w(void) { int x = 0; for (int i = 0; i < 10; i++) x += tw_n
 static void seq_draw(uint16_t *d, int on, int preset)
 {
     if (preset < 0 || preset > 9) preset = 0;
-    int y = SE_TOP + 10;
+    int y = SE_TOP + 10 - (int)se_scroll;
     se_card(d, y, ROWH);
     se_toggle_row(d, y, tr("Ecualizador"), on, 0, SEQ_ID_ON, 1, 1);
     y += ROWH + 12;
@@ -199,7 +219,8 @@ static void seq_draw(uint16_t *d, int on, int preset)
         se_text_r(d, 46, gy + 4, b, 10, rgb(99, 99, 102));
         for (int x = SEQ_PX0 - 6; x <= SEQ_PX1 + 6; x += grid[k] ? 4 : 1) se_px(d, x, gy, grid[k] ? rgb(80, 80, 84) : rgb(110, 110, 115), grid[k] ? 200 : 160);
     }
-    float v[10]; for (int i = 0; i < 10; i++) { v[i] = seq_val(preset, i); if (v[i] > SEQ_DB) v[i] = SEQ_DB; if (v[i] < -SEQ_DB) v[i] = -SEQ_DB; }
+    /* each band goes to its value on a spring (another style: the whole curve changes shape), or stays under the finger */
+    float v[10], big[10]; for (int i = 0; i < 10; i++) v[i] = 2 * SEQ_DB * sl_knob(&se_key[SEQ_ID_BAND + i], sw_unit((seq_val(preset, i) + SEQ_DB) / (2.f * SEQ_DB)), &big[i]) - SEQ_DB;
     uint16_t cc = on ? SE_BLUE : rgb(110, 110, 115);
     /* relleno suave entre la curva y 0 dB, y el trazo */
     float zy = seq_y(0), px = -1, py = 0;
@@ -214,13 +235,12 @@ static void seq_draw(uint16_t *d, int on, int preset)
     for (int i = 0; i < 10; i++) {
         float cx = seq_cx(i), ky = seq_y(v[i]);
         fill_rrect(d, (int)cx - 1, seq_py0 - 2, 3, seq_py1 - seq_py0 + 4, 1.5f, rgb(58, 58, 62), 255);
-        int big = i == seq_drag;
-        fill_circle(d, cx, ky + 1.5f, big ? 11.5f : 9.5f, 0, 80);
-        fill_circle(d, cx, ky, big ? 11 : 9, on ? 0xFFFF : rgb(170, 170, 175), 255);
+        fill_circle(d, cx, ky + 1.5f, 9.5f + 2 * big[i], 0, 80);
+        fill_circle(d, cx, ky, 9 + 2 * big[i], on ? 0xFFFF : rgb(170, 170, 175), 255);
         se_text_c(d, (int)cx, y + ch - 12, SEQ_HZ[i], 11, SE_GREY);
         se_hit((int)cx - 13, seq_py0 - 14, (int)cx + 13, seq_py1 + 14, SEQ_ID_BAND + i, SEK_VSLIDE);
-        if (big) {
-            char b[16]; float q = v[i]; snprintf(b, sizeof b, q > 0.05f ? "+%.0f dB" : q < -0.05f ? "−%.0f dB" : "0 dB", fabsf(q));
+        if (i == seq_drag) {
+            char b[16]; float q = floorf(v[i] + .5f); snprintf(b, sizeof b, q > 0.05f ? "+%.0f dB" : q < -0.05f ? "−%.0f dB" : "0 dB", fabsf(q));
             int bw = tw_n(b, 13, -1) + 16, bx = (int)cx - bw / 2, by = (int)ky - 40;
             if (bx < 20) bx = 20; if (bx + bw > W - 20) bx = W - 20 - bw;
             fill_rrect(d, bx, by, bw, 24, 12, rgb(58, 58, 62), 255);
@@ -229,15 +249,13 @@ static void seq_draw(uint16_t *d, int on, int preset)
     }
     y += ch + 12;
     /* estilos: fila de fichas que se desplaza en horizontal */
-    int tot = seq_chips_w(), vis = W - 32;
-    if (seq_chip_x > tot - vis) seq_chip_x = (float)(tot - vis); if (seq_chip_x < 0) seq_chip_x = 0;
     int x = 16 - (int)seq_chip_x;
     for (int k = 0; k < 10; k++) {
         int i = SEQ_ORDER[k];
         const char *t = tr(O_SEQ[i]); int w = tw_n(t, 14, -1) + 30;
         if (x + w > 0 && x < W) {
             int sel = i == preset;
-            fill_rrect(d, x, y, w, 32, 16, sel ? (on ? SE_BLUE : rgb(72, 72, 76)) : rgb(44, 44, 46), 255);
+            fill_rrect(d, x, y, w, 32, 16, sel ? (on ? SE_BLUE : rgb(72, 72, 76)) : se_lit == SEQ_ID_CHIPS && i == seq_lit ? rgb(72, 72, 76) : rgb(44, 44, 46), 255);
             se_text(d, x + 15, y + 21, t, 14, 0xFFFF, 0);
         }
         x += w + 8;
@@ -264,7 +282,8 @@ static const char *const SEM_T[10][3] = {
 static const char *const O_SEMR[3] = { "±20", "±40", "±100" };
 enum { SEM_ID_ON = 1, SEM_ID_RANGE = 2, SEM_ID_SL = 10, SEM_ID_RESET = 30, SEM_ID_SAVE = 31, SEM_ID_PRE = 40, SEM_ID_HIBY = 70 };
 static int sem_ri(int r) { return r >= 200 ? 2 : r >= 80 ? 1 : 0; }
-static int sem_content_h(void) { return 12 + 44 + 60 + 28 + 44 + 28 + 10 * 76 + 14 + 14 + 44 + 28 + (se_npre + 2) * ROWH + 30 + (se_unsup ? 60 : 0); }
+static int sem_end, sep_end;             /* heights of the last drawing: the texts take one line more or less in every language */
+static int sem_content_h(void) { return sem_end ? sem_end : 12 + 44 + 60 + 28 + 44 + 28 + 10 * 76 + 14 + 14 + 44 + 28 + (se_npre + 2) * ROWH + 30 + (se_unsup ? 60 : 0); }
 static void sem_draw(uint16_t *d, int on, int dis)
 {
     int y = SE_TOP + 10 - (int)se_scroll;
@@ -298,6 +317,7 @@ static void sem_draw(uint16_t *d, int on, int dis)
     se_action_row(d, y, tr("Guardar como preajuste…"), SE_BLUE, SEM_ID_SAVE); y += ROWH;
     se_hsep(d, 32, y);
     se_action_row(d, y, tr("Restablecer"), rgb(255, 69, 58), SEM_ID_RESET); y += ROWH;
+    sem_end = y + (int)se_scroll - SE_TOP + 30;
 }
 
 /* ------------------------------------------------------------------ PEQ */
@@ -338,7 +358,7 @@ static float sep_f2t(float f) { return (float)(log(f / 30.0) / log(20000.0 / 30.
 static float sep_t2f(float t) { return 30.f * powf(20000.f / 30.f, t); }
 static float sep_q2t(float q) { return (float)(log(q / 0.2) / log(100.0)); }
 static float sep_t2q(float t) { return 0.2f * powf(100.f, t); }
-static int sep_content_h(void) { return 12 + 44 + 60 + 214 + 50 + 28 + 2 * 44 + 3 * 64 + 14 + 28 + 64 + 14 + 28 + (se_npre + 3) * ROWH + 30 + (se_unsup ? 60 : 0); }
+static int sep_content_h(void) { return sep_end ? sep_end : 12 + 44 + 60 + 214 + 50 + 28 + 2 * 44 + 3 * 64 + 14 + 28 + 64 + 14 + 28 + (se_npre + 3) * ROWH + 30 + (se_unsup ? 60 : 0); }
 static void sep_draw(uint16_t *d, int on)
 {
     int y = SE_TOP + 10 - (int)se_scroll;
@@ -368,13 +388,20 @@ static void sep_draw(uint16_t *d, int on)
         double cf[10][5]; int nb = 0; int idx[10];
         for (int i = 0; i < 10; i++) if (sep.b[i].on) { sep_coef(&sep.b[i], cf[nb]); idx[nb++] = i; }
         (void)idx;
+        /* the curve is only worked out when a band changes (thousands of logarithms: not for every frame of a scroll) */
+        static float crv[SEP_GX1 - SEP_GX0 + 1]; static unsigned char crv_of[sizeof sep]; static int crv_ok;
+        if (!crv_ok || memcmp(crv_of, &sep, sizeof sep)) {
+            memcpy(crv_of, &sep, sizeof sep); crv_ok = 1;
+            for (int x = SEP_GX0; x <= SEP_GX1; x++) {
+                double w = 2 * M_PI * sep_xf((float)x) / SEP_FS; float db = 0;
+                for (int k = 0; k < nb; k++) db += sep_db(cf[k], w);
+                crv[x - SEP_GX0] = db > SEP_GDB + 2 ? SEP_GDB + 2 : db < -SEP_GDB - 2 ? -SEP_GDB - 2 : db;
+            }
+        }
         uint16_t cc = on ? SE_BLUE : rgb(110, 110, 115);
         float zy = sep_gy(0), px = -1, py = 0;
         for (int x = SEP_GX0; x <= SEP_GX1; x++) {
-            double w = 2 * M_PI * sep_xf((float)x) / SEP_FS; float db = 0;
-            for (int k = 0; k < nb; k++) db += sep_db(cf[k], w);
-            if (db > SEP_GDB + 2) db = SEP_GDB + 2; if (db < -SEP_GDB - 2) db = -SEP_GDB - 2;
-            float cy = sep_gy(db);
+            float cy = sep_gy(crv[x - SEP_GX0]);
             int a = (int)(cy < zy ? cy : zy), b = (int)(cy < zy ? zy : cy);
             for (int yy = a; yy <= b; yy++) { float k = fabsf(yy - zy) / (fabsf(cy - zy) + 1); se_px(d, x, yy, cc, (int)(18 + 50 * k)); }
             if (px >= 0) se_line(d, px, py, (float)x, cy, 1.3f, cc, 255);
@@ -438,6 +465,7 @@ static void sep_draw(uint16_t *d, int on)
     se_action_row(d, y, tr("Guardar como preajuste…"), SE_BLUE, SEP_ID_SAVE); y += ROWH;
     se_hsep(d, 32, y);
     se_action_row(d, y, tr("Restablecer"), rgb(255, 69, 58), SEP_ID_RESET); y += ROWH;
+    sep_end = y + (int)se_scroll - SE_TOP + 30;
 }
 
 #ifndef SE_RENDER_ONLY
@@ -709,7 +737,6 @@ static void se_frame(const struct se_ui *u, uint16_t *d)
     for (int i = 0; i < W * H; i++) d[i] = 0;
     se_nh = 0; u->draw(d);
     se_navbar(d, tr(u->title), tr(u->back), u->right ? u->right() : 0);
-    draw_toast(d);
 }
 static const struct se_hit *se_find(int x, int y)
 {
@@ -717,85 +744,104 @@ static const struct se_hit *se_find(int x, int y)
     return 0;
 }
 static int aeq_busy(void);                                   /* autoeq.inc.c: buscando o descargando (su indicador gira) */
+static int sep_near(int x, int y);                           /* a point of the parametric graph within reach of the finger */
+/* la pagina abierta: lo que muestra, donde esta su lista y lo que hay bajo el dedo. se_strip: its row that goes sideways
+ * (the styles of the equalizer), a list like any other */
+struct seview { const struct se_ui *u; struct fling f; struct se_hit at; };
+static struct fling se_strip;
+static void se_view(uint16_t *d, struct seview *v) { se_scroll = fl_px(&v->f); se_frame(v->u, d); sb_draw(d, &v->f, SE_TOP, H, 0xFFFF); }
+static int se_moves(void) { return sw_busy() || se_strip.mode; }
+static void se_pressed(void *p, int lit)                      /* ls_touch: with what is under the finger lit, or not */
+{
+    struct seview *v = p; const struct se_hit *h = &v->at; const int id = h->id;
+    sw_held = lit && id < SE_KEYS && (h->kind == SEK_SWITCH || h->kind == SEK_HSLIDE) ? &se_key[id] : 0;     /* a knob stretches; the rest lights up */
+    fl_step(&se_strip); se_lit = lit && (h->kind == SEK_TAP || h->kind == SEK_HSCROLL) ? id : -1; se_view(fr0, v); se_lit = -1;
+}
+static void se_show(struct seview *v) { fl_step(&se_strip); se_view(fr0, v); present(); }
+/* waits for the finger (or for the next frame while something moves); 0: it has gone, or it is lost */
+static int se_finger(void)
+{
+    struct pkt p; if (!read_pkt(&p, se_moves() ? 0 : 3000)) return se_moves() && cur_down;
+    while (cur_down && read_pkt(&p, 0)) {}
+    return cur_down;
+}
+/* the finger drags a slider: relative, from wherever it came down; its knob stays with the finger (sl_raw) */
+static void se_slide(struct seview *v, int sx, int sy)
+{
+    const struct se_hit *h = &v->at; float f0 = 0;
+    for (int i = 0; i < (int)(sizeof sw_a / sizeof *sw_a); i++) if (sw_a[i].iv == &se_key[h->id]) f0 = sw_unit(sw_a[i].k.to);
+    sl_iv = sw_held = &se_key[h->id]; v->u->drag(h, sx, sy, 0);
+    do { sl_raw = sw_unit(f0 + (cur_x - sx) / (float)(W - 68)); v->u->drag(h, sx, sy, 1); se_show(v); } while (se_finger());
+    sl_iv = sw_held = 0; v->u->drag(h, sx, sy, 2);
+}
+/* a band of the equalizer, a point of the parametric one: the finger has it from the moment it comes down, unless what
+ * it does is the gesture of an edge */
+static int se_grab(struct seview *v, int sx, int sy)
+{
+    const struct se_hit *h = &v->at; int own = !back_zone(sx, sy);
+    sw_held = &se_key[h->id]; v->u->drag(h, sx, sy, 0);
+    do {
+        if (!own && ls_edge(sx, sy)) {
+            v->u->drag(h, cur_x, cur_y, 1); v->u->drag(h, cur_x, cur_y, 2); sl_iv = sw_held = 0; se_show(v);     /* as it was */
+            int bk = app_back_gesture(sx, sy); return bk > 0 ? LT_BACK : LT_NONE;
+        }
+        if (abs(cur_y - sy) > 8 || abs(cur_x - sx) > 20) own = 1;
+        if (own) v->u->drag(h, sx, sy, 1);
+        se_show(v);
+    } while (se_finger());
+    sl_iv = sw_held = 0; v->u->drag(h, sx, sy, 2);
+    return LT_NONE;
+}
 static void se_run(const struct se_ui *u)
 {
     if (sp_gone) return;
-    se_done = 0; se_scroll = 0;
+    struct seview v = { .u = u, .f = { .dim = H - SE_TOP } }; struct fling *f = &v.f;
+    struct ltouch lt = { .f = f, .draw = se_pressed, .u = &v, .anim = se_moves, .top = SE_TOP, .self = sp_self };
+    se_done = 0; se_scroll = 0; se_forget();
     memcpy(img_under, fr0, HM_FRAME_BYTES); have_under = 0;
-    se_frame(u, img_base); fs_transition(img_under, img_base, 1, 0);
-    int need = 1, seen = se_gen, seen_ps = ps_gen; double drawn = 0; float vel = 0;
+    se_frame(u, img_base); fs_transition(img_under, img_base, 1, 0); sb_flash(f);
+    int need = 1, seen = se_gen, seen_ps = ps_gen, at = 0; double drawn = 0;
     for (;;) {
         ps_tick(); se_tick_common();
-        double tn = now_ms();
-        if (need || sw_busy() || se_gen != seen || ps_gen != seen_ps || tn < toast_until + 40 || tn - drawn >= 390 || (aeq_busy() && tn - drawn >= 70)) {
-            seen = se_gen; seen_ps = ps_gen; need = 0;
-            se_frame(u, fr0); present(); drawn = now_ms();
+        f->hi = u->content_h ? u->content_h() - f->dim : 0;
+        double tn = now_ms(); int mv = fl_step(f) && fl_px(f) != at, still = !f->mode;
+        if (need || mv || se_moves() || se_gen != seen || ps_gen != seen_ps || (still && tn - drawn >= 390) || (aeq_busy() && tn - drawn >= 70)) {
+            seen = se_gen; seen_ps = ps_gen; need = 0; mv = 1;
+            se_show(&v); drawn = now_ms(); at = fl_px(f);
         }
+        else if (sb_active(f) && !sb_fade(fr0, f)) se_show(&v);
         if (se_done) break;
         struct pkt p;
-        int tmo = sw_busy() ? 0 : (ps_busy() || se_busy() || aeq_busy() || now_ms() < toast_until + 40) ? 30 : 400;
-        if (!read_pkt(&p, tmo)) continue;
+        if (!read_pkt(&p, se_moves() || (mv && f->mode) ? 0 : f->mode ? 8 : sb_wait(f, ps_busy() || se_busy() || aeq_busy() ? 30 : 400))) continue;
         need = 1;
         if (!p.down) continue;
-        int sx = p.x, sy = p.y; double ts = now_ms();
-        if (sy >= YB(456) && sp_self >= 0) {                         /* inicio, como open_page */
-            int up = 0; double tw = now_ms();
-            while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); if (sy - cur_y > 12) up = 1; }
-            if (up) { se_frame(u, fr0); if (own_home_gesture(sx, sy, sp_self)) { sp_gone = 1; break; } continue; }
-            while (cur_down && read_pkt(&p, 1000)) {}
-            continue;
-        }
-        const struct se_hit *h = sy >= SE_TOP ? se_find(sx, sy) : 0;
-        int hs = h && (h->kind == SEK_HSLIDE || h->kind == SEK_HSCROLL);
-        if (!(hs && sx > 20 && sx < W - 20)) {                    /* atras desde los bordes */
-            int bk = app_back_gesture(sx, sy);
-            if (bk > 0) break;
-            if (bk < 0) continue;
-        }
+        const int sx = p.x, sy = p.y; const struct se_hit *hp = sy >= SE_TOP ? se_find(sx, sy) : 0;
+        v.at = hp ? *hp : (struct se_hit){ .id = -1, .kind = SEK_TAP };      /* a copy: every frame makes the table again */
+        const int kind = v.at.kind, strip = kind == SEK_HSCROLL, side = strip || kind == SEK_HSLIDE, caught = strip && fl_moving(&se_strip);
+        int r;
+        lt.side = side; lt.back = !(side && sx > 20 && sx < W - 20); lt.press = hp && !caught;
+        if (strip) { fl_press(&se_strip, sx); seq_lit = seq_chip_at(sx); }
+        if ((kind == SEK_VSLIDE || (kind == SEK_2D && sep_near(sx, sy))) && !fl_moving(f) && sy < YB(456)) r = se_grab(&v, sx, sy);
+        else r = ls_touch(&lt, sx, sy);
+        sw_held = 0;
+        if (r == LT_SIDE && strip) { fl_press(&se_strip, cur_x); do { fl_drag(&se_strip, cur_x); se_show(&v); } while (se_finger()); }
+        if (strip) fl_lift(&se_strip);
+        if (r == LT_SIDE && !strip) se_slide(&v, sx, sy);
+        if (r == LT_HOME) { sp_gone = 1; break; }
+        if (r == LT_BACK) break;
+        if (r != LT_TAP || caught) continue;
+        sp_pop = 0;
         if (sy < SE_TOP) {                                       /* barra: atras / boton derecho */
-            while (cur_down && read_pkt(&p, 3000)) {}
             if (sx < 110) break;
             if (u->right && u->right() && sx > W - 130 && u->on_right) u->on_right();
-            if (sp_gone || se_done) break;
-            continue;
         }
-        int mode = 0; float s0 = se_scroll; int ly = sy; double lt = ts;
-        if (h && (h->kind == SEK_VSLIDE || h->kind == SEK_2D)) { mode = 2; u->drag(h, sx, sy, 0); se_frame(u, fr0); present(); }
-        while (cur_down) {
-            if (!read_pkt(&p, 3000)) break;
-            int dx = cur_x - sx, dy = cur_y - sy;
-            if (!mode) {
-                if (hs && abs(dx) > 6 && abs(dx) > abs(dy)) { mode = 2; u->drag(h, sx, sy, 0); }
-                else if (abs(dy) > 8 || (!hs && abs(dx) > 10)) mode = u->content_h ? 1 : 3;
-            }
-            if (mode == 2) { u->drag(h, sx, sy, 1); se_frame(u, fr0); present(); continue; }
-            if (mode == 1) {
-                double t = now_ms(); if (t > lt) { vel = 0.6f * vel + 0.4f * (cur_y - ly) / (float)(t - lt); ly = cur_y; lt = t; }
-                float maxs = u->content_h() - (H - SE_TOP); if (maxs < 0) maxs = 0;
-                se_scroll = s0 - dy; if (se_scroll < 0) se_scroll = 0; if (se_scroll > maxs) se_scroll = maxs;
-                se_frame(u, fr0); present();
-            }
-        }
-        if (mode == 2) { u->drag(h, sx, sy, 2); continue; }
-        if (mode == 1) {                                         /* inercia de iOS */
-            float maxs = u->content_h() - (H - SE_TOP); if (maxs < 0) maxs = 0;
-            if (now_ms() - lt > 60) vel = 0;
-            double tp = now_ms();
-            while (fabsf(vel) > 0.03f) {
-                double t = now_ms(); float dt = (float)(t - tp); tp = t; if (dt > 40) dt = 40;
-                se_scroll -= vel * dt; vel *= powf(0.9975f, dt);
-                if (se_scroll < 0) { se_scroll = 0; vel = 0; } if (se_scroll > maxs) { se_scroll = maxs; vel = 0; }
-                se_frame(u, fr0); present();
-                struct pkt q; if (read_pkt(&q, 0) && q.down) { vel = 0; drain_until_up(); break; }
-            }
-            vel = 0; continue;
-        }
-        if (mode || !h || now_ms() - ts > 700) continue;
-        u->tap(h, sx, sy);
+        else if (hp && now_ms() - lt.t0 <= 700) { if (kind == SEK_TAP) se_show(&v); u->tap(&v.at, sx, sy); }      /* what it opens on top does not find the row lit */
         if (sp_gone || se_done) break;
+        if (sp_pop) { sp_pop = 0; se_forget(); f->hi = u->content_h ? u->content_h() - f->dim : 0; se_view(img_base, &v); fs_transition(img_under, img_base, -1, 0); sb_flash(f); }
+        else sw_awake();
     }
     if (sp_gone) return;
-    se_frame(u, img_under); have_under = 0;
+    se_view(img_under, &v); have_under = 0; sp_pop = 1;          /* the page below shows this one going */
 }
 
 /* ---- ecualizador: acciones */
@@ -810,17 +856,14 @@ static void seq_to_custom(void)                             /* tocar una banda d
 }
 static void seq_drag_fn(const struct se_hit *h, int sx, int sy, int phase)
 {
-    if (h->kind == SEK_HSCROLL) {
-        static float c0; if (phase == 0) c0 = seq_chip_x;
-        seq_chip_x = c0 - (cur_x - sx);
-        return;
-    }
+    (void)sx;
     int i = h->id - SEQ_ID_BAND; if (i < 0 || i > 9) return;
     int p = ps_v[PS_EQPRESET] < 0 || ps_v[PS_EQPRESET] > 9 ? 0 : ps_v[PS_EQPRESET];
     if (phase == 0) { seq_drag = i; seq_dv0f = seq_val(p, i); seq_dv0 = 0; return; }
     if (phase == 2) { seq_drag = -1; if (seq_dv0) seq_send(); return; }
     float pxdb = (seq_py1 - seq_py0) / (2.f * SEQ_DB);
     float v = seq_dv0f - (cur_y - sy) / pxdb;
+    sl_iv = &se_key[h->id]; sl_raw = sw_unit((v + SEQ_DB) / (2.f * SEQ_DB));      /* its knob stays under the finger, between two dB too */
     v = floorf(v + .5f); if (v > SEQ_DB) v = SEQ_DB; if (v < -SEQ_DB) v = -SEQ_DB;
     if (v == floorf(seq_val(p, i) + .5f) && !seq_dv0) return;            /* aun sin cambio: un toque no cambia de estilo */
     if (p) seq_to_custom();                                             /* la primera vez que se mueve: al Personalizado */
@@ -833,7 +876,10 @@ static void seq_tap(const struct se_hit *h, int x, int y)
     (void)y;
     if (h->id == SEQ_ID_ON) { ps_set_now(PS_EQ, !ps_v[PS_EQ]); return; }
     if (h->id == SEQ_ID_CHIPS) {
-        int c = seq_chip_at(x); if (c < 0 || c == ps_v[PS_EQPRESET]) return;
+        int c = seq_chip_at(x); if (c < 0) return;
+        { int x0 = 0, k = 0; for (; SEQ_ORDER[k] != c; k++) x0 += tw_n(tr(O_SEQ[SEQ_ORDER[k]]), 14, -1) + 38;     /* to the middle, with its neighbours in sight */
+          fl_to(&se_strip, x0 + (tw_n(tr(O_SEQ[c]), 14, -1) + 30) / 2.f - (W - 32) / 2.f); }
+        if (c == ps_v[PS_EQPRESET]) return;
         se_set_int(PS_EQPRESET, c);
         if (!ps_v[PS_EQ]) ps_set_now(PS_EQ, 1);             /* elegir un estilo con el ecualizador apagado lo enciende (iOS) */
         return;
@@ -847,15 +893,16 @@ static void seq_reset(void)
     for (int i = 0; i < 10; i++) seq_tab[0][i] = (float)-seq_off[0];
     seq_send();
 }
-static void seq_draw_fn(uint16_t *d) { seq_draw(d, ps_v[PS_EQ], ps_v[PS_EQPRESET]); }
+static void seq_draw_fn(uint16_t *d) { seq_chip_x = fl_px(&se_strip); seq_draw(d, ps_v[PS_EQ], ps_v[PS_EQPRESET]); }
 static void nav_eq(void)
 {
     ps_refresh(); seq_load(); se_unsup = 0; se_touched = 0; seq_drag = -1;
     se_push(SEJ_GETV, "eqbands", 0, 0, -1);
     /* que la ficha del estilo elegido quede a la vista */
-    { int x = 0; for (int k = 0; k < 10 && SEQ_ORDER[k] != ps_v[PS_EQPRESET]; k++) x += tw_n(tr(O_SEQ[SEQ_ORDER[k]]), 14, -1) + 38; seq_chip_x = (float)(x - 60); }
+    { int x = 0; for (int k = 0; k < 10 && SEQ_ORDER[k] != ps_v[PS_EQPRESET]; k++) x += tw_n(tr(O_SEQ[SEQ_ORDER[k]]), 14, -1) + 38;
+      struct fling s = { .dim = W, .hi = seq_chips_w() - (W - 32) }; s.pos = x - 60 > fl_hi(&s) ? fl_hi(&s) : x > 60 ? x - 60 : 0; se_strip = s; }
     static const struct se_ui u = { "Ecualizador", "Sonido", seq_draw_fn, 0, seq_drag_fn, seq_tap, seq_right, seq_reset };
-    se_run(&u);
+    se_run(&u); fl_stop(&se_strip);
 }
 
 /* ---- MSEB: acciones */
@@ -928,6 +975,12 @@ static void nav_mseb(void)
 /* ---- PEQ: acciones */
 static void aeq_open(void);                                  /* autoeq.inc.c (buscar el perfil de AutoEq) */
 static float sep_f0, sep_g0, sep_q0, sep_p0;
+/* the graph is half a screen high: a finger far from every point scrolls the page, it does not pull the nearest one to it */
+static int sep_near(int x, int y)
+{
+    for (int i = 0; i < 10; i++) { float dx = sep_fx(sep.b[i].f) - x, dy = sep_gy(sep.b[i].g) - y; if (dx * dx + dy * dy < 40 * 40) return 1; }
+    return 0;
+}
 static void sep_draw_fn(uint16_t *d) { sep_draw(d, ps_v[PS_PEQON]); }
 static void sep_drag_fn(const struct se_hit *h, int sx, int sy, int phase)
 {
@@ -958,7 +1011,8 @@ static void sep_drag_fn(const struct se_hit *h, int sx, int sy, int phase)
 }
 static void sep_tap(const struct se_hit *h, int x, int y)
 {
-    (void)y; struct sep_band *b = &sep.b[sep_sel];
+    struct sep_band *b = &sep.b[sep_sel];
+    if (h->id == SEP_ID_GRAPH) { sep_drag_fn(h, x, y, 0); sep_drag = -1; return; }     /* the nearest point is the chosen one */
     if (h->id == SEP_ID_ON) { if (ps_v[PS_PEQON] == 0) sep_write(SE_PEQCUR, "none"); ps_set_now(PS_PEQON, !ps_v[PS_PEQON]); return; }
     if (h->id >= SEP_ID_BSEL && h->id < SEP_ID_BSEL + 10) { sep_sel = h->id - SEP_ID_BSEL; return; }
     if (h->id == SEP_ID_BON) { b->on = !b->on; sep_send(); return; }
@@ -995,7 +1049,7 @@ static void sep_tap(const struct se_hit *h, int x, int y)
     }
     if (h->id == SEP_ID_HIBY) { se_done = 1; nav_hiby_peq(); return; }
     if (h->id == SEP_ID_AUTOEQ) {                            /* autoeq.inc.c: vuelve con el perfil puesto (o sin tocar nada) */
-        float sc = se_scroll; aeq_open(); se_scroll = sc; sep_list(); return;
+        aeq_open(); se_done = 0; sep_list(); return;         /* (it closes itself with se_done: this page stays, to see the curve) */
     }
 }
 static void nav_peq(void)

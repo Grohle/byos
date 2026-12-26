@@ -1,0 +1,107 @@
+# The tag editor, the rest of its pages: a text of several lines with the keyboard, add a field (one of the list, one of its own, one cancelled),
+# touch and hold, the name of the file, leaving with changes, the back gesture
+# SIM_FILES needs usr/data/hibymod/archivos/Un disco with songs that have tags (the fourth folder)
+wait 300
+tap 124 74
+wait 900
+tap 160 200
+wait 900
+tap 160 280
+wait 900
+down 160 118
+wait 600
+up
+wait 500
+tap 40 452
+wait 1100
+down 160 420
+move 160 80 60
+up
+wait 1800
+rec 01_letra
+tap 160 108
+wait 1200
+stop
+shot 01_letra
+rec 02_mover
+down 160 130
+move 160 230 90
+up
+wait 1500
+stop
+shot 02_lejos_del_cursor
+tap 160 160
+wait 400
+tap 100 300
+wait 200
+shot 03_escrito
+rec 04_dejarlo
+tap 30 62
+wait 900
+stop
+shot 04_pregunta
+tap 160 378
+wait 1200
+shot 05_formulario
+rec 06_anadir
+tap 160 348
+wait 900
+stop
+shot 06_anadir
+down 160 300
+move 160 150 80
+up
+wait 1500
+shot 06_anadir_mas
+tap 160 440
+wait 1200
+shot 07_nombre_propio
+tap 100 300
+wait 200
+tap 130 300
+wait 200
+tap 200 300
+wait 200
+rec 08_aceptado
+tap 270 424
+wait 2200
+stop
+shot 08_valor
+tap 100 300
+wait 200
+tap 130 300
+wait 200
+rec 09_puesto
+tap 270 424
+wait 1200
+stop
+shot 09_puesto
+down 160 420
+move 160 80 60
+up
+wait 1800
+shot 09_al_final
+rec 10_mantener
+down 160 228
+wait 700
+up
+wait 900
+stop
+shot 10_mantener
+tap 160 436
+wait 700
+tap 160 430
+wait 1200
+shot 11_nombre_archivo
+tap 30 62
+wait 1000
+rec 12_atras
+down 4 300
+move 150 306 160
+up
+wait 900
+stop
+shot 12_pregunta
+tap 160 378
+wait 1200
+shot 13_lista

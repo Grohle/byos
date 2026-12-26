@@ -1,0 +1,29 @@
+# the shell died while it was locked, during a wait: SIM_FILES=tests/fixtures/lock_restart (lock.conf with the code 1234,
+# lock.fails with some seconds left, the mark in /tmp). It comes back locked, the wait goes on, and the code opens it
+wait 300
+shot 01_locked
+down 160 440
+move 160 250 160
+up
+wait 400
+shot 02_the_wait_goes_on
+tap 70 178
+wait 90
+tap 160 178
+wait 90
+tap 250 178
+wait 90
+tap 70 250
+wait 400
+shot 03_still
+wait 17000
+shot 04_over
+tap 70 178
+wait 90
+tap 160 178
+wait 90
+tap 250 178
+wait 90
+tap 70 250
+wait 900
+shot 05_home

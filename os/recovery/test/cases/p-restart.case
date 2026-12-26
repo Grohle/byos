@@ -1,0 +1,15 @@
+# After an install memory can be too fragmented for the player: the only way on is a restart.
+mode progress
+decision restart
+[state]
+battery=83
+[keys]
+feed plan install 1.2.7-alpha.4
+feed step 6
+sleep 300
+feed end restart
+sleep 300
+expect progress restart
+shot 76-progreso-hace-falta-reiniciar
+key play
+shot 97-reiniciando

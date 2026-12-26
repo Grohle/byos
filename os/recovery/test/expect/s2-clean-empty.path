@@ -1,0 +1,14 @@
+main boot
+main hiby
+main kernel
+main repair
+repair verify
+repair clean
+confirm-clean cancel
+repair clean
+main repair
+main kernel
+main hiby
+main boot
+leave-boot -
+= boot

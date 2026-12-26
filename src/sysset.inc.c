@@ -114,7 +114,7 @@ static void *ps_thread(void *arg)
             if (rc == -ENXIO || rc == -ENOEXEC) ps_api = -1;
             if (r.key[0] && (rc == -EPERM || rc == -EAGAIN)) ps_sh[k] = r.val;     /* rechazado: el valor que tiene ahora */
             if (!newer) ps_v[k] = ps_sh[k];
-            if (k != PS_BRIGHT) { ps_err = rc; ps_err_idx = k; }    /* brillo: ya se aplico por sysfs */
+            if (k != PS_BRIGHT && k != PS_VOLMAX && k != PS_VOLWARN) { ps_err = rc; ps_err_idx = k; }    /* brillo: ya se aplico por sysfs; the volume limit: ByOS sets it by itself and tries again */
             lg("ajustes: %s=%d -> %d", ps_def[k].key, j.val, rc);
         }
         /* el reproductor cambia otras opciones por su cuenta (sin pausas <-> fundido) */
@@ -191,13 +191,7 @@ static void *si_thread(void *a)
     (void)a; thread_nice(10);
     static struct sinfo n;
     pthread_mutex_lock(&si_mu); n = si; pthread_mutex_unlock(&si_mu);
-    if (!n.ver[0]) {
-        FILE *f = popen("/usr/bin/hibymod status 2>/dev/null | head -1", "r"); char l[64] = "";
-        if (f) { if (!fgets(l, sizeof l, f)) l[0] = 0; pclose(f); }
-        l[strcspn(l, "\n")] = 0;
-        snprintf(n.ver, sizeof n.ver, "%s", strncmp(l, "hibymod ", 8) ? l : l + 8);
-        if (!n.ver[0]) snprintf(n.ver, sizeof n.ver, "%s", HIBYOS_VERSION);   /* sin "hibymod status": la del binario */
-    }
+    byos_version(n.ver, sizeof n.ver);
     struct statvfs v;
     if (!statvfs("/usr/data/mnt/sd_0", &v) && v.f_blocks) { n.sd_free = (long long)v.f_bavail * v.f_frsize; n.sd_tot = (long long)v.f_blocks * v.f_frsize; } else n.sd_tot = n.sd_free = 0;
     if (!statvfs("/usr/data", &v)) { n.in_free = (long long)v.f_bavail * v.f_frsize; n.in_tot = (long long)v.f_blocks * v.f_frsize; }
@@ -246,66 +240,6 @@ static void ss_open(void)
 {
     ps_start(); ps_load_ini(); ps_list_t = 0; ps_refresh();
     si_refresh(); audio_sync();
-}
-
-/* ------------------------------------------------------------------ alerta de iOS
- * Tarjeta centrada (titulo, mensaje partido en lineas y dos botones), aparece con escala y
- * fundido como en iOS. Devuelve 1 si se pulsa el boton de aceptar. */
-static uint16_t ssa_base[W * H];    /* fondo de la alerta: se devuelve al sistema al cerrarla */
-static int ss_alert_body(const char *title, const char *msg, const char *ok, int destructive);
-static int ss_alert(const char *title, const char *msg, const char *ok, int destructive)
-{
-    int r = ss_alert_body(title, msg, ok, destructive);
-    drop_pages(ssa_base, sizeof ssa_base);
-    return r;
-}
-static int ss_alert_body(const char *title, const char *msg, const char *ok, int destructive)
-{
-    uint16_t *base = ssa_base; memcpy(base, fr0, sizeof ssa_base);
-    const int aw = 270, bh = 44;
-    int th = draw_wrapped(0, 0, 0, aw - 32, title, 17, 0, 22, 0), mh = msg ? draw_wrapped(0, 0, 0, aw - 32, msg, 13, 0, 17, 0) : 0;
-    int ah = 20 + th + (msg ? 4 + mh : 0) + 18 + bh, ax = (W - aw) / 2, ay = (H - ah) / 2;
-    int sel = -1, res = -1;
-    double t0 = now_ms(), tc = 0;
-    struct pkt p; while (read_pkt(&p, 0)) {}
-    while (cur_down && read_pkt(&p, 3000)) {}
-    for (;;) {
-        double t = now_ms();
-        float e = tc ? 1 - (float)ease_out((t - tc) / 160.0 > 1 ? 1 : (t - tc) / 160.0) : (float)ease_out((t - t0) / 220.0 > 1 ? 1 : (t - t0) / 220.0);
-        float sc = tc ? 1 : 1.12f - 0.12f * e;                       /* entra encogiendo hasta 1 */
-        dim_buf(fr0, base, W * H, 32 - (int)(13 * e));
-        /* tarjeta a escala: se dibuja en su sitio y, si sc > 1, crece desde el centro */
-        int w2 = (int)(aw * sc), h2 = (int)(ah * sc), x2 = (W - w2) / 2, y2 = (H - h2) / 2;
-        int al = (int)(250 * e);
-        if (al > 8) {
-            fill_rrect(fr0, x2, y2, w2, h2, 14, rgb(44, 44, 46), al);
-            if (e > 0.6f) {
-                wrap_cw = aw - 32;
-                int y = ay + 20;
-                y += draw_wrapped(fr0, ax + 16, y - 4, aw - 32, title, 17, 0xFFFF, 22, 1);
-                if (msg) { y += 4; draw_wrapped(fr0, ax + 16, y - 3, aw - 32, msg, 13, rgb(235, 235, 245), 17, 1); }
-                wrap_cw = 0;
-                int by = ay + ah - bh;
-                for (int x = ax; x < ax + aw; x++) fr0[by * W + x] = rgb(70, 70, 74);
-                for (int y3 = by; y3 < ay + ah; y3++) fr0[y3 * W + ax + aw / 2] = rgb(70, 70, 74);
-                if (sel >= 0) fill_rrect(fr0, ax + (sel ? aw / 2 + 1 : 0), by + 1, aw / 2 - 1, bh - 1, 0, rgb(64, 64, 68), 255);
-                const char *cn = tr("Cancelar");
-                draw_text(fr0, ax + aw / 4 - tw_n(cn, 17, -1) / 2, by + 28, cn, 17, rgb(10, 132, 255), aw / 2 - 8, 0, H);
-                int ow = tw_n(ok, 17, -1); if (ow > aw / 2 - 8) ow = aw / 2 - 8;
-                draw_text(fr0, ax + 3 * aw / 4 - ow / 2, by + 28, ok, 17, destructive ? rgb(255, 69, 58) : rgb(10, 132, 255), aw / 2 - 8, 0, H);
-            }
-        }
-        present();
-        if (tc && t - tc >= 160) return res == 1;
-        if (tc || t - t0 < 220) continue;
-        if (!read_pkt(&p, 300) || !p.down) continue;
-        int x = p.x, y = p.y, by = ay + ah - bh;
-        if (y >= by && y < ay + ah && x >= ax && x < ax + aw) {
-            sel = x >= ax + aw / 2;
-            while (cur_down && read_pkt(&p, 3000)) {}
-            res = sel; tc = now_ms();
-        } else while (cur_down && read_pkt(&p, 3000)) {}
-    }
 }
 
 /* ------------------------------------------------------------------ valores y acciones */
@@ -427,14 +361,8 @@ static const char *ss_count(int i, int n) { if (!si_ui.lib) return "…"; snprin
 static const char *v_songs(void) { return ss_count(0, si_ui.songs); }
 static const char *v_albums(void) { return ss_count(1, si_ui.albums); }
 static const char *v_artists(void) { return ss_count(2, si_ui.artists); }
-static const char *v_ver(void)   /* la fila ya dice "Version de ByOS": solo el numero */
-{
-    if (!si_ui.ver[0]) return si_ui.ready ? "?" : "…";
-    if (!strncmp(si_ui.ver, "ByOS ", 5)) return si_ui.ver + 5;
-    if (!strncmp(si_ui.ver, "HiByOS ", 7)) return si_ui.ver + 7;      /* firmware from before the rename */
-    return si_ui.ver;
-}
-static const char *v_model(void) { return "HiBy R3 II"; }
+static const char *v_ver(void) { return si_ui.ver[0] ? si_ui.ver : si_ui.ready ? "?" : "…"; }   /* la fila ya dice "Version de ByOS" */
+static const char *v_model(void) { return HM_MODEL_NAME; }
 static const char *v_mem2(void) { if (!si_ui.ready) return "…"; snprintf(ss_buf[3], 64, "%.0f MB", si_ui.mem_kb / 1024.0); return ss_buf[3]; }
 static const char *v_napps(void) { snprintf(ss_buf[4], 64, "%d", si_ui.napps); return si_ui.ready ? ss_buf[4] : "…"; }
 static const char *v_mac(void) { return si_ui.mac[0] ? si_ui.mac : si_ui.ready ? "—" : "…"; }
@@ -784,17 +712,40 @@ static void page_datetime(struct spage *p)
 }
 static void nav_datetime(void) { ps_refresh(); open_page(page_datetime, "General"); }
 
-/* Selector de ruedas (como el de iOS): dia, mes, ano | hora, minuto. Arrastre 1:1, inercia y
- * ajuste suave a la fila; las ruedas giran en bucle salvo el ano. "Guardar" fija el reloj del
- * sistema y el del aparato (hwclock -w --utc, como hace el reproductor). */
+/* Selector de ruedas (como el de iOS): dia, mes, ano | hora, minuto. Cada una es una lista (struct fling) que
+ * al soltarla se para justo en una fila; giran en bucle salvo el ano, que cede en sus extremos. "Guardar"
+ * fija el reloj del sistema y el del aparato (hwclock -w --utc, como hace el reproductor). */
 #define WP_RH 36
 #define WP_CY 262
-struct wheel { int x, w, lo, hi, loop; float pos, vel, tg; int has_tg; };
+struct wheel { int x, w, lo, hi, loop; struct fling f; };          /* f in px: a row is WP_RH of them */
+struct wpick { struct wheel wh[5]; int btn; };
+static void wp_set(struct wheel *w, int v)
+{
+    w->f.lo = w->loop ? -1e6f : 0; w->f.hi = w->loop ? 1e6f : (w->hi - w->lo) * WP_RH; w->f.dim = 6 * WP_RH;
+    v = v < w->lo ? w->lo : v > w->hi ? w->hi : v; w->f.pos = (v - w->lo) * WP_RH;
+}
+/* let go: it dies away exactly on a row (its friction bends a little: a critical spring that starts with the speed
+ * that goes with its distance is a plain exponential); one that reaches its end bounces there on its own */
+static void wp_land(struct fling *f)
+{
+    const float v = f->vel * 1000, to = floorf((f->pos + v / 3.6f) / WP_RH + 0.5f) * WP_RH, d = to - f->pos, k = v * d > 0 ? v / d : 0;
+    if (f->mode == 2 || (f->mode && (to < f->lo || to > fl_hi(f)))) return;
+    fl_spring_to(f, to, k < 2.4f || k > 12 ? 12 : k, f->vel);
+}
+static int wp_step(struct wpick *q)                                 /* 1: some wheel moved */
+{
+    int mv = 0;
+    for (int k = 0; k < 5; k++) {
+        struct fling *f = &q->wh[k].f; mv |= fl_step(f);
+        if (f->mode == 2 && f->end.w < 9 && fabsf(f->end.x - f->end.to) < WP_RH) f->end.w = 14;            /* the last row, firmer: it clicks into place */
+    }
+    return mv;
+}
 static char wp_mon[13][24];          /* nombres cortos de los meses en el idioma actual */
 static int wp_mdays(int m, int y) { static const int d[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 }; return m == 2 && ((y % 4 == 0 && y % 100) || y % 400 == 0) ? 29 : d[(m - 1) % 12]; }
 static int wp_val(const struct wheel *w)
 {
-    int n = w->hi - w->lo + 1, i = (int)floorf(w->pos + 0.5f);
+    int n = w->hi - w->lo + 1, i = (int)floorf(w->f.pos / WP_RH + 0.5f);
     if (w->loop) { i %= n; if (i < 0) i += n; } else { if (i < 0) i = 0; if (i >= n) i = n - 1; }
     return w->lo + i;
 }
@@ -802,17 +753,19 @@ static void wp_draw(uint16_t *d, struct wheel *wh, int nw, int sel_btn)
 {
     for (int i = 0; i < W * H; i++) d[i] = 0;
     fill_rrect(d, 12, WP_CY - WP_RH / 2, W - 24, WP_RH, 8, rgb(44, 44, 46), 255);       /* franja elegida */
+    const int md = wp_mdays(wp_val(&wh[1]), wp_val(&wh[2]));
     for (int k = 0; k < nw; k++) {
-        struct wheel *w = &wh[k]; int n = w->hi - w->lo + 1;
-        int base = (int)floorf(w->pos);
+        struct wheel *w = &wh[k]; int n = w->hi - w->lo + 1; const float pos = w->f.pos / WP_RH;
+        int base = (int)floorf(pos);
         for (int r = base - 4; r <= base + 5; r++) {
-            float off = r - w->pos; float y = WP_CY + off * WP_RH;
+            float off = r - pos; float y = floorf(WP_CY + off * WP_RH + 0.5f);
             if (y < NAVH + 30 + 10 || y > H - 20) continue;
             int i = r; if (w->loop) { i %= n; if (i < 0) i += n; } else if (i < 0 || i >= n) continue;
             int v = w->lo + i; char b[24];
             if (k == 1) snprintf(b, sizeof b, "%s", wp_mon[v][0] ? wp_mon[v] : "?");
             else if (k >= 3) snprintf(b, sizeof b, "%02d", v); else snprintf(b, sizeof b, "%d", v);
             float a = 1 - fabsf(off) * 0.28f; if (a < 0.12f) a = 0.12f;
+            if (k == 0 && v > md) a *= 0.4f;                 /* a day that month does not have */
             int sz = fabsf(off) < 0.5f ? 21 : 19;
             uint16_t c = sp_mix(0, 0xFFFF, a);
             int tw = tw_n(b, sz, -1);
@@ -824,8 +777,8 @@ static void wp_draw(uint16_t *d, struct wheel *wh, int nw, int sel_btn)
     for (int y = WP_CY + 3 * WP_RH; y < H; y++) for (int x = 0; x < W; x++) d[y * W + x] = 0;
     draw_text(d, wh[3].x + wh[3].w - 2, WP_CY + 8, ":", 21, 0xFFFF, 0, 0, H);
     /* barra: Cancelar | titulo | Guardar */
-    memcpy(d, fr1, 30 * W * 2);
-    for (int y = 30; y < NAVH + 30; y++) for (int x = 0; x < W; x++) d[y * W + x] = rgb(12, 12, 13);
+    memcpy(d, fr1, HM_SB_H * W * 2);
+    for (int y = HM_SB_H; y < NAVH + 30; y++) for (int x = 0; x < W; x++) d[y * W + x] = rgb(12, 12, 13);
     for (int x = 0; x < W; x++) d[(NAVH + 29) * W + x] = rgb(38, 38, 40);
     const char *cn = tr("Cancelar"), *sv = tr("Guardar"), *ti = tr("Fecha y hora");
     draw_text(d, 16, 68, cn, 16, sel_btn == 0 ? rgb(10, 80, 160) : rgb(10, 132, 255), 100, 0, H);
@@ -833,8 +786,10 @@ static void wp_draw(uint16_t *d, struct wheel *wh, int nw, int sel_btn)
     draw_text(d, W - 16 - sw, 68, sv, 16, sel_btn == 1 ? rgb(10, 80, 160) : rgb(10, 132, 255), 100, 0, H);
     int tw = tw_n(ti, 17, -1); if (tw > 110) tw = 110;
     draw_text(d, (W - tw) / 2, 68, ti, 17, 0xFFFF, 110, 0, H);
-    draw_toast(d);
 }
+static struct wpick *wp_cur;
+static int wp_anim(void) { for (int k = 0; k < 5; k++) if (wp_cur->wh[k].f.mode) return 1; return 0; }
+static void wp_pressed(void *u, int lit) { struct wpick *q = u; wp_step(q); wp_draw(fr0, q->wh, 5, lit ? q->btn : -1); }
 static void ss_time_picker(void)
 {
     for (int m = 0; m < 12; m++) {                            /* nombres de mes cortos del idioma */
@@ -849,67 +804,34 @@ static void ss_time_picker(void)
         if (best) snprintf(wp_mon[m + 1], sizeof wp_mon[0], "%s", best); else snprintf(wp_mon[m + 1], sizeof wp_mon[0], "%d", m + 1);
     }
     time_t now = time(0); struct tm tm; localtime_r(&now, &tm);
-    struct wheel wh[5] = {
-        { 14, 46, 1, 31, 1, (float)(tm.tm_mday - 1), 0 }, { 60, 92, 1, 12, 1, (float)tm.tm_mon, 0 },
-        { 152, 64, 2024, 2040, 0, (float)(tm.tm_year + 1900 - 2024), 0 },
-        { 226, 40, 0, 23, 1, (float)tm.tm_hour, 0 }, { 268, 40, 0, 59, 1, (float)tm.tm_min, 0 } };
-    if (wh[2].pos < 0) wh[2].pos = 0; if (wh[2].pos > 16) wh[2].pos = 16;
+    struct wpick q = { { { 14, 46, 1, 31, 1 }, { 60, 92, 1, 12, 1 }, { 152, 64, 2024, 2040, 0 }, { 226, 40, 0, 23, 1 }, { 268, 40, 0, 59, 1 } }, -1 };
+    struct wheel *wh = q.wh; wp_cur = &q;
+    wp_set(&wh[0], tm.tm_mday); wp_set(&wh[1], tm.tm_mon + 1); wp_set(&wh[2], tm.tm_year + 1900); wp_set(&wh[3], tm.tm_hour); wp_set(&wh[4], tm.tm_min);
     memcpy(img_under, fr0, HM_FRAME_BYTES); have_under = 0;
     wp_draw(img_base, wh, 5, -1); fs_transition(img_under, img_base, 1, 0);
-    int save = 0, act = -1; double lt = now_ms(); float ly = 0;
+    struct fling bar = { .dim = H };                          /* what is dragged from the top bar: nothing */
+    struct ltouch lt = { .draw = wp_pressed, .u = &q, .anim = wp_anim, .top = NAVH + 30, .self = sp_self, .back = 1 };
+    int save = 0, need = 1;
     for (;;) {
-        /* inercia y ajuste a la fila de las ruedas sueltas */
-        double t = now_ms(); float dt = (float)(t - lt) / 1000.f; lt = t; if (dt > 0.05f) dt = 0.05f;
-        int moving = 0;
-        for (int k = 0; k < 5; k++) {
-            struct wheel *w = &wh[k]; if (k == act) continue;
-            if (fabsf(w->vel) > 0.6f) { w->pos += w->vel * dt; w->vel *= powf(0.06f, dt); moving = 1; }
-            else { float tg = w->has_tg ? w->tg : floorf(w->pos + 0.5f); w->vel = 0; float d = tg - w->pos; if (fabsf(d) > 0.002f) { w->pos += d * (1 - powf(0.0005f, dt)); moving = 1; } else w->pos = tg; }
-            if (!w->loop) { float mx = (float)(w->hi - w->lo); if (w->pos < 0) { w->pos = 0; w->vel = 0; } if (w->pos > mx) { w->pos = mx; w->vel = 0; } }
-        }
-        /* el dia no puede pasar del ultimo del mes */
-        int md = wp_mdays(wp_val(&wh[1]), wp_val(&wh[2]));
-        if (act != 0 && fabsf(wh[0].vel) < 0.6f && wp_val(&wh[0]) > md) { wh[0].pos = (float)(md - 1); }
-        wp_draw(fr0, wh, 5, -1); present();
+        int mv = wp_step(&q), over = wp_val(&wh[0]) - wp_mdays(wp_val(&wh[1]), wp_val(&wh[2]));
+        if (!mv && over > 0) { fl_to(&wh[0].f, wh[0].f.pos - over * WP_RH); continue; }      /* back to the last day of that month */
+        if (mv || need) { wp_draw(fr0, wh, 5, -1); present(); need = 0; }
         struct pkt p;
-        if (!read_pkt(&p, moving || act >= 0 ? 0 : (now_ms() < toast_until + 40 ? 30 : 400))) continue;
-        if (!p.down) continue;
-        int sx = p.x, sy = p.y;
-        if (sy < NAVH + 30) {                                  /* botones de la barra */
-            int b = sx < 110 ? 0 : sx > W - 110 ? 1 : -1;
-            if (b >= 0) { wp_draw(fr0, wh, 5, b); present(); }
-            while (cur_down && read_pkt(&p, 3000)) {}
-            if (b == 0) break;
-            if (b == 1) { save = 1; break; }
-            continue;
+        if (!read_pkt(&p, mv ? 0 : 400)) { need = !mv; continue; }
+        need = 1; if (!p.down) continue;
+        const int sx = p.x, sy = p.y, top = sy < NAVH + 30; int k = 0;
+        while (k < 4 && sx >= wh[k].x + wh[k].w + 4) k++;
+        struct fling *f = &wh[k].f; lt.f = top ? &bar : f;
+        q.btn = !top ? -1 : sx < 110 ? 0 : sx > W - 110 ? 1 : -1; lt.press = q.btn >= 0;
+        int r = ls_touch(&lt, sx, sy);
+        if (r == LT_HOME) { sp_gone = 1; return; }
+        if (!top) wp_land(f);
+        if (r == LT_BACK || (r == LT_TAP && q.btn == 0)) break;
+        if (r == LT_TAP && q.btn == 1) { save = 1; break; }
+        if (r == LT_TAP && !top) {                             /* toque en una fila: girar hasta ella */
+            int n = (int)floorf((sy - WP_CY + WP_RH / 2) / (float)WP_RH);
+            if (n && abs(n) <= 3) fl_to(f, (floorf(f->pos / WP_RH + 0.5f) + n) * WP_RH);
         }
-        if (sy >= YB(456) && sp_self >= 0) {                       /* desde abajo: inicio */
-            int up = 0; double tw = now_ms();
-            while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); if (sy - cur_y > 12) up = 1; }
-            if (up && own_home_gesture(sx, sy, sp_self)) { sp_gone = 1; return; }
-            while (cur_down && read_pkt(&p, 1000)) {}
-            continue;
-        }
-        { int bk = app_back_gesture(sx, sy); if (bk > 0) break; if (bk < 0) continue; }
-        act = -1; for (int k = 0; k < 5; k++) if (sx >= wh[k].x - 4 && sx < wh[k].x + wh[k].w + 4) act = k;
-        if (act < 0) { while (cur_down && read_pkt(&p, 3000)) {} continue; }
-        struct wheel *w = &wh[act]; w->vel = 0; w->has_tg = 0; float p0 = w->pos; ly = (float)sy; double lt2 = now_ms(); float v = 0; int moved = 0;
-        while (cur_down) {
-            int got = read_pkt(&p, 20); while (got && p.down && read_pkt(&p, 0)) {}
-            double t2 = now_ms(); if (t2 > lt2) { v = 0.6f * v + 0.4f * (ly - cur_y) / WP_RH / (float)((t2 - lt2) / 1000.0); ly = (float)cur_y; lt2 = t2; }
-            if (abs(cur_y - sy) > 4) moved = 1;
-            w->pos = p0 + (sy - cur_y) / (float)WP_RH;
-            if (!w->loop) { float mx = (float)(w->hi - w->lo); if (w->pos < -0.4f) w->pos = -0.4f; if (w->pos > mx + 0.4f) w->pos = mx + 0.4f; }
-            wp_draw(fr0, wh, 5, -1); present();
-            if (got && !p.down) break;
-        }
-        if (now_ms() - lt2 > 80) v = 0;
-        if (!moved) {                                          /* toque en una fila: girar hasta ella */
-            int r = (int)floorf((sy - WP_CY + WP_RH / 2) / (float)WP_RH);
-            w->tg = floorf(w->pos + 0.5f) + r; w->has_tg = 1;
-            if (!w->loop) { float mx = (float)(w->hi - w->lo); if (w->tg < 0) w->tg = 0; if (w->tg > mx) w->tg = mx; }
-        } else w->vel = v > 40 ? 40 : v < -40 ? -40 : v;
-        act = -1;
     }
     if (save) {
         struct tm n = { 0 };
@@ -925,8 +847,8 @@ static void ss_time_picker(void)
             toast(tr("Hora guardada"));
         } else toast(tr("No se pudo cambiar la hora"));
     }
-    /* volver: la pagina de debajo la vuelve a dibujar open_page */
-    wp_draw(img_under, wh, 5, -1); have_under = 0;
+    /* volver: la pagina de debajo hace la transicion con esta imagen (sp_uncover) */
+    wp_draw(img_under, wh, 5, -1); have_under = 0; sp_pop = 1;
 }
 
 /* ------------------------------------------------------------------ General y Restablecer */
@@ -1129,7 +1051,7 @@ static void page_general(struct spage *p)
 {
     ss_derive();
     *p = (struct spage){ "General" };
-    p->secs[0] = (struct ssec){ 0, 0, { ROWI("Información", nav_about, 0, 0), ROWI("Actualización de software", nav_ota, 0, 0),
+    p->secs[0] = (struct ssec){ 0, 0, { ROWI("Información", nav_about, 0, 0), ROWI("Actualización de software", nav_ota, v_news, 0),
                                         ROWI("Memoria", nav_memory, 0, 0) }, 3 };
     p->secs[1] = (struct ssec){ 0, 0, { ROWI("Fecha y hora", nav_datetime, 0, 0), ROW("Idioma", R_NAV, 0, 0, 0, nav_lang, v_lang, 0) }, 2 };
     p->secs[2] = (struct ssec){ "APAGADO AUTOMÁTICO", ss_sleep_footer(), {
@@ -1143,14 +1065,18 @@ static void page_general(struct spage *p)
 }
 
 /* ------------------------------------------------------------------ raiz */
+static void buds_settings_open(void); static const char *v_buds(void);   /* buds.inc.c: la pagina Auriculares */
+static void nav_lock(void);                                              /* lock.inc.c: Pantalla de bloqueo */
 static void page_root(struct spage *p)
 {
     *p = (struct spage){ "Ajustes" };
     p->secs[0] = (struct ssec){ 0, 0, { ROWI("Wi-Fi", nav_wifi, v_wifi, IC_WIFI), ROWI("Bluetooth", nav_bt, v_bt, IC_BT),
-                                        ROWI("Streaming", nav_stream, 0, IC_STREAM), ROWI("USB", nav_usb, v_usbmode, IC_USB) }, 4 };
+                                        ROWI("Auriculares", buds_settings_open, v_buds, IC_BUDS),
+                                        ROWI("Streaming", nav_stream, 0, IC_STREAM), ROWI("USB", nav_usb, v_usbmode, IC_USB) }, 5 };
     /* como iOS: conexiones / sistema / personalizacion (lo que era la app "Personalizar") / contenido */
-    p->secs[1] = (struct ssec){ 0, 0, { ROWI("General", nav_general, 0, IC_GENERAL), ROWI("Sonido", nav_sound, 0, IC_SOUND),
-                                        ROWI("Pantalla y brillo", nav_display, 0, IC_DISPLAY), ROWI("Batería y energía", nav_power, 0, IC_BATTERY) }, 4 };
+    p->secs[1] = (struct ssec){ 0, 0, { ROWI("General", nav_general, v_news, IC_GENERAL), ROWI("Sonido", nav_sound, 0, IC_SOUND),
+                                        ROWI("Pantalla y brillo", nav_display, 0, IC_DISPLAY), ROWI("Pantalla de bloqueo", nav_lock, 0, IC_LOCK),
+                                        ROWI("Batería y energía", nav_power, 0, IC_BATTERY) }, 5 };
     p->secs[2] = (struct ssec){ "PERSONALIZACIÓN", 0, { ROWI("Inicio", nav_home, 0, IC_HOME), ROWI("Centro de control", nav_cc, 0, IC_CC),
                                         ROWI("Gestos", nav_gestures, 0, IC_GESTURE), ROWI("Teclado", nav_kb, 0, IC_KB) }, 4 };
     p->secs[3] = (struct ssec){ 0, 0, { ROWI("Biblioteca de música", nav_library, 0, IC_LIBRARY), ROWI("Scrobbling", nav_scrob, v_sc_root, IC_SCROB),

@@ -1,0 +1,17 @@
+# No version installed (a broken install): every version on the card is offered.
+use all
+decision boot
+[state]
+rom=
+rom_verified=0
+[roms]
+1.2.7-alpha.4|ByOS/payload.alpha4|375|8|available
+1.2.7-alpha.3|ByOS/payload|372|7|available
+[keys]
+key down 3
+key play
+expect rom rom:ByOS/payload.alpha4
+shot 59b-rom-sin-instalar
+key next
+key up 3
+key play

@@ -1,0 +1,26 @@
+# the editor on whatever wallpaper lock.conf says: its four tabs
+set play 1
+wait 1200
+set blank 1
+wait 700
+set blank 0
+wait 1000
+down 160 270
+hold 700
+up
+wait 1300
+shot 01_styles
+tap 124 312
+wait 700
+shot 02_color
+tap 199 312
+wait 700
+shot 03_wall
+tap 271 312
+wait 700
+shot 04_more
+rec 05_cancel
+tap 60 30
+wait 1200
+stop
+shot 06_back

@@ -1,0 +1,21 @@
+usb: gadget: configfs: forget the gadget when its directory goes away
+
+gadget_info is freed with android_work possibly pending and with the
+android0 class device still pointing to it, which soft_disconnect and
+state then use.
+---
+--- a/drivers/usb/gadget/configfs.c
++++ b/drivers/usb/gadget/configfs.c
+@@ -420,6 +420,12 @@ static void gadget_info_attr_release(str
+ 	WARN_ON(!list_empty(&gi->cdev.configs));
+ 	WARN_ON(!list_empty(&gi->string_list));
+ 	WARN_ON(!list_empty(&gi->available_func));
++#ifdef CONFIG_USB_CONFIGFS_UEVENT
++	/* the android0 class device outlives the gadget directory */
++	if (dev_get_drvdata(android_device) == gi)
++		dev_set_drvdata(android_device, NULL);
++	cancel_work_sync(&gi->work);
++#endif
+ 	kfree(gi->composite.gadget_driver.function);
+ 	kfree(gi);
+ }

@@ -1,0 +1,44 @@
+# Settings opened straight on a page: from the Control Centre (a control held down: Bluetooth) and from the Batteries widget (the headphones page; needs SIM_FILES with
+# tmp/hibybuds.state). They grow from their place and go back to it
+wait 600
+down 80 4
+move 80 230 240
+up
+wait 900
+rec bluetooth
+down 110 250
+wait 700
+up
+wait 1300
+stop
+shot 01_bluetooth
+rec cerrar
+down 160 476
+move 160 200 180
+up
+wait 1200
+stop
+shot 02_inicio
+tap 53 74
+wait 3200
+tap 160 230
+wait 900
+down 160 476
+move 160 200 180
+up
+wait 1200
+down 40 330
+move 300 330 200
+up
+wait 1200
+shot 03_widgets
+rec auriculares
+tap 90 110
+wait 1500
+stop
+shot 04_auriculares
+rec a_ajustes
+tap 40 62
+wait 1000
+stop
+shot 05_ajustes

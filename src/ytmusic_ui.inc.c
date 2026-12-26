@@ -24,9 +24,11 @@ enum {
 
 static int ym_clip0, ym_clip1;
 static int ym_search_tab;
-static double ym_seg_t0 = -1e9;
+static double ym_seg_t0 = -1e9; static int ym_seg_from;      /* the thumb of the tabs slides from the last one to the new one */
 static int ym_editing;
 static float ym_edit_e;
+static struct fling ym_f[YM_PAGE_MAX];                       /* the scroll of each page of the stack */
+static float ym_seg(int to) { double t = (now_ms() - ym_seg_t0) / 240; return t >= 1 ? to : ym_seg_from + (to - ym_seg_from) * (float)ease_out(t < 0 ? 0 : t); }
 
 static void ym_hit(int x0, int y0, int x1, int y1, int kind, int idx)
 {
@@ -36,6 +38,8 @@ static void ym_hit(int x0, int y0, int x1, int y1, int kind, int idx)
 }
 
 static int ym_bottom(void) { return ym_now.have ? YM_MINI_TOP : H; }
+static int ym_top0(int pg) { return pg == YP_ROOT ? 160 : pg == YP_SEARCH ? 120 : 78; }      /* where the content of a page starts */
+static struct fling *ym_lim(int sp) { int top = ym_top0(ym_navs[sp].page); float dim = (float)(ym_bottom() - top); return ls_ends(&ym_f[sp], 0, ym_navs[sp].ch - dim, dim); }
 static void ym_hline(uint16_t *d, int x0, int x1, int y, uint16_t c) { if (y < 30 || y >= H) return; for (int x = x0 < 0 ? 0 : x0; x < x1 && x < W; x++) d[y * W + x] = c; }
 static void ym_center(uint16_t *d, int cx, int base, const char *s, int size, uint16_t col, int maxw)
 {
@@ -127,7 +131,7 @@ static void ym_cover(uint16_t *d, const struct ym_item *it, int x, int y, int sz
 /* small round "play" badge on the corner of a song card: tapping a song plays, the others open */
 static void ym_play_badge(uint16_t *d, int cx, int cy)
 {
-    if (cy - 12 < 30 || cy + 12 > H) return;
+    if (cy + 12 < 30 || cy - 12 > H) return;
     fill_circle(d, (float)cx, (float)cy, 12, rgb(16, 16, 18), 200);
     fm_glyph_play(d, cx + 1, cy, 5, 0xFFFF);
 }
@@ -186,7 +190,7 @@ static void ym_skeleton_shelf(uint16_t *d, int y, int top, int bottom)
     y += 30;
     for (int r = 0; r < 2; r++) for (int col = 0; col < 3; col++) {
         int cx = 8 + col * 104, cy = y + r * 142;
-        if (cy < top || cy + 134 > bottom) continue;
+        if (cy + 134 <= top || cy >= bottom) continue;
         fill_rrect(d, cx, cy, 96, 96, 96 * 0.17f, c, 255);
         fill_rrect(d, cx, cy + 104, 80, 11, 4, c, 255);
         fill_rrect(d, cx, cy + 121, 54, 9, 4, c, 255);
@@ -296,29 +300,26 @@ static void ym_mini(uint16_t *d)
 }
 
 /* ------------------------------------------------------------------ root (home shelves / relay setup) */
-static int ym_root_hb(float pos)
-{
-    float c = pos < 0 ? 0 : pos > 46 ? 46 : pos;
-    int by = 82 - (int)(c * 16 / 46);
-    return by + 42 + 36;
-}
+/* the search bar: it goes up 16 px as the large title folds; pulled past the top the whole head goes down with the shelves (iOS) */
+static int ym_root_by(void) { int p = fl_px(&ym_f[0]); return p < 0 ? 82 - p : 82 - (p > 46 ? 46 : p) * 16 / 46; }
+static int ym_top(void) { int pg = ym_navs[ym_sp].page; return pg == YP_ROOT ? ym_root_by() + 78 : ym_top0(pg); }      /* end of the page's head */
 
 static void ym_render_root(uint16_t *d)
 {
     struct ym_nav *nav = &ym_navs[0];
-    float pos = nav->pos; if (pos < 0) pos = 0;
-    float c = pos > 46 ? 46 : pos;
-    int by = 82 - (int)(c * 16 / 46);
+    int pos = fl_px(&ym_f[0]), over = pos < 0 ? -pos : 0;
+    float c = pos < 0 ? 0 : pos > 46 ? 46 : pos;
+    int by = ym_root_by();
     int ty = by + 42;
     int hb = ty + 36;
-    int base_y = 160 - (int)pos;
+    int base_y = 160 - pos;
     int bottom = ym_bottom();
     int relay_tab = ym_conf.mode == 1;
     for (int i = 30 * W; i < W * H; i++) d[i] = 0;
     ym_clip0 = hb; ym_clip1 = bottom;
 
     if (relay_tab && !ym_conf.url[0]) {
-        int y = hb + 60;
+        int y = base_y + 60;
         const char *m = ym_svc(YS_RELAY, tr("Configura el relay en Ajustes"));     /* the package says what the relay is for */
         int mh = draw_wrapped(0, 26, y, W - 52, m, 14, 0, 20, 0);
         draw_wrapped(d, 26, y, W - 52, m, 14, rgb(200, 200, 206), 20, 1);
@@ -333,7 +334,7 @@ static void ym_render_root(uint16_t *d)
         ym_skeleton_shelf(d, base_y, hb, bottom);
         nav->ch = 0;
     } else if (ym_home->state == 3) {
-        ym_error_block(d, hb + 90);
+        ym_error_block(d, base_y + 90);
         nav->ch = 0;
     } else {
         int y = base_y, drew_any = 0;
@@ -362,8 +363,8 @@ static void ym_render_root(uint16_t *d)
             y += rows * 142 + 16;
         }
         if (!drew_any) {
-            if (ym_home->state == 2) ym_center(d, W / 2, hb + 86, tr("No hay nada que mostrar"), 15, YMC_GREY, W - 40);
-            else { fm_spinner_at(d, W / 2, hb + 86); }
+            if (ym_home->state == 2) ym_center(d, W / 2, base_y + 86, tr("No hay nada que mostrar"), 15, YMC_GREY, W - 40);
+            else { fm_spinner_at(d, W / 2, base_y + 86); }
         }
         nav->ch = y - base_y + 14; if (nav->ch < 0) nav->ch = 0;
     }
@@ -371,7 +372,7 @@ static void ym_render_root(uint16_t *d)
     /* header on top of the scrolled content */
     for (int yy = 30; yy < hb && yy < H; yy++) memset(d + yy * W, 0, (size_t)W * 2);
     float ta = 1 - c / 22.f; if (ta < 0) ta = 0;
-    int tby = 72 - (int)(c / 2);
+    int tby = 72 - (int)(c / 2) + over;
     if (ta > 0.02f && tby - 22 >= 30) draw_text(d, 16, tby, tr("Música online"), 27, mix565(0xFFFF, 0, (unsigned)(255 * ta)), W - 72, 30, H);
     float ia = (c - 18) / 22.f; if (ia < 0) ia = 0; if (ia > 1) ia = 1;
     if (ia > 0.02f) ym_center(d, W / 2, 54, tr("Música online"), 17, mix565(0xFFFF, 0, (unsigned)(255 * ia)), W - 72);
@@ -386,7 +387,7 @@ static void ym_render_root(uint16_t *d)
      * in plain text) / Relay (optional LAN server) */
     int sx = 16, sw = W - 32, pw = (sw - 4) / 2;
     fill_rrect(d, sx, ty, sw, 30, 9, YMC_FIELD, 255);
-    fill_rrect(d, sx + 2 + (relay_tab ? pw : 0), ty + 2, pw, 26, 7, rgb(99, 99, 104), 255);
+    fill_rrect(d, sx + 2 + (int)(ym_seg(relay_tab) * pw), ty + 2, pw, 26, 7, rgb(99, 99, 104), 255);
     ym_center(d, sx + 2 + pw / 2, ty + 20, ym_svc(YS_SOURCE, ym_prov.name[0] ? ym_prov.name : tr("Música online")), 13, relay_tab ? YMC_GREY : 0xFFFF, pw - 4);
     ym_center(d, sx + 2 + pw + pw / 2, ty + 20, tr("Relay"), 13, relay_tab ? 0xFFFF : YMC_GREY, pw - 4);
     fm_hit(sx + 2, ty - 2, sx + 2 + pw, ty + 32, YH_RTAB, 0);
@@ -401,21 +402,21 @@ static void ym_render_search(uint16_t *d)
     struct ym_nav *nav = &ym_navs[ym_sp];
     int bottom = ym_bottom();
     int top = 120;
-    int y = top - (int)(nav->pos < 0 ? 0 : nav->pos), y0 = y;
+    int y = top - fl_px(&ym_f[ym_sp]), y0 = y;
     for (int i = 30 * W; i < W * H; i++) d[i] = 0;
     ym_clip0 = top; ym_clip1 = bottom;
 
-    if (ym_search.state == 1) { fm_spinner_at(d, W / 2, top + 40); ym_center(d, W / 2, top + 76, tr("Buscando…"), 14, YMC_GREY, W - 40); y = top + 120; }
+    if (ym_search.state == 1) { fm_spinner_at(d, W / 2, y + 40); ym_center(d, W / 2, y + 76, tr("Buscando…"), 14, YMC_GREY, W - 40); y += 120; }
     else if (ym_search.state == 3) {
-        ym_error_block(d, top + 50);
-        y = top + 120;
+        ym_error_block(d, y + 50);
+        y += 120;
     } else if (ym_search.state == 2 && ym_search.items.n == 0) {
-        ym_center(d, W / 2, top + 40, tr("Sin resultados"), 15, YMC_GREY, W - 40); y = top + 100;
+        ym_center(d, W / 2, y + 40, tr("Sin resultados"), 15, YMC_GREY, W - 40); y += 100;
     } else if (ym_search.state == 0) {
         const char *m = ym_search.q[0] ? tr("Escribe al menos dos letras") : tr("Busca canciones, álbumes, artistas y listas");
-        int h = draw_wrapped(0, 32, top + 30, W - 64, m, 14, 0, 20, 0);
-        draw_wrapped(d, 32, top + 30, W - 64, m, 14, YMC_GREY, 20, 1);
-        y = top + 30 + h + 20;
+        int h = draw_wrapped(0, 32, y + 30, W - 64, m, 14, 0, 20, 0);
+        draw_wrapped(d, 32, y + 30, W - 64, m, 14, YMC_GREY, 20, 1);
+        y += 30 + h + 20;
     } else {
         for (int i = 0; i < ym_search.items.n; i++) {
             ym_row(d, y, &ym_search.items.it[i], i, YH_ROW, 64);
@@ -449,7 +450,7 @@ static void ym_render_search(uint16_t *d)
         /* four-way segmented control (Songs / Albums / Artists / Playlists) */
         int sx = 12, sw = W - 24, pw = (sw - 4) / 4;
         fill_rrect(d, sx, YM_TAB_Y, sw, 30, 9, YMC_FIELD, 255);
-        fill_rrect(d, sx + 2 + ym_search_tab * pw, YM_TAB_Y + 2, pw, 26, 7, rgb(99, 99, 104), 255);
+        fill_rrect(d, sx + 2 + (int)(ym_seg(ym_search_tab) * pw), YM_TAB_Y + 2, pw, 26, 7, rgb(99, 99, 104), 255);
         static const char *const TK[4] = { "Canciones", "Álbumes", "Artistas", "Listas" };
         for (int k = 0; k < 4; k++) {
             const char *t = tr(TK[k]);
@@ -483,8 +484,8 @@ static void ym_render_detail(uint16_t *d)
     struct ym_nav *nav = &ym_navs[ym_sp];
     struct ym_detail *det = &nav->det;
     int bottom = ym_bottom();
-    float pos = nav->pos < 0 ? 0 : nav->pos;
-    int y0 = 78 - (int)pos, y = y0;
+    float pos = ym_f[ym_sp].pos;
+    int y0 = 78 - fl_px(&ym_f[ym_sp]), y = y0;
     for (int i = 30 * W; i < W * H; i++) d[i] = 0;
     ym_clip0 = 78; ym_clip1 = bottom;
 
@@ -584,8 +585,8 @@ static void ym_render_setting_row(uint16_t *d, int y, const char *label, const c
 static void ym_render_set(uint16_t *d)
 {
     struct ym_nav *nav = &ym_navs[ym_sp];
-    float pos = nav->pos < 0 ? 0 : nav->pos;
-    int y0 = 78 - (int)pos, y = y0;
+    float pos = ym_f[ym_sp].pos;
+    int y0 = 78 - fl_px(&ym_f[ym_sp]), y = y0;
     for (int i = 30 * W; i < W * H; i++) d[i] = 0;
     ym_clip0 = 78; ym_clip1 = ym_bottom();     /* rows never take taps meant for the mini player */
 
@@ -645,6 +646,6 @@ static void ym_render(void)
 {
     int pg = ym_navs[ym_sp].page;
     ym_render_page(fr0, pg, 1);
-    if (pg == YP_SEARCH && ym_editing) kb_draw(fr0, -1);
+    if (pg == YP_SEARCH && ym_editing) kb_draw(fr0, -1); else sb_draw(fr0, ym_lim(ym_sp), ym_top(), ym_bottom(), 0xFFFF);
     draw_toast(fr0);              /* on every page, over the navigation bar and the keyboard */
 }

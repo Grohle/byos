@@ -2,8 +2,7 @@
  * /usr/data, checks it with the system's tar, restores it into an empty folder, and checks that
  * damaged, cut, tampered or hostile archives are refused before anything is written. Also the
  * name rules (what may be restored), secrets on/off and the pruning of automatic copies. A backup
- * made before the Headphones app was removed (tests/fixtures/backup/with_headphones.tar, written by
- * that older code) must still restore, without its data/hibymod/buds entries.
+ * written by an older version (tests/fixtures/backup/with_headphones.tar, from ByOS 1.2.6) restores too.
  *   bash tests/backup_test.sh */
 #define _GNU_SOURCE
 #include <ctype.h>
@@ -50,12 +49,19 @@ static int tar_has(const char *bak, const char *name)
     return !system(cmd);
 }
 
+#define LOCK_SALT "00112233445566778899aabbccddeeff"
+#define LOCK_HASH "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+#define LOCK_CONF(on, code) "# ByOS lock screen\non " on "\ngrace 60\nclock_h 200\nwall /usr/data/mnt/sd_0/A photo.jpg\n" code "end 1\n"
 static void fill_root(void)
 {
     if (system("rm -rf " T " && mkdir -p " T "/root " T "/sd")) {}
     put("hibymod/shell/launcher.conf", "# launcher de hibymod\nlayout 2\norder 3\ncc v2 npwide wifi bt\n");
     put("hibymod/shell/keyboard.conf", "kb 3\n");
     put("hibymod/shell/hibyshell", "BINARY");                          /* not a setting: never */
+    put("hibymod/shell/lock.conf", LOCK_CONF("1", "code 4 9000 " LOCK_SALT " " LOCK_HASH "\n"));     /* the lock screen: without its code */
+    put("hibymod/shell/lock.fails", "fail 7\nuntil 99\n");           /* never */
+    put("hibymod/shell/lock_wall.raw", "PICTURE");
+    put("hibymod/appdata/byos-lockscreen/lock.conf", "stale\n");      /* what an older ByOS leaves when it restores one: not twice in the archive */
     put("hibymod/power.conf", "mode 1\n");
     put("hibymod/store_repos.conf", "https://example.org/repo.json\n");
     put("hibymod/mseb_presets.txt", "Warm\t80\t1,2,3,4,5,6,7,8,9,10\n");
@@ -66,7 +72,7 @@ static void fill_root(void)
     put("hibymod/appdata/radio/stations.tsv", "Radio 3\thttp://x\n");
     put("hibymod/appdata/radio/stations.tsv.tmp", "half\n");          /* junk */
     put("hibymod/appdata/podcasts/cache/big.json", "cache\n");         /* cache: never */
-    put("hibymod/buds/shell.conf", "anc 1\n");                         /* the removed Headphones app: an updated player may still have its folder; never in a new backup */
+    put("hibymod/buds/shell.conf", "anc 1\n");
     put("hibymod/buds/hibybudsd.log", "log\n");                        /* junk */
     put("peq/Truthear Hexa.peq", "Preamp: -3 dB\nFilter 1: ON PK Fc 100 Hz Gain 2 dB Q 1\n");
     put("hibymod/scrobble.conf", "lfm_sk=SECRET\nlfm_on=1\n");          /* secret */
@@ -94,8 +100,6 @@ static void test_names(void)
     CHECK(bak_allowed("hibymod/scrobble.conf") & BAKI_SECRET, "scrobble secret");
     CHECK(bak_allowed("hibymod/appdata/freemusic/pw_1") & BAKI_SECRET, "pw secret");
     CHECK(!(bak_allowed("hibymod/appdata/freemusic/sources.tsv") & BAKI_SECRET), "sources not secret");
-    CHECK(bak_allowed("hibymod/buds/known.txt") & BAKI_GONE, "the old headphones folder: accepted, marked as gone");
-    CHECK(!(bak_allowed("hibymod/appdata/podcasts/subs.tsv") & BAKI_GONE) && !(bak_allowed("hibymod/shell/launcher.conf") & BAKI_GONE), "a live path marked as gone");
 }
 
 /* a hand-made archive with a correct manifest, to see the name rules hold on restore */
@@ -112,6 +116,39 @@ static void evil(const char *path, const char *ename, int with_info)
     n += snprintf(man + n, sizeof man - n, "f %zu %08x %s\n", strlen(body), (unsigned)bak_crc(0, body, strlen(body)), ename);
     bak_tar_head(f, "MANIFEST", n, 0); bak_wall(f, man, n); bak_tar_pad(f, n);
     static const char z[1024]; bak_wall(f, z, sizeof z); close(f);
+}
+
+/* the lock screen: its look travels, a code never comes with it, the player's own stays */
+static char *lock_now(void) { return slurp(BAK_ROOT "/hibymod/shell/lock.conf", 0); }
+static void test_lock(const char *path)
+{
+    static const char in[] = LOCK_CONF("1", "");
+    char cmd[600]; snprintf(cmd, sizeof cmd, "tar xOf '%s' data/" BAK_LOCK "/lock.conf > " T "/lock.txt", path);
+    CHECK(!system(cmd), "the lock screen is not in the backup"); char *t = slurp(T "/lock.txt", 0);
+    CHECK(t && !strcmp(t, in), "in the archive: %s", t ? t : "nothing"); free(t);
+    CHECK(tar_has(path, "data/" BAK_LOCK "/lock_wall.raw"), "its picture"); snprintf(cmd, sizeof cmd, "tar tf '%s' | grep -q 'lock.fails\\|shell/lock'", path); CHECK(system(cmd), "the wrong codes, or a path that older versions refuse");
+    snprintf(cmd, sizeof cmd, "grep -qa '" LOCK_HASH "\\|" LOCK_SALT "' '%s'", path); CHECK(system(cmd), "the hash of the code is in the archive");
+
+    if (system("rm -rf " T "/root && mkdir -p " T "/root")) {}          /* an empty player */
+    CHECK(bak_restore(path), "restore: %s", bak_err); t = lock_now(); CHECK(t && !strcmp(t, in), "on an empty player: %s", t ? t : "nothing"); free(t);
+    t = slurp(BAK_ROOT "/hibymod/shell/lock_wall.raw", 0); CHECK(t && !strcmp(t, "PICTURE"), "its picture back"); free(t);
+    CHECK(!exists("hibymod/appdata/byos-lockscreen") && !exists("hibymod/shell/lock.fails"), "written where it does not belong");
+
+    put("hibymod/shell/lock.conf", LOCK_CONF("0", "code 6 5000 " LOCK_HASH " x\n")); put("hibymod/shell/lock.fails", "fail 5\nuntil 99\n");     /* a player with its own code */
+    CHECK(bak_restore(path), "restore: %s", bak_err); t = lock_now(); CHECK(t && strstr(t, "\ncode 6 5000 " LOCK_HASH " x\nend 1\n") && strstr(t, "\non 1\ncode") && strstr(t, "clock_h 200\n"), "the player's code: %s", t ? t : "nothing"); free(t);
+    CHECK(exists("hibymod/shell/lock.fails"), "the waits go on: a restore is not a way round them");
+    put("hibymod/shell/lock.conf", "on 1\ncode 6 5000 a b\n"); bak_restore(path); t = lock_now(); CHECK(t && !strcmp(t, in), "a damaged one is no lock (lk_load): %s", t ? t : "nothing"); free(t);
+
+    static const struct { const char *what, *text; int same; } bad[] = {      /* made by hand; same: the player's stays as it was */
+        { "with a code", "on 1\n \tcode 4 9000 a b\ncode\t4 9000 a b\ncodex 1\nend 1\ncode 4 9000 a b\n", 0 }, { "cut", "on 1\nclock_h 9", 1 }, { "empty", "", 1 }, { "no end of line", "on 1\nend 1", 0 } };
+    for (unsigned i = 0; i < sizeof bad / sizeof *bad; i++) {
+        put("hibymod/shell/lock.conf", LOCK_CONF("1", "")); int f = open(T "/hand.tar", O_WRONLY | O_CREAT | O_TRUNC, 0644); size_t n = strlen(bad[i].text);
+        bak_tar_head(f, "data/" BAK_LOCK "/lock.conf", (long long)n, 0); bak_wall(f, bad[i].text, n); bak_tar_pad(f, (long long)n);
+        bak_tar_head(f, "data/" BAK_LOCK "/other", 3, 0); bak_wall(f, "abc", 3); bak_tar_pad(f, 3); static const char z[1024]; bak_wall(f, z, sizeof z); close(f);
+        CHECK(bak_restore(T "/hand.tar"), "%s: %s", bad[i].what, bak_err); t = lock_now(); CHECK(t && !strstr(t, "code ") && !strstr(t, "code\t") && strlen(t) > 6 && !strcmp(t + strlen(t) - 6, "end 1\n") && (strcmp(t, in) == 0) == bad[i].same, "%s: %s", bad[i].what, t ? t : "nothing"); free(t);
+        CHECK(!exists("hibymod/appdata/byos-lockscreen"), "%s: another name was written", bad[i].what);
+    }
+    if (system("rm -rf " T "/root && cp -r " T "/orig " T "/root")) {}
 }
 
 int main(void)
@@ -143,7 +180,6 @@ int main(void)
     CHECK(!tar_has(path, "data/hibymod/shell/hibyshell"), "binary included");
     CHECK(!tar_has(path, "data/hibymod/scrobble.conf") && !tar_has(path, "data/hibymod/spotify/token.conf") && !tar_has(path, "data/hibymod/appdata/freemusic/pw_1234abcd") && !tar_has(path, "data/hibymod/appdata/freemusic/jamendo_client_id"), "secrets without asking");
     CHECK(!tar_has(path, "data/hibymod/appdata/radio/stations.tsv.tmp") && !tar_has(path, "data/hibymod/buds/hibybudsd.log") && !tar_has(path, "data/hibymod/appdata/podcasts/cache/big.json"), "junk included");
-    CHECK(!tar_has(path, "data/hibymod/buds/shell.conf"), "the removed headphones folder included");
     CHECK(!tar_has(path, "data/hibymod/appdata/books/huge.bin"), "big file included");
     CHECK(!tar_has(path, "data/hibymod/appdata/radio/link"), "symlink included");
     CHECK(bak_read_info(name, &in) && !strcmp(in.version, "ByOS 1.2.0") && in.secrets == 0, "info");
@@ -157,17 +193,18 @@ int main(void)
     CHECK(set_calls == 1 && strstr(set_got, "gain 1"), "settings hook");
     const char *same_files[] = { "hibymod/shell/launcher.conf", "hibymod/shell/keyboard.conf", "hibymod/power.conf", "hibymod/store_repos.conf",
         "hibymod/mseb_presets.txt", "hibymod/appdata/freemusic/sources.tsv", "hibymod/appdata/podcasts/subs.tsv", "hibymod/appdata/radio/stations.tsv",
-        "peq/Truthear Hexa.peq", "hibymod/shell/wall_custom.raw" };
+        "hibymod/buds/shell.conf", "peq/Truthear Hexa.peq", "hibymod/shell/wall_custom.raw" };
     for (unsigned i = 0; i < sizeof same_files / sizeof *same_files; i++) {
         char a[400], b[400]; snprintf(a, sizeof a, T "/orig/%s", same_files[i]); snprintf(b, sizeof b, BAK_ROOT "/%s", same_files[i]);
         CHECK(same(a, b), "restored %s differs", same_files[i]);
     }
-    CHECK(!exists("hibymod/scrobble.conf") && !exists("hibymod/shell/hibyshell") && !exists("hibymod/buds"), "restored more than it should");
+    CHECK(!exists("hibymod/scrobble.conf") && !exists("hibymod/shell/hibyshell"), "restored more than it should");
     { DIR *d = opendir(BAK_ROOT "/hibymod/shell"); struct dirent *e; while (d && (e = readdir(d))) CHECK(!strstr(e->d_name, ".bktmp") && !strstr(e->d_name, ".baktmp"), "temp left: %s", e->d_name); if (d) closedir(d); }
     if (system("rm -rf " T "/root && cp -r " T "/orig " T "/root")) {}
 
-    /* a backup from before the Headphones app was removed: accepted whole, its headphones entries
-     * skipped, everything else written */
+    test_lock(path);
+
+    /* a backup of ByOS 1.2.6, with the headphones' devices and preferences: everything comes back */
     {
         const char *old = "tests/fixtures/backup/with_headphones.tar";
         CHECK(tar_has(old, "data/hibymod/buds/shell.conf") && tar_has(old, "data/hibymod/buds/known.txt"), "%s is not a backup with the headphones folder", old);
@@ -178,12 +215,12 @@ int main(void)
         CHECK(set_calls == 1 && strstr(set_got, "gain 1"), "old backup: settings hook");
         const char *came[] = { "hibymod/shell/launcher.conf", "hibymod/shell/keyboard.conf", "hibymod/power.conf", "hibymod/store_repos.conf", "hibymod/mseb_presets.txt",
             "hibymod/appdata/freemusic/sources.tsv", "hibymod/appdata/podcasts/subs.tsv", "hibymod/appdata/radio/stations.tsv", "peq/Truthear Hexa.peq",
-            "hibymod/scrobble.conf", "hibymod/spotify/token.conf" };
+            "hibymod/buds/shell.conf", "hibymod/scrobble.conf", "hibymod/spotify/token.conf" };
         for (unsigned i = 0; i < sizeof came / sizeof *came; i++) {
             char a[400], b[400]; snprintf(a, sizeof a, T "/orig/%s", came[i]); snprintf(b, sizeof b, BAK_ROOT "/%s", came[i]);
             CHECK(same(a, b), "old backup: %s differs", came[i]);
         }
-        CHECK(!exists("hibymod/buds"), "old backup: the headphones folder was written");
+        CHECK(exists("hibymod/buds/known.txt"), "old backup: the known headphones were not written");
         if (system("rm -rf " T "/root && cp -r " T "/orig " T "/root")) {}
     }
 

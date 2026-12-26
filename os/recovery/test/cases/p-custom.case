@@ -1,0 +1,22 @@
+# A step list that recovery.sh brings itself, in both languages, with a note under the bar.
+mode progress
+decision menu
+[state]
+battery=83
+[prog]
+title Preparando la tarjeta|Preparing the card
+add Creando las carpetas|Creating the folders
+add Copiando la lista de huellas|Copying the hash list
+step 1
+[keys]
+sleep 300
+expect progress -
+shot 75-progreso-propio
+feed note 12 de 40 ficheros|12 of 40 files
+feed step 2
+sleep 300
+shot 75b-progreso-propio-nota
+feed end ok Tarjeta preparada.|Card ready.
+sleep 300
+expect progress back
+key play

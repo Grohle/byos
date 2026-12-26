@@ -346,8 +346,13 @@ static void np_read_meta(const char *path, struct np_meta *m)
         snprintf(m->title, sizeof m->title, "%s", b);
         char *d = strrchr(m->title, '.'); if (d) *d = 0;
     }
-    if (!m->album[0] || !m->artist[0]) {          /* .../Artista/Album/pista */
-        char tmp[400]; snprintf(tmp, sizeof tmp, "%s", path);
+    if (strstr(path, "/ByOS/cache/")) {            /* ByOS's own files: a station's recording is named after it, and their folders are no artist and no album */
+        if (!m->artist[0] && strstr(path, "/ByOS/cache/radio/")) snprintf(m->artist, sizeof m->artist, "Radio");
+        return;
+    }
+    if (!m->album[0] || !m->artist[0]) {          /* .../Artista/Album/pista: only the folders inside the card */
+        const char *mp = strstr(path, "/mnt/"), *in = mp ? strchr(mp + 5, '/') : 0;
+        char tmp[400]; snprintf(tmp, sizeof tmp, "%s", in ? in : path);
         char *s1 = strrchr(tmp, '/'); if (s1) *s1 = 0;
         char *s2 = s1 ? strrchr(tmp, '/') : 0;
         if (s2 && !m->album[0]) snprintf(m->album, sizeof m->album, "%s", s2 + 1);

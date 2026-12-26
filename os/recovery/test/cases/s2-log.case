@@ -1,0 +1,26 @@
+# The log lines that recovery.sh and the trial of a kernel write, all of them translated.
+use all
+use card
+decision action savelog
+[log]
+2026-12-26 02:10:44 [34.90] trial of k4-r4: ok (31 modules, swap 49148 kB)
+2026-12-26 02:10:09 [5.90] trial of k4-r4: starting it for 3 minutes
+2026-12-26 02:10:08 [5.80] recovery: trial of k4-r4: ready
+2026-12-26 02:09:40 [5.40] recovery: opened (key)
+2026-12-26 02:08:00 [90.10] recovery: usual kernel: k4-r2 -> k4-r3
+2026-12-26 02:07:00 [80.10] recovery: ByOS 1.2.8 installed
+2026-12-26 02:06:30 [50.10] recovery: installing ByOS 1.2.8 (now 1.2.7)
+2026-12-26 02:06:00 [40.10] recovery: verify: ByOS 1.2.7 is as on the card (368 files)
+2026-12-26 02:05:00 [30.10] recovery: compressed memory: 32 MB from the next start
+2026-12-26 02:04:00 [5.10] recovery: opened (auto)
+2026-12-26 02:03:00 [5.10] recovery: the player was switched off or restarted with the menu open (1)
+2026-12-26 02:02:00 [5.10] recovery: nobody chose (timeout)
+2026-12-26 02:01:00 [5.10] recovery: failure counters set to zero
+2026-12-26 02:00:30 [5.10] recovery: ByOS 1.2.6 not installed (code 1)
+2026-12-26 02:00:10 [5.10] trial of k4-r1: failed (12 modules, swap 0 kB)
+[keys]
+key down 6
+key play
+expect log savelog
+shot 16b-registro-del-recovery
+key play

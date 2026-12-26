@@ -1,0 +1,16 @@
+usb: gadget: f_fs: drop the second put at umount
+
+ffs_data_closed() already ends with ffs_data_put(). A mount holds a single
+reference, so the first put frees ffs_data and the second one decrements
+a counter in freed memory.
+---
+--- a/drivers/usb/gadget/function/f_fs.c
++++ b/drivers/usb/gadget/function/f_fs.c
+@@ -1333,7 +1333,6 @@ ffs_fs_kill_sb(struct super_block *sb)
+ 	if (sb->s_fs_info) {
+ 		ffs_release_dev(sb->s_fs_info);
+ 		ffs_data_closed(sb->s_fs_info);
+-		ffs_data_put(sb->s_fs_info);
+ 	}
+ }
+ 

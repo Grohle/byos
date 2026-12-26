@@ -22,7 +22,6 @@ enum { ACT_TAP, ACT_PLANE, ACT_STREAM, ACT_FILES, ACT_SETTINGS, ACT_STORE, ACT_E
        ACT_WIRELESS, ACT_RADIO, ACT_SOON, ACT_DAC, ACT_PODCASTS };
 struct hpk_info;
 /* definidas en launcher_touch.inc.c (definiciones provisionales de C, mismo objeto) */
-static double toast_until;
 static uint16_t img_app[W * H], img_base[W * H];
 struct lapp {
     const char *id, *label; int act, ax, ay;
@@ -36,7 +35,8 @@ static struct lapp apps[40] = {
     /* Ajustes lo tiene TODO (Wi-Fi, Bluetooth, USB y la personalizacion son paginas suyas).
      * Los antiguos iconos "Inalambrico" y "Personalizar" ya no existen ("wireless" vale como alias
      * de "settings": ver app_by_id). El codigo de Inalambrico sigue: es la pagina Wi-Fi/Bluetooth
-     * de Ajustes (wireless_sub). "dac" vuelve a ser una app (15-12): dacamp.inc.c. */
+     * de Ajustes (wireless_sub). "dac" vuelve a ser una app (15-12): dacamp.inc.c.
+     * Los auriculares tampoco son una app desde la 1.2.8: Ajustes > Auriculares (buds.inc.c). */
     { "settings",   "Ajustes",       ACT_SETTINGS, 202, 425 },
     { "radio",      "Radio",         ACT_RADIO,    0,   0 },   /* emisoras por internet (Radio Browser + propias) */
     { "books",      "Libros",        ACT_BOOKS,  117,  74 },   /* lector propio (TXT/EPUB) */
@@ -62,12 +62,41 @@ static struct {
     int labels, dots, dockbg, dim;   /* nombres de las apps, puntos de pagina, fondo del dock, oscurecer el fondo */
 } L;
 
+/* estado de interaccion que afecta al dibujo */
+static struct {
+    int pressed_app;           /* app pulsada (oscurecida), -1 ninguna */
+    float scroll;              /* desplazamiento horizontal en px (pagina * W) */
+    int edit;                  /* modo edicion (temblor) */
+    int drag_app, drag_x, drag_y, drag_slot_page, drag_slot, drag_dock;  /* arrastre (x, y: el centro del icono) */
+    int lift_app;              /* held down: it has come up from the screen, its menu opens if the finger leaves now */
+    int hidden_app;            /* opening, open or closing: what is seen of it is its window. Every picture of the home but the one on the panel is without its icon */
+} V = { -1, 0, 0, -1, 0, 0, -1, -1, -1, -1, -1 };
+
+/* ---- the icons in motion. Every icon has a place (its cell in the strip of pages, or its slot of the dock)
+ * and three springs: how far it still is from that place, and its size. Moving an app only changes the places:
+ * each icon starts from where it is seen and springs to its new one, and the order can change again half way.
+ * They move only in the home on the panel (launcher_present); in any other picture of it (the start of an
+ * app's zoom, the mirror) they are where they belong. */
+enum { HZ_NONE, HZ_PAGE, HZ_DOCK, HZ_FREE };       /* px is given in the strip of pages, or on the screen */
+static struct hicon { struct spr x, y, k; float px, py; int zone; } hi[40];
+static int hi_live, hi_busy;                       /* this picture is the one on the panel; something still moves */
+static struct spr hi_jig = { 0, 0, 0, 14, 1 };     /* how much the icons tremble, 0..1 */
+static struct spr hi_dock;                         /* width of the dock */
+static struct { struct spr s; int on; } hs;        /* the pages on their way after a swipe */
+static int home_anim(void) { return V.edit || hi_busy || hs.on; }
+/* the next picture of the home starts from rest: something else was on the screen meanwhile */
+static void hi_reset(void)
+{
+    for (int a = 0; a < 40; a++) hi[a].zone = HZ_NONE;
+    hi_dock.w = 0; hi_busy = 0; hi_jig.x = hi_jig.to = hi_jig.v = 0;
+    if (hs.on) { hs.on = 0; V.scroll = hs.s.to; }
+}
+
 /* version del orden oficial de las apps: un launcher.conf de una version anterior se reordena
  * UNA vez al orden oficial (las apps instaladas desde Apps se quedan al final, en su orden) */
 #define LCONF_ORDER 3
 static int launcher_enabled = 1, cur_page;
 static uint16_t wall[W * H];
-static struct sprite dock_glass;
 static int sz_idx(void) { return L.icon <= 48 ? 0 : L.icon >= 64 ? 2 : 1; }
 
 /* app_find: id exacto (lo que hay en launcher.conf). app_by_id: ademas el id de la app que
@@ -91,8 +120,9 @@ static int app_sys_removable(int a)
 }
 static int app_removable(int a) { return a >= 0 && a < NAPPS && (apps[a].act == ACT_EXT || app_sys_removable(a)); }
 /* pagina en la que se abre Ajustes la proxima vez (la pone el Centro de control y se consume
- * en launch_app): 0 raiz, 1 USB, 2 Wi-Fi y Bluetooth, 3 personalizacion (icono "Personalizar") */
-enum { SET_ROOT, SET_USB, SET_WIRELESS, SET_PERS, SET_POWER, SET_SOUND, SET_DISPLAY, SET_CCPAGE };
+ * en launch_app): 0 raiz, 1 USB, 2 Wi-Fi y Bluetooth, 3 personalizacion (icono "Personalizar"),
+ * SET_BUDS: Auriculares (aviso de conexion, control de ruido y widget Baterias); SET_OTA: Actualización de software */
+enum { SET_ROOT, SET_USB, SET_WIRELESS, SET_PERS, SET_POWER, SET_SOUND, SET_DISPLAY, SET_CCPAGE, SET_BUDS, SET_OTA };
 static int settings_start;
 
 static int per_page(void);
@@ -109,12 +139,15 @@ static void lconf_compact(void)
         L.page[p][L.pn[p]++] = all[i];
     }
 }
-/* fuera del inicio lo desinstalado, y sin paginas vacias */
+/* fuera del inicio lo desinstalado, y sin paginas vacias (lo que se ve no salta: las paginas siguientes corren un sitio) */
 static void lconf_drop_empty_pages(void)
 {
     for (int p = 0; p < L.npages; p++) if (!L.pn[p] && L.npages > 1) {
         for (int q = p; q < L.npages - 1; q++) { L.pn[q] = L.pn[q + 1]; memcpy(L.page[q], L.page[q + 1], sizeof L.page[q]); }
-        L.npages--; p--;
+        L.npages--;
+        for (int a = 0; a < 40; a++) if (hi[a].zone == HZ_PAGE && hi[a].px >= (p + 1) * W) hi[a].px -= W;
+        if (cur_page > p) { cur_page--; V.scroll -= W; if (hs.on) { hs.s.x -= W; hs.s.to -= W; } }
+        p--;
     }
 }
 static void lconf_strip_removed(void)
@@ -262,7 +295,7 @@ static void lconf_load0(void)
     kb_cfg_layout = kb_layout_for(ui_lang); kb_cfg_layouts = 0;
     FILE *f = fopen(LCONF, "r");
     if (!f) { kb_cfg_layouts = 1 << kb_cfg_layout | 1 << LANG_EN; return; }
-    char line[512]; int pages = 0, seen[40] = {0}, got_dock = 0, layout2 = 0, got_kb = 0, order = 0;
+    char line[512]; int pages = 0, seen[40] = {0}, got_dock = 0, layout2 = 0, got_kb = 0, order = 0, hp_app = 0;
     int npn[MAXPAGES] = {0}, np[MAXPAGES][MAXAPPS], nd = 0, dk[4];
     while (fgets(line, sizeof line, f)) {
         char *t = strtok(line, " \t\r\n");
@@ -282,19 +315,22 @@ static void lconf_load0(void)
         else if (!strcmp(t, "look")) { char *a = strtok(0, " \t\r\n"), *b = strtok(0, " \t\r\n"), *c = strtok(0, " \t\r\n"), *d = strtok(0, " \t\r\n");
             if (a && b && c && d) { L.labels = atoi(a) != 0; L.dots = atoi(b) != 0; L.dockbg = atoi(c) != 0; L.dim = atoi(d) != 0; } }
         /* widgets, cc, removed, dock, page: un id que ya no existe (app, control o widget retirado,
-         * p.ej. "headphones" o "noise") se descarta y el fichero se guarda sin el en este arranque */
+         * p.ej. la app "headphones") se descarta y el fichero se guarda sin el en este arranque */
         else if (!strcmp(t, "widgets")) { if (wg_conf_line(strtok(0, "\r\n"))) lconf_order_migrated = 1; }
         else if (!strcmp(t, "cc")) { if (cc_conf_line(strtok(0, "\r\n"))) lconf_order_migrated = 1; }
         else if (!strcmp(t, "gesture")) { char *k = strtok(0, " \t\r\n"); char *v = strtok(0, " \t\r\n"); gestures_conf_line(k, v); }
         else if (!strcmp(t, "wall")) { char *v = strtok(0, "\r\n"); if (v && strcmp(v, "-")) snprintf(L.wall, sizeof L.wall, "%s", v); }
-        else if (!strcmp(t, "removed")) { while ((t = strtok(0, " \t\r\n"))) { int a = app_find(t); if (a < 0) lconf_order_migrated = 1; if (app_sys_removable(a)) app_removed[a] = 1; } }
-        else if (!strcmp(t, "dock")) { got_dock = 1; while ((t = strtok(0, " \t\r\n"))) { int a = app_find(t); if (a < 0) lconf_order_migrated = 1; if (a >= 0 && !seen[a] && nd < 4) { dk[nd++] = a; seen[a] = 1; } } }
+        else if (!strcmp(t, "removed")) { while ((t = strtok(0, " \t\r\n"))) { int a = app_find(t); if (a < 0) { lconf_order_migrated = 1; hp_app |= !strcmp(t, "headphones"); } if (app_sys_removable(a)) app_removed[a] = 1; } }
+        else if (!strcmp(t, "dock")) { got_dock = 1; while ((t = strtok(0, " \t\r\n"))) { int a = app_find(t); if (a < 0) { lconf_order_migrated = 1; hp_app |= !strcmp(t, "headphones"); } if (a >= 0 && !seen[a] && nd < 4) { dk[nd++] = a; seen[a] = 1; } } }
         else if (!strcmp(t, "page") && pages < MAXPAGES) {
-            while ((t = strtok(0, " \t\r\n"))) { int a = app_find(t); if (a < 0) lconf_order_migrated = 1; /* app que ya no existe (p.ej. "wireless"): guardar sin ella */ if (a >= 0 && !seen[a] && npn[pages] < MAXAPPS) { np[pages][npn[pages]++] = a; seen[a] = 1; } }
+            while ((t = strtok(0, " \t\r\n"))) { int a = app_find(t); if (a < 0) { lconf_order_migrated = 1; hp_app |= !strcmp(t, "headphones"); } /* app que ya no existe (p.ej. "wireless"): guardar sin ella */ if (a >= 0 && !seen[a] && npn[pages] < MAXAPPS) { np[pages][npn[pages]++] = a; seen[a] = 1; } }
             if (npn[pages]) pages++;
         }
     }
     fclose(f);
+    /* hasta la 1.2.6 todo launcher.conf nombra la app "headphones"; el de la 1.2.7, que la quito con su
+     * control de ruido, no: a ese se le devuelve el control (cc.inc.c) */
+    if (!hp_app && cc_noise_back()) lconf_order_migrated = 1;
     if (!got_kb) kb_cfg_layout = kb_layout_for(ui_lang);
     /* sin "kbs" (instalacion nueva o conf anterior): el del idioma, el ingles y el que estaba elegido */
     if (!kb_cfg_layouts) kb_cfg_layouts = 1 << kb_layout_for(ui_lang) | 1 << LANG_EN | 1 << kb_cfg_layout;
@@ -461,124 +497,23 @@ static void fill_rrect(uint16_t *dst, int x0, int y0, int w, int h, float r, uin
     }
 }
 
-/* ---- esquina continua de iOS (la curva de los iconos: theme/launcher_icons.js, squircle())
- * Perfil para un radio r: g[k] = y de la curva en x = k / 4 px, medido desde el vertice de la
- * esquina y solo en la rama "plana" (x >= y; la otra es su simetrica). SQ_OUT = fuera. */
-#define SQ_N 208
-#define SQ_OUT 1e6f
-static void sq_profile(float r, float *g)
-{
-    static const float C[3][6] = { { 1.08849323f, 0, .86840689f, .02196619f, .63149399f, .07491100f },
-                                   { .37282392f, .16905732f, .16905732f, .37282392f, .07491100f, .63149399f },
-                                   { .02196619f, .86840689f, 0, 1.08849323f, 0, 1.52866483f } };
-    for (int k = 0; k < SQ_N; k++) g[k] = SQ_OUT;
-    float x0 = 1.52866483f * r, px = x0, py = 0;
-    for (int k = 0; k < SQ_N; k++) if (k / 4.f >= x0) g[k] = 0;      /* tramo recto */
-    for (int c = 0; c < 3; c++) {
-        float ax = px, ay = py;
-        for (int i = 1; i <= 48; i++) {
-            float t = i / 48.f, m = 1 - t;
-            float x = m * m * m * ax + 3 * m * m * t * C[c][0] * r + 3 * m * t * t * C[c][2] * r + t * t * t * C[c][4] * r;
-            float y = m * m * m * ay + 3 * m * m * t * C[c][1] * r + 3 * m * t * t * C[c][3] * r + t * t * t * C[c][5] * r;
-            if (px >= py && px > x) {                          /* x baja: se rellena [x, px] */
-                for (int k = (int)ceilf(x * 4); k <= (int)floorf(px * 4); k++)
-                    if (k >= 0 && k < SQ_N) g[k] = py + (y - py) * (px - k / 4.f) / (px - x);
-            }
-            px = x; py = y;
-        }
-    }
-}
-/* (x, y) relativo a un rectangulo w x h de esquinas continuas con perfil g (extension ext) */
-static int sq_in(float x, float y, float w, float h, const float *g, float ext)
-{
-    if (x < 0 || y < 0 || x > w || y > h) return 0;
-    float cx = x < w - x ? x : w - x, cy = y < h - y ? y : h - y;
-    float u = cx > cy ? cx : cy, v = cx > cy ? cy : cx;
-    if (u >= ext) return 1;
-    float f = u * 4; int k = (int)f; f -= k;
-    if (k + 1 >= SQ_N) return 1;
-    if (g[k] >= SQ_OUT || g[k + 1] >= SQ_OUT) return 0;
-    return v >= g[k] + (g[k + 1] - g[k]) * f;
-}
-
-/* Cristal del dock = fondo desenfocado + velo claro (dock_base, una vez por fondo) recortado a
- * la forma (dock_shape: una vez por numero de iconos y tamano de icono). La forma mide lo que
- * ocupan los iconos mas el margen, centrada en el sprite de DOCK_W x DOCK_H; su radio es el del
- * icono mas el margen (concentrico) y la curva, la misma esquina continua que los iconos, con
- * un filo claro de ~1.3 px algo mas vivo arriba que abajo. */
-static uint16_t dock_base[DOCK_W * DOCK_H];
+/* ---- the dock and the buttons of the edit mode: Liquid Glass (glass.inc.c) over the wallpaper, blurred once
+ * per wallpaper. The dock hugs its icons and its corner is concentric with theirs. */
 static int wg_page_enabled(void);            /* widgets.inc.c: la pagina de widgets existe */
-static int dock_sh_n = -1, dock_sh_icon;
-static void dock_shape(int n)
+#define HB_Y0 20                             /* rows of the buttons (they come in from there) */
+#define HB_H 52
+static uint16_t dock_src[W * DOCK_H], hbtn_src[W * HB_H];
+static void home_glass(void)
 {
-    if (n == dock_sh_n && L.icon == dock_sh_icon && dock_glass.rgb) return;
-    int w = DOCK_W, h = DOCK_H;
-    if (!dock_glass.rgb) { dock_glass.rgb = malloc(w * h * 2); dock_glass.a = malloc(w * h); }
-    dock_glass.w = w; dock_glass.h = h;
-    dock_sh_n = n; dock_sh_icon = L.icon;
-    memset(dock_glass.a, 0, w * h);
-    int sw = dock_width(n); if (sw <= 0) return;
-    float x0 = (w - sw) / 2.f, in = 1.3f;
-    float r = L.icon * 0.2237f + dock_pad();                  /* concentrico con el icono */
-    float rmax = (h / 2.f) / 1.52866483f; if (r > rmax) r = rmax;   /* la curva cabe en media altura */
-    static float g0[SQ_N], g1[SQ_N];
-    sq_profile(r, g0); sq_profile(r - in, g1);
-    float e0 = 1.52866483f * r, e1 = 1.52866483f * (r - in);
-    for (int y = 0; y < h; y++) {
-        int kk = 86 - 34 * y / (h - 1);                       /* filo: mas luz arriba */
-        for (int x = (int)x0; x < (int)(x0 + sw + .999f) && x < w; x++) {
-            int i = y * w + x; uint16_t p = dock_base[i];
-            float lx = x - x0, cx = lx < sw - 1 - lx ? lx : sw - 1 - lx; int cy = y < h - 1 - y ? y : h - 1 - y;
-            int no = 16, ni = 16;
-            if (cx < 3 || cy < 3 || (cx < e0 + 1 && cy < e0 + 1)) {      /* borde o esquina: 4x4 muestras */
-                no = ni = 0;
-                for (int sy = 0; sy < 4; sy++) for (int sx = 0; sx < 4; sx++) {
-                    float fx = lx + (sx + .5f) / 4, fy = y + (sy + .5f) / 4;
-                    if (!sq_in(fx, fy, sw, h, g0, e0)) continue;
-                    no++; ni += sq_in(fx - in, fy - in, sw - 2 * in, h - 2 * in, g1, e1);
-                }
-            }
-            if (!no) continue;
-            if (no > ni) {
-                int k = kk * (no - ni) / no;
-                int cr = (p >> 11) * 255 / 31, cg = ((p >> 5) & 63) * 255 / 63, cb = (p & 31) * 255 / 31;
-                p = rgb(cr + (255 - cr) * k / 255, cg + (255 - cg) * k / 255, cb + (255 - cb) * k / 255);
-            }
-            dock_glass.rgb[i] = p; dock_glass.a[i] = (uint8_t)(255 * no / 16);
-        }
-    }
+    glass_blur_v(wall, dock_src - DOCK_Y * W, 256, 256, DOCK_Y, DOCK_Y + DOCK_H, 56, 40);
+    glass_blur_v(wall, hbtn_src - HB_Y0 * W, 236, 256, HB_Y0, HB_Y0 + HB_H, 66, 44);
 }
-static void build_dock_glass(void)
+static void dock_draw(uint16_t *dst, float width, int dx)
 {
-    int w = DOCK_W, h = DOCK_H;
-    static int acc[3][DOCK_W * DOCK_H];
-    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
-        uint16_t p = wall[(DOCK_Y + y) * W + DOCK_X + x];
-        acc[0][y * w + x] = (p >> 11) << 3; acc[1][y * w + x] = ((p >> 5) & 63) << 2; acc[2][y * w + x] = (p & 31) << 3;
-    }
-    static int tmp[DOCK_W * DOCK_H];
-    const int R = 7;
-    for (int pass = 0; pass < 2; pass++) for (int c = 0; c < 3; c++) {
-        for (int y = 0; y < h; y++) { int s = 0, n = 0;   /* horizontal */
-            for (int x = -R; x < w; x++) {
-                if (x + R < w) { s += acc[c][y * w + x + R]; n++; }
-                if (x - R - 1 >= 0) { s -= acc[c][y * w + x - R - 1]; n--; }
-                if (x >= 0) tmp[y * w + x] = s / n;
-            } }
-        for (int x = 0; x < w; x++) { int s = 0, n = 0;    /* vertical */
-            for (int y = -R; y < h; y++) {
-                if (y + R < h) { s += tmp[(y + R) * w + x]; n++; }
-                if (y - R - 1 >= 0) { s -= tmp[(y - R - 1) * w + x]; n--; }
-                if (y >= 0) acc[c][y * w + x] = s / n;
-            } }
-    }
-    for (int i = 0; i < w * h; i++) {
-        int r = acc[0][i] + (255 - acc[0][i]) * 22 / 100, g = acc[1][i] + (255 - acc[1][i]) * 22 / 100, b = acc[2][i] + (255 - acc[2][i]) * 22 / 100;
-        dock_base[i] = rgb(r, g, b);
-    }
-    drop_pages(acc, sizeof acc); drop_pages(tmp, sizeof tmp);   /* 390 KB de trabajo: fuera */
-    int n = dock_sh_n < 0 ? L.dn : dock_sh_n;
-    dock_sh_n = -1; dock_shape(n);                            /* fondo nuevo: se recorta otra vez */
+    static const struct glass g = { 0, 0, 128, 10, 14, 0, 0 };          /* the veil is in dock_src */
+    int w = (int)(width / 2 + .5f) * 2; if (w < 16) return;
+    float r = L.icon * 0.2237f + dock_pad();                  /* concentrico con el icono */
+    glass_pane(dst, dock_src - DOCK_Y * W - dx, (W - w) / 2 + dx, DOCK_Y, w, DOCK_H, r, &g, 255, 0, H);
 }
 
 static int wall_gen;                 /* cambia con cada fondo cargado (widgets: cristal precalculado) */
@@ -589,14 +524,14 @@ static int load_wall(void)
     int f = L.wall[0] ? open(p, O_RDONLY) : -1;
     int def = f < 0;
     if (f < 0) f = open(ASSETS "/wall.raw", O_RDONLY);
-    if (f < 0) { for (int i = 0; i < W * H; i++) wall[i] = rgb(40, 30, 90); build_dock_glass(); return 0; }
+    if (f < 0) { for (int i = 0; i < W * H; i++) wall[i] = rgb(40, 30, 90); home_glass(); return 0; }
     ssize_t n = read(f, wall, sizeof wall); close(f);
     /* el fondo de serie trae en las filas 0-29 (detras de la barra de estado) una COPIA de las
      * 30-59: en un degradado se veia un corte en la fila 30. Reflejadas (29 = 30, 28 = 31...)
      * el degradado sigue sin salto. */
     if (def) for (int y = 0; y < HM_SB_H; y++) memcpy(wall + y * W, wall + (2 * HM_SB_H - 1 - y) * W, W * 2);
     if (L.dim) dim_buf(wall, wall, W * H, 21);   /* "Oscurecer fondo" (~65 %) */
-    build_dock_glass();
+    home_glass();
     mirror_dirty = 1; edit_bg_ok = 0;
     return n == (ssize_t)sizeof wall;
 }
@@ -634,81 +569,147 @@ static int load_icons(void)
     return 1;
 }
 
-/* estado de interaccion que afecta al dibujo */
-static struct {
-    int pressed_app;           /* app pulsada (oscurecida), -1 ninguna */
-    float scroll;              /* desplazamiento horizontal en px (pagina * W) */
-    int edit;                  /* modo edicion (temblor) */
-    int drag_app, drag_x, drag_y, drag_slot_page, drag_slot, drag_dock;  /* arrastre */
-} V = { -1, 0, 0, -1, 0, 0, -1, -1, -1 };
-
 static struct sprite pill_done, pill_cfg;
-static void draw_pill(uint16_t *dst, int x, int y, const struct sprite *lbl, int w)
+static void draw_pill(uint16_t *dst, int x, int y, const struct sprite *lbl, int w, int alpha)
 {
-    fill_rrect(dst, x, y, w, 30, 15, rgb(255, 255, 255), 64);
-    blit(dst, lbl, x + (w - lbl->w) / 2, y + (30 - lbl->h) / 2, 32, 255);
+    static const struct glass g = { 0, 0, 140, 7, 9, 0, 0 };
+    glass_pane(dst, hbtn_src - HB_Y0 * W, x, y, w, 30, 15, &g, alpha, 0, H);
+    blit(dst, lbl, x + (w - lbl->w) / 2, y + (30 - lbl->h) / 2, 32, alpha);
 }
 
-/* posicion de una app en la pagina p al dibujar (con hueco del arrastre) */
-/* Icono girado "ang" radianes alrededor de su centro, con muestreo bilineal en coma fija
- * (bordes suaves, sin saltos de pixel): el temblor del modo edicion de iOS. */
-static void blit_rotated(uint16_t *dst, const struct sprite *s, int x0, int y0, float ang, int alpha)
+/* a sprite turned ang radians and k times its size, its centre at (cx, cy): bilinear, with smooth edges and no
+ * jumps from pixel to pixel. Inside, an icon is opaque: four samples at a time, packed; only its rim is slow. */
+static void blit_xy(uint16_t *dst, const struct sprite *s, float cx, float cy, float ang, float kx, float ky, int alpha, int dim)
 {
-    if (!s || !s->w) return;
-    int w = s->w, h = s->h, pad = 3;
-    float c = cosf(ang), sn = sinf(ang), cx = w / 2.f, cy = h / 2.f;
-    int fc = (int)(c * 65536), fs = (int)(sn * 65536);
-    for (int dy = -pad; dy < h + pad; dy++) {
-        int yy = y0 + dy; if (yy < 0 || yy >= H) continue;
-        uint16_t *row = dst + yy * W;
-        float ry = dy + .5f - cy;
-        /* coordenadas de origen en 16.16 para el primer pixel de la fila */
-        float rx0 = -pad + .5f - cx;
-        int sx = (int)((rx0 * c + ry * sn + cx - .5f) * 65536), sy = (int)((-rx0 * sn + ry * c + cy - .5f) * 65536);
-        for (int dx = -pad; dx < w + pad; dx++, sx += fc, sy -= fs) {
-            int xx = x0 + dx; if (xx < 0 || xx >= W) continue;
-            int ix = sx >> 16, iy = sy >> 16;
-            if (ix < -1 || iy < -1 || ix >= w || iy >= h) continue;
-            unsigned fx = (sx >> 8) & 255, fy = (sy >> 8) & 255;
-            unsigned acc_a = 0, ar = 0, ag = 0, ab = 0;
-            for (int k = 0; k < 4; k++) {
-                int px = ix + (k & 1), py = iy + (k >> 1);
-                unsigned wgt = ((k & 1) ? fx : 256 - fx) * ((k >> 1) ? fy : 256 - fy);   /* 0..65536 */
-                if (px < 0 || py < 0 || px >= w || py >= h || !wgt) continue;
-                unsigned a = s->a[py * w + px] * wgt >> 8;                            /* 0..65280 */
-                if (!a) continue;
-                uint16_t p = s->rgb[py * w + px];
-                acc_a += a; ar += (p >> 11) * a; ag += ((p >> 5) & 63) * a; ab += (p & 31) * a;
+    float k = kx > ky ? kx : ky;
+    if (!s || !s->w || kx < .02f || ky < .02f || alpha <= 2) return;
+    int w = s->w, h = s->h; float co = cosf(ang), si = sinf(ang);
+    float ex = (fabsf(co) * w + fabsf(si) * h) * k / 2 + 1, ey = (fabsf(si) * w + fabsf(co) * h) * k / 2 + 1;
+    int x0 = (int)floorf(cx - ex), x1 = (int)ceilf(cx + ex), y0 = (int)floorf(cy - ey), y1 = (int)ceilf(cy + ey);
+    if (x0 < 0) x0 = 0; if (x1 > W) x1 = W; if (y0 < 0) y0 = 0; if (y1 > H) y1 = H;
+    if (x0 >= x1) return;
+    int fc = (int)(co / kx * 65536), fs = (int)(si / ky * 65536);
+    for (int y = y0; y < y1; y++) {
+        uint16_t *row = dst + y * W; float rx = x0 + .5f - cx, ry = y + .5f - cy;
+        int u = (int)(((rx * co + ry * si) / kx + w / 2.f - .5f) * 65536), v = (int)(((ry * co - rx * si) / ky + h / 2.f - .5f) * 65536);
+        for (int x = x0; x < x1; x++, u += fc, v -= fs) {
+            int iu = u >> 16, iv = v >> 16;
+            if (iu < -1 || iv < -1 || iu >= w || iv >= h) continue;
+            uint16_t col; unsigned a;
+            if (iu >= 0 && iv >= 0 && iu + 1 < w && iv + 1 < h) {
+                int i = iv * w + iu; const uint8_t *m = s->a + i;
+                if ((m[0] & m[1] & m[w] & m[w + 1]) == 255) {
+                    const uint16_t *q = s->rgb + i; uint32_t wx = u >> 11 & 31, wy = v >> 11 & 31;
+                    uint32_t p0 = PX_X(q[0]), p1 = PX_X(q[1]), q0 = PX_X(q[w]), q1 = PX_X(q[w + 1]);
+                    p0 = (p0 + ((p1 - p0) * wx >> 5)) & PX_A; q0 = (q0 + ((q1 - q0) * wx >> 5)) & PX_A;
+                    p0 = (p0 + ((q0 - p0) * wy >> 5)) & PX_A; col = (uint16_t)(p0 | p0 >> 16);
+                    if (dim < 32) col = dim565(col, dim);
+                    row[x] = alpha >= 250 ? col : mix565(col, row[x], (unsigned)alpha);
+                    continue;
+                }
+                if (!(m[0] | m[1] | m[w] | m[w + 1])) continue;
             }
-            if (!acc_a) continue;
-            unsigned aa = (acc_a >> 8) * alpha / 255; if (aa > 255) aa = 255;
-            uint16_t col = (uint16_t)((ar / acc_a) << 11 | (ag / acc_a) << 5 | (ab / acc_a));
-            unsigned d = row[xx], na = 255 - aa;
-            row[xx] = aa >= 252 ? col : (uint16_t)((((col >> 11) * aa + (d >> 11) * na) / 255) << 11 | (((((col >> 5) & 63) * aa + ((d >> 5) & 63) * na) / 255) << 5) | (((col & 31) * aa + (d & 31) * na) / 255));
+            unsigned fx = u >> 8 & 255, fy = v >> 8 & 255, sa = 0, sr = 0, sg = 0, sb = 0;
+            for (int j = 0; j < 4; j++) {
+                int px = iu + (j & 1), py = iv + (j >> 1);
+                unsigned wg = ((j & 1) ? fx : 256 - fx) * ((j >> 1) ? fy : 256 - fy);         /* 0..65536 */
+                if (px < 0 || py < 0 || px >= w || py >= h || !wg) continue;
+                unsigned b = s->a[py * w + px] * wg >> 8; if (!b) continue;                   /* 0..65280 */
+                uint16_t p = s->rgb[py * w + px]; sa += b; sr += (p >> 11) * b; sg += (p >> 5 & 63) * b; sb += (p & 31) * b;
+            }
+            if (!sa || !(a = (sa >> 8) * (unsigned)alpha / 255)) continue;
+            col = (uint16_t)((sr / sa) << 11 | (sg / sa) << 5 | (sb / sa)); if (dim < 32) col = dim565(col, dim);
+            row[x] = a >= 252 ? col : mix565(col, row[x], a);
         }
     }
 }
 
-/* modo de dibujo del launcher: 0 todo, 1 sin iconos (fondo del modo edicion), 2 solo iconos */
-static int rl_mode;
-static void draw_app_at(uint16_t *dst, int a, int x, int y, int show_label, double t)
+static void blit_xf(uint16_t *dst, const struct sprite *s, float cx, float cy, float ang, float k, int alpha, int dim) { blit_xy(dst, s, cx, cy, ang, k, k, alpha, dim); }
+
+/* app a belongs at (x, y): what is left to get there is up to its springs. A dragged icon goes with the finger */
+static float hi_sx(int zone, float px) { return zone == HZ_PAGE ? px - V.scroll : px; }
+static struct { int a; float dx, dy, k, vx, vy, vk; double t; } hi_land = { -1, 0, 0, 0, 0, 0, 0, 0 };   /* the window that has just landed in icon a: how far, how big and how fast it was (win_home) */
+static struct hicon *hi_put(int a, int zone, float x, float y)
 {
-    const struct sprite *ic = &apps[a].icon[sz_idx()];
-    if (rl_mode == 1) {
-        if (show_label && L.labels && apps[a].lbl.w && a != V.drag_app) { const struct sprite *l = &apps[a].lbl; blit(dst, l, x + (L.icon - l->w) / 2, y + L.icon + 3, 32, 255); }
-        return;
+    struct hicon *h = &hi[a];
+    if (h->zone == HZ_NONE) {
+        h->x = h->y = spr_make(0, 0, .44f, .70f); h->k = spr_make(1, 1, .36f, .58f);
+        if (hi_land.a == a) {
+            if (now_ms() - hi_land.t < 300) { h->x.x = hi_land.dx; h->x.v = hi_land.vx; h->y.x = hi_land.dy; h->y.v = hi_land.vy; h->k.x = hi_land.k; h->k.v = hi_land.vk; hi_busy = 1; }
+            hi_land.a = -1;
+        }
     }
-    int k = (a == V.pressed_app) ? 22 : 32;
-    int alpha = (a == V.drag_app) ? 64 : 255;
-    if (V.edit && a != V.drag_app) {
-        /* temblor de iOS: giro senoidal de +-1,5 grados (periodo ~0,26 s), desfasado por icono */
-        float ang = (1.5f / (L.icon / 2.f)) * sinf((float)(t / 260.0 * 6.2831853) + a * 1.9f);   /* +-1,5 px en el borde, como los widgets */
-        blit_rotated(dst, ic, x, y, ang, alpha);
-    } else blit(dst, ic, x, y, k, alpha);
-    if (rl_mode != 2 && show_label && L.labels && apps[a].lbl.w && alpha == 255) {
-        const struct sprite *l = &apps[a].lbl;
-        blit(dst, l, x + (L.icon - l->w) / 2, y + L.icon + 3, 32, 255);
+    else if (h->zone != zone || (zone != HZ_FREE && (h->px != x || h->py != y))) { h->x.x += hi_sx(h->zone, h->px) - hi_sx(zone, x); h->y.x += h->py - y; hi_busy = 1; }
+    h->zone = zone; h->px = x; h->py = y;
+    return h;
+}
+static void hi_step(double t)
+{
+    static double last; float dt = t - last > 0 && t - last < 100 ? (float)(t - last) / 1000 : 0.0226f; last = t;      /* the first one after a rest: one frame of the panel */
+    int b = 0;
+    hi_jig.to = V.edit ? 1 : 0; b |= spr_tick(&hi_jig, dt, .01f);
+    for (int a = 0; a < NAPPS; a++) {
+        struct hicon *h = &hi[a]; if (!h->zone) continue;
+        h->k.to = a == V.drag_app ? 1.16f : a == V.lift_app ? 1.13f : 1;
+        b |= spr_tick(&h->x, dt, .3f) | spr_tick(&h->y, dt, .3f) | spr_tick(&h->k, dt, .003f);
     }
+    if (hi_dock.w > 0) b |= spr_tick(&hi_dock, dt, .3f);
+    if (hs.on) { hs.on = spr_tick(&hs.s, dt, .4f); V.scroll = hs.s.x; b = 1; }
+    hi_busy = b;
+}
+/* the tremble of iOS: a small turn and a smaller hop, every icon at its own pace */
+static void hi_tremble(int a, double t, float *ang, float *dy)
+{
+    double T = 230 + a * 47 % 61, U = 163 + a * 29 % 41;
+    *ang = .037f * sinf((float)(fmod(t + a * 131, T) / T) * 6.2831853f); *dy = .8f * sinf((float)(fmod(t + a * 71, U) / U) * 6.2831853f);
+}
+static int app_badge(int a);                 /* what the red circle of an app says (0: none) */
+static int hi_plain;                         /* without badges: the mirror of the home */
+static void draw_badge(uint16_t *dst, float cx, float cy, float k, int n)
+{
+    char b[8]; snprintf(b, sizeof b, "%d", n > 99 ? 99 : n);
+    fill_circle(dst, cx, cy, 9.6f * k, rgb(255, 59, 48), 255);
+    draw_text(dst, (int)(cx - tw_n(b, 14, -1) / 2.f + .5f), (int)(cy + 5.5f), b, 14, 0xFFFF, 0, 0, H);
+}
+/* the round "-" of an app that can be uninstalled */
+static void draw_minus(uint16_t *dst, float cx, float cy, float k, int alpha)
+{
+    fill_circle(dst, cx, cy, 9.4f * k, rgb(226, 226, 232), alpha * 236 / 255);
+    fill_rrect(dst, (int)(cx - 4.5f * k + .5f), (int)(cy - k + .5f), (int)(9 * k + .5f), 2, 1, rgb(40, 40, 46), alpha);
+}
+
+/* modo de dibujo del launcher: 0 todo, 1 sin iconos (fondo mientras se mueven), 2 solo iconos */
+static int rl_mode;
+/* an icon with its label and its badges, its corner at (x, y) */
+static void draw_app_at(uint16_t *dst, int a, float x, float y, int show_label, double t)
+{
+    const struct hicon *h = hi_live ? &hi[a] : 0;
+    float k = 1, ang = 0, hop = 0, c = L.icon / 2.f; int gone = !hi_live && a == V.hidden_app;
+    if (h) {
+        x += h->x.x; y += h->y.x; k = h->k.x;
+        if (hi_jig.x > 0) { hi_tremble(a, t, &ang, &hop); float u = hi_jig.x * (k > 1 ? 1 - (k - 1) * 9 : 1); if (u < 0) u = 0; ang *= u; hop *= u; }
+    }
+    if (x < -L.icon - 40 || x > W + 40) return;
+    float cx = x + c, cy = y + c + hop;
+    if (k > 1.004f) {                                         /* up from the screen: its shadow */
+        int w = (int)(L.icon * k); float u = (k - 1) / .16f; if (u > 1.2f) u = 1.2f;
+        glass_shadow(dst, (int)(cx - w / 2.f), (int)(cy - w / 2.f), w, w, w * .2237f, (int)(8 + 9 * u), (int)(13 * u), 0, H);
+    }
+    if (show_label && L.labels && apps[a].lbl.w) {
+        const struct sprite *l = &apps[a].lbl; int al = k > 1 ? (int)(255 * (1 - (k - 1) * 9)) : 255;
+        if (al > 0) blit(dst, l, (int)floorf(x + .5f) + (L.icon - l->w) / 2, (int)floorf(y + .5f) + L.icon + 3, 32, al);
+    }
+    if (gone) return;
+    const struct sprite *ic = &apps[a].icon[sz_idx()]; int dim = a == V.pressed_app ? 22 : 32;
+    if (k != 1 || ang != 0 || hop != 0 || (h && (h->x.x != 0 || h->y.x != 0))) {
+        float kk = k;
+        if (k > 1.02f && sz_idx() < 2 && apps[a].icon[2].w) { kk = k * L.icon / apps[a].icon[2].w; ic = &apps[a].icon[2]; }   /* bigger than itself: from the big picture */
+        blit_xf(dst, ic, cx, cy, ang, kk, 255, dim);
+    } else blit(dst, ic, (int)x, (int)y, dim, 255);
+    float co = cosf(ang), si = sinf(ang), e = (c - 3) * k;    /* the corners, turned with the icon */
+    int n = hi_plain ? 0 : app_badge(a);
+    if (n) draw_badge(dst, cx + e * co + e * si, cy + e * si - e * co, k, n);
+    if (h && hi_jig.x > .02f && a != V.drag_app && app_removable(a)) draw_minus(dst, cx - e * co + e * si, cy - e * si - e * co, hi_jig.x > 1 ? 1 : hi_jig.x, 255);
 }
 
 /* barra de estado transparente (ver render_launcher) sobre el fondo, filas 0-29 */
@@ -727,10 +728,22 @@ static const uint16_t *sb_source(void)
     if (black * 100 >= n * 80) { memcpy(sb_good, fr1, sizeof sb_good); sb_good_ok = 1; return fr1; }
     return sb_good_ok ? sb_good : fr1;
 }
+static int sb_noclock;                                       /* 1: without its little clock (the lock screen has the big one: lock_ui.inc.c) */
+/* t: the player's bar. The clock is what comes first from the left, up to the first wide gap */
+static void sb_clock_off(uint16_t *t)
+{
+    for (int x = 0, last = -1; x < W / 2; x++) {
+        int on = 0; for (int y = 4; y < HM_SB_H - 2 && !on; y++) on = (t[y * W + x] >> 5 & 63) > 12;
+        if (on) last = x;
+        else if (last >= 0 && x - last >= 12) { for (int y = 0; y < HM_SB_H; y++) memset(t + y * W, 0, (size_t)(last + 3) * 2); return; }
+    }
+}
 static void compose_statusbar_on(uint16_t *dst, const uint16_t *bg)
 {
     if (bg != dst) memcpy(dst, bg, HM_SB_H * W * 2);
-    const uint16_t *src = sb_source();
+    static uint16_t sb_tmp[HM_SB_H * W];                     /* the bar + the headphone battery (buds.inc.c) */
+    memcpy(sb_tmp, sb_source(), sizeof sb_tmp); if (sb_noclock) sb_clock_off(sb_tmp); buds_sb_draw(sb_tmp);
+    const uint16_t *src = sb_tmp;
     for (int y = 0; y < HM_SB_H; y++) {
         uint16_t *d = dst + y * W; const uint16_t *s = src + y * W;
         int k = 22 + y * 10 / 30;
@@ -753,37 +766,44 @@ static void render_launcher(uint16_t *dst, double t)
     /* fondo a pantalla completa y barra de estado TRANSPARENTE: la del reproductor es negra
      * opaca con iconos/texto encima, asi que su brillo es la cobertura (alfa premultiplicado):
      * resultado = fondo * (1 - a) + pixel. La franja se oscurece un poco para leerse siempre. */
+    const int sc = (int)floorf(V.scroll + .5f), top_shift = V.edit ? 22 : 0;
     if (rl_mode != 2) {
         memcpy(dst + HM_SB_H * W, wall + HM_SB_H * W, (H - HM_SB_H) * W * 2);
         compose_statusbar(dst);
-        if (V.edit) {
-            draw_pill(dst, 12, 34, &pill_cfg, 92);
-            draw_pill(dst, W - 12 - 70, 34, &pill_done, 70);
+        float e = hi_live ? hi_jig.x : V.edit;                  /* the buttons of the edit mode come down and fade in */
+        if (e > .02f) {
+            int al = e >= 1 ? 255 : (int)(255 * e), y = 34 - (int)(14 * (1 - e));
+            draw_pill(dst, 12, y, &pill_cfg, pill_cfg.w + 30, al);
+            draw_pill(dst, W - 12 - pill_done.w - 34, y, &pill_done, pill_done.w + 34, al);
         }
     }
-    int top_shift = V.edit ? 22 : 0;
     /* pagina de widgets (izquierda de la primera). Desactivada en Ajustes: no existe; el rebote
-     * del borde (40 px) solo deja ver el fondo, sin dibujar ni cargar nada de los widgets */
-    if (V.scroll < 0 && rl_mode != 2 && wg_page_enabled()) widgets_draw(dst, -W - (int)V.scroll);
-    /* paginas visibles */
-    int p0 = (int)floorf(V.scroll / W);
-    for (int p = p0; p <= p0 + 1; p++) {
+     * del borde solo deja ver el fondo, sin dibujar ni cargar nada de los widgets */
+    if (sc < 0 && rl_mode != 2 && wg_page_enabled()) widgets_draw(dst, -W - sc);
+    /* what is up from the screen, or on a long way, goes over the rest */
+    struct { int a, label; float x, y; } up[8]; int nu = 0;
+    #define ICON(a_, x_, y_, l_) do { const struct hicon *h_ = &hi[a_]; \
+        if (hi_live && nu < 8 && (h_->k.x > 1.004f || fabsf(h_->x.x) + fabsf(h_->y.x) > L.icon * 1.6f)) { up[nu].a = a_; up[nu].x = x_; up[nu].y = y_; up[nu++].label = l_; } \
+        else draw_app_at(dst, a_, x_, y_, l_, t); } while (0)
+    /* paginas visibles (una mas a la izquierda mientras algo viene de ella) */
+    int p0 = (int)floorf((float)sc / W);
+    for (int p = p0 - (hi_live && hi_busy); p <= p0 + 1; p++) {
         if (p < 0 || p >= L.npages) continue;
-        int ox = p * W - (int)V.scroll;
-        int n = L.pn[p], slot = 0;
+        int ox = p * W - sc, n = L.pn[p], slot = 0;
         for (int i = 0; i <= n; i++) {
             /* hueco donde caeria la app arrastrada */
             if (V.drag_app >= 0 && V.drag_dock < 0 && p == V.drag_slot_page && slot == V.drag_slot) slot++;
             if (i == n) break;
             int a = L.page[p][i];
             if (a == V.drag_app) continue;
-            int x, y; cell_xy(slot, &x, &y);
-            draw_app_at(dst, a, x + ox, y + top_shift, 1, t);
+            int x, y; cell_xy(slot, &x, &y); y += top_shift;
+            if (hi_live) hi_put(a, HZ_PAGE, p * W + x, y);
+            if (rl_mode != 1) ICON(a, x + ox, y, 1);
             slot++;
         }
     }
     /* puntos de pagina */
-    if (L.npages > 1 && L.dots && rl_mode != 2 && V.scroll > -W / 2) {
+    if (L.npages > 1 && L.dots && rl_mode != 2 && sc > -W / 2) {
         int tot = L.npages * 12 - 6, x0 = (W - tot) / 2;
         float cur = V.scroll / W;
         for (int p = 0; p < L.npages; p++) {
@@ -794,76 +814,86 @@ static void render_launcher(uint16_t *dst, double t)
     /* dock */
     /* el dock se va con la primera pagina hacia los widgets; sin pagina de widgets, el
      * desplazamiento es solo el rebote del borde y el dock se queda quieto (iOS; revisor 12-11) */
-    int dkx = V.scroll < 0 && wg_page_enabled() ? (int)-V.scroll : 0;
+    int dkx = sc < 0 && wg_page_enabled() ? -sc : 0;
     if (dkx < W) {
         int n = L.dn, slot = 0, total = n + (V.drag_app >= 0 && V.drag_dock >= 0 ? 1 : 0);
         for (int i = 0; i < n; i++) if (L.dock[i] == V.drag_app) total--;
-        if (rl_mode != 2 && L.dockbg) { dock_shape(total); blit(dst, &dock_glass, DOCK_X + dkx, DOCK_Y, 32, 255); }
+        float dw = dock_width(total);
+        if (hi_live) { if (hi_dock.w <= 0) hi_dock = spr_make(dw, dw, .44f, .70f); hi_dock.to = dw; dw = hi_dock.x; }
+        if (rl_mode != 2 && L.dockbg) dock_draw(dst, dw, dkx);
         for (int i = 0; i <= n; i++) {
             if (V.drag_app >= 0 && V.drag_dock >= 0 && slot == V.drag_dock) slot++;
             if (i == n) break;
             int a = L.dock[i]; if (a == V.drag_app) continue;
             int x, y; dock_xy(slot, total, &x, &y);
-            draw_app_at(dst, a, x + dkx, y, 0, t);
+            if (hi_live) hi_put(a, HZ_DOCK, x, y);
+            if (rl_mode != 1) ICON(a, x + dkx, y, 0);
             slot++;
         }
     }
-    /* app arrastrada, sobre todo y con sombra */
-    if (V.drag_app >= 0) {
-        int x = V.drag_x - L.icon / 2, y = V.drag_y - L.icon / 2 - 10;
-        fill_rrect(dst, x + 2, y + 6, L.icon, L.icon, L.icon * 0.2237f, 0, 70);
-        blit(dst, &apps[V.drag_app].icon[sz_idx()], x, y, 32, 255);
+    #undef ICON
+    if (rl_mode != 1) {
+        for (int i = 0; i < nu; i++) draw_app_at(dst, up[i].a, up[i].x, up[i].y, up[i].label, t);
+        if (V.drag_app >= 0) {                                   /* app arrastrada: con el dedo, sobre todo */
+            float x = V.drag_x - L.icon / 2.f, y = V.drag_y - L.icon / 2.f;
+            if (hi_live) hi_put(V.drag_app, HZ_FREE, x, y);
+            draw_app_at(dst, V.drag_app, x, y, 0, t);
+        }
     }
-    /* flecha de musica y aviso de volumen (en modo captura la libreria no pone capas) */
+    /* flecha de musica (en modo captura la libreria no pone capas) */
     if (music_on && G.chevron && !V.edit && rl_mode != 2) blend_sprite(dst, &spr_chev, (W - spr_chev.w) / 2, CHEV_Y);
-    draw_toast(dst);
 }
 
 /* Imagen "limpia" del launcher (sin aviso de volumen) en img_cache_home: el aviso y la
  * barra de estado se actualizan despues copiando y presentando solo sus filas. */
 static int lclean_ok;
-static int edit_bg_ok;          /* fondo guardado del modo edicion (invalidado al cambiar el inicio) */
+static int edit_bg_ok;          /* fondo guardado mientras los iconos se mueven (invalidado al cambiar el inicio) */
 static void launcher_present(void)
 {
     static double acc_r, acc_p; static int nfr; static double t_last;
-    double t0 = now_ms();
-    /* modo edicion en reposo: fondo guardado (img_app) + solo los iconos que tiemblan */
-    static uint32_t edit_bg_cap;
-    if (V.edit && V.drag_app < 0 && V.scroll == cur_page * W && !hud_active && t0 >= toast_until) {
-        if (!edit_bg_ok || edit_bg_cap != st->cap_frames) {
+    double t0 = now_ms(), t1;
+    hi_step(t0);
+    /* icons in motion over a home that is still: the background once (img_app), and only the icons every frame */
+    static uint32_t edit_bg_cap; int moving = V.edit || hi_busy, bg = 0;
+    if (moving && !hs.on && !widgets_on && V.scroll == cur_page * W && !hud_active && hi_jig.x == hi_jig.to && hi_dock.w > 0 && hi_dock.x == hi_dock.to) {
+        int dn = L.dn + (V.drag_app >= 0 && V.drag_dock >= 0); for (int i = 0; i < L.dn; i++) dn -= L.dock[i] == V.drag_app;
+        bg = dock_width(dn) == (int)hi_dock.to;                  /* the dock is about to change: not still */
+    }
+    hi_live = 1;
+    if (bg) {
+        static int was_edit;
+        if (!edit_bg_ok || edit_bg_cap != st->cap_frames || was_edit != V.edit) {
             rl_mode = 1; render_launcher(img_app, t0); rl_mode = 0;
-            edit_bg_ok = 1; edit_bg_cap = st->cap_frames;
+            edit_bg_ok = 1; edit_bg_cap = st->cap_frames; was_edit = V.edit;
         }
         memcpy(fr0, img_app, HM_FRAME_BYTES);
         rl_mode = 2; render_launcher(fr0, t0); rl_mode = 0;
         lclean_ok = 0;
-        double t1 = now_ms(); present(); double t2 = now_ms();
-        acc_r += t1 - t0; acc_p += t2 - t1; nfr++;
-        if (t2 - t_last > 3000) { if (nfr > 20) lg("perfil launcher (edicion): %d fot, dibujo %.1f ms, presentar %.1f ms", nfr, acc_r / nfr, acc_p / nfr); acc_r = acc_p = 0; nfr = 0; t_last = t2; }
-        return;
+        hi_live = 0; t1 = now_ms(); present();
+    } else {
+        edit_bg_ok = 0;
+        render_launcher(img_cache_home, t0); have_cache_home = 1; lclean_ok = 1; hi_live = 0;
+        memcpy(fr0, img_cache_home, HM_FRAME_BYTES);
+        if (hud_active && !sp_on) hud_overlay(fr0);              /* (con un aviso encima la pone el) */
+        /* widgets: si solo cambiaron unas tarjetas (datos nuevos) y lo ultimo presentado fue esta
+         * misma pagina, se presentan solo sus filas */
+        static uint32_t lp_presents;
+        if (wg_part_y1 > wg_part_y0 && widgets_on && V.scroll == -W && !hs.on && !hud_active && st->presents == lp_presents) { dirty_y0 = wg_part_y0; dirty_y1 = wg_part_y1; }
+        wg_part_y0 = wg_part_y1 = 0;
+        t1 = now_ms();
+        /* the pill is already in fr0: present()'s hook must not blend it a second time (one darker
+         * pill frame per volume key on the home screen, the "pill flickering by itself") */
+        { int hi_ = hud_in; hud_in = 1; present(); hud_in = hi_; }
+        lp_presents = st->presents;
     }
-    edit_bg_ok = 0;
-    render_launcher(img_cache_home, t0); have_cache_home = 1; lclean_ok = 1;
-    memcpy(fr0, img_cache_home, HM_FRAME_BYTES);
-    if (hud_active) hud_overlay(fr0);
-    /* widgets: si solo cambiaron unas tarjetas (datos nuevos) y lo ultimo presentado fue esta
-     * misma pagina, se presentan solo sus filas */
-    static uint32_t lp_presents;
-    if (wg_part_y1 > wg_part_y0 && widgets_on && V.scroll == -W && !hud_active && t0 >= toast_until + 40 && st->presents == lp_presents) { dirty_y0 = wg_part_y0; dirty_y1 = wg_part_y1; }
-    wg_part_y0 = wg_part_y1 = 0;
-    double t1 = now_ms();
-    /* the pill is already in fr0: present()'s hook must not blend it a second time (one darker
-     * pill frame per volume key on the home screen, the "pill flickering by itself") */
-    { int hi = hud_in; hud_in = 1; present(); hud_in = hi; }
-    lp_presents = st->presents;
     double t2 = now_ms();
     /* perfil: cada ~3 s con animacion continua, tiempo medio de dibujo y de presentacion */
     acc_r += t1 - t0; acc_p += t2 - t1; nfr++;
-    if (t2 - t_last > 3000) { if (nfr > 20) lg("perfil launcher: %d fot, dibujo %.1f ms, presentar %.1f ms", nfr, acc_r / nfr, acc_p / nfr); acc_r = acc_p = 0; nfr = 0; t_last = t2; }
+    if (t2 - t_last > 3000) { if (nfr > 20) lg("perfil launcher%s: %d fot, dibujo %.1f ms, presentar %.1f ms", bg ? " (iconos)" : "", nfr, acc_r / nfr, acc_p / nfr); acc_r = acc_p = 0; nfr = 0; t_last = t2; }
 }
 static void launcher_present_hud(void)
 {
-    if (!lclean_ok || V.edit || V.drag_app >= 0) { launcher_present(); return; }
+    if (!lclean_ok || home_anim() || V.drag_app >= 0) { launcher_present(); return; }
     int y0 = vol_ui ? HUD_Y : VS_Y, h = vol_ui ? HUD_H : VS_H;   /* pildora de ByOS o dialogo de HiBy */
     memcpy(fr0 + y0 * W, img_cache_home + y0 * W, h * W * 2);
     if (hud_active) hud_overlay(fr0);
@@ -873,7 +903,7 @@ static void launcher_statusbar(void)
 {
     /* en la pagina de widgets la barra va sobre el fondo desenfocado: se recompone todo (si no,
      * la barra nitida del fondo normal aparecia sobre el oscurecido y no iban a la par) */
-    if (!lclean_ok || V.scroll < 0) { launcher_present(); return; }
+    if (!lclean_ok || V.scroll < 0 || home_anim()) { launcher_present(); return; }
     compose_statusbar(img_cache_home);
     memcpy(fr0, img_cache_home, HM_SB_H * W * 2);
     { int hi = hud_in; hud_in = 1; present_rows(0, HM_SB_H); hud_in = hi; }   /* the pill already in fr0 stays as is */
@@ -893,9 +923,9 @@ static void launcher_enter_ex(int instant)
     while (!st->capture && now_ms() - t < 200) msleep(2);
     if (!st->capture) return;
     memcpy(fr0, fr0_shm, HM_FRAME_BYTES);        /* la imagen congelada (inicio de fabrica) */
-    launcher_on = 1;
-    V.scroll = cur_page * W; V.pressed_app = -1; V.drag_app = -1; V.edit = 0;
-    if (instant) { launcher_present(); lg("launcher activo (directo)"); mem_trim("inicio directo"); return; }
+    launcher_on = 1; hi_reset();
+    V.scroll = cur_page * W; V.pressed_app = -1; V.drag_app = V.lift_app = V.hidden_app = -1; V.edit = 0;
+    if (instant) { if (instant < 2) launcher_present(); lg("launcher activo (directo)"); mem_trim("inicio directo"); return; }   /* 2: the caller draws the first picture (an app whose window shrinks) */
     /* fundido corto desde el inicio de fabrica */
     uint16_t *from = img_under, *to = img_sheet;          /* reutilizados: no hay hoja abierta */
     have_under = 0;
@@ -930,8 +960,8 @@ static void home_publish(void)
  * pagina de widgets estuviera desactivada. */
 static void launcher_park_publish(void)
 {
-    if (widgets_on || V.scroll != cur_page * W || !have_cache_home) {
-        widgets_on = 0; V.scroll = cur_page * W;
+    if (widgets_on || V.scroll != cur_page * W || !have_cache_home || hi_busy) {
+        hi_reset(); widgets_on = 0; V.scroll = cur_page * W;
         int h = hud_active; hud_active = 0; V.pressed_app = -1; render_launcher(img_cache_home, now_ms()); hud_active = h;
         have_cache_home = 1;
     }
@@ -941,11 +971,12 @@ static void launcher_park_publish(void)
 static void launcher_leave(void)
 {
     if (!launcher_on) return;
-    if (widgets_on || V.scroll < 0) { widgets_on = 0; V.scroll = cur_page * W; }   /* el inicio vuelve a su pagina */
+    hi_reset();
+    if (widgets_on || V.scroll != cur_page * W) { widgets_on = 0; V.scroll = cur_page * W; }   /* el inicio vuelve a su pagina */
     { int h = hud_active; hud_active = 0; V.pressed_app = -1; render_launcher(img_cache_home, now_ms()); hud_active = h; }
     have_cache_home = 1;
     home_publish();
-    launcher_on = 0; V.edit = 0; V.drag_app = -1; V.pressed_app = -1;
+    launcher_on = 0; V.edit = 0; V.drag_app = V.lift_app = -1; V.pressed_app = -1;
     cmd('R');
     lg("launcher fuera");
 }
@@ -953,10 +984,10 @@ static void launcher_leave(void)
 static void mirror_save(void)
 {
     if (access(MIRROR_DIR, F_OK)) return;
-    float s = V.scroll; int e = V.edit, pa = V.pressed_app, da = V.drag_app, mo = music_on, ha = hud_active;
-    V.scroll = 0; V.edit = 0; V.pressed_app = -1; V.drag_app = -1; music_on = 0; hud_active = 0;
+    float s = V.scroll; int e = V.edit, pa = V.pressed_app, da = V.drag_app, hd = V.hidden_app, mo = music_on, ha = hud_active;
+    V.scroll = 0; V.edit = 0; V.pressed_app = -1; V.drag_app = V.hidden_app = -1; music_on = 0; hud_active = 0; hi_plain = 1;
     render_launcher(img_sheet, now_ms());
-    V.scroll = s; V.edit = e; V.pressed_app = pa; V.drag_app = da; music_on = mo; hud_active = ha;
+    V.scroll = s; V.edit = e; V.pressed_app = pa; V.drag_app = da; V.hidden_app = hd; music_on = mo; hud_active = ha; hi_plain = 0;
     have_under = 0;                                    /* img_sheet reutilizado */
 #ifdef HM_MODEL_R1
     /* panel rows MIRROR_Y0..HM_PH of the frame scaled like the library does (see MIRROR_DIR) */

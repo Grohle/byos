@@ -1,0 +1,15 @@
+use all
+use card
+decision boot
+[state]
+reason=trial
+screen=trial
+trial_label=byos-7.4.2
+trial_result=unconfirmed
+chain=off
+[keys]
+expect trial continue
+shot 46-resultado-prueba-sin-confirmar
+key prev
+expect main boot
+key play

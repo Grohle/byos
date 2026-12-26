@@ -17,6 +17,8 @@ ext() { awk -v n="$2" '{sub(/\r$/, "")} !p && $0 ~ "^static[^(]*[ *]"n"[(]" && $
   ext $S/launcher.inc.c fill_circle
   ext $S/launcher.inc.c fill_rrect
   ext $S/launcher_touch.inc.c mix565
+  # switches, with the springs that move their knobs (motion.inc.c)
+  awk '{sub(/\r$/, "")} /^struct swanim [{]/ {p=1} /^\/\* -+ deslizador y barra/ {exit} p' $S/settings_app.inc.c
   grep -E '^static int wrap_cw;' $S/settings_app.inc.c | tr -d '\r'
   ext $S/settings_app.inc.c wrap_cjk; ext $S/settings_app.inc.c wrap_nostart; ext $S/settings_app.inc.c wrap_emit; ext $S/settings_app.inc.c draw_wrapped
   grep -E '^#define WL_MAX' $S/wireless.inc.c | tr -d '\r'

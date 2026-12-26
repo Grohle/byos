@@ -6,7 +6,7 @@
 
 /* controles del Centro de control (cc.inc.c). CT_GAIN..CT_SLEEP (12-11): ajustes de fabrica en el
  * panel, opcionales (Ajustes > Centro de control) */
-enum { CT_NOCHARGE, CT_POWER, CT_DAC, CT_BT, CT_WIRELESS, CT_FILTER, CT_FILES, CT_SETTINGS, CT_AIRPLANE,
+enum { CT_NOCHARGE, CT_POWER, CT_DAC, CT_BT, CT_WIRELESS, CT_FILTER, CT_FILES, CT_SETTINGS, CT_AIRPLANE, CT_NOISE,
        CT_GAIN, CT_MSEB, CT_EQ, CT_SLEEP, CT_N };
 #define CC_CELLS 12                       /* lo que cabe: 2 en la columna derecha + 10 en las filas */
 static int cc_tiles[CT_N], cc_ntiles;   /* definidos en cc.inc.c */
@@ -26,11 +26,12 @@ struct srow {
     int icon;                          /* icono de color a la izquierda (IC_*), 0 = sin icono */
 };
 struct ssec { const char *header, *footer; struct srow rows[12]; int n; };   /* 12: estilos del ecualizador (10) */
-struct spage { const char *title; struct ssec secs[6]; int nsec; int hero; void (*hero_fn)(uint16_t *d, int y, int h); };   /* hero: alto de la cabecera (logo, o hero_fn la dibuja) */
+struct spage { const char *title; struct ssec secs[6]; int nsec; int hero; void (*hero_fn)(uint16_t *d, int y, int h); int live; };   /* hero: alto de la cabecera (logo, o hero_fn la dibuja); live: se mueve sola */
 static int wrap_cw;                   /* > 0: draw_wrapped centra cada linea en ese ancho (alertas) */
 
 #define NAVH 64           /* barra de navegacion (bajo la barra de estado) */
 #define ROWH 44
+static int sp_lit = 32;   /* how much the pressed row is lit, of 32: it fades when the page it opened closes */
 static float sp_scroll;
 
 /* chino/japones: se puede partir entre dos caracteres cualesquiera */
@@ -58,74 +59,113 @@ static int draw_wrapped(uint16_t *dst, int x, int y, int w, const char *s, int s
 {
     /* parte en lineas sin pasarse de w: en los espacios y, en chino/japones, entre caracteres;
      * un trozo sin espacios mas ancho que w (tailandes, rutas) se parte por caracteres sin
-     * separar las marcas combinantes. Devuelve la altura usada */
-    int yy = y; const char *ls = 0, *le = 0, *p = s;      /* linea en curso: [ls, le) del original */
+     * separar las marcas combinantes. A line break ends the paragraph (a little air after it), and the lines of
+     * one that starts with a bullet stay to the right of it. Devuelve la altura usada */
+    int yy = y, in = 0, hang = 0; const char *ls = 0, *le = 0, *p = s;      /* linea en curso: [ls, le) del original; in: its indent */
     for (;;) {
         while (*p == ' ') p++;
+        if (*p == '\n') {
+            if (ls) wrap_emit(dst, x + in, &yy, ls, le, size, col, lh, draw);
+            while (*p == '\n' || *p == ' ' || *p == '\r') p++;
+            if (*p && yy > y) yy += lh * 3 / 8;
+            ls = 0; in = 0;
+        }
         if (!*p) break;
+        if (!ls) hang = wrap_cw <= 0 && !strncmp(p, "• ", 4) ? tw_n(p, size, 4) : 0;
         const char *ts = p, *q = p; int c = utf8_next(&q);
         p = q;
-        if (!wrap_cjk(c)) while (*p && *p != ' ') { const char *r = p; int d = utf8_next(&r); if (wrap_cjk(d) && !wrap_nostart(d)) break; p = r; }
+        if (!wrap_cjk(c)) while (*p && *p != ' ' && *p != '\n') { const char *r = p; int d = utf8_next(&r); if (wrap_cjk(d) && !wrap_nostart(d)) break; p = r; }
         while (*p) { const char *r = p; int d = utf8_next(&r); if (!wrap_nostart(d) && !text_is_mark(d)) break; p = r; }
         if (!ls) { ls = ts; le = p; }
-        else if (tw_n(ls, size, (int)(p - ls)) <= w) le = p;
-        else { wrap_emit(dst, x, &yy, ls, le, size, col, lh, draw); ls = ts; le = p; }
-        while (tw_n(ls, size, (int)(le - ls)) > w) {      /* trozo solo que no cabe: por caracteres */
+        else if (tw_n(ls, size, (int)(p - ls)) <= w - in) le = p;
+        else { wrap_emit(dst, x + in, &yy, ls, le, size, col, lh, draw); in = hang; ls = ts; le = p; }
+        while (tw_n(ls, size, (int)(le - ls)) > w - in) {      /* trozo solo que no cabe: por caracteres */
             const char *cut = ls, *r = ls;
             while (r < le) {
                 const char *r2 = r; utf8_next(&r2);
                 while (r2 < le) { const char *r3 = r2; int d = utf8_next(&r3); if (!text_is_mark(d)) break; r2 = r3; }
-                if (cut > ls && tw_n(ls, size, (int)(r2 - ls)) > w) break;
+                if (cut > ls && tw_n(ls, size, (int)(r2 - ls)) > w - in) break;
                 cut = r = r2;
             }
             if (cut >= le) break;
-            wrap_emit(dst, x, &yy, ls, cut, size, col, lh, draw); ls = cut;
+            wrap_emit(dst, x + in, &yy, ls, cut, size, col, lh, draw); in = hang; ls = cut;
         }
     }
-    if (ls) wrap_emit(dst, x, &yy, ls, le, size, col, lh, draw);
+    if (ls) wrap_emit(dst, x + in, &yy, ls, le, size, col, lh, draw);
     return yy - y;
 }
 
-/* ------------------------------------------------------------------ interruptor con muelle (iOS)
- * Cada interruptor tiene su estado de animacion, identificado por la variable que muestra: al
- * cambiar el valor (toque, o el reproductor lo revierte) el boton se desliza con un muelle.
- * Un estado sin dibujar 1,5 s se descarta (al volver a una pagina no se anima lo viejo). */
-struct swanim { const int *iv; float x, v, tg; double t; };
+/* ------------------------------------------------------------------ interruptores y deslizadores con muelle (iOS)
+ * Each one has its state, known by the variable it shows: when the value changes (a tap, or the player takes
+ * it back) the knob goes to its place on a spring, and it stretches a little while the finger is on it (a
+ * quick tap stretches it as it goes). One that has not been drawn for 1.5 s is forgotten: going back to a
+ * page does not play what is old. */
+struct swanim { const int *iv; struct spr k, g; double t; };     /* k: the place of the knob, 0..1; g: its stretch, 0..1 */
 static struct swanim sw_a[24];
-static float sw_pos(const int *iv)
+static const int *sw_held;                                        /* the one under the finger */
+static struct swanim *sw_at(const int *iv, float to, float damping)
 {
-    double now = now_ms(); float tg = *iv ? 1.f : 0.f;
-    struct swanim *e = 0, *lru = &sw_a[0];
+    double now = now_ms(); struct swanim *e = 0, *lru = &sw_a[0]; const float held = sw_held == iv;
     for (int i = 0; i < 24; i++) { if (sw_a[i].iv == iv) { e = &sw_a[i]; break; } if (sw_a[i].t < lru->t) lru = &sw_a[i]; }
-    if (!e || now - e->t > 1500) { if (!e) { e = lru; e->iv = iv; } e->x = e->tg = tg; e->v = 0; e->t = now; return tg; }
-    float dt = (float)(now - e->t) / 1000.f; e->t = now; e->tg = tg; if (dt > 0.05f) dt = 0.05f;
-    /* respuesta 0,28 s, amortiguamiento 0,82: llega en ~250 ms con un rebote apenas visible */
-    const float k = 503.6f, c = 36.8f;
-    for (float s = 0; s < dt; s += 0.004f) { float h = dt - s < 0.004f ? dt - s : 0.004f; e->v += (k * (tg - e->x) - c * e->v) * h; e->x += e->v * h; }
-    if (fabsf(tg - e->x) < 0.002f && fabsf(e->v) < 0.02f) { e->x = tg; e->v = 0; }
-    return e->x;
+    if (!e || now - e->t > 1500) {
+        if (!e) { e = lru; e->iv = iv; }
+        e->k = spr_make(to, to, 0.28f, damping); e->g = spr_make(0, 0, 0.24f, 1); e->t = now;
+    }
+    float dt = mo_dt(&e->t); spr_tick(&e->k, dt, 0.004f); spr_tick(&e->g, dt, 0.02f);
+    if (e->k.to != to) {                                          /* it changes now: from here, not from the last time it was drawn */
+        e->k.to = to; spr_step(&e->k, 0.016f);
+        if (damping < 1 && !held && e->g.x < 0.4f) e->g.v = 46;
+    }
+    if (e->g.to != held) { e->g.to = held; spr_step(&e->g, 0.016f); }
+    return e;
 }
+static float sw_unit(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+static float sw_pos(const int *iv) { return sw_at(iv, *iv ? 1.f : 0.f, 0.82f)->k.x; }
+static float sw_grow(const int *iv)                               /* after sw_pos */
+{
+    for (int i = 0; i < 24; i++) if (sw_a[i].iv == iv) return sw_unit(sw_a[i].g.x);
+    return 0;
+}
+/* 1: some knob of the page on screen is moving (it is drawn every frame, so its time is recent) */
 static int sw_busy(void)
 {
     double now = now_ms();
-    for (int i = 0; i < 24; i++) if (sw_a[i].iv && now - sw_a[i].t < 1500 && (sw_a[i].x != sw_a[i].tg || sw_a[i].v != 0)) return 1;
+    for (int i = 0; i < 24; i++) {
+        const struct swanim *e = &sw_a[i]; if (!e->iv || now - e->t > 300) continue;
+        if (e->k.x != e->k.to || e->k.v != 0 || e->g.x != e->g.to || e->g.v != 0 || (sw_held == e->iv) != (e->g.to > 0.5f)) return 1;
+    }
     return 0;
+}
+/* a question was over the page: its knobs go on from where they were, however long the answer took (sw_at) */
+static void sw_awake(void)
+{
+    double last = 0, now = now_ms();
+    for (int i = 0; i < 24; i++) if (sw_a[i].iv && sw_a[i].t > last) last = sw_a[i].t;
+    for (int i = 0; i < 24; i++) if (sw_a[i].iv && last - sw_a[i].t < 100) sw_a[i].t = now;
 }
 static uint16_t sp_mix(uint16_t a, uint16_t b, float k)    /* k 0 = a, 1 = b */
 {
     if (k <= 0) return a; if (k >= 1) return b;
-    int r = (int)((a >> 11) + ((b >> 11) - (a >> 11)) * k), g = (int)(((a >> 5) & 63) + (((b >> 5) & 63) - ((a >> 5) & 63)) * k), bl = (int)((a & 31) + ((b & 31) - (a & 31)) * k);
+    int r = (int)((a >> 11) + ((b >> 11) - (a >> 11)) * k + 0.5f), g = (int)(((a >> 5) & 63) + (((b >> 5) & 63) - ((a >> 5) & 63)) * k + 0.5f), bl = (int)((a & 31) + ((b & 31) - (a & 31)) * k + 0.5f);
     return (uint16_t)(r << 11 | g << 5 | bl);
 }
-static void sp_switch(uint16_t *d, int x, int y, float k, int dim)
+static void sp_switch_g(uint16_t *d, int x, int y, float k, int dim, float g)     /* g: stretch of the knob, towards the middle */
 {
-    float kk = k < -0.03f ? -0.03f : k > 1.03f ? 1.03f : k, kc = k < 0 ? 0 : k > 1 ? 1 : k;
-    int al = dim ? 110 : 255;
+    float kk = k < -0.03f ? -0.03f : k > 1.03f ? 1.03f : k, kc = k < 0 ? 0 : k > 1 ? 1 : k, hs = 3.2f * g;
+    int al = dim ? 110 : 255, sh = dim ? 20 : 60; uint16_t c = dim ? rgb(150, 150, 154) : 0xFFFF;
     fill_rrect(d, x, y, 51, 31, 15.5f, sp_mix(rgb(57, 57, 61), rgb(52, 199, 89), kc), al);
-    float cx = x + 15.5f + 20.f * kk;
-    fill_circle(d, cx, y + 16.5f, 13.5f, 0, dim ? 20 : 60);           /* sombra */
-    fill_circle(d, cx, y + 15.5f, 13.5f, dim ? rgb(150, 150, 154) : 0xFFFF, 255);
+    float cx = x + 15.5f + 20.f * kk + (1 - 2 * kc) * hs;
+    if (hs < 0.3f) {
+        fill_circle(d, cx, y + 16.5f, 13.5f, 0, sh);                 /* sombra */
+        fill_circle(d, cx, y + 15.5f, 13.5f, c, 255);
+        return;
+    }
+    int a = (int)ceilf(cx - hs), b = (int)(cx + hs);
+    fill_rrect(d, (int)(cx - hs - 13), y + 3, (int)(27.5f + 2 * hs), 27, 13.5f, 0, sh);
+    fill_circle(d, cx - hs, y + 15.5f, 13.5f, c, 255); fill_circle(d, cx + hs, y + 15.5f, 13.5f, c, 255);
+    if (b > a) fill_rrect(d, a, y + 2, b - a, 27, 0, c, 255);
 }
+static void sp_switch(uint16_t *d, int x, int y, float k, int dim) { sp_switch_g(d, x, y, k, dim, 0); }
 
 /* ------------------------------------------------------------------ deslizador y barra */
 #define SL_X0 58
@@ -135,10 +175,17 @@ static void sp_sun(uint16_t *d, float cx, float cy, float r, uint16_t c)
     fill_circle(d, cx, cy, r, c, 255);
     for (int i = 0; i < 8; i++) { float a = i * 0.785398f; fill_circle(d, cx + cosf(a) * (r + 3.2f), cy + sinf(a) * (r + 3.2f), r > 4 ? 1.2f : 0.9f, c, 255); }
 }
+static const int *sl_iv; static float sl_raw;                     /* the slider being dragged: its knob stays under the finger, between two values too */
+static float sl_knob(const int *iv, float f, float *grow)
+{
+    if (sl_iv == iv) f = sl_raw;
+    struct swanim *e = sw_at(iv, f, 1); if (sl_iv == iv) { e->k.x = f; e->k.v = 0; }
+    *grow = sw_unit(e->g.x); return sw_unit(e->k.x);
+}
 static void sp_slider(uint16_t *d, const struct srow *rw, int ry)
 {
     int lo = rw->lo, hi = rw->hi > rw->lo ? rw->hi : rw->lo + 1, v = *rw->ival; if (v < lo) v = lo; if (v > hi) v = hi;
-    float f = (v - lo) / (float)(hi - lo), kx = SL_X0 + f * (SL_X1 - SL_X0), cy = ry + 22;
+    float g, f = sl_knob(rw->ival, (v - lo) / (float)(hi - lo), &g), kx = SL_X0 + f * (SL_X1 - SL_X0), cy = ry + 22;
     uint16_t blue = rw->dis ? rgb(60, 80, 110) : rgb(10, 132, 255), grey = rgb(142, 142, 147);
     fill_rrect(d, SL_X0, (int)cy - 2, SL_X1 - SL_X0, 4, 2, rgb(72, 72, 76), 255);
     if (rw->nopts == SL_BALANCE) {
@@ -153,8 +200,8 @@ static void sp_slider(uint16_t *d, const struct srow *rw, int ry)
         if (kx > SL_X0) fill_rrect(d, SL_X0, (int)cy - 2, (int)kx - SL_X0 + 2, 4, 2, blue, 255);
         if (rw->nopts == SL_BRIGHT) { sp_sun(d, 37, cy, 2.5f, grey); sp_sun(d, W - 37, cy, 4.5f, grey); }
     }
-    fill_circle(d, kx, cy + 1.5f, 14, 0, 70);
-    fill_circle(d, kx, cy, 13.5f, rw->dis ? rgb(150, 150, 154) : 0xFFFF, 255);
+    fill_circle(d, kx, cy + 1.5f, 14 + 1.5f * g, 0, 70);
+    fill_circle(d, kx, cy, 13.5f + 1.5f * g, rw->dis ? rgb(150, 150, 154) : 0xFFFF, 255);
 }
 static int sl_value(const struct srow *rw, int v0, int dx)      /* arrastre relativo (como iOS) */
 {
@@ -165,7 +212,7 @@ static int sl_value(const struct srow *rw, int v0, int dx)      /* arrastre rela
 
 /* ------------------------------------------------------------------ iconos de las filas (iOS) */
 enum { IC_NONE, IC_WIFI, IC_BT, IC_STREAM, IC_USB, IC_GENERAL, IC_DISPLAY, IC_SOUND, IC_BATTERY, IC_LIBRARY,
-       IC_HOME, IC_GESTURE, IC_CC, IC_KB, IC_DEV, IC_SYNC, IC_SCROB, IC_N };
+       IC_HOME, IC_GESTURE, IC_CC, IC_KB, IC_DEV, IC_SYNC, IC_SCROB, IC_BUDS, IC_LOCK, IC_N };
 static struct sprite ic_spr[IC_N]; static int ic_loaded;
 static void ic_load(void)
 {
@@ -209,7 +256,7 @@ static void sp_icon(uint16_t *d, int x, int y, int ic)
 {
     static const uint8_t col[IC_N][3] = { { 0, 0, 0 }, { 10, 132, 255 }, { 10, 132, 255 }, { 52, 199, 89 }, { 88, 86, 214 }, { 142, 142, 147 },
         { 10, 132, 255 }, { 255, 45, 85 }, { 52, 199, 89 }, { 252, 61, 57 }, { 88, 86, 214 }, { 255, 149, 0 }, { 142, 142, 147 },
-        { 120, 120, 126 }, { 99, 99, 102 }, { 48, 176, 199 }, { 213, 16, 7 } };
+        { 120, 120, 126 }, { 99, 99, 102 }, { 48, 176, 199 }, { 213, 16, 7 }, { 142, 142, 147 }, { 255, 149, 0 } };
     if (ic <= 0 || ic >= IC_N) return;
     if (!ic_loaded) ic_load();
     uint16_t bg = rgb(col[ic][0], col[ic][1], col[ic][2]), w = 0xFFFF;
@@ -251,6 +298,13 @@ static void sp_icon(uint16_t *d, int x, int y, int ic)
         for (int sd = -1; sd <= 1; sd += 2) for (int rg = 1; rg <= 2; rg++) for (int a = -45; a <= 45; a += 9) {
             float t = a * 0.01745f, r = 2.5f + rg * 3.6f; fill_circle(d, cx + sd * cosf(t) * r, cy + sinf(t) * r, 0.85f, w, 255); }
         break;
+    case IC_BUDS:                                              /* auriculares: diadema y dos almohadillas */
+        for (int a = 180; a <= 360; a += 6) { float t = a * 0.01745f; fill_circle(d, cx + cosf(t) * 7.5f, cy + 1 + sinf(t) * 7.5f, 0.95f, w, 255); }
+        fill_rrect(d, (int)cx - 10, (int)cy, 5, 8, 2, w, 255); fill_rrect(d, (int)cx + 5, (int)cy, 5, 8, 2, w, 255); break;
+    case IC_LOCK:                                              /* candado */
+        for (int a = 180; a <= 360; a += 8) { float t = a * 0.01745f; fill_circle(d, cx + cosf(t) * 4.2f, cy - 3.6f + sinf(t) * 4.2f, 0.95f, w, 255); }
+        sp_line(d, cx - 4.2f, cy - 3.6f, cx - 4.2f, cy, 0.95f, w); sp_line(d, cx + 4.2f, cy - 3.6f, cx + 4.2f, cy, 0.95f, w);
+        fill_rrect(d, (int)cx - 6, (int)cy - 1, 13, 10, 3, w, 255); fill_circle(d, cx, cy + 3.5f, 1.4f, bg, 255); break;
     case IC_DEV:                                               /* </> */
         sp_line(d, cx - 4, cy - 5, cx - 8.5f, cy, 0.95f, w); sp_line(d, cx - 8.5f, cy, cx - 4, cy + 5, 0.95f, w);
         sp_line(d, cx + 4, cy - 5, cx + 8.5f, cy, 0.95f, w); sp_line(d, cx + 8.5f, cy, cx + 4, cy + 5, 0.95f, w);
@@ -259,6 +313,7 @@ static void sp_icon(uint16_t *d, int x, int y, int ic)
     }
 }
 
+static const char *v_news(void);      /* ota.inc.c: "1" while there is a new version of ByOS to install: a red circle, as on the home */
 static const char *row_value(const struct srow *r)
 {
     if (r->val) return r->val();
@@ -284,7 +339,8 @@ static int ss_sel_y = -1;    /* y de la fila pulsada en el ultimo dibujo (su acc
 static void sp_render(uint16_t *d, const struct spage *pg, int sel, const char *back)
 {
     for (int i = 0; i < W * H; i++) d[i] = 0;
-    int y = NAVH + 30 + 12 - (int)sp_scroll + pg->hero, gi = 0;
+    const int off = (int)floorf(sp_scroll + 0.5f);           /* rounded, not cut: past the top it is negative */
+    int y = NAVH + 30 + 12 - off + pg->hero, gi = 0;
     if (pg->hero && pg->hero_fn) pg->hero_fn(d, y - pg->hero, pg->hero);
     else if (pg->hero) {
         static struct sprite logo; if (!logo.w) load_sprite("hibyos_logo", &logo);
@@ -311,7 +367,11 @@ static void sp_render(uint16_t *d, const struct spage *pg, int sel, const char *
             if (ry > H || ry + ROWH < NAVH + 30) { if (rw->type == R_TOGGLE && rw->ival) sw_pos(rw->ival); continue; }   /* fuera de la vista */
             int tx = rw->icon ? 70 : 32;
             if (gi == sel) ss_sel_y = ry;
-            if (gi == sel && rw->type != R_SLIDER) fill_rrect(d, 16, ry, W - 32, ROWH, (r == 0 || r == sc->n - 1) ? 10 : 0, rgb(58, 58, 60), 255);
+            if (gi == sel && rw->type != R_SLIDER) {        /* round only where the card is */
+                uint16_t hc = blend565(rgb(28, 28, 30), rgb(58, 58, 60), sp_lit); int a = r == 0, b = r == sc->n - 1;
+                fill_rrect(d, 16, ry, W - 32, ROWH, a || b ? 10 : 0, hc, 255);
+                if (a != b) fill_rrect(d, 16, a ? ry + ROWH - 12 : ry, W - 32, 12, 0, hc, 255);
+            }
             if (r) for (int x = tx; x < W - 16; x++) if (ry >= NAVH + 30 && ry < H) d[ry * W + x] = rgb(56, 56, 58);
             if (rw->icon) sp_icon(d, 28, ry + 7, rw->icon);
             if (rw->type == R_SLIDER && rw->ival) { sp_slider(d, rw, ry); continue; }
@@ -332,18 +392,20 @@ static void sp_render(uint16_t *d, const struct spage *pg, int sel, const char *
             /* el valor ocupa lo que deje el titulo (128 como minimo) */
             int vcap = vx - tx - 12 - tw_n(tr(rw->title), 15, -1); if (vcap < 128) vcap = 128;
             int vw = v ? tw_n(v, vsz, -1) : 0; if (vw > vcap) vw = vcap;
-            int tmax = (rw->type == R_TOGGLE ? W - 16 - 12 - 51 - 10 - tx : vx - tx - (v ? vw + 12 : 0));
+            int tmax = (rw->type == R_TOGGLE ? W - 16 - 12 - 51 - 10 - tx : vx - tx - (v ? vw + 12 : rw->type == R_CHECK ? 26 : 0));
             int tsz = 15; while (tsz > 13 && tw_n(tr(rw->title), tsz, -1) > tmax) tsz--;   /* antes de recortar con "…", algo mas pequeno */
             draw_text(d, tx, ry + 28, tr(rw->title), tsz, tc, tmax, NAVH + 30, H);
-            if (rw->type == R_TOGGLE && rw->ival) { float k = sw_pos(rw->ival); if (ry + 6 >= NAVH + 30) sp_switch(d, W - 16 - 12 - 51, ry + 6, k, rw->dis); }
+            /* (what goes under the bar is covered by it below; ry >= 50 here) */
+            if (rw->type == R_TOGGLE && rw->ival) { float k = sw_pos(rw->ival); sp_switch_g(d, W - 16 - 12 - 51, ry + 6, k, rw->dis, sw_grow(rw->ival)); }
             else if (rw->type == R_CHECK) {                 /* marca azul de iOS en la opcion elegida */
-                if (rw->ival && *rw->ival == rw->nopts && ry + 14 >= NAVH + 30) {
+                if (rw->ival && *rw->ival == rw->nopts) {
                     for (int i = 0; i < 7; i++) fill_rrect(d, W - 46 + i, ry + 22 + i / 2, 2, 2, 1, rgb(10, 132, 255), 255);
                     for (int i = 0; i < 12; i++) fill_rrect(d, W - 40 + i, ry + 25 - i, 2, 2, 1, rgb(10, 132, 255), 255);
                 }
             } else {
-                if (v) draw_text(d, vx - vw, ry + 28, v, vsz, rgb(142, 142, 147), vcap, NAVH + 30, H);
-                if (chev && ry + 16 >= NAVH + 30) for (int i = 0; i < 6; i++) {   /* (recortado abajo: no escribir fuera) */
+                if (v && rw->val == v_news) draw_badge(d, vx - 11, ry + ROWH / 2.f, 1, 1);
+                else if (v) draw_text(d, vx - vw, ry + 28, v, vsz, rgb(142, 142, 147), vcap, NAVH + 30, H);
+                if (chev) for (int i = 0; i < 6; i++) {   /* (recortado abajo: no escribir fuera) */
                     int cx = W - 16 - 18 + i - 2, y1 = ry + 16 + i, y2 = ry + 28 - i;
                     if (y1 < H) { d[y1 * W + cx] = rgb(90, 90, 96); d[y1 * W + cx + 1] = rgb(90, 90, 96); }
                     if (y2 < H) { d[y2 * W + cx] = rgb(90, 90, 96); d[y2 * W + cx + 1] = rgb(90, 90, 96); }
@@ -355,9 +417,11 @@ static void sp_render(uint16_t *d, const struct spage *pg, int sel, const char *
         y += 14;
     }
     /* barra de navegacion (fija) */
-    memcpy(d, fr1, 30 * W * 2);
-    for (int yy = 30; yy < NAVH + 30; yy++) for (int x = 0; x < W; x++) d[yy * W + x] = rgb(12, 12, 13);
-    for (int x = 0; x < W; x++) d[(NAVH + 29) * W + x] = rgb(38, 38, 40);
+    memcpy(d, fr1, HM_SB_H * W * 2);
+    /* pulled past the top: a large title goes down with the list and its bar stretches; the small one stays (iOS) */
+    const int drop = !back && off < 0 ? -off : 0, be = NAVH + 29 + drop;
+    for (int yy = HM_SB_H; yy <= be; yy++) for (int x = 0; x < W; x++) d[yy * W + x] = rgb(12, 12, 13);
+    for (int x = 0; x < W; x++) d[be * W + x] = rgb(38, 38, 40);
     if (back) {
         for (int i = 0; i < 9; i++) { fill_rrect(d, 12 + i, 62 - i, 3, 3, 1.2f, rgb(10, 132, 255), 255); fill_rrect(d, 12 + i, 62 + i, 3, 3, 1.2f, rgb(10, 132, 255), 255); }
         int tw = tw_n(tr(pg->title), 17, -1); if (tw > 216) tw = 216;
@@ -374,18 +438,17 @@ static void sp_render(uint16_t *d, const struct spage *pg, int sel, const char *
         int kl = 32 - (int)(sc * 32 / 30); if (kl < 0) kl = 0;           /* grande: fuera en 30 px */
         int ks = (int)((sc - 14) * 32 / 30); if (ks < 0) ks = 0; if (ks > 32) ks = 32;   /* pequeno: entra de 14 a 44 */
         uint16_t bar = rgb(12, 12, 13);
-        if (ks < 32) for (int x = 0; x < W; x++) d[(NAVH + 29) * W + x] = blend565(bar, rgb(38, 38, 40), ks);
-        if (kl > 0) draw_text(d, 16, 80 - (int)(sc * 0.5f), tr(pg->title), 26, blend565(bar, 0xFFFF, kl), 0, 30, NAVH + 29);
+        if (ks < 32) for (int x = 0; x < W; x++) d[be * W + x] = blend565(bar, rgb(38, 38, 40), ks);
+        if (kl > 0) draw_text(d, 16, 80 - (int)(sc * 0.5f) + drop, tr(pg->title), 26, blend565(bar, 0xFFFF, kl), 0, 30, be);
         if (ks > 0) { int tw = tw_n(tr(pg->title), 17, -1); if (tw > 216) tw = 216;
                       draw_text(d, (W - tw) / 2, 68, tr(pg->title), 17, blend565(bar, 0xFFFF, ks), 216, 30, NAVH + 29); }
     }
-    draw_toast(d);
 }
 /* fila en (x,y) o -1 */
 static int sp_hit(const struct spage *pg, int x, int y, const struct srow **out)
 {
     (void)x;
-    int yy = NAVH + 30 + 12 - (int)sp_scroll + pg->hero, gi = 0;
+    int yy = NAVH + 30 + 12 - (int)floorf(sp_scroll + 0.5f) + pg->hero, gi = 0;
     for (int s = 0; s < pg->nsec; s++) {
         const struct ssec *sc = &pg->secs[s];
         yy += sc->header ? 28 : 14;
@@ -568,14 +631,17 @@ static const char *v_adb_addr(void)
     if (f) { if (fgets(sv_buf[0], 64, f)) { sv_buf[0][strcspn(sv_buf[0], "\n")] = 0; fclose(f); return sv_buf[0]; } fclose(f); }
     return tr("Sin conexión Wi-Fi");
 }
-static const char *v_version(void)
+/* The ByOS in use: the installed payload. /usr/bin/hibymod only knows the version of the image that was
+ * flashed once, which updates never touch (the owner's R3 II said "1.2.1" for months while running 1.2.7). */
+static void byos_version(char *o, int cap)
 {
-    if (sv_buf[1][0]) goto done;               /* popen cuesta ~100 ms: una sola vez */
-    FILE *f = popen("/usr/bin/hibymod status 2>/dev/null | head -1", "r"); if (f) { if (!fgets(sv_buf[1], 64, f)) sv_buf[1][0] = 0; pclose(f); }
-    sv_buf[1][strcspn(sv_buf[1], "\n")] = 0;
-done:
-    return sv_buf[1][0] ? sv_buf[1] + (strncmp(sv_buf[1], "hibymod ", 8) ? 0 : 8) : HIBYOS_VERSION;
+    o[0] = 0;
+    FILE *f = fopen("/usr/data/hibymod/payload_version", "r");
+    if (f) { if (!fgets(o, cap, f)) o[0] = 0; fclose(f); }
+    o[strcspn(o, "\r\n")] = 0;
+    if (!o[0]) snprintf(o, cap, "%s", HIBYOS_VERSION);
 }
+static const char *v_version(void) { byos_version(sv_buf[1], sizeof sv_buf[1]); return sv_buf[1]; }
 static const char *v_mem(void)
 {
     FILE *f = fopen("/proc/meminfo", "r"); char l[96]; long kb = 0;
@@ -802,10 +868,19 @@ static void apply_volwarn(void)
 }
 static void apply_tfdb(void) { if (cfg_set("tf_music_db_enable", au_tfdb)) toast(tr("No se pudo guardar")); }
 static void apply_tfimg(void) { if (cfg_set("tf_image_cache_enable", au_tfimg)) toast(tr("No se pudo guardar")); }
+/* a restart from a button. "reboot" switches this player off (it stays off until the power key is held):
+ * sys_restart goes through the hardware watchdog, 5-6 s with hibyguard; the card stays up meanwhile */
+static const char *otr(const char *k);                    /* ota.inc.c: its table has this word in every language */
+static void restart_now(void)
+{
+    progress_card(0, 0, -1); progress_card(otr("Reiniciando…"), 0, 1);
+    sys_restart();
+    for (double t0 = now_ms(); now_ms() - t0 < 40000; ) { st->shell_beat++; msleep(100); }
+}
 static void act_reboot(void)
 {
     if (!confirm(tr("¿Reiniciar ahora? La música se detendrá."), tr("Reiniciar"))) return;
-    sync(); char *argv[] = { "/sbin/reboot", 0 }; pid_t pid; posix_spawn(&pid, argv[0], 0, 0, argv, environ);
+    restart_now();
 }
 /* las paginas Sonido y Biblioteca (sysset.inc.c) usan lo de arriba */
 
@@ -839,15 +914,15 @@ static const char *const O_CHGLIM[] = { "Desactivado", "80 %", "85 %", "90 %" };
 static int set_chglim;
 static void apply_chglim(void) { pw_set_limit(set_chglim ? 75 + 5 * set_chglim : 0); }
 static void chglim_sync(void) { set_chglim = pw_limit == 80 ? 1 : pw_limit == 85 ? 2 : pw_limit == 90 ? 3 : 0; }
-static const char *const O_POWER[] = { "Ahorro", "Normal", "Rendimiento" };
+static const char *const O_POWER[] = { "Ahorro", "Normal" };
 static void page_cc(struct spage *p)
 {
     *p = (struct spage){ "Centro de control" };
     p->secs[3] = (struct ssec){ 0, "CC_WIDE_HELP", { ROW("Reproductor ancho", R_TOGGLE, &cc_np_wide, 0, 0, apply_cc_np, 0, 0) }, 1 };
     p->secs[0] = (struct ssec){ "CONTROLES", 0, {
-        ROW("Modo avión", R_TOGGLE, &cc_on[8], 0, 0, apply_cc, 0, 0),
+        ROW("Modo avión", R_TOGGLE, &cc_on[8], 0, 0, apply_cc, 0, 0), ROW("Control de ruido", R_TOGGLE, &cc_on[9], 0, 0, apply_cc, 0, 0),
         ROW("Bluetooth", R_TOGGLE, &cc_on[3], 0, 0, apply_cc, 0, 0), ROW("Wi-Fi", R_TOGGLE, &cc_on[4], 0, 0, apply_cc, 0, 0),
-        ROW("Solo USB", R_TOGGLE, &cc_on[0], 0, 0, apply_cc, 0, 0), ROW("Modo de energía", R_TOGGLE, &cc_on[1], 0, 0, apply_cc, 0, 0) }, 5 };
+        ROW("Solo USB", R_TOGGLE, &cc_on[0], 0, 0, apply_cc, 0, 0), ROW("Modo de energía", R_TOGGLE, &cc_on[1], 0, 0, apply_cc, 0, 0) }, 6 };
     p->secs[1] = (struct ssec){ 0, "CC_HELP", {
         ROW("DAC USB", R_TOGGLE, &cc_on[2], 0, 0, apply_cc, 0, 0), ROW("Filtro digital", R_TOGGLE, &cc_on[5], 0, 0, apply_cc, 0, 0),
         ROW("Archivos", R_TOGGLE, &cc_on[6], 0, 0, apply_cc, 0, 0), ROW("Ajustes", R_TOGGLE, &cc_on[7], 0, 0, apply_cc, 0, 0) }, 4 };
@@ -862,7 +937,7 @@ static void apply_hz(void) { lcd_hz = set_hz_i ? 60 : 45; lcd_apply(); pw_save()
 static void page_power(struct spage *p)
 {
     *p = (struct spage){ "Batería y energía" };
-    p->secs[0] = (struct ssec){ 0, "POWER_HELP", { ROW("Modo de energía", R_CHOICE, &pw_mode, O_POWER, 3, apply_power, 0, 0) }, 1 };
+    p->secs[0] = (struct ssec){ 0, "POWER_HELP", { ROW("Modo de energía", R_CHOICE, &pw_mode, O_POWER, 2, apply_power, 0, 0) }, 1 };
     p->secs[1] = (struct ssec){ 0, "NOCHARGE_HELP", { ROW("Solo USB (no cargar)", R_TOGGLE, &set_nocharge, 0, 0, apply_nocharge, 0, 0) }, 1 };
     p->secs[2] = (struct ssec){ 0, "CHGLIM_HELP", { ROW("Límite de carga", R_CHOICE, &set_chglim, O_CHGLIM, 4, apply_chglim, 0, 0) }, 1 };
     p->nsec = 3;
@@ -875,51 +950,82 @@ static const char *v_apps(void) { int n = 0; DIR *d = opendir("/usr/data/hibymod
 /* sp_gone: se salio al inicio con el gesto de la barra; sp_self: app (launcher) que somos */
 static int sp_gone, sp_self = -1;
 static void ps_tick(void); static int ps_busy(void); static void ps_refresh(void); static volatile int ps_gen;
-/* pagina de eleccion (lista con marca) con animacion de ejemplo si es un gesto */
+/* pagina de eleccion: las opciones de una fila, con marca en la elegida; si es un gesto, arriba se ve lo que hace */
+static struct srow ch_rw; static double ch_t0; static int ch_was;
+static void choice_hero(uint16_t *d, int y, int h)
+{
+    (void)h;
+    int g = ch_rw.gesture, v = *ch_rw.ival, ed = g <= 2 ? 1 : g == 6 ? 3 : g;
+    int act = g == 1 ? V_G_BOTTOM_APP[v] : g == 2 ? V_G_BOTTOM_HOME[v] : g == 3 || g == 6 ? V_G_TOP[v] : g == 4 ? V_G_LEFT[v] : V_G_RIGHT[v];
+    if (v != ch_was) { ch_was = v; ch_t0 = now_ms(); }           /* another one chosen: its example from the start */
+    gesture_demo(d, W / 2, y + 4, ed, act, now_ms() - ch_t0);
+}
+static void page_choice(struct spage *p)
+{
+    *p = (struct spage){ ch_rw.title };
+    struct ssec *s = &p->secs[0]; const int cap = (int)(sizeof s->rows / sizeof s->rows[0]);
+    s->n = ch_rw.nopts < cap ? ch_rw.nopts : cap;
+    for (int i = 0; i < s->n; i++) s->rows[i] = ROW(ch_rw.opts[i], R_CHECK, ch_rw.ival, 0, i, ch_rw.fn, 0, 0);
+    p->nsec = 1;
+    if (ch_rw.gesture) { p->hero = 176; p->hero_fn = choice_hero; p->live = 1; }
+}
 static void choice_page(const struct srow *rw, const char *back)
 {
-    struct spage pg = { rw->title }; int demo = rw->gesture;
-    /* sin desplazamiento: como mucho las filas que caben (y las que admite la seccion) */
-    int nmax = (H - NAVH - 30 - 12 - 14) / ROWH; if (nmax > (int)(sizeof pg.secs[0].rows / sizeof pg.secs[0].rows[0])) nmax = (int)(sizeof pg.secs[0].rows / sizeof pg.secs[0].rows[0]);
-    int nopt = rw->nopts < nmax ? rw->nopts : nmax;
-    pg.secs[0].n = nopt; pg.secs[0].header = 0;
-    for (int i = 0; i < nopt; i++) pg.secs[0].rows[i] = ROW(rw->opts[i], R_INFO, 0, 0, 0, 0, 0, 0);
-    pg.nsec = 1;
-    int top_extra = demo ? 176 : 0;
-    float saved = sp_scroll; sp_scroll = -top_extra;
-    double t0 = now_ms();
-    for (;;) {
-        sp_render(fr0, &pg, -1, back);
-        /* marca de la opcion elegida */
-        int y = NAVH + 30 + 12 + top_extra + 14 + *rw->ival * ROWH;
-        for (int i = 0; i < 7; i++) { fill_rrect(fr0, W - 46 + i, y + 22 + i / 2, 2, 2, 1, rgb(10, 132, 255), 255); }
-        for (int i = 0; i < 12; i++) fill_rrect(fr0, W - 40 + i, y + 25 - i, 2, 2, 1, rgb(10, 132, 255), 255);
-        if (demo) {
-            int ed = demo == 1 || demo == 2 ? 1 : demo == 6 ? 3 : demo;
-            int act = demo == 1 ? V_G_BOTTOM_APP[*rw->ival] : demo == 2 ? V_G_BOTTOM_HOME[*rw->ival] : demo == 3 || demo == 6 ? V_G_TOP[*rw->ival] : demo == 4 ? V_G_LEFT[*rw->ival] : V_G_RIGHT[*rw->ival];
-            if (demo == 2 && act == GA_PLAYER) act = GA_PLAYER;
-            gesture_demo(fr0, W / 2, NAVH + 30 + 16, ed, act, now_ms() - t0);
-        }
-        present();
-        ps_tick();
-        struct pkt p;
-        if (!read_pkt(&p, demo ? 0 : (ps_busy() || now_ms() < toast_until + 40) ? 30 : 300)) continue;
-        if (!p.down) continue;
-        int x = p.x, yy = p.y;
-        if (yy >= YB(456) && sp_self >= 0) {                  /* desde abajo: inicio */
-            int up = 0; double tw = now_ms();
-            while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); if (yy - cur_y > 12) up = 1; }
-            if (up && own_home_gesture(x, yy, sp_self)) { sp_gone = 1; break; }
-            while (cur_down && read_pkt(&p, 1000)) {}
-            continue;
-        }
-        { int bk = app_back_gesture(x, yy); if (bk > 0) break; if (bk < 0) continue; }
-        while (cur_down && read_pkt(&p, 3000)) {}
-        if (yy < NAVH + 30 && x < 110) break;
-        const struct srow *hr; int i = sp_hit(&pg, x, yy, &hr);
-        if (i >= 0) { *rw->ival = i; if (rw->fn) rw->fn(); t0 = now_ms(); }
+    ch_rw = *rw; ch_was = *rw->ival; ch_t0 = now_ms();
+    open_page(page_choice, back);
+}
+
+/* una pagina abierta: lo que muestra, donde esta su lista y la fila que tiene el dedo encima */
+struct spview { struct spage pg; const char *back; void (*build)(struct spage *); struct fling f; const struct srow *rw; int sel; };
+static void sp_make(struct spview *v) { v->build(&v->pg); v->f.dim = H - NAVH - 30; v->f.hi = sp_content_h(&v->pg) - v->f.dim; }
+static void sp_view(uint16_t *d, struct spview *v, int sel)
+{
+    sp_scroll = v->f.pos; sp_render(d, &v->pg, sel, v->back); sb_draw(d, &v->f, NAVH + 30, H, 0xFFFF);
+}
+static void sp_pressed(void *u, int lit)                         /* ls_touch: with the row under the finger lit, or not */
+{
+    struct spview *v = u; const struct srow *r = v->rw; const int knob = r && (r->type == R_TOGGLE || r->type == R_SLIDER);
+    sw_held = lit && knob ? r->ival : 0;                         /* a switch does not light its row: its knob stretches (iOS) */
+    sp_view(fr0, v, lit && !knob ? v->sel : -1);
+}
+/* the finger drags a slider: relative, from wherever it came down */
+static void sp_slide(struct spview *v, int sx)
+{
+    const struct srow *rw = v->rw; struct pkt p; const int v0 = *rw->ival, n = rw->hi > rw->lo ? rw->hi - rw->lo : 1;
+    const float f0 = sw_unit((float)(v0 - rw->lo) / n);
+    sl_iv = sw_held = rw->ival;
+    while (cur_down) {
+        sl_raw = sw_unit(f0 + (cur_x - sx) / (float)(SL_X1 - SL_X0));
+        int nv = sl_value(rw, v0, cur_x - sx); if (nv != *rw->ival) { *rw->ival = nv; if (rw->fn) rw->fn(); }
+        ps_tick(); sp_view(fr0, v, -1); present();
+        if (read_pkt(&p, sw_busy() ? 0 : 3000)) while (cur_down && read_pkt(&p, 0)) {}
+        else if (!sw_busy()) break;
     }
-    sp_scroll = saved;
+    sl_iv = sw_held = 0;
+}
+/* the finger drags the knob of a switch: it goes to the side it is pulled to; it counts when the finger leaves */
+static void sp_flip(struct spview *v, int sx)
+{
+    const struct srow *rw = v->rw; struct pkt p; const int v0 = *rw->ival; int far = sx;
+    sw_held = rw->ival;
+    while (cur_down) {
+        if (*rw->ival ? cur_x > far : cur_x < far) far = cur_x;
+        if (abs(cur_x - far) > 9) { *rw->ival = !*rw->ival; far = cur_x; }
+        sp_view(fr0, v, -1); present();
+        if (read_pkt(&p, sw_busy() ? 0 : 3000)) while (cur_down && read_pkt(&p, 0)) {}
+        else if (!sw_busy()) break;
+    }
+    sw_held = 0;
+    if (*rw->ival != v0 && rw->fn) rw->fn();
+}
+/* the page opened from this one has closed (its last picture is in img_under): it goes off to the right, and the
+ * row it came from is still lit for a moment */
+static int sp_pop;
+static void sp_uncover(struct spview *v, int sel)
+{
+    sp_pop = 0; sp_make(v); if (v->f.pos > fl_hi(&v->f)) v->f.pos = fl_hi(&v->f);
+    sp_scroll = v->f.pos; sp_render(img_base, &v->pg, sel, v->back);
+    fs_transition(img_under, img_base, -1, 0); sb_flash(&v->f);
 }
 
 /* bucle de una pagina; vuelve al pulsar "atras" o deslizar desde el borde.
@@ -929,125 +1035,78 @@ static void choice_page(const struct srow *rw, const char *back)
  * en ella, pero con "< Ajustes" para subir a la raiz, como iOS. open_page de la raiz la empuja al
  * empezar, sin animacion (sp_deep_now). */
 static void (*sp_deep_child)(struct spage *); static int sp_deep_now;
+/* Auriculares (buds.inc.c) es una pagina con su propio bucle: Ajustes abierto directamente en ella */
+static void buds_settings_shot(uint16_t *d), buds_settings_deep(void); static int sp_deep_buds;
 static void open_page(void (*build)(struct spage *), const char *back)
 {
     if (sp_gone) return;
-    if (!back && sp_deep_child) { void (*c)(struct spage *) = sp_deep_child; sp_deep_child = 0; sp_deep_now = 1; open_page(c, sp_root_name); if (sp_gone) return; }
-    struct spage pg; build(&pg);
-    float saved = sp_scroll; sp_scroll = 0;
+    int pop = 0;
+    if (!back && sp_deep_buds) { sp_deep_buds = 0; sp_pop = 0; buds_settings_deep(); if (sp_gone) return; pop = sp_pop; }
+    if (!back && sp_deep_child) { void (*c)(struct spage *) = sp_deep_child; sp_deep_child = 0; sp_deep_now = 1; sp_pop = 0; open_page(c, sp_root_name); if (sp_gone) return; pop = sp_pop; }
+    struct spview v = { .back = back, .build = build }; struct fling *f = &v.f; const float saved = sp_scroll;
+    sp_make(&v); sp_scroll = 0;
     if (back && sp_deep_now) sp_deep_now = 0;      /* ya esta en pantalla (el zoom de apertura la mostro) */
     else if (back) {   /* fs_transition no puede leer de fr0 mientras escribe en el: copia antes */
         memcpy(img_under, fr0, HM_FRAME_BYTES); have_under = 0;
-        sp_render(img_base, &pg, -1, back); fs_transition(img_under, img_base, 1, 0);
+        sp_render(img_base, &v.pg, -1, back); fs_transition(img_under, img_base, 1, 0);
     }
-    float vel = 0;
-    /* repintar solo si algo cambio: un toque, un interruptor animandose, un aviso, valores
-     * nuevos de la libreria (ps_gen) o cada ~400 ms (memoria, almacenamiento...). Antes se
+    if (pop) sp_uncover(&v, -1); else sb_flash(f);
+    struct ltouch lt = { .f = f, .draw = sp_pressed, .u = &v, .anim = sw_busy, .top = NAVH + 30, .self = sp_self };
+    /* repintar solo si algo cambio: la lista que se mueve, un toque, un interruptor animandose, valores
+     * nuevos de la libreria (ps_gen) o, con la lista quieta, cada ~400 ms (memoria, almacenamiento...). Antes se
      * repintaba la pagina entera cada 30 ms mientras la libreria contestaba (hasta segundos). */
-    int need = 1, seen_gen = ps_gen; double drawn = 0;
+    int need = 1, seen_gen = ps_gen, lit = -1, at = 0; double made = now_ms(), lit_t = 0;
     for (;;) {
         ps_tick();
-        double tn = now_ms();
-        if (need || sw_busy() || ps_gen != seen_gen || tn < toast_until + 40 || tn - drawn >= 390) {
-            seen_gen = ps_gen; need = 0;
-            build(&pg);
-            sp_render(fr0, &pg, -1, back); present(); drawn = now_ms();
+        double tn = now_ms(); int mv = fl_step(f) && fl_px(f) != at;   /* the tail of a spring moves less than a px */
+        if (need || ps_gen != seen_gen || (!f->mode && tn - made >= 390)) { seen_gen = ps_gen; need = 0; sp_make(&v); made = tn; mv = 1; }
+        if (lit >= 0) { sp_lit = 32 - (int)((tn - lit_t) * 32 / 260); if (sp_lit <= 0) { lit = -1; sp_lit = 32; } mv = 1; }
+        if (mv || sw_busy()) { sp_view(fr0, &v, lit); present(); at = fl_px(f); }
+        else if (v.pg.live) {                      /* only the example of the gesture moves */
+            if (f->pos != 0 || fl_hi(f) > f->lo) sp_view(fr0, &v, -1);
+            else { dirty_y0 = NAVH + 30; dirty_y1 = NAVH + 30 + 12 + v.pg.hero; memset(fr0 + dirty_y0 * W, 0, (dirty_y1 - dirty_y0) * W * 2); v.pg.hero_fn(fr0, NAVH + 30 + 12, v.pg.hero); }
+            present();
         }
+        else if (sb_active(f) && !sb_fade(fr0, f)) { sp_view(fr0, &v, -1); present(); }
         struct pkt p;
-        int tmo = sw_busy() ? 0 : (ps_busy() || now_ms() < toast_until + 40) ? 30 : 400;
-        if (!read_pkt(&p, tmo)) continue;
+        if (!read_pkt(&p, mv || lit >= 0 || sw_busy() ? 0 : v.pg.live ? 1 : f->mode ? 8 : sb_wait(f, ps_busy() ? 30 : 400))) continue;
         need = 1;
         if (!p.down) continue;
-        int sx = p.x, sy = p.y; double ts = now_ms(); float s0 = sp_scroll; int moved = 0, ly = sy; double lt = ts;
-        const struct srow *rw = 0; int hi = sp_hit(&pg, sx, sy, &rw);
-        /* desde abajo: inicio (la ventana sigue al dedo; mantener 1 s: multitarea) */
-        if (sy >= YB(456) && sp_self >= 0) {   /* (sp_self < 0: abierta desde el modo edicion del inicio) */
-            int up = 0; double tw = now_ms();
-            while (cur_down && !up && now_ms() - tw < 400) { read_pkt(&p, 20); if (sy - cur_y > 12) up = 1; }
-            if (up) {
-                sp_render(fr0, &pg, -1, back);
-                if (own_home_gesture(sx, sy, sp_self)) { sp_gone = 1; break; }
-                continue;
-            }
-            while (cur_down && read_pkt(&p, 1000)) {}
-            continue;
-        }
-        /* un deslizador recibe el arrastre horizontal; el "atras" solo desde el filo de la pantalla */
-        int on_slider = hi >= 0 && rw && rw->type == R_SLIDER && rw->ival && !rw->dis && sx > 20 && sx < W - 20;
-        if ((back || sp_self >= 0) && !on_slider) {   /* atras desde los dos bordes (burbuja); en la raiz, al inicio */
-            int bk = app_back_gesture(sx, sy);
-            if (bk > 0) break;
-            if (bk < 0) continue;
-            if (!cur_down) { sx = cur_x; sy = cur_y; hi = sp_hit(&pg, sx, sy, &rw); on_slider = 0; }
-        }
-        /* resaltado de la fila a los 70 ms con el dedo quieto (iOS): al pintarlo al tocar, cada
-         * desplazamiento encendia la fila un fotograma (lo encontro el probador) */
-        int hl_shown = 0;
-        int sliding = 0, v0 = on_slider ? *rw->ival : 0;
-        while (cur_down) {   /* hasta soltar: una pausa del dedo no es un toque */
-            int wait_hl = hi >= 0 && !on_slider && !hl_shown && !moved;
-            if (!read_pkt(&p, wait_hl ? 20 : 3000)) {
-                if (!wait_hl) break;
-                if (now_ms() - ts >= 70) { sp_render(fr0, &pg, hi, back); present(); hl_shown = 1; }
-                continue;
-            }
-            if (on_slider && !moved && !sliding && abs(cur_x - sx) > 6 && abs(cur_x - sx) > abs(cur_y - sy)) sliding = 1;
-            if (sliding) {
-                int nv = sl_value(rw, v0, cur_x - sx);
-                if (nv != *rw->ival) { *rw->ival = nv; if (rw->fn) rw->fn(); }
-                ps_tick(); sp_render(fr0, &pg, -1, back); present();
-                continue;
-            }
-            if (abs(cur_y - sy) > 8 || abs(cur_x - sx) > 10) moved = 1;
-            if (moved) {
-                double t = now_ms(); if (t > lt) { vel = 0.6f * vel + 0.4f * (cur_y - ly) / (float)(t - lt); ly = cur_y; lt = t; }
-                float maxs = sp_content_h(&pg) - (H - NAVH - 30); if (maxs < 0) maxs = 0;
-                sp_scroll = s0 - (cur_y - sy); if (sp_scroll < 0) sp_scroll = 0; if (sp_scroll > maxs) sp_scroll = maxs;
-                sp_render(fr0, &pg, -1, back); present();
-            }
-        }
-        if (sliding) continue;
-        if (moved) {
-            /* inercia de iOS: decelera ~0.998/ms; se para al tocar o en los extremos */
-            float maxs = sp_content_h(&pg) - (H - NAVH - 30); if (maxs < 0) maxs = 0;
-            if (now_ms() - lt > 60) vel = 0;          /* el dedo se paro antes de soltar */
-            double tp = now_ms();
-            while (fabsf(vel) > 0.03f) {
-                double t = now_ms(); float dt = (float)(t - tp); tp = t; if (dt > 40) dt = 40;
-                sp_scroll -= vel * dt; vel *= powf(0.9975f, dt);
-                if (sp_scroll < 0) { sp_scroll = 0; vel = 0; } if (sp_scroll > maxs) { sp_scroll = maxs; vel = 0; }
-                sp_render(fr0, &pg, -1, back); present();
-                struct pkt q; if (read_pkt(&q, 0) && q.down) { vel = 0; drain_until_up(); break; }   /* el toque que frena no activa nada (iOS) */
-            }
-            vel = 0;
-            continue;
-        }
-        if (back && sy < NAVH + 30 && sx < 110) break;
-        if (hi < 0 || !rw || now_ms() - ts > 700) continue;           /* pulsacion corta y quieta */
-        if (!hl_shown && !on_slider) { sp_render(fr0, &pg, hi, back); present(); msleep(40); }   /* toque rapido: se ve igual */
+        if (lit >= 0) { lit = -1; sp_lit = 32; }
+        int sx = p.x, sy = p.y; const struct srow *rw = 0; int hi = sp_hit(&v.pg, sx, sy, &rw);
+        /* un deslizador (y el boton de un interruptor) recibe el arrastre horizontal; el "atras" solo desde el filo de la pantalla */
+        int on_slider = hi >= 0 && rw->type == R_SLIDER && rw->ival && !rw->dis && sx > 20 && sx < W - 20;
+        int on_switch = hi >= 0 && rw->type == R_TOGGLE && rw->ival && !rw->dis && sx >= W - 88 && sx < W - 20;
+        v.rw = rw; v.sel = hi; lt.side = on_slider || on_switch;
+        lt.back = (back || sp_self >= 0) && !lt.side;             /* atras desde los dos bordes (burbuja); en la raiz, al inicio */
+        lt.press = hi >= 0 && !rw->dis && rw->type != R_INFO && rw->type != R_BAR && (rw->type != R_ACTION || rw->fn);   /* lo que no hace nada no se enciende */
+        int r = ls_touch(&lt, sx, sy); sw_held = 0;
+        if (r == LT_HOME) { sp_gone = 1; break; }                  /* (sp_self < 0: abierta desde el modo edicion del inicio) */
+        if (r == LT_BACK) break;
+        if (r == LT_SIDE) { if (on_slider) sp_slide(&v, sx); else sp_flip(&v, sx); if (sp_gone) break; sw_awake(); continue; }
+        if (r != LT_TAP) continue;
+        if (sy < NAVH + 30) { if (back && sx < 110) break; continue; }
+        if (hi < 0 || now_ms() - lt.t0 > 700) continue;            /* pulsacion corta y quieta */
         if (rw->dis) { toast(tr("No disponible ahora")); continue; }
-        if (rw->type == R_SLIDER && rw->ival) {                      /* toque en los extremos: un paso */
+        sp_pop = 0;
+        if (rw->type == R_SLIDER && rw->ival) {                    /* toque en los extremos: un paso */
             int st = rw->nopts == SL_BRIGHT ? 10 : 1, nv = *rw->ival;
             if (sx < SL_X0 - 6) nv -= st; else if (sx > SL_X1 + 6) nv += st; else continue;
             if (nv < rw->lo) nv = rw->lo; if (nv > rw->hi) nv = rw->hi;
             if (nv != *rw->ival) { *rw->ival = nv; if (rw->fn) rw->fn(); }
-            continue;
         }
-        if (rw->type == R_NAV && rw->fn) { rw->fn(); if (sp_gone) break; ps_refresh(); }
+        else if (rw->type == R_NAV && rw->fn) { rw->fn(); if (!sp_gone) ps_refresh(); }
         else if (rw->type == R_TOGGLE && rw->ival) { *rw->ival = !*rw->ival; if (rw->fn) rw->fn(); }
-        else if (rw->type == R_CHECK && rw->ival) { if (*rw->ival != rw->nopts) { *rw->ival = rw->nopts; if (rw->fn) rw->fn(); } }
-        else if (rw->type == R_CHOICE && rw->ival) {
-            struct spage cur; build(&cur); sp_render(img_under, &cur, -1, back); have_under = 0;
-            choice_page(rw, pg.title);
-            if (sp_gone) break;
-        } else if (rw->type == R_ACTION && rw->fn) rw->fn();
+        else if (rw->type == R_CHECK && rw->ival) { if (*rw->ival != rw->nopts) { *rw->ival = rw->nopts; if (rw->fn) rw->fn(); } lit = hi; lit_t = now_ms(); }   /* its light goes out slowly */
+        else if (rw->type == R_CHOICE && rw->ival) choice_page(rw, v.pg.title);
+        else if (rw->type == R_ACTION && rw->fn) { sp_view(fr0, &v, -1); rw->fn(); }   /* what it opens on top does not find the row lit */
         if (sp_gone) break;
+        if (sp_pop) { sp_uncover(&v, hi); lit = hi; lit_t = now_ms(); } else sw_awake();
     }
-    sp_scroll = saved;
+    sp_scroll = saved; sp_lit = 32;
     if (sp_gone) return;
-    /* volver: transicion inversa */
-    sp_render(img_under, &pg, -1, back); have_under = 0;
-    (void)vel;
+    /* volver: la pagina de debajo hace la transicion con esta ultima imagen (sp_uncover) */
+    memcpy(img_under, fr0, HM_FRAME_BYTES); have_under = 0; sp_pop = 1;
 }
 
 /* textos ya rasterizados en el idioma anterior: rehacerlos */
@@ -1058,7 +1117,7 @@ static void relabel_apps(void)
     sprite_free(&pill_done); sprite_free(&pill_cfg);
     text_sprite(&pill_done, tr("Listo"), 14.f, 0xFFFF, 0);
     text_sprite(&pill_cfg, tr("Ajustes"), 14.f, 0xFFFF, 0);
-    sprite_free(&s_title); sprite_free(&s_pick_title);          /* hojas antiguas: se rehacen al abrirse */
+    sprite_free(&s_title);                                     /* hoja antigua: se rehace al abrirse */
     edit_bg_ok = 0; mirror_dirty = 1;
 }
 
@@ -1095,36 +1154,24 @@ static void settings_run(int ix, int iy, int mode)
     if (mode == 5) { int b = sysfs_get(BL_PATH, -1); ui_bright = b < 0 ? (ps_ok[PS_BRIGHT] ? ps_v[PS_BRIGHT] : 50) : b * 100 / 101;
                      if (ui_bright < 1) ui_bright = 1; if (ui_bright > 100) ui_bright = 100; }
     sp_root_name = mode == 2 ? "Personalizar" : "Ajustes";
-    int deep = mode >= 3 && mode <= 7;               /* pagina concreta: debajo, la raiz de Ajustes */
+    int deep = mode >= 3 && mode <= 8, buds = mode == 8;   /* pagina concreta: debajo, la raiz de Ajustes */
     struct spage root; root_fn(&root);
     sp_scroll = 0;
-    sp_render(img_app, &root, -1, deep ? sp_root_name : 0);
+    if (buds) buds_settings_shot(img_app); else sp_render(img_app, &root, -1, deep ? sp_root_name : 0);
     render_launcher(img_base, now_ms());
-    double t0 = now_ms();
-    for (;;) {   /* apertura con zoom desde el icono */
-        double t = (now_ms() - t0) / 300; if (t > 1) t = 1; double e = ease_out(t);
-        int w = (int)(L.icon + (W - L.icon) * e), h = (int)(L.icon + (H - L.icon) * e);
-        zoom_frame_app(fr0, img_base, 32 - (int)(8 * e), img_app, (int)(ix * (1 - e)), (int)(iy * (1 - e)), w, h, win_radius(w, h, e));
-        present(); if (t >= 1) break;
-    }
-    if (deep) { sp_deep_child = root_fn; root_fn = page_root; }
+    app_zoom_open(img_base, img_app, ix, iy);        /* apertura con zoom desde el icono */
+    if (buds) sp_deep_buds = 1; else if (deep) { sp_deep_child = root_fn; root_fn = page_root; }
     open_page(root_fn, 0);
-    sp_deep_child = 0; sp_deep_now = 0;
+    sp_deep_child = 0; sp_deep_now = 0; sp_deep_buds = 0;
     if (ss_handoff) {   /* se abrio un editor de HiBy: su pantalla ya esta delante, sin animacion ni inicio */
         ss_handoff = 0; sp_gone = 0; sp_self = -1; sp_root_name = "Ajustes";
         drain_until_up();
         return;
     }
     if (!sp_gone) {   /* salir: encoger hacia el icono (el gesto de inicio ya lo hizo si sp_gone) */
-        struct spage pg; root_fn(&pg); sp_render(img_app, &pg, -1, 0);
+        memcpy(img_app, fr0, HM_FRAME_BYTES);          /* the page as it was left */
         render_launcher(img_base, now_ms());
-        t0 = now_ms();
-        for (;;) {
-            double t = (now_ms() - t0) / 280; if (t > 1) t = 1; double e = 1 - ease_out(t);
-            int w = (int)(L.icon + (W - L.icon) * e), h = (int)(L.icon + (H - L.icon) * e);
-            zoom_frame_app(fr0, img_base, 32 - (int)(8 * e), img_app, (int)(ix * (1 - e)), (int)(iy * (1 - e)), w, h, win_radius(w, h, e));
-            present(); if (t >= 1) break;
-        }
+        app_zoom_close(img_base, img_app, ix, iy);
     }
     sp_gone = 0; sp_self = -1; sp_root_name = "Ajustes";
     drain_until_up();
@@ -1133,8 +1180,8 @@ static void settings_run(int ix, int iy, int mode)
 /* Ajustes: lo tiene todo. "Personalizar" es un acceso directo a su grupo de personalizacion */
 static void settings_app(int ix, int iy) { settings_run(ix, iy, 0); }
 static void personalize_app(int ix, int iy) { settings_run(ix, iy, 2); }
-/* una pagina concreta como raiz (SET_POWER, SET_SOUND, SET_DISPLAY, SET_CCPAGE) */
-static void settings_deep_app(int ix, int iy, int start) { settings_run(ix, iy, 3 + (start - SET_POWER)); }
+/* una pagina concreta (SET_POWER, SET_SOUND, SET_DISPLAY, SET_CCPAGE, SET_BUDS, SET_OTA) */
+static void settings_deep_app(int ix, int iy, int start) { settings_run(ix, iy, start == SET_BUDS ? 8 : start == SET_OTA ? 7 : 3 + (start - SET_POWER)); }
 /* DAC USB: abre directamente la pagina USB (sustituye a la app DAC USB de HiBy) */
 static void usbdac_app_at(int ix, int iy) { settings_run(ix, iy, 1); }
 static void usbdac_app(void) { usbdac_app_at((W - L.icon) / 2, (H - L.icon) / 2); }

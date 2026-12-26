@@ -1,0 +1,110 @@
+# Settings > Sound > MSEB, the parametric equalizer and AutoEq: sliders, segments, a point of the graph, thrown to the end, page over page
+wait 300
+tap 53 74
+wait 3200
+tap 160 434
+wait 900
+down 160 440
+move 160 112 600
+hold 250
+up
+wait 500
+tap 160 368
+wait 2500
+shot 01_mseb
+down 160 420
+move 160 200 500
+hold 200
+up
+wait 500
+shot 02_mseb2
+rec segmento
+tap 248 154
+wait 600
+stop
+rec mseb_desliza
+down 60 338
+wait 150
+move 200 342 260
+hold 60
+up
+wait 500
+stop
+rec mseb_fin
+down 160 420
+move 160 120 90
+up
+wait 2200
+stop
+shot 03_mseb_fin
+rec volver_peq
+tap 40 62
+wait 900
+tap 160 412
+wait 1500
+stop
+shot 04_peq
+rec punto
+down 160 416
+wait 100
+move 190 386 200
+hold 60
+up
+wait 400
+stop
+shot 05_peq_punto
+# far from every point the graph scrolls the page
+down 160 340
+move 160 100 500
+hold 200
+up
+wait 600
+shot 06_peq_banda
+down 160 440
+move 160 180 500
+hold 200
+up
+wait 600
+shot 07_peq_mas
+rec banda
+tap 248 176
+wait 500
+down 145 242
+wait 120
+move 215 244 260
+hold 80
+up
+wait 400
+tap 236 132
+wait 600
+stop
+shot 08_peq_banda2
+rec peq_fin
+down 160 420
+move 160 120 90
+up
+wait 2200
+stop
+shot 09_peq_fin
+# AutoEq: the page of the search over the equalizer, and back
+rec autoeq
+down 160 344
+wait 200
+up
+wait 900
+stop
+shot 10_autoeq
+rec autoeq_corta
+down 160 300
+move 160 420 240
+wait 120
+up
+wait 600
+stop
+rec autoeq_atras
+down 6 260
+move 200 268 180
+up
+wait 700
+stop
+shot 11_vuelta

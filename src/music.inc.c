@@ -23,6 +23,7 @@
 #define MU_ACC rgb(250, 45, 72)          /* rosa de Apple Music */
 #define MU_GRAY rgb(142, 142, 147)
 #define MU_SEP rgb(38, 38, 40)
+#define MU_BAR rgb(16, 16, 18)           /* the bar at the top, over a list that has moved */
 #define MU_NAV 74                        /* fin de la barra de navegacion */
 #define MU_MINI_H 60
 #define MU_GS 140                        /* caratula de la cuadricula */
@@ -721,6 +722,8 @@ static void mu_placeholder(uint16_t *d, int x, int y, int s, int r)
 static int mu_fading;
 static uint16_t *mu_up; static int mu_up_alb = -1;    /* 140 ampliada mientras llega la grande */
 static double mu_page_t;                          /* lo que ya estaba al entrar en la pagina no se funde */
+static double mu_sl_a, mu_sl_b;                   /* a page was moving (only its picture): a cover that came meanwhile begins to fade in when it stops */
+static double mu_born(double t) { return t >= mu_sl_a && t < mu_sl_b ? mu_sl_b : t; }
 /* caratula del album (o su hueco) con fundido al llegar */
 static void mu_album_art(uint16_t *d, int alb, int cls, int x, int y, int r)
 {
@@ -729,7 +732,7 @@ static void mu_album_art(uint16_t *d, int alb, int cls, int x, int y, int r)
     double t; int none;
     const uint16_t *px = alb >= 0 ? mu_cover(alb, cls, &t, &none) : 0;
     if (px && t < mu_page_t) { mu_blit(d, px, s, x, y, r, 255); return; }
-    int a = px ? (int)((now_ms() - t) * 255 / 220) : 0;
+    int a = px ? (int)((now_ms() - mu_born(t)) * 255 / 220) : 0;
     if (a < 255) mu_placeholder(d, x, y, s, r);
     if (px) { if (a < 255) mu_fading = 1; mu_blit(d, px, s, x, y, r, a > 255 ? 255 : a); }
 }
@@ -787,7 +790,7 @@ struct mit { int y; short type, h; int a, b; const char *s; };
 struct mpl { char kind[4]; char arg[300]; char name[128]; int n; };
 struct mu_job { char *argv[8]; char a[4][420]; char *out; int len; volatile int done, refs; };
 struct mpg {
-    int kind, arg; float scroll; char title[160];
+    int kind, arg; struct fling f; char title[160];   /* f: the scroll (motion.inc.c) */
     struct mit *it; int n, cap, ch;
     int *tl, ntl, tl_own;              /* pistas de la pagina (para reproducir desde un indice) */
     struct mpl *pl; int npl;
@@ -798,7 +801,7 @@ struct mpg {
 #define MU_DEPTH 10
 static struct mpg *mu_st[MU_DEPTH]; static int mu_sp;
 static char mu_q[128], mu_qlast[128] = "\x01";
-static int mu_editing;
+static int mu_editing; static float mu_edit_e;      /* writing in the search; 0..1: its field in use, with Cancel beside it */
 static int mu_press = -1, mu_press_cell, mu_spin_on;
 static int mu_pend_id = -1, mu_pend_row = -1, mu_pend_cell; static double mu_pend_t;
 static struct mpg *mu_pend_pg;
@@ -957,7 +960,7 @@ static void mu_build(struct mpg *p)
         for (int i = 0; i < L->ng; i++) it_add(p, IT_TEXT, 46, i, 0, L->gen[i]);
     } else if (p->kind == PG_PLAYLISTS) {
         it_add(p, IT_TITLE, 52, 0, 0, p->title);
-        if (!p->pl) it_add(p, IT_EMPTY, 160, p->job ? 1 : 0, 0, p->job ? 0 : tr("No hay listas"));
+        if (!p->npl) it_add(p, IT_EMPTY, 160, p->job ? 1 : 0, 0, p->job ? 0 : tr("No hay listas"));   /* npl: pl is allocated even when none came */
         for (int i = 0; i < p->npl; i++) it_add(p, IT_PLAYLIST, 64, i, 0, 0);
     } else if (p->kind == PG_MIXES) {
         it_add(p, IT_TITLE, 52, 0, 0, p->title);
@@ -1172,7 +1175,7 @@ static void mu_draw_item(uint16_t *d, struct mpg *p, int idx, int y)
         }
         if (big) {
             double tb; int nb; mu_cover(m->a, MC_B, &tb, &nb);
-            int al = tb < mu_page_t ? 255 : (int)((now_ms() - tb) * 255 / 260);
+            int al = tb < mu_page_t ? 255 : (int)((now_ms() - mu_born(tb)) * 255 / 260);
             if (al < 255) { if (up && up_alb == m->a) mu_blit(d, up, MU_BS, x, cy, 8, 255); else mu_placeholder(d, x, cy, MU_BS, 8); mu_fading = 1; }
             mu_blit(d, big, MU_BS, x, cy, 8, al > 255 ? 255 : al);
         } else if (up && up_alb == m->a && mid) mu_blit(d, up, MU_BS, x, cy, 8, 255);
@@ -1190,16 +1193,17 @@ static void mu_draw_item(uint16_t *d, struct mpg *p, int idx, int y)
         if (meta[0]) draw_text(d, (W - tw) / 2, ty + 45, meta, 12, MU_GRAY, W - 32, 0, H);
         break; }
     case IT_BUTTONS: {
+        const int bw = 138, z0 = text_fit(tr("Reproducir"), 16, bw - 42), z1 = text_fit(tr("Aleatorio"), 16, bw - 42), z = z0 < z1 ? z0 : z1;      /* ("Wiedergeben" was cut) */
         for (int c = 0; c < 2; c++) {
-            int x = c ? 166 : 16, bw = 138, by = y + 10;
+            int x = c ? 166 : 16, by = y + 10;
             fill_rrect(d, x, by, bw, 44, 10, pressed && mu_press_cell == c ? rgb(58, 58, 60) : rgb(28, 28, 30), 255);
             const char *l = c ? tr("Aleatorio") : tr("Reproducir");
-            int lw = tw_n(l, 16, -1); if (lw > bw - 44) lw = bw - 44;
+            int lw = tw_n(l, z, -1); if (lw > bw - 42) lw = bw - 42;
             int ix = x + (bw - lw - 26) / 2;
             if (p == mu_pend_pg && idx == mu_pend_row && mu_pend_cell == c) { mu_spinner(d, ix + 8, by + 22); mu_spin_on = 1; }
             else if (c) mu_shuffle_icon(d, ix - 2, by + 22, MU_ACC); else mu_tri(d, ix + 2, by + 22, 14, MU_ACC);
-            draw_text(d, ix + 24, by + 28, l, 16, MU_ACC, bw - 44, 0, H);
-            draw_text(d, ix + 25, by + 28, l, 16, MU_ACC, bw - 44, 0, H);
+            draw_text(d, ix + 24, by + 28, l, z, MU_ACC, bw - 42, 0, H);
+            draw_text(d, ix + 25, by + 28, l, z, MU_ACC, bw - 42, 0, H);
         }
         break; }
     case IT_DISC: { char t[48]; snprintf(t, sizeof t, tr("Disco %d"), m->a); draw_text(d, 16, y + 28, t, 14, MU_GRAY, 0, 0, H); mu_hline(d, 16, y + m->h - 1, MU_SEP); break; }
@@ -1253,7 +1257,8 @@ static void mu_draw_item(uint16_t *d, struct mpg *p, int idx, int y)
         mu_chevron(d, W - 24, y + 38); mu_hline(d, 90, y + m->h - 1, MU_SEP);
         break; }
     case IT_SEARCH: {
-        int fx = 16, fw = W - 32 - (mu_editing ? 76 : 0);
+        const char *cs = tr("Cancelar"); const int cw = tw_n(cs, 16, -1);
+        int fx = 16, fw = W - 32 - (int)((cw + 14) * mu_edit_e + .5f);
         fill_rrect(d, fx, y + 8, fw, 36, 10, rgb(28, 28, 30), 255);
         fill_circle(d, fx + 17, y + 24, 6, MU_GRAY, 255); fill_circle(d, fx + 17, y + 24, 4.2f, rgb(28, 28, 30), 255); mu_line(d, fx + 21, y + 28, fx + 25, y + 32, 2.2f, MU_GRAY);
         if (mu_q[0]) {
@@ -1263,7 +1268,7 @@ static void mu_draw_item(uint16_t *d, struct mpg *p, int idx, int y)
             draw_text(d, fx + 34, y + 32, tr("Artistas, álbumes y canciones"), 16, rgb(110, 110, 116), fw - 44, 0, H);
             if (mu_editing) { for (int yy = y + 15; yy < y + 37; yy++) for (int xx = fx + 33; xx < fx + 35; xx++) d[yy * W + xx] = MU_ACC; kb_caret(fx + 33, y + 15, y + 37); }
         }
-        if (mu_editing) draw_text(d, W - 16 - tw_n(tr("Cancelar"), 16, -1), y + 32, tr("Cancelar"), 16, MU_ACC, 0, 0, H);
+        if (mu_edit_e > 0) draw_text(d, W - (int)((cw + 16) * mu_edit_e + .5f), y + 32, cs, 16, MU_ACC, 0, 0, H);
         break; }
     case IT_EMPTY:
         if (m->a == 2) {   /* generando una mezcla: portada de degradado que gira y late (como iOS) */
@@ -1301,9 +1306,17 @@ static void mu_draw_item(uint16_t *d, struct mpg *p, int idx, int y)
 /* --------- composicion de la pantalla */
 static int mu_mini_on(void) { return mu_np.source != NP_SRC_NONE && mu_np.path[0]; }
 static int mu_view_bot(void) { return mu_mini_on() ? H - MU_MINI_H : H; }
-static float mu_maxscroll(const struct mpg *p)
+/* ends of the scroll of a page, for what it holds and the view it has now */
+static struct fling *mu_ends(struct mpg *p)
 {
-    float m = p->ch - (mu_view_bot() - MU_NAV); return m > 0 ? m : 0;
+    p->f.dim = mu_view_bot() - MU_NAV; p->f.hi = p->ch - p->f.dim; if (p->f.hi < 0) p->f.hi = 0;
+    return &p->f;
+}
+/* still and inside its ends: before a page slides over it, or the keyboard comes up */
+static void mu_rest(struct mpg *p)
+{
+    struct fling *f = mu_ends(p); fl_stop(f);
+    if (f->pos < 0) f->pos = 0; if (f->pos > f->hi) f->pos = f->hi;
 }
 static int mu_item_at(const struct mpg *p, int cy)      /* fila con esa y de contenido (busqueda binaria) */
 {
@@ -1373,8 +1386,8 @@ static void mu_render(uint16_t *d, struct mpg *p, int mini)
 {
     mu_fading = 0; mu_spin_on = 0;
     memset(d + 30 * W, 0, (H - 30) * W * 2);
-    int top = MU_NAV - (int)p->scroll;
-    int first = mu_item_at(p, (int)p->scroll - (MU_NAV - 30)); if (first < 0) first = 0;
+    int px = fl_px(&p->f), top = MU_NAV - px;        /* < 0 or past the last row: pulled, the gap is the page's black */
+    int first = mu_item_at(p, px - (MU_NAV - 30)); if (first < 0) first = 0;
     for (int i = first; i < p->n; i++) {
         int y = top + p->it[i].y;
         if (y >= H) break;
@@ -1382,10 +1395,16 @@ static void mu_render(uint16_t *d, struct mpg *p, int mini)
         if (p->it[i].type == IT_EMPTY && p->it[i].a) mu_spin_on = 1;
         mu_draw_item(d, p, i, y);
     }
-    /* barra de navegacion translucida */
-    int scrolled = p->scroll > 4;
-    for (int y = 30; y < MU_NAV; y++) for (int x = 0; x < W; x++) d[y * W + x] = scrolled ? dim565(d[y * W + x], 3) + rgb(14, 14, 15) : 0;
-    if (scrolled) mu_hline(d, 0, MU_NAV - 1, MU_SEP);
+    /* the bar at the top comes in over the first px of the way (iOS); what passes under it fades towards the status bar, which
+     * takes the colour of the row next to it: a title or a cover that reached there left streaks in it */
+    if (px > 0) {
+        const int v = px < 16 ? px * 2 : 32; const uint16_t c = px < 6 ? 0 : px < 12 ? rgb(8, 8, 8) : MU_BAR;      /* (by whole steps of grey: anything between them has a colour) */
+        for (int y = 30; y < MU_NAV; y++) {
+            uint16_t *o = d + y * W; const int e = y < 34 ? 0 : (y - 34) * 6 / 39;
+            dim_buf(o, o, W, 32 - v * (32 - e) / 32); if (c) for (int x = 0; x < W; x++) o[x] += c;
+        }
+        mu_hline(d, 0, MU_NAV - 1, dim565(MU_SEP, v));
+    } else memset(d + 30 * W, 0, (MU_NAV - 30) * W * 2);
     mu_statusbar(d);
     const char *back = mu_sp > 0 && mu_st[mu_sp] == p ? mu_back_label() : 0;
     if (p->kind != PG_LIB && p != mu_st[0]) {
@@ -1394,20 +1413,20 @@ static void mu_render(uint16_t *d, struct mpg *p, int mini)
         /* titulo pequeno: aparece al subir el grande (o el del album) */
         int th = p->kind == PG_ALBUM ? 8 + MU_BS + 20 : 34;
         const char *t = p->kind == PG_ALBUM && ML ? ML->A[p->arg].title : p->title;
-        int small = p->kind != PG_SEARCH && p->scroll > th;
+        int small = p->kind != PG_SEARCH && px > th;
         int tw = small ? tw_n(t, 16, -1) : 0; if (tw > 150) tw = 150;
         int bmax = small ? (W - tw) / 2 - 28 - 10 : 160; if (bmax < 20) bmax = 20;    /* la etiqueta de atras no pisa el titulo */
         if (back && (bmax >= 44 || tw_n(back, 16, -1) <= bmax)) draw_text(d, 28, 58, back, 16, MU_ACC, bmax, 0, H);   /* sin sitio: solo la flecha (iOS) */
         if (small) {
-            float a = (p->scroll - th) / 18.f; if (a > 1) a = 1;
-            uint16_t c = mix565(0xFFFF, rgb(12, 12, 13), (unsigned)(a * 255));
+            float a = (px - th) / 18.f; if (a > 1) a = 1;
+            uint16_t c = mix565(0xFFFF, MU_BAR, (unsigned)(a * 255));
             draw_text(d, (W - tw) / 2, 58, t, 16, c, 150, 0, H);
             draw_text(d, (W - tw) / 2 + 1, 58, t, 16, c, 150, 0, H);
         }
     } else if (p->kind == PG_LIB) {                  /* lupa: buscar */
         fill_circle(d, W - 30, 48, 8, MU_ACC, 255); fill_circle(d, W - 30, 48, 6, d[48 * W + W - 4], 255);
         mu_line(d, W - 24, 54, W - 18, 60, 2.6f, MU_ACC);
-        if (p->scroll > 34) { int tw = tw_n(p->title, 16, -1); draw_text(d, (W - tw) / 2, 58, p->title, 16, 0xFFFF, 0, 0, H); draw_text(d, (W - tw) / 2 + 1, 58, p->title, 16, 0xFFFF, 0, 0, H); }
+        if (px > 34) { int tw = tw_n(p->title, 16, -1); draw_text(d, (W - tw) / 2, 58, p->title, 16, 0xFFFF, 0, 0, H); draw_text(d, (W - tw) / 2 + 1, 58, p->title, 16, 0xFFFF, 0, 0, H); }
     }
     if (mini) mu_draw_mini(d);
 }
@@ -1417,7 +1436,7 @@ static void mu_present(void)
     double t0 = now_ms();
     struct mpg *p = mu_st[mu_sp];
     mu_render(fr0, p, 1);
-    if (mu_editing) kb_draw(fr0, -1);
+    if (mu_editing) kb_draw(fr0, -1); else sb_draw(fr0, mu_ends(p), MU_NAV, mu_view_bot(), 0xFFFF);
     draw_toast(fr0);
     double t1 = now_ms();
     present();
@@ -1427,49 +1446,36 @@ static void mu_present(void)
 }
 
 /* --------- transicion de pila (iOS): la de encima en x = off, la de debajo a -(W-off)/3 */
-static void mu_slide_frame(const uint16_t *top, const uint16_t *bot, int off)
+static void mu_slide_frame(const uint16_t *bot, const uint16_t *top, int off)
 {
-    mu_statusbar(fr0);
-    int bx = -(W - off) / 3, k = 22 + 10 * off / W;
-    for (int y = 30; y < H; y++) {
-        uint16_t *dr = fr0 + y * W; const uint16_t *tr_ = top + y * W, *br = bot + y * W;
-        int xs = off < 0 ? 0 : off > W ? W : off;
-        for (int x = 0; x < xs; x++) { int sx = x - bx; dr[x] = sx >= 0 && sx < W ? dim565(br[sx], k) : 0; }
-        if (xs < W) memcpy(dr + xs, tr_, (W - xs) * 2);
-        for (int s = 1; s <= 6 && xs - s >= 0; s++) dr[xs - s] = dim565(dr[xs - s], 20 + s * 2);
-    }
-    mu_draw_mini(fr0);
+    fs_slide_frame(bot, top, off);
+    mu_statusbar(fr0); mu_draw_mini(fr0);
 }
-static void mu_slide(const uint16_t *top, const uint16_t *bot, int from, int to, int ms)
-{
-    double t0 = now_ms(); mu_busy = 1;
-    for (;;) {
-        double t = (now_ms() - t0) / ms; if (t > 1) t = 1;
-        mu_slide_frame(top, bot, from + (int)((to - from) * ease_out(t)));
-        present();
-        if (t >= 1) break;
-    }
-    mu_busy = 0;
-}
+static void mu_slide(const uint16_t *bot, const uint16_t *top, int from, int to) { mu_edit_e = 0; mu_busy = 1; page_slide(bot, top, from, to, mu_slide_frame); mu_busy = 0; mu_sl_b = now_ms(); }
+static int mu_kb_push;                             /* the search page comes in together with its keyboard (mu_search_edit) */
+static void mu_kb_frame(float k) { mu_slide_frame(img_under, img_sheet, (int)(W * (1 - k) + .5f)); }
 static void mu_push(struct mpg *np_)
 {
     if (!np_) return;
     if (mu_sp + 1 >= MU_DEPTH) { mu_page_free(mu_st[1]); memmove(mu_st + 1, mu_st + 2, (MU_DEPTH - 2) * sizeof *mu_st); mu_sp--; }
+    mu_rest(mu_st[mu_sp]);
+    mu_render(img_under, mu_st[mu_sp], 0);            /* la fila tocada sigue marcada mientras entra la pagina (iOS) */
     mu_press = -1;
-    mu_render(img_under, mu_st[mu_sp], 0);
     mu_st[++mu_sp] = np_;
-    mu_page_t = now_ms();
+    mu_page_t = mu_sl_a = now_ms();
+    if (np_->kind == PG_SEARCH) { mu_kb_push = 1; return; }
     mu_render(img_sheet, np_, 0);
-    mu_slide(img_sheet, img_under, W, 0, 320);
+    mu_slide(img_under, img_sheet, W, 0);
+    sb_flash(mu_ends(np_));
     mu_present();
 }
 static void mu_pop(void)
 {
     if (mu_sp < 1) return;
-    mu_press = -1;
+    mu_press = -1; mu_sl_a = now_ms();
     mu_render(img_under, mu_st[mu_sp], 0);
     mu_render(img_sheet, mu_st[mu_sp - 1], 0);
-    mu_slide(img_under, img_sheet, 0, W, 300);
+    mu_slide(img_sheet, img_under, 0, W);
     mu_page_free(mu_st[mu_sp--]);
     mu_present();
 }
@@ -1484,10 +1490,22 @@ static void mu_play_result(int r)
     if (r == -ENOSYS || r == -ENXIO || r == -ENOEXEC || r == -ETIMEDOUT)   /* sin respuesta: libreria sin la v6 */ toast(tr("Reproducción directa no disponible todavía"));
     else toast(tr("No se pudo reproducir"));
 }
+static uint32_t mu_sent;                             /* the list Music sent last (mu_list_key) */
+static uint32_t mu_list_key(const int *tl, int n)
+{
+    uint32_t h = 2166136261u ^ (uint32_t)n;
+    for (int i = 0; i < n; i++) h = (h ^ (uint32_t)tl[i]) * 16777619u;
+    return h;
+}
+static void mu_toggle(void)
+{
+    pc_toggle_or_replay(); mu_np.playing = !mu_np.playing; mu_np_hold = mu_np.playing; mu_np_hold_t = now_ms();
+}
 static void mu_play(const int *tl, int n, int idx, int shuffle, const char *title)
 {
     if (!ML || n <= 0) return;
     if (mu_pend_id >= 0) return;                     /* ya hay una en curso */
+    mu_sent = shuffle ? 0 : mu_list_key(tl, n);
     const char **v = malloc(n * sizeof(char *)); int *ord = malloc(n * sizeof(int));
     if (!v || !ord) { free(v); free(ord); return; }
     for (int i = 0; i < n; i++) ord[i] = tl[i];
@@ -1503,6 +1521,13 @@ static void mu_play(const int *tl, int n, int idx, int shuffle, const char *titl
     free(v); free(ord);
     if (id < 0) { mu_play_result(id); return; }
     mu_pend_id = id; mu_pend_t = now_ms(); mu_pend_pg = mu_st[mu_sp]; mu_pend_row = mu_press; mu_pend_cell = mu_press_cell;
+}
+/* a tap on a song: the one that is on, in the list it plays from, is paused or goes on; any other starts */
+static void mu_tap_song(const struct mpg *p, int idx)
+{
+    if (idx >= 0 && idx < p->ntl && p->tl[idx] == mu_np_trk && !mu_np.stopped && mu_sent == mu_list_key(p->tl, p->ntl) &&
+        !(idx && !strcmp(ML->T[p->tl[idx - 1]].path, ML->T[mu_np_trk].path)) && !(idx + 1 < p->ntl && !strcmp(ML->T[p->tl[idx + 1]].path, ML->T[mu_np_trk].path))) { mu_toggle(); return; }   /* (not the tracks of a .cue: one file for all) */
+    mu_play(p->tl, p->ntl, idx, 0, p->title);
 }
 static int mu_play_poll(void)
 {
@@ -1623,7 +1648,7 @@ static void mu_tap(struct mpg *p, int idx, int x, int longp)
 {
     const struct mit *m = &p->it[idx];
     struct mu_lib *L = ML;
-    int ry = MU_NAV - (int)p->scroll + m->y;         /* la fila en pantalla (tarjeta del menu) */
+    int ry = MU_NAV - fl_px(&p->f) + m->y;         /* la fila en pantalla (tarjeta del menu) */
     switch (m->type) {
     case IT_MENU:
         if (longp) return;
@@ -1648,7 +1673,7 @@ static void mu_tap(struct mpg *p, int idx, int x, int longp)
         break; }
     case IT_ALBUMROW: if (longp) mu_album_menu(m->a, ry, m->h); else mu_push(mu_album_page(m->a)); break;
     case IT_ARTIST: if (!longp) mu_push(mu_artist_page(m->a)); break;
-    case IT_SONG: case IT_TRACK: if (longp) mu_song_menu(m->a, p, m->b, ry, m->h); else { mu_play(p->tl, p->ntl, m->b, 0, p->title); mu_present(); } break;
+    case IT_SONG: case IT_TRACK: if (longp) mu_song_menu(m->a, p, m->b, ry, m->h); else { mu_tap_song(p, m->b); mu_present(); } break;
     case IT_BUTTONS: if (!longp) { mu_play(p->tl, p->ntl, 0, x >= W / 2, p->title); mu_present(); } break;
     case IT_TEXT: if (!longp && p->kind == PG_GENRES && L) mu_push(mu_page_new(PG_LIST, m->a, L->gen[m->a])); break;
     case IT_PLAYLIST: {
@@ -1681,23 +1706,32 @@ static void mu_tap(struct mpg *p, int idx, int x, int longp)
 static void mu_search_redraw(uint16_t *d, int pressed)
 {
     struct mpg *p = mu_st[mu_sp];
-    if (strcmp(mu_qlast, mu_q)) { snprintf(mu_qlast, sizeof mu_qlast, "%s", mu_q); p->scroll = 0; mu_build(p); }
+    if (strcmp(mu_qlast, mu_q)) { snprintf(mu_qlast, sizeof mu_qlast, "%s", mu_q); fl_stop(&p->f); p->f.pos = 0; mu_build(p); }
     mu_render(d, p, 0);
     kb_draw(d, pressed);
     draw_toast(d);
 }
+static void mu_drag_draw(void *u, int lit)
+{
+    (void)u; (void)lit; struct mpg *p = mu_st[mu_sp];
+    mu_render(fr0, p, 1); sb_draw(fr0, mu_ends(p), MU_NAV, mu_view_bot(), 0xFFFF); draw_toast(fr0);
+}
+static int mu_drag_anim(void) { int r = mu_fading || mu_cov_new; mu_cov_new = 0; return r; }
+/* the field comes into use or stops being it, at the same time as the keyboard */
+static float mu_edit_from; static int mu_edit_to;
+static void mu_edit_frame(float k) { mu_edit_e = mu_edit_from + (mu_edit_to - mu_edit_from) * k; mu_render(fr0, mu_st[mu_sp], 1); }
+static void mu_edit_go(int on) { mu_edit_from = mu_edit_e; mu_edit_to = on; }
+static void mu_edit_head(float k) { mu_edit_e = k; }
 /* devuelve: 0 sigue en la pagina (sin teclado), -1 cancelar (volver), >0 fila tocada + 1,
  * -3 se fue al inicio con el gesto (la app sale sin su animacion) */
 static int mu_search_edit(int *tap_x)
 {
     struct ebuf e = { mu_q, (int)strlen(mu_q), sizeof mu_q, (int)strlen(mu_q) };
     kb_layer = 0; kb_shift = 0; kb_layout(tr("Buscar"));
-    mu_editing = 1;
-    {   /* el campo de busqueda (fila IT_SEARCH) en coordenadas de pagina: el teclado nunca lo tapa */
-        struct mpg *sp = mu_st[mu_sp]; int fy = -1;
-        for (int i = 0; sp && i < sp->n; i++) if (sp->it[i].type == IT_SEARCH) { fy = MU_NAV - (int)sp->scroll + sp->it[i].y + 8; break; }
-        kb_begin_ex(&e, fr0, mu_search_redraw, fy, fy >= 0 ? fy + 36 : -1);
-    }
+    mu_editing = 1; mu_rest(mu_st[mu_sp]); mu_busy = 1;
+    if (mu_kb_push) { mu_kb_push = 0; mu_edit_e = 1; mu_render(img_sheet, mu_st[mu_sp], 0); kb_begin_with(&e, mu_search_redraw, mu_kb_frame); }
+    else { mu_edit_go(1); kb_begin_with(&e, mu_search_redraw, mu_edit_frame); }
+    mu_busy = 0;
     struct pkt p; int res = 0;
     for (;;) {
         if (!read_pkt(&p, 300)) { if (mu_cov_new) { mu_cov_new = 0; mu_search_redraw(fr0, -1); present(); } continue; }
@@ -1714,20 +1748,41 @@ static int mu_search_edit(int *tap_x)
             }
             continue;
         }
-        int x = p.x, y = p.y, moved = 0;
-        while (cur_down && read_pkt(&p, 3000)) if (abs(cur_y - y) > 12) moved = 1;
         struct mpg *pg = mu_st[mu_sp];
-        if (y < MU_NAV + 52 && y >= MU_NAV && x > W - 90) { res = -1; break; }
+        int x = p.x, y = p.y, moved = 0; const int list = y >= MU_NAV, bk = back_zone(x, y) ? app_back_gesture(x, y) : 0;
+        if (bk > 0) { res = -1; break; }                /* from a side: out of the search, as in the rest of the app */
+        if (bk < 0) { mu_search_redraw(fr0, -1); present(); continue; }
+        if (list) fl_press(mu_ends(pg), y);
+        while (cur_down && !moved && read_pkt(&p, 3000)) if (abs(cur_y - y) > (list ? 8 : 12)) moved = 1;
+        if (moved && list) {                           /* desplazar: el teclado se va mientras la lista sigue al dedo (iOS) */
+            mu_editing = 0; mu_busy = 1;
+            struct ltouch lt = { .f = mu_ends(pg), .draw = mu_drag_draw, .anim = mu_drag_anim }; ls_drag_kb(&lt, cur_y > y ? y + 8 : y - 8, mu_edit_head);
+            mu_busy = 0; kb_end(); return 0;
+        }
+        fl_stop(&pg->f);
+        if (y < MU_NAV + 52 && y >= MU_NAV && x > W - 30 - tw_n(tr("Cancelar"), 16, -1)) { res = -1; break; }
         if (y < MU_NAV && x < 110) { res = -1; break; }
-        if (moved) { res = 0; break; }                 /* desplazar: se esconde el teclado (iOS) */
-        int i = mu_item_at(pg, y - MU_NAV + (int)pg->scroll);
+        if (moved) { res = 0; break; }
+        int i = mu_item_at(pg, y - MU_NAV + fl_px(&pg->f));
         if (i > 0 && y >= MU_NAV) { res = i + 1; *tap_x = x; break; }
     }
-    mu_editing = 0;
+    mu_editing = 0; if (res > 0) mu_press = res - 1;
     kb_dst = fr0; kb_rd = mu_search_redraw;
-    if (res >= 0) kb_hide();
-    kb_end();
+    const int t_ = res > 0 ? mu_st[mu_sp]->it[res - 1].type : -1;
+    if (res == -1 || t_ == IT_ARTIST || t_ == IT_ALBUMROW) { kb_stay(); return res; }        /* another page comes: the keyboard leaves with this one */
+    if (res >= 0) { mu_edit_go(0); mu_busy = 1; kb_end_with(mu_edit_frame); mu_busy = 0; }
+    mu_edit_e = 0; kb_end();
     return res;
+}
+/* the search and what comes out of it. 1: the app is over (to the home, or to HiBy's screen) */
+static int mu_search(void)
+{
+    struct mpg *pg = mu_st[mu_sp]; int tx = 0, r = mu_search_edit(&tx);
+    if (r == -3) { mu_gone = 1; return 1; }
+    if (r == -1) mu_pop(); else if (r > 0) mu_tap(pg, r - 1, tx, 0);
+    mu_press = -1; mu_edit_go(0); kb_gone(mu_edit_frame);
+    if (r >= 0 && mu_open >= 0 && mu_st[mu_sp] == pg) mu_present();
+    return mu_open < 0;
 }
 
 /* --------- refresco de datos en el hilo de la interfaz */
@@ -1808,6 +1863,12 @@ static void music_free_all(void)
     for (int k = 0; k < 4; k++) { free(mu_ph[k].px); mu_ph[k].px = 0; mu_ph[k].s = 0; }
 }
 static int mu_autonp;      /* abrir directamente Reproduciendo (icono "Reproduciendo" del inicio) */
+/* hasta que se levante el dedo (un boton, la barra); la lista sigue mientras con su movimiento */
+static void mu_hold(void)
+{
+    struct pkt p; struct fling *f = mu_ends(mu_st[mu_sp]); double t = now_ms();
+    while (cur_down && now_ms() - t < 3000) { int m = fl_step(f); if (m) mu_present(); if (read_pkt(&p, m ? 0 : 250)) t = now_ms(); }
+}
 static void music_app(int ix, int iy)
 {
     have_under = 0;                                    /* img_under / img_sheet se reutilizan */
@@ -1826,19 +1887,13 @@ static void music_app(int ix, int iy)
     if (!mu_st[0]) { music_free_all(); return; }
     /* la biblioteca suele estar en cache: esperar un poco para abrir ya con contenido */
     { double tw = now_ms(); while (mu_lib_state == 1 && now_ms() - tw < 120) msleep(5); mu_poll(); }
-    mu_page_t = now_ms();
+    mu_page_t = mu_sl_a = now_ms();
     render_launcher(img_base, now_ms());
     mu_render(img_app, mu_st[0], 1);
-    double t0 = now_ms();
-    for (;;) {                                         /* zoom desde el icono */
-        double t = (now_ms() - t0) / 300; if (t > 1) t = 1;
-        double e = ease_out(t);
-        zoom_frame_app(fr0, img_base, 32 - (int)(8 * e), img_app, (int)(ix * (1 - e)), (int)(iy * (1 - e)), (int)(L.icon + (W - L.icon) * e), (int)(L.icon + (H - L.icon) * e), win_radius((int)(L.icon + (W - L.icon) * e), (int)(L.icon + (H - L.icon) * e), e));
-        present();
-        if (t >= 1) break;
-    }
+    app_zoom_open(img_base, img_app, ix, iy); mu_sl_b = now_ms();
+    sb_flash(mu_ends(mu_st[0]));
     mu_present();
-    float vel = 0; int bounce = 0; double lt = 0, spin_t = 0;
+    double spin_t = 0;
     struct pkt p;
     int pend_np = mu_autonp; mu_autonp = 0;
     for (;;) {
@@ -1846,7 +1901,7 @@ static void music_app(int ix, int iy)
         if (pend_np) {   /* entrar directamente en Reproduciendo */
             pend_np = 0;
             int arg = -1, r = nu_open(W / 2, H - 20, &arg);
-            drain_until_up();
+            if (r != NU_CLOSED) drain_until_up();
             if (r == NU_HOME) { mu_exit_np = 1; break; }
             npx_changed = 1; mu_poll();
             if (r == NU_ALBUM && arg >= 0) { mu_present(); mu_push(mu_album_page(arg)); }
@@ -1855,34 +1910,24 @@ static void music_app(int ix, int iy)
             else mu_present();
             continue;
         }
-        if (mu_poll()) mu_present();
-        float maxs = mu_maxscroll(pg);
-        /* inercia (deceleracion de iOS) y rebote en los extremos */
-        if (fabsf(vel) > 0.02f || bounce) {
-            mu_busy = 1;
-            double now = now_ms(); double dt = lt ? now - lt : 16; if (dt > 50) dt = 16; lt = now;
-            if (bounce) {
-                float target = pg->scroll < 0 ? 0 : maxs;
-                pg->scroll += (target - pg->scroll) * (1 - powf(0.80f, (float)dt / 16.f));
-                if (fabsf(pg->scroll - target) < 0.5f) { pg->scroll = target; bounce = 0; }
-            } else {
-                pg->scroll -= vel * (float)dt; vel *= powf(0.9975f, (float)dt);
-                if (pg->scroll < 0 || pg->scroll > maxs) { if (pg->scroll < -30) pg->scroll = -30; if (pg->scroll > maxs + 30) pg->scroll = maxs + 30; vel = 0; bounce = 1; }
-            }
-            mu_present();
+        int polled = mu_poll();
+        struct fling *f = mu_ends(pg);
+        if (f->held && !cur_down) fl_lift(f);          /* un gesto o un menu se quedo con el dedo */
+        if (fl_step(f)) {                              /* inercia, o el muelle de un extremo */
+            mu_busy = 1; mu_present();
             if (!read_pkt(&p, 0)) continue;
-            vel = 0; bounce = 0; lt = 0;
         } else {
-            mu_busy = 0; lt = 0;
+            mu_busy = 0;
+            if (polled) mu_present();
             int anim = mu_fading || mu_spin_on || now_ms() < toast_until + 40;
-            if (!read_pkt(&p, anim ? 0 : 200)) {
+            if (!read_pkt(&p, anim ? 0 : sb_wait(f, 200))) {
                 if (anim) { if (!mu_spin_on || mu_fading || now_ms() - spin_t > 80) { spin_t = now_ms(); mu_present(); } else msleep(8); }
+                else if (sb_active(f) && !sb_fade(fr0, f)) mu_present();
                 continue;
             }
         }
         if (!p.down) continue;
         mu_last_input = now_ms();
-        pg = mu_st[mu_sp]; maxs = mu_maxscroll(pg);
         int sx = p.x, sy = p.y; double ts = now_ms();
         /* desde abajo: inicio (la ventana sigue al dedo; mantener 1 s: multitarea) */
         if (sy >= YB(456)) {
@@ -1893,8 +1938,9 @@ static void music_app(int ix, int iy)
         /* mini reproductor */
         if (mu_mini_on() && sy >= H - MU_MINI_H) {
             if (sx < W - 100) {                       /* Reproduciendo propio: sube desde aqui (toque o dedo) */
+                mu_rest(pg);                          /* que no siga lanzada al volver */
                 int arg = -1, r = nu_open(sx, sy, &arg);
-                drain_until_up();
+                if (r != NU_CLOSED) drain_until_up();   /* cerrado: un dedo ya en la lista la coge */
                 if (r == NU_HOME) { mu_exit_np = 1; break; }
                 npx_changed = 1; mu_poll();
                 if (r == NU_ALBUM && arg >= 0) { mu_present(); mu_push(mu_album_page(arg)); }
@@ -1903,13 +1949,15 @@ static void music_app(int ix, int iy)
                 else mu_present();
                 continue;
             }
-            while (cur_down && read_pkt(&p, 3000)) {}
+            mu_hold();
             if (abs(cur_x - sx) > 30) continue;
             if (sx >= W - 54) { pc_next(); continue; }
-            if (sx >= W - 100) { pc_toggle_or_replay(); mu_np.playing = !mu_np.playing; mu_np_hold = mu_np.playing; mu_np_hold_t = now_ms(); mu_present(); continue; }
+            if (sx >= W - 100) { mu_toggle(); mu_present(); continue; }
             mu_present(); continue;
         }
         if (sy >= YB(456)) continue;
+        /* el dedo sobre la lista la para donde este; si iba lanzada, es todo lo que hace (iOS) */
+        int was = 0; if (sy >= MU_NAV) { was = fl_moving(f); fl_press(f, sy); }
         /* desde cualquiera de los dos bordes: atras (gesto comun, con la burbuja) */
         if (back_zone(sx, sy)) {                       /* en la raiz: salir de la app */
             int bk = app_back_gesture(sx, sy);
@@ -1919,50 +1967,45 @@ static void music_app(int ix, int iy)
         }
         /* barra de navegacion */
         if (sy < MU_NAV) {
-            while (cur_down && read_pkt(&p, 3000)) {}
-            if (mu_sp > 0 && sx < 110) { mu_pop(); continue; }
-            if (pg->kind == PG_LIB && sx > W - 56) {
+            mu_hold();
+            if (abs(cur_x - sx) > 24 || abs(cur_y - sy) > 24) continue;
+            if (mu_sp > 0 && sx < 110 && sy >= HM_SB_H - 6) { mu_pop(); continue; }
+            if (pg->kind == PG_LIB && sx > W - 56 && sy >= HM_SB_H - 6) {
                 struct mpg *s = mu_page_new(PG_SEARCH, 0, tr("Buscar"));
-                if (s) { mu_q[0] = 0; snprintf(mu_qlast, sizeof mu_qlast, "%s", ""); mu_build(s); mu_push(s);
-                    int tx = 0, r = mu_search_edit(&tx);
-                    if (r == -3) { mu_gone = 1; break; } if (r == -1) mu_pop(); else if (r > 0) mu_tap(mu_st[mu_sp], r - 1, tx, 0); else mu_present(); }
-                if (mu_open < 0) break;
+                if (s) { mu_q[0] = 0; snprintf(mu_qlast, sizeof mu_qlast, "%s", ""); mu_build(s); mu_push(s); if (mu_search()) break; }
                 continue;
             }
-            /* toque en la barra: volver arriba (iOS) */
-            if (pg->scroll > 0) { float s0 = pg->scroll; double t1 = now_ms(); for (;;) { double t = (now_ms() - t1) / 320; if (t > 1) t = 1; pg->scroll = s0 * (float)(1 - ease_out(t)); mu_present(); if (t >= 1) break; } }
+            if (f->pos > 0) fl_to(f, 0);              /* toque en la barra, o en la de estado: volver arriba (iOS) */
             continue;
         }
         /* contenido: tocar, pulsacion larga o arrastrar */
-        int cy = sy - MU_NAV + (int)pg->scroll;
+        int cy = sy - MU_NAV + fl_px(f);
         int row = mu_item_at(pg, cy);
         if (row >= 0 && cy >= pg->it[row].y + pg->it[row].h) row = -1;
-        int tappable = row >= 0 && pg->it[row].type != IT_TITLE && pg->it[row].type != IT_SECTION && pg->it[row].type != IT_EMPTY && pg->it[row].type != IT_FOOTER && pg->it[row].type != IT_DISC && pg->it[row].type != IT_HERO;
+        int tappable = !was && row >= 0 && pg->it[row].type != IT_TITLE && pg->it[row].type != IT_SECTION && pg->it[row].type != IT_EMPTY && pg->it[row].type != IT_FOOTER && pg->it[row].type != IT_DISC && pg->it[row].type != IT_HERO;
         if (tappable && pg->it[row].type == IT_GRID) { mu_press_cell = sx >= W / 2; if ((mu_press_cell ? pg->it[row].b : pg->it[row].a) < 0) tappable = 0; }
         if (tappable && pg->it[row].type == IT_BUTTONS) mu_press_cell = sx >= W / 2;
-        float s0 = pg->scroll; int moved = 0, lastyy = sy, longp = 0; double ltt = now_ms(); vel = 0;
-        int pressed_shown = 0;
+        int moved = 0, ly = sy, longp = 0, pressed_shown = 0;
         while (cur_down) {
-            int got = read_pkt(&p, 30);
-            if (got && !p.down) break;
+            int left = tappable && !moved && !pressed_shown ? (int)(ts + 71 - now_ms()) : 30;      /* la fila se marca a los 70 ms */
+            int got = read_pkt(&p, left < 0 || (moved && mu_fading) ? 0 : left < 30 ? left : 30);
+            while (got && p.down && read_pkt(&p, 0)) {}          /* un fotograma para todo lo que haya llegado */
             double tn = now_ms();
-            if (!pressed_shown && tappable && !moved && tn - ts > 70) { mu_press = row; mu_present(); pressed_shown = 1; }
-            if (abs(cur_y - sy) > 8) { if (!moved && mu_press >= 0) { mu_press = -1; } moved = 1; }
-            if (moved) {
-                mu_busy = 1;
-                if (tn > ltt) vel = 0.6f * vel + 0.4f * (cur_y - lastyy) / (float)(tn - ltt);
-                lastyy = cur_y; ltt = tn;
-                float s = s0 - (cur_y - sy);
-                if (s < 0) s = s / 3; else if (s > maxs) s = maxs + (s - maxs) / 3;   /* goma */
-                pg->scroll = s;
-                mu_present();
+            if (!moved && (abs(cur_y - sy) > 8 || abs(cur_x - sx) > 14)) {   /* arrastre: desde aqui, sin salto */
+                moved = 1; mu_busy = 1; mu_press = -1; fl_rebase(f, ly = cur_y);
+                if (pressed_shown) mu_present();
+            } else if (moved && (cur_y != ly || got || mu_fading || mu_cov_new)) {
+                const float at = f->pos; const int go = cur_y != ly;
+                if (go) fl_drag(f, ly = cur_y); else if (got && cur_down && f->yr != cur_y) fl_put(f, cur_y);      /* the same place, and the list a few px from it */
+                if (go || f->pos != at || mu_fading || mu_cov_new) { mu_cov_new = 0; mu_present(); }
             }
+            if (!cur_down) break;
+            if (!pressed_shown && tappable && !moved && tn - ts > 70) { mu_press = row; mu_present(); pressed_shown = 1; }
             if (!moved && tappable && tn - ts > 450) { longp = 1; break; }
         }
         mu_busy = 0;
-        if (moved) { mu_press = -1; if (pg->scroll < 0 || pg->scroll > maxs) { vel = 0; bounce = 1; } if (fabsf(vel) < 0.05f) vel = 0; continue; }
-        vel = 0;
-        if (!tappable) { if (pressed_shown) { mu_press = -1; mu_present(); } continue; }
+        fl_lift(f);                                    /* lo que quede (inercia, muelle) lo mueve el bucle */
+        if (moved || !tappable) continue;
         if (longp) {
             mu_press = row; mu_present();
             int t_ = pg->it[row].type;                /* menu contextual: se puede elegir sin soltar (iOS) */
@@ -1971,9 +2014,7 @@ static void music_app(int ix, int iy)
         else if (!pressed_shown) { mu_press = row; mu_present(); msleep(40); }
         int type = pg->it[row].type;
         if (type == IT_SEARCH) {
-            mu_press = -1;
-            int tx = 0, r = mu_search_edit(&tx);
-            if (r == -1) mu_pop(); else if (r > 0) mu_tap(mu_st[mu_sp], r - 1, tx, 0); else mu_present();
+            mu_press = -1; if (mu_search()) break;
         } else {
             if (longp && (type == IT_SONG || type == IT_TRACK || type == IT_GRID || type == IT_ALBUMROW)) { /* la hoja se abre sobre la fila marcada */ }
             mu_tap(pg, row, sx, longp);
@@ -1989,15 +2030,7 @@ static void music_app(int ix, int iy)
     if (mu_exit_np) memcpy(img_app, fr0, HM_FRAME_BYTES);   /* desde Reproduciendo: se encoge ella */
     else if (!mu_gone) mu_render(img_app, mu_st[mu_sp], 1);
     mu_exit_np = 0;
-    if (!mu_gone) render_launcher(img_base, now_ms());
-    t0 = now_ms();
-    if (!mu_gone) for (;;) {
-        double t = (now_ms() - t0) / 280; if (t > 1) t = 1;
-        double e = 1 - ease_out(t);
-        zoom_frame_app(fr0, img_base, 32 - (int)(8 * e), img_app, (int)(ix * (1 - e)), (int)(iy * (1 - e)), (int)(L.icon + (W - L.icon) * e), (int)(L.icon + (H - L.icon) * e), win_radius((int)(L.icon + (W - L.icon) * e), (int)(L.icon + (H - L.icon) * e), e));
-        present();
-        if (t >= 1) break;
-    }
+    if (!mu_gone) { render_launcher(img_base, now_ms()); app_zoom_close(img_base, img_app, ix, iy); }
     mu_gone = 0;
     music_free_all();
     drain_until_up();

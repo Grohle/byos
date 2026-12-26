@@ -1,0 +1,149 @@
+# Podcasts: Discover, a show with 120 episodes, the library and its refresh, the pages of languages and sources, the search. With tests/ui_apps.sh
+wait 400
+rec abrir
+tap 124 256
+wait 2500
+stop
+shot 01_descubrir
+rec arriba
+down 160 220
+move 160 400 200
+hold 100
+up
+wait 900
+stop
+rec final
+down 160 400
+move 160 200 60
+up
+wait 600
+down 160 400
+move 160 200 60
+up
+wait 1600
+stop
+tap 160 12
+wait 1300
+# a show, its episodes, the status bar
+rec entrar
+tap 120 420
+wait 1500
+stop
+shot 02_programa
+rec episodios
+down 160 400
+move 160 150 60
+up
+wait 1300
+tap 160 12
+wait 1300
+stop
+# followed: it is in the library
+tap 180 180
+wait 900
+rec atras
+down 4 240
+move 150 242 160
+up
+wait 700
+stop
+tap 160 12
+wait 1200
+rec pestana
+tap 90 142
+wait 700
+stop
+shot 03_biblioteca
+rec refrescar
+down 160 220
+move 160 420 200
+hold 200
+up
+wait 2500
+stop
+tap 230 142
+wait 900
+# languages: thrown to the end twice in a row
+tap 160 196
+wait 900
+rec idiomas
+down 160 420
+move 160 100 50
+up
+wait 80
+down 160 420
+move 160 100 50
+up
+wait 1500
+stop
+shot 04_idiomas
+tap 30 62
+wait 900
+# sources: shorter than the screen
+tap 160 284
+wait 900
+rec interruptor
+down 270 330
+wait 300
+up
+wait 700
+stop
+rec corta
+down 160 300
+move 160 120 160
+hold 60
+up
+wait 900
+stop
+shot 05_fuentes
+tap 30 62
+wait 900
+# the search
+rec buscar
+tap 160 100
+wait 700
+stop
+rec cancelar
+tap 290 55
+wait 700
+stop
+tap 160 100
+wait 700
+tap 20 325b
+wait 100
+tap 60 325b
+wait 1500
+shot 06_resultados
+rec buscar_mover
+down 160 200
+move 160 60 240
+hold 140
+up
+wait 1300
+stop
+shot 06b_sin_teclado
+tap 120 55
+wait 700
+rec resultado
+tap 160 170
+wait 1000
+stop
+shot 07_resultado
+down 4 240
+move 150 242 120
+up
+wait 900
+tap 120 55
+wait 700
+rec gesto
+down 4 200
+move 150 204 140
+up
+wait 800
+stop
+shot 08_descubrir
+down 4 240
+move 150 242 120
+up
+wait 900
+shot 09_inicio

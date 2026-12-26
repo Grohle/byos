@@ -1,0 +1,21 @@
+usb: gadget: f_fs: do not queue empty OUT requests
+
+dwc2 skips the DOEPDMA write when the length is 0, so read(fd, buf, 0)
+arms the endpoint with the address of the previous, already freed buffer.
+---
+--- a/drivers/usb/gadget/function/f_fs.c
++++ b/drivers/usb/gadget/function/f_fs.c
+@@ -740,6 +740,13 @@ static ssize_t ffs_epfile_io(struct file
+ 			data_len = usb_ep_align_maybe(gadget, ep->ep, data_len);
+ 		spin_unlock_irq(&epfile->ffs->eps_lock);
+ 
++		/*
++		 * An empty OUT request has no buffer to map: dwc2 would arm
++		 * the endpoint with the DMA address the previous one left.
++		 */
++		if (io_data->read && !data_len)
++			return 0;
++
+ 		data = kmalloc(data_len, GFP_KERNEL);
+ 		if (unlikely(!data))
+ 			return -ENOMEM;

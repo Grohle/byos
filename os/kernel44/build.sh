@@ -16,6 +16,7 @@
 #               stock kernel's behaviour; used to prove the recipe before changes.
 #   k4          baseline + kit 0013 (highatomic guard) + zram.fragment
 #               + patches/0002 (OOM: recheck watermark before killing)
+#               + patches/0008-0021 (writers into freed memory; every k4 profile has them)
 #   k4-cpufreq  k4 + cpufreq.fragment + patches/0001 (X1600 cpufreq driver)
 #
 # Pinned inputs (verified, the build aborts on a mismatch):
@@ -57,6 +58,15 @@ KIT_PATCHES="
 "
 BASE_KIT="0001 0002 0003 0004 0005 0006 0007 0008 0009 0010 0011 0012 0014 0015 0016 0017 0018"
 BASE_FRAGMENTS="stock-required.fragment stock-parity.fragment"
+# drivers and core code that wrote into memory they no longer owned (README.md "Memory corruption"):
+# harmless-looking on the stock kernel, but with zram a stray write is a page that no longer decompresses
+FIXES="0008-dwc2-align-ffs-out-requests.patch 0009-f_fs-drop-extra-put-at-umount.patch
+	0010-f_fs-unlink-ffs_dev-and-ffs_data.patch 0011-f_fs-empty-out-reads.patch
+	0012-configfs-forget-the-gadget-on-release.patch 0013-composite-clear-freed-ep0-requests.patch
+	0014-mmc-stop-dma-of-failed-ingenic-requests.patch 0015-ingenic-sfc-stop-dma-on-error-and-timeout.patch
+	0016-mremap-flush-tlb-before-dropping-ptl.patch 0017-pdma-probe-stops-left-over-channels.patch
+	0018-pdma-copy-destination-must-be-a-frame-buffer.patch 0019-pdma-forget-the-cyclic-descriptor-on-terminate.patch
+	0020-alsa-free-old-params-before-new-ones.patch 0021-hci_ldisc-tx_skb-one-owner.patch"
 
 SDK_TARBALL=""; SDK_DIR=""; STOCK_XIMAGE=""; STOCK_ROOTFS=""; PROFILE=baseline
 MODEL=r3ii_2025; NAME=""; WORK=${WORK:-$HOME/hiby/os-work/kernel44/build}; JOBS=$(nproc)
@@ -95,6 +105,7 @@ k4-cpufreq-nodtb) KIT_SEL="$BASE_KIT 0013"; FRAGS="$BASE_FRAGMENTS zram.fragment
 	NODTB=1 ;;
 *) echo "--profile baseline|k4|k4-cpufreq|k4-cpufreq-nodtb" >&2; exit 2 ;;
 esac
+[ "$PROFILE" = baseline ] || LOCAL="$LOCAL $FIXES"
 NAME=${NAME:-$MODEL-$PROFILE}
 [ -f "$STOCK_XIMAGE" ] || { echo "--stock-ximage: the stock kernel image of YOUR firmware (from the .upt or mtd1)" >&2; exit 2; }
 

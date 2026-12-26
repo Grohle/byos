@@ -11,8 +11,9 @@
 #   byoskernel.sh status
 #   byoskernel.sh zram     swap on zram, only on the ByOS kernel (boot does it)
 #
-# By hand: hold the "previous song" key while the player starts and that start stays on
-# HiBy's kernel (nothing else changes; the next start chains again).
+# By hand: hold the "previous song" key while the player starts and the recovery opens
+# (os/recovery, when it is installed); without it, that start stays on HiBy's kernel
+# (nothing else changes; the next start chains again).
 #
 # Files, all in /usr/data/hibymod/kernel (K):
 #   byoskernel.sh  byos_ramboot.ko  SHA256SUMS (module and image)  enabled  tries  log
@@ -25,12 +26,14 @@
 #   deadman        optional, for tests without anybody at the player: seconds (600 if empty)
 #                  after which a start of the ByOS kernel restarts into HiBy's kernel and turns
 #                  the chain off, unless the file has been deleted by then
+#   trial_last     written for a trial that the recovery asks for: LABEL SHA256 RESULT SEEN
 # The image (xImage, 3.7 MB) is looked for in K and then on the card (ByOS/kernel): the data
 # partition is small and HiBy's library database needs its room.
 K=${BYOSK_DIR:-/usr/data/hibymod/kernel}
 SDM=${BYOSK_SD:-/usr/data/mnt/sd_0}
 FLAGS=${BYOSK_FLAGS:-/data}
-TMPD=/tmp/hibymod
+R=${REC_DIR:-/usr/data/hibymod/recovery}
+TMPD=${REC_TMP:-/tmp/hibymod}
 KO=$K/byos_ramboot.ko
 SUMS=$K/SHA256SUMS
 WDT=120            # seconds the new kernel has to bring hibyguard (or this script) up
@@ -52,8 +55,8 @@ trim_log()
     return 0
 }
 num() { n=$(cat "$1" 2>/dev/null); case "$n" in ''|*[!0-9]*) n=0 ;; esac; echo $n; }
-on_byos_kernel() { [ -e /sys/block/zram0 ]; }
-sd_ok() { grep -qE " (/usr)?/data/mnt/sd_0 " /proc/mounts 2>/dev/null; }
+on_byos_kernel() { [ -e ${REC_SYS:-/sys}/block/zram0 ]; }
+sd_ok() { grep -qE " (/usr)?/data/mnt/sd_0 " ${REC_MOUNTS:-/proc/mounts} 2>/dev/null; }
 sha_of() { sha256sum < "$1" 2>/dev/null | cut -d' ' -f1; }
 want_of() { awk -v n="$1" '$2 == n { print $1; exit }' $SUMS 2>/dev/null; }
 
@@ -164,6 +167,45 @@ confirm()
     ) </dev/null >/dev/null 2>&1 &
 }
 
+# ------------------------------------------------------------------ a kernel on trial
+# The recovery can start another image for three minutes: "byosk=LABEL,t" on its command line says so.
+# Whatever happens, the next start is HiBy's kernel and the usual one after it: K/tries, K/enabled and
+# the usual image are not touched, the start never counts as a failed one, and the kernel restarts
+# by itself at 180 s (byos_deadline) even if nothing in here works.
+trial_label() { sed -n 's/.* byosk=\([^ ,]*\),t\( .*\)*$/\1/p' ${REC_CMDLINE:-/proc/cmdline} 2>/dev/null; }
+trial_result()   # RESULT: keeps the label and the hash of the line that announced the trial
+{
+    read -r tl ts x < $K/trial_last 2>/dev/null || return 1
+    echo "$tl $ts $1 0" > $K/trial_last.new && mv -f $K/trial_last.new $K/trial_last && sync
+}
+trial_watch()
+{
+    uncount
+    (
+        t=0; up=0
+        while [ $t -lt 100 ]; do
+            sleep 5; t=$((t + 5))
+            if pidof hiby_player >/dev/null 2>&1; then up=$((up + 5)); else up=0; fi
+            [ $up -ge 30 ] && break
+        done
+        r=failed; [ $up -ge 30 ] && r=ok
+        trial_result $r
+        log "trial of $1: $r ($(grep -c . /proc/modules) modules, swap $(awk '/SwapTotal/{print $2}' /proc/meminfo) kB)"
+        # what is left of the three minutes is for the person to look around
+        while [ $r = ok ] && [ $(cut -d. -f1 /proc/uptime) -lt 165 ]; do sleep 5; done
+        log "trial of $1: over, restarting"
+        sync
+        restart
+    ) </dev/null >/dev/null 2>&1 &
+}
+# by hibyguard; 90 s later still here: the SoC watchdog by hand, as the kernel's own restart handler sets it
+restart()
+{
+    [ -x /usr/data/hibymod/shell/hibyguard ] && /usr/data/hibymod/shell/hibyguard reboot
+    sleep 90
+    devmem 0x10002004 32 0; devmem 0x10002000 32 0xa0; devmem 0x1000200c 32 0x402; devmem 0x10002004 32 1
+}
+
 deadman()
 {
     [ -f $K/deadman ] || return 0
@@ -175,10 +217,7 @@ deadman()
         rm -f $K/deadman $K/enabled
         log "deadman: not cancelled in $s s: chain off, restarting into HiBy's kernel"
         sync
-        [ -x /usr/data/hibymod/shell/hibyguard ] && /usr/data/hibymod/shell/hibyguard reboot
-        sleep 90
-        # still here: the SoC watchdog by hand, as the kernel's own restart handler sets it
-        devmem 0x10002004 32 0; devmem 0x10002000 32 0xa0; devmem 0x1000200c 32 0x402; devmem 0x10002004 32 1
+        restart
     ) </dev/null >/dev/null 2>&1 &
 }
 
@@ -198,6 +237,52 @@ usb_detach()
         [ -f $g/UDC ] && [ -n "$(cat $g/UDC 2>/dev/null)" ] && echo "" > $g/UDC 2>/dev/null
     done
     return 0
+}
+
+# back as it was after a module that refused its image
+usb_attach()
+{
+    for g in /sys/kernel/config/usb_gadget/*; do
+        [ -f $g/UDC ] && [ -z "$(cat $g/UDC 2>/dev/null)" ] && ls /sys/class/udc/ > $g/UDC 2>/dev/null
+    done
+    return 0
+}
+count_again() { n=$(num $FLAGS/.hibymod_bootfail); echo $((n + 1)) > $FLAGS/.hibymod_bootfail; }
+
+# The recovery: a menu that can open here, before anything else has started. 0 = go on, 10 = stay on HiBy's
+# kernel, 11 = start the trial it left in $TMPD. Any other end is as if it were not there.
+gate()
+{
+    [ -f $R/recovery.sh ] || return 0
+    /bin/sh $R/recovery.sh gate </dev/null >/dev/null 2>&1; rc=$?
+    case $rc in 0|10|11) return $rc ;; esac
+    log "recovery: ended with code $rc: ignored"
+    killall -9 byosrecovery 2>/dev/null
+    rm -rf $TMPD/recovery_open $TMPD/recovery_ran $TMPD/install.lock
+    [ ! -f $TMPD/rec.mounted ] || { umount $SDM 2>/dev/null || umount -l $SDM 2>/dev/null; rm -f $TMPD/rec.mounted; }
+    return 0
+}
+trial_start()    # the image and what it must be were left by the recovery; returns only if it did not start
+{
+    read -r tl ts < $TMPD/recovery.trial 2>/dev/null || return 1
+    img=$TMPD/trial.xImage
+    if [ -n "$ts" ] && [ "$(sha_of $img)" = "$ts" ] && [ "$(sha_of $KO)" = "$(want_of byos_ramboot.ko)" ]; then
+        uncount
+        log "trial of $tl: starting it for 3 minutes"
+        trim_log
+        usb_detach
+        sync
+        insmod $KO image=$img go=1 wdt=$WDT quiesce=1 "cmdline=\"$(cat ${REC_CMDLINE:-/proc/cmdline}) byosk=$tl,t byos_deadline=180\""
+        rc=$?
+        usb_attach
+        count_again
+        log "the module refused to start $tl (rc=$rc): $(dmesg | grep byos_ramboot | tail -n 1)"
+    else
+        log "trial of $tl: the image or the module does not match"
+    fi
+    rm -f $img $TMPD/recovery.trial
+    trial_result refused
+    return 1
 }
 
 # $1 = 1: wait for the card (start-up; the firmware mounts it a few seconds after us)
@@ -239,11 +324,9 @@ start()
     rc=$?
     # only reached when the module refused the image: nothing was started
     case "$img" in $SDM/*) mount -o remount,rw $SDM 2>/dev/null ;; esac
-    for g in /sys/kernel/config/usb_gadget/*; do
-        [ -f $g/UDC ] && [ -z "$(cat $g/UDC 2>/dev/null)" ] && ls /sys/class/udc/ > $g/UDC 2>/dev/null
-    done
+    usb_attach
     echo $t > $K/tries
-    n=$(num $FLAGS/.hibymod_bootfail); echo $((n + 1)) > $FLAGS/.hibymod_bootfail
+    count_again
     log "the module refused to start it (rc=$rc): $(dmesg | grep byos_ramboot | tail -n 1)"
     sync
     return 1
@@ -255,6 +338,8 @@ case "$1" in
         trace
         zram_on
         sync
+        trial=$(trial_label)
+        if [ -n "$trial" ]; then trial_watch "$trial"; exit 0; fi
         confirm
         deadman
         exit 0
@@ -263,9 +348,12 @@ case "$1" in
         read gs gc < $K/grab; rm -f $K/grab
         case "$gs$gc" in ''|*[!0-9]*) ;; *) dd if=/dev/mem of=$K/grab.bin bs=4096 skip=$gs count=$gc 2>/dev/null; sync ;; esac
     fi
+    gate; rc=$?
+    if [ $rc = 11 ]; then trial_start; rm -f $TMPD/recovery_gate; gate; rc=$?; fi      # refused: the menu says so
+    if [ $rc != 0 ]; then log "recovery: this start stays on HiBy's kernel"; exit 0; fi
     [ -f $K/enabled ] || exit 0
     [ -f $FLAGS/.hibymod_safe ] || [ -f $FLAGS/.hibymod_nokernel ] && exit 0
-    if key_held; then
+    if [ ! -f $TMPD/recovery_ran ] && key_held; then
         log "previous-song key held at start: this start stays on HiBy's kernel"
         exit 0
     fi

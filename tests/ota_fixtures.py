@@ -96,8 +96,8 @@ def doc(**kw):
     d = {
         "format": 1, "product": "hibyos", "version": "0.9.1", "date": "2026-11-10",
         "min_version": "0.6.0", "min_firmware": "0.6.0", "needs_firmware": False,
-        "firmware_url": "https://github.com/Grohle/hibyos/releases/tag/v0.9.1", "restart": "shell",
-        "payload": {"name": "hibyos-payload-0.9.1.tar", "url": "https://github.com/Grohle/hibyos/releases/download/v0.9.1/hibyos-payload-0.9.1.tar",
+        "firmware_url": "https://github.com/Grohle/byos/releases/tag/v0.9.1", "restart": "shell",
+        "payload": {"name": "hibyos-payload-0.9.1.tar", "url": "https://github.com/Grohle/byos/releases/download/v0.9.1/hibyos-payload-0.9.1.tar",
                     "size": 123456, "sha256": "ab" * 32, "compression": "none"},
         "changelog": {"en": "Fixed things.", "es": "Arreglos.", "fr": "Corrections."},
         "signature": "ed25519:" + "0" * 128,
@@ -117,7 +117,7 @@ R1PL = "hibyos-payload-r1-0.9.1.tar"
 
 def r1doc(**kw):
     """what tools/ota_release.py --model r1 writes: format 2, "model": "r1", the R1's tar name"""
-    d = dict(format=2, model="r1", pl_name=R1PL, pl_url="https://github.com/Grohle/hibyos/releases/download/v0.9.1/" + R1PL)
+    d = dict(format=2, model="r1", pl_name=R1PL, pl_url="https://github.com/Grohle/byos/releases/download/v0.9.1/" + R1PL)
     d.update(kw)
     return doc(**d)
 
@@ -128,7 +128,8 @@ exp = []
 def put(name, data, sig, parse, *cl, r1=None):
     """expect.txt: "file sig parse parse_r1 [lang changelog]". parse = ota_parse() of the R3 II build
     (format 1 only, as before the R1 port), parse_r1 = of the HiBy R1 build (-DHM_MODEL_R1: -2 = a
-    valid document of another player); by default a valid R3 II document is -2 on the R1."""
+    valid document of another player); by default a valid R3 II document is -2 on the R1. A line break in
+    the changelog is written \\n."""
     with open(os.path.join(OUT, "json", name), "wb") as f:
         f.write(data)
     if r1 is None:
@@ -173,8 +174,8 @@ for name, kw in BAD + (("format3", dict(format=3)), ("format_str", dict(format="
 # min_version/min_firmware 0.1.0-alpha): the R1 takes it, the R3 II refuses it (format 2)
 A1 = "hibyos-payload-r1-0.1.0-alpha.tar"
 put("r1_alpha.json", S(r1doc(version="0.1.0-alpha", min_version="0.1.0-alpha", min_firmware="0.1.0-alpha",
-                             firmware_url="https://github.com/Grohle/hibyos/releases/tag/r1-v0.1.0-alpha", pl_name=A1,
-                             pl_url="https://github.com/Grohle/hibyos/releases/download/r1-v0.1.0-alpha/" + A1)), 0, -1, r1=0)
+                             firmware_url="https://github.com/Grohle/byos/releases/tag/r1-v0.1.0-alpha", pl_name=A1,
+                             pl_url="https://github.com/Grohle/byos/releases/download/r1-v0.1.0-alpha/" + A1)), 0, -1, r1=0)
 put("r1_model_r3.json", S(r1doc(model="r3ii_2025")), 0, -1, r1=-2)       # format 2 for the R3 II: not this player
 put("r1_model_other.json", S(r1doc(model="r9")), 0, -1, r1=-2)
 put("r1_model_case.json", S(r1doc(model="R1")), 0, -1, r1=-2)            # exact id only
@@ -192,7 +193,7 @@ put("deep.json", S(deep), 0, -1)
 put("http.json", S(doc(pl_url="http://127.0.0.1:8080/dl/hibyos-payload-0.9.1.tar")), 0, 0)
 put("upper_sha.json", S(doc(pl_sha256="AB" * 32)), 0, 0)
 put("unicode.json", S(doc(changelog={"en": "x", "es": "Canción \U0001F3B5", "fr": "y"})), 0, 0, "es", "Canción \U0001F3B5")
-put("list.json", S(doc(changelog={"en": ["First", "Second"], "es": "s", "fr": "f"})), 0, 0, "en", "• First  • Second")
+put("list.json", S(doc(changelog={"en": ["First", "Second"], "es": "s", "fr": "f"})), 0, 0, "en", "• First\\n• Second")
 put("fallback.json", S(doc()), 0, 0, "zh-Hans", "Fixed things.")
 put("only_es.json", S(doc(changelog={"es": "solo"})), 0, 0, "ja", "solo")
 put("restart_none.json", S(doc(restart="none")), 0, 0)

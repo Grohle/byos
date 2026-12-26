@@ -1,0 +1,38 @@
+# Stage 1: the two exits, Estado and Registro. A healthy player: card in, ByOS kernel on,
+# opened with the key.
+[state]
+caps=boot,hiby,status,log
+reason=key
+idle=60
+max=600
+rom=1.2.7-alpha.3
+rom_verified=1
+install_failed=0
+hook=1
+bootfail=0
+sys_rev=7
+kernel=byos-7.4.1
+kernel_where=int
+chain=on
+tries=0
+tries_max=2
+kernel_hash=ok
+zram_mb=24
+free_kb=6758
+card=1
+battery=83
+usb=0
+rec_version=0.1.0
+unclean=0
+unclean_max=2
+resets=0
+resets_max=4
+[log]
+2026-12-24 18:05:30 [34.90] ByOS kernel confirmed (player up, 31 modules, swap 24572 kB)
+2026-12-24 18:05:02 [6.41] zram: 24572 kB of swap (24 MB, at most 12 MB of RAM)
+2026-12-24 18:04:41 [5.12] starting /usr/data/hibymod/kernel/xImage (attempt 1 of 2)
+2026-12-23 09:12:02 [5.31] previous-song key held at start: this start stays on HiBy's kernel
+2026-12-22 21:40:10 [36.02] ByOS kernel NOT confirmed: the player did not stay up for 30 s
+2026-12-22 21:39:20 [5.20] starting /usr/data/hibymod/kernel/xImage (attempt 1 of 2)
+2026-12-21 08:01:00 [5.10] recovery: this start stays on HiBy's kernel (chosen in the menu)
+2026-12-20 22:15:44 [5.09] deadman: back to HiBy's kernel in 180 s unless /usr/data/hibymod/kernel/deadman is deleted

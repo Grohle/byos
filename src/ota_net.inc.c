@@ -52,15 +52,16 @@
 #ifdef HM_MODEL_R1
 #define OTA_MODEL "r1"
 #define OTA_PL "payload-r1"
-#define OTA_URL_LATEST "https://github.com/Grohle/hibyos/releases/latest/download/hibyos-update-r1.json"
-#define OTA_URL_BETA "https://github.com/Grohle/hibyos/releases/download/ota-beta/hibyos-update-r1.json"
+#define OTA_URL_LATEST "https://github.com/Grohle/byos/releases/latest/download/hibyos-update-r1.json"
+#define OTA_URL_BETA "https://github.com/Grohle/byos/releases/download/ota-beta/hibyos-update-r1.json"
 #else
 #define OTA_MODEL "r3ii_2025"
 #define OTA_PL "payload"
-#define OTA_URL_LATEST "https://github.com/Grohle/hibyos/releases/latest/download/hibyos-update.json"
+#define OTA_URL_LATEST "https://github.com/Grohle/byos/releases/latest/download/hibyos-update.json"
 /* beta channel: a fixed release whose hibyos-update.json is replaced by every beta AND every stable
- * release, so a player on it always gets the newest of both (docs/OTA.md, "Channels") */
-#define OTA_URL_BETA "https://github.com/Grohle/hibyos/releases/download/ota-beta/hibyos-update.json"
+ * release (docs/OTA.md, "Channels"). A player on it asks for both documents and takes the newest, so
+ * a stable release is never missed because nobody copied it there. */
+#define OTA_URL_BETA "https://github.com/Grohle/byos/releases/download/ota-beta/hibyos-update.json"
 #endif
 #define OTA_JSON_MAX (64 * 1024)
 #define OTA_PAYLOAD_MAX (64LL * 1024 * 1024)
@@ -587,7 +588,7 @@ static int ota_parse(const char *js, struct ota_info *o)
     return 0;
 }
 /* changelog in language lang ("es", "zh-Hans"...): then "en", then "es", then the first one.
- * A string, or an array of strings (shown as "• a  • b"). */
+ * A string, or an array of strings (shown with a bullet, one to a line). */
 static void ota_changelog(const char *js, const char *lang, char *out, int cap)
 {
     out[0] = 0;
@@ -605,7 +606,7 @@ static void ota_changelog(const char *js, const char *lang, char *out, int cap)
     int len = 0;
     for (const char *p = oj_ws(v + 1); p && *p == '"'; ) {
         char item[512]; if (oj_str(p, item, sizeof item) < 0 && !item[0]) break;
-        int k = snprintf(out + len, cap - len, "%s• %s", len ? "  " : "", item);
+        int k = snprintf(out + len, cap - len, "%s• %s", len ? "\n" : "", item);
         if (k < 0 || k >= cap - len) { out[len] = 0; break; }
         len += k;
         p = oj_skip(p, 1); if (!p) break;
@@ -848,6 +849,7 @@ static int ota_restart_kind(const char *old_manifest, const char *new_manifest)
 #include <signal.h>
 #include <spawn.h>
 #include <poll.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 extern char **environ;
 
@@ -855,22 +857,26 @@ enum { OS_IDLE, OS_CHECKING, OS_UPTODATE, OS_AVAILABLE, OS_NEWER, OS_DOWNLOADING
        OS_VERIFYING, OS_EXTRACTING, OS_INSTALLING, OS_RESTORING, OS_DONE, OS_ERROR };
 enum { OE_NONE, OE_NOKEY, OE_NOSD, OE_NET, OE_SIG, OE_FORMAT, OE_SHA, OE_SPACE_SD, OE_SPACE_DATA, OE_BATT,
        OE_TAR, OE_INSTALL, OE_IO, OE_MINVER, OE_FIRMWARE, OE_DOWNGRADE, OE_NOPREV, OE_NONET };
-enum { OTA_OP_LOAD, OTA_OP_CHECK, OTA_OP_INSTALL, OTA_OP_ROLLBACK };
+enum { OTA_OP_LOAD, OTA_OP_CHECK, OTA_OP_INSTALL, OTA_OP_ROLLBACK, OTA_OP_OPEN, OTA_OP_AUTO };
 
 struct ota_state {
-    volatile int state, err, busy, cancel, restart, allow_down, quiet;
+    volatile int state, err, busy, cancel, restart, allow_down;
+    volatile int bg;                         /* what runs now is silent: the page shows no sign of it and any tap goes first */
+    volatile int news;                       /* a version newer than the installed one is waiting (the "1" on Settings) */
+    volatile int tell;                       /* ...and the daily check has just found it: say it once (syspop.inc.c) */
     volatile long long got, total, need;
     volatile double frac;
     pthread_mutex_t mu;
     struct ota_info info; int have_info;     /* verified (under mu) */
     char *json;                              /* verified JSON text (under mu), for the changelog */
     char installed[24], firmware[24], prev[24];
-    long long last_check; int auto_on, beta;
+    long long last_check; int daily, beta;
+    char told[24];                           /* the last version said that way */
 };
-static struct ota_state ota_st = { .mu = PTHREAD_MUTEX_INITIALIZER };
+static struct ota_state ota_st = { .mu = PTHREAD_MUTEX_INITIALIZER, .daily = 1 };
 
 /* paths (the PC test changes them with OTA_* variables; on the device they are fixed) */
-struct ota_paths { char sd[200], hm[200], net[260], sh[64], installer[260], url[512], cli[200], mounts[200], batt[200], usb[200]; };
+struct ota_paths { char sd[200], hm[200], net[260], sh[64], installer[260], url[512], beta[512], cli[200], mounts[200], batt[200], usb[200]; };
 static struct ota_paths OP;
 static void ota_paths_init(void)
 {
@@ -880,7 +886,7 @@ static void ota_paths_init(void)
     snprintf(OP.net, sizeof OP.net, "/usr/data/hibymod/shell/hibynet");
     snprintf(OP.sh, sizeof OP.sh, "/bin/sh");
     snprintf(OP.installer, sizeof OP.installer, "/usr/bin/hibyos_install.sh");
-    snprintf(OP.url, sizeof OP.url, OTA_URL_LATEST);
+    snprintf(OP.url, sizeof OP.url, OTA_URL_LATEST); snprintf(OP.beta, sizeof OP.beta, OTA_URL_BETA);
     snprintf(OP.cli, sizeof OP.cli, "/usr/bin/hibymod");
     snprintf(OP.mounts, sizeof OP.mounts, "/proc/mounts");
     snprintf(OP.batt, sizeof OP.batt, "/sys/class/power_supply/battery/capacity");
@@ -889,7 +895,7 @@ static void ota_paths_init(void)
     const char *e;
 #define OTA_ENV(k, f) if ((e = getenv(k)) && *e) snprintf(OP.f, sizeof OP.f, "%s", e)
     OTA_ENV("OTA_SD", sd); OTA_ENV("OTA_HM", hm); OTA_ENV("OTA_NET", net); OTA_ENV("OTA_SH", sh);
-    OTA_ENV("OTA_INSTALLER", installer); OTA_ENV("OTA_URL", url); OTA_ENV("OTA_CLI", cli);
+    OTA_ENV("OTA_INSTALLER", installer); OTA_ENV("OTA_URL", url); OTA_ENV("OTA_BETA", beta); OTA_ENV("OTA_CLI", cli);
     OTA_ENV("OTA_MOUNTS", mounts); OTA_ENV("OTA_BATT", batt); OTA_ENV("OTA_USB", usb);
 #undef OTA_ENV
 #endif
@@ -921,7 +927,9 @@ static int ota_wifi_up(void)   /* a default route that is not loopback */
     while (fgets(l, sizeof l, f)) if (sscanf(l, "%31s %lx", ifc, &dst) == 2 && dst == 0 && strcmp(ifc, "lo")) ok = 1;
     fclose(f); return ok;
 }
-/* firmware (rootfs) version: the `hibymod status` line of /usr/bin/hibymod ("ByOS 0.6.1") */
+/* The version of the image (rootfs) that was flashed: the line `echo "ByOS X"` of /usr/bin/hibymod. Updates
+ * install in /usr/data/hibymod and never change it, so it is only for min_firmware and never shown: next to
+ * the real one it looked as if the updates did not install ("1.2.1" on a player running 1.2.7). */
 static void ota_firmware_version(char *out, int cap)
 {
     out[0] = 0;
@@ -940,8 +948,10 @@ static void ota_versions_refresh(void)
     ota_path(b, sizeof b, "ota/previous/" OTA_PL "/VERSION"); ota_first_line(b, ota_st.prev, sizeof ota_st.prev);
     if (!ota_ver_ok(ota_st.prev)) ota_st.prev[0] = 0;
 }
-/* ota.conf: "auto 0|1", "last_check <epoch>", "beta 0|1". Without a "beta" line the channel is the
- * one the installed payload was built for (shell/channel: "beta" in beta payloads) */
+/* ota.conf: "daily 0|1" (look for updates once a day: on unless it is switched off), "last_check <epoch>",
+ * "beta 0|1", "told <version>" (already announced). Without a "beta" line the channel is the one the
+ * installed payload was built for (shell/channel: "beta" in beta payloads). "auto 0" comes from a ByOS
+ * before 1.2.8, which saved it without ever offering the switch: it is not something the user chose. */
 static void ota_conf_load(void)
 {
     char p[256]; snprintf(p, sizeof p, "%s/shell/channel", OP.hm);
@@ -951,7 +961,8 @@ static void ota_conf_load(void)
     while (f && fgets(l, sizeof l, f)) {
         long long v;
         if (sscanf(l, "beta %lld", &v) == 1) ota_st.beta = v != 0;
-        else if (sscanf(l, "auto %lld", &v) == 1) ota_st.auto_on = v != 0;
+        else if (sscanf(l, "daily %lld", &v) == 1) ota_st.daily = v != 0;
+        else if (sscanf(l, "told %23s", ota_st.told) == 1) {}
         else if (sscanf(l, "last_check %lld", &v) == 1) ota_st.last_check = v;
     }
     if (f) fclose(f);
@@ -960,7 +971,8 @@ static void ota_conf_save(void)
 {
     char p[256], t[270]; snprintf(p, sizeof p, "%s/ota.conf", OP.hm); snprintf(t, sizeof t, "%s.tmp", p);
     FILE *f = fopen(t, "w"); if (!f) return;
-    fprintf(f, "auto %d\nlast_check %lld\nbeta %d\n", ota_st.auto_on, ota_st.last_check, ota_st.beta);
+    fprintf(f, "daily %d\nlast_check %lld\nbeta %d\n", ota_st.daily, ota_st.last_check, ota_st.beta);
+    if (ota_st.told[0]) fprintf(f, "told %s\n", ota_st.told);
     if (fclose(f) || rename(t, p)) unlink(t);
 }
 
@@ -1041,27 +1053,31 @@ static int ota_net_get(const char *url, const char *out, int resume, int track)
     rc = s >= 0 && WIFEXITED(s) ? WEXITSTATUS(s) : -1;
     return rc;
 }
+static volatile int ota_op;               /* OTA_OP_* running, or the last one */
 static void ota_set(int state, int err) { __sync_synchronize(); ota_st.err = err; ota_st.state = state; __sync_synchronize(); }
 
-/* reads, verifies and parses a saved hibyos-update.json; 0 = ok (published in ota_st) */
-static int ota_adopt_json(const char *path, int *err)
+/* reads, verifies and parses a saved hibyos-update.json: 0 (its text in *js, to be freed) or an OE_ error */
+static int ota_read_doc(const char *path, struct ota_info *in, char **js)
 {
     size_t n; char *b = ota_read_file(path, OTA_JSON_MAX, &n);
-    if (!b) { *err = OE_FORMAT; return -1; }
+    if (!b) return OE_FORMAT;
     int sg = ota_sig_check(b, n);
-    if (sg) { *err = sg == OTA_SIG_NOKEY ? OE_NOKEY : OE_SIG; free(b); return -1; }
-    struct ota_info in;
+    if (sg) { free(b); return sg == OTA_SIG_NOKEY ? OE_NOKEY : OE_SIG; }
 #ifdef HM_MODEL_R1
-    int pr = ota_parse(b, &in);
+    int pr = ota_parse(b, in);
     if (pr == OTA_PARSE_OTHER_MODEL) lg("ota: %s is a signed update for another player, not for " OTA_MODEL, path);
-    if (pr) { *err = OE_FORMAT; free(b); return -1; }
+    if (pr) { free(b); return OE_FORMAT; }
 #else
-    if (ota_parse(b, &in)) { *err = OE_FORMAT; free(b); return -1; }
+    if (ota_parse(b, in)) { free(b); return OE_FORMAT; }
 #endif
+    *js = b;
+    return OE_NONE;
+}
+static void ota_publish(const struct ota_info *in, char *js)
+{
     pthread_mutex_lock(&ota_st.mu);
-    free(ota_st.json); ota_st.json = b; ota_st.info = in; ota_st.have_info = 1;
+    free(ota_st.json); ota_st.json = js; ota_st.info = *in; ota_st.have_info = 1;
     pthread_mutex_unlock(&ota_st.mu);
-    return 0;
 }
 /* the state that the verified info leads to (available / up to date / installed is newer) */
 static int ota_info_state(void)
@@ -1086,43 +1102,78 @@ static void ota_purge_downloads(const char *keep)   /* other versions' .tar / .t
     if (dd) closedir(dd);
 }
 
-static void op_load(void)   /* page opened: last verified result, without the network */
+/* the state that the published document leads to, with a download left half-way */
+static int ota_found(void)
 {
-    char p[260]; int err = 0;
-    ota_path(p, sizeof p, "ota/hibyos-update.json");
-    if (!ota_sd_ok() || !ota_exists(p) || ota_adopt_json(p, &err)) { ota_set(OS_IDLE, OE_NONE); return; }
     int s = ota_info_state();
+    ota_st.news = s == OS_AVAILABLE;
     if (s == OS_AVAILABLE) {
         char tar[300], part[310]; ota_tar_paths(tar, sizeof tar); snprintf(part, sizeof part, "%s.part", tar);
         long long ps = ota_fsize(part);
         if (ps > 0) { ota_st.got = ps; ota_st.total = ota_st.info.size; s = OS_PAUSED; }
     }
+    return s;
+}
+/* what the last check left on the card, verified again; without the network */
+static int ota_known(void)
+{
+    char p[260]; struct ota_info in; char *js = 0;
+    ota_path(p, sizeof p, "ota/hibyos-update.json");
+    if (!ota_sd_ok() || !ota_exists(p) || ota_read_doc(p, &in, &js)) return OS_IDLE;
+    ota_publish(&in, js);
+    return ota_found();
+}
+static void op_load(void) { ota_set(ota_known(), OE_NONE); }
+/* one document from the network into `out`: 0, an OE_ error, -1 = the server has none, -2 = cancelled */
+static int ota_fetch(const char *url, const char *out, struct ota_info *in, char **js)
+{
+    char part[320]; snprintf(part, sizeof part, "%s.part", out);
+    unlink(out); unlink(part);
+    int rc = ota_net_get(url, out, 0, 0), e = rc == -2 ? -2 : rc == 1 ? -1 : rc ? (ota_wifi_up() ? OE_NET : OE_NONET) : ota_read_doc(out, in, js);
+    if (e > 0 && rc == 0) lg("ota: update.json refused (%d)", e);
+    if (e) unlink(out);
+    return e;
+}
+/* Asks GitHub for the newest version. quiet: nobody asked for it, so if it fails the page keeps saying what
+ * it said. The beta channel takes the newest of its own document and the stable one. */
+static void op_check(int quiet)
+{
+    char d[260], doc[2][300], fin[300]; struct ota_info in[2]; char *js[2] = { 0, 0 };
+    const int was = ota_st.state, was_err = ota_st.err; int err = OE_NONE, best = -1;
+    uint8_t k[2][32];
+    if (!ota_keys(k)) err = OE_NOKEY;
+    else if (!ota_sd_ok()) err = OE_NOSD;
+    else { ota_path(d, sizeof d, "ota"); if (ota_mkdirs(d)) err = OE_IO; }
+    for (int i = 0, last = err ? -1 : ota_st.beta != 0; i <= last; i++) {
+        snprintf(doc[i], sizeof doc[i], "%s/hibyos-update.json.%s", d, i ? "beta" : "new");
+        int e = ota_fetch(i ? OP.beta : OP.url, doc[i], &in[i], &js[i]);
+        if (e == -2) { if (js[0]) { free(js[0]); unlink(doc[0]); } ota_set(ota_known(), OE_NONE); return; }
+        if (!e) { if (best < 0 || ota_vercmp(in[i].version, in[best].version) > 0) best = i; continue; }
+        if (!err || e > 0) err = e > 0 ? e : OE_NET;
+        if (e == OE_NET || e == OE_NONET) break;                 /* no network: the other one would only wait again */
+    }
+    if (best < 0) { if (quiet) ota_set(was, was_err); else ota_set(OS_ERROR, err); return; }
+    snprintf(fin, sizeof fin, "%s/hibyos-update.json", d); rename(doc[best], fin);
+    for (int i = 0; i < 2; i++) if (js[i] && i != best) { free(js[i]); unlink(doc[i]); }
+    ota_publish(&in[best], js[best]);
+    ota_st.last_check = (long long)time(0);
+    ota_versions_refresh();
+    int s = ota_found();
+    lg("ota: latest %s, installed %s", ota_st.info.version, ota_st.installed);
+    if (ota_st.news && ota_op == OTA_OP_AUTO && strcmp(ota_st.told, ota_st.info.version)) ota_st.tell = 1;
+    ota_conf_save();
     ota_set(s, OE_NONE);
 }
-static void op_check(void)
+/* the page has just opened: what is known at once, and what GitHub says now. An update that was already
+ * found stays on the page meanwhile; anything else ("up to date", since when?) waits for the answer. */
+static void op_open(void)
 {
-    char d[260], out[300], part[310], fin[300]; int err = OE_NONE;
-    uint8_t k[2][32];
-    if (!ota_keys(k)) { ota_set(OS_ERROR, OE_NOKEY); return; }
-    if (!ota_sd_ok()) { ota_set(OS_ERROR, OE_NOSD); return; }
-    ota_path(d, sizeof d, "ota"); if (ota_mkdirs(d)) { ota_set(OS_ERROR, OE_IO); return; }
-    snprintf(out, sizeof out, "%s/hibyos-update.json.new", d); snprintf(part, sizeof part, "%s.part", out);
-    snprintf(fin, sizeof fin, "%s/hibyos-update.json", d);
-    unlink(out); unlink(part);
-    int rc = ota_net_get(ota_st.beta && !strcmp(OP.url, OTA_URL_LATEST) ? OTA_URL_BETA : OP.url, out, 0, 0);
-    if (rc == -2) { unlink(out); op_load(); return; }
-    if (rc != 0) { unlink(out); ota_set(OS_ERROR, ota_wifi_up() ? OE_NET : OE_NONET); return; }
-    if (ota_adopt_json(out, &err)) { unlink(out); lg("ota: update.json refused (%d)", err); ota_set(OS_ERROR, err); return; }
-    rename(out, fin);
-    ota_st.last_check = (long long)time(0); ota_conf_save();
-    ota_versions_refresh();
-    int s = ota_info_state();
-    lg("ota: latest %s, installed %s", ota_st.info.version, ota_st.installed);
-    if (s == OS_AVAILABLE) {
-        char tar[300], pt[310]; ota_tar_paths(tar, sizeof tar); snprintf(pt, sizeof pt, "%s.part", tar);
-        long long ps = ota_fsize(pt); if (ps > 0) { ota_st.got = ps; ota_st.total = ota_st.info.size; s = OS_PAUSED; }
-    }
-    ota_set(s, OE_NONE);
+    int s = ota_known(), found = s == OS_AVAILABLE || s == OS_PAUSED; long long ago = (long long)time(0) - ota_st.last_check;
+    if (found || (s != OS_IDLE && ago >= 0 && ago < 60)) ota_set(s, OE_NONE);
+    if (s != OS_IDLE && ago >= 0 && ago < 60) return;                    /* opened again just after a check */
+    if (found) ota_st.bg = 1;
+    if (ota_sd_ok() && !ota_wifi_up()) { if (!found) ota_set(OS_ERROR, OE_NONET); return; }
+    op_check(found);
 }
 /* SD/ByOS/<OTA_PL> <-> ota/previous/<OTA_PL> and the staged one */
 static int ota_swap_in(const char *stage_pl, const char *pl, const char *prevdir)
@@ -1146,16 +1197,40 @@ static int ota_swap_back(const char *pl, const char *prevdir, const char *stage_
     sync();
     return 0;
 }
-/* hibyos_install.sh install; if the installed override fails, once more with the built-in one */
+/* the revision of an installer ("# HIBYOS_SYS_REV=N" in its first lines); 0: it does not say */
+static int ota_inst_rev(const char *p)
+{
+    char l[96]; int rev = 0; FILE *f = fopen(p, "r"); if (!f) return 0;
+    for (int i = 0; i < 5 && !rev && fgets(l, sizeof l, f); i++) if (sscanf(l, "# HIBYOS_SYS_REV=%d", &rev) != 1) rev = 0;
+    fclose(f); return rev;
+}
+/* hibyos_install.sh install. What it answers: 0 the player has to restart (installed, or left for the next start because
+ * there is no room while the player runs: ota_left), 3 the card went away (nothing was changed; when it is back,
+ * sd_return_tick or the next start installs what is on it), 4 there is no room (nothing was changed), 5 another
+ * installation is running: waited for, 2 minutes at most. Anything else: once more with the firmware's own, in case the one
+ * in sys/ is broken; not with one of before rev 4, which does not notice others that run at the same time. */
 static int ota_run_installer(void)
 {
     char *argv[] = { OP.sh, OP.installer, "install", 0 };
-    pid_t pid = ota_spawn(argv, 0, 0, 0); int rc = pid > 0 ? ota_wait(pid, 0) : -1;
-    if (rc != 0) {
+    int rc = 5;
+    for (int i = 0; rc == 5 && i < 24; i++) {
+        if (i) usleep(5000000);
+        pid_t pid = ota_spawn(argv, 0, 0, 0); rc = pid > 0 ? ota_wait(pid, 0) : -1;
+    }
+    if (rc != 0 && (rc < 3 || rc > 5) && ota_inst_rev(OP.installer) >= 4) {
         lg("ota: installer rc=%d, again with the built-in one", rc);
-        pid = ota_spawn(argv, 0, "HIBYOS_NO_OVERRIDE=1", 0); rc = pid > 0 ? ota_wait(pid, 0) : -1;
+        pid_t pid = ota_spawn(argv, 0, "HIBYOS_NO_OVERRIDE=1", 0); rc = pid > 0 ? ota_wait(pid, 0) : -1;
     }
     return rc;
+}
+/* After a 0: is version V the installed one? If not, it is installed at the next start, before the player: only a whole
+ * restart will do, and it is the version to tell about */
+static int ota_left(const char *v, int restart)
+{
+    if (!v[0] || !strcmp(ota_st.installed, v)) return restart;
+    lg("ota: no room while the player runs: ByOS %s is installed at the next start", v);
+    snprintf(ota_st.installed, sizeof ota_st.installed, "%s", v);
+    return OTA_RS_REBOOT;
 }
 static int ota_install_log_says_space(void)
 {
@@ -1240,11 +1315,12 @@ static void op_install(void)
     if (ota_exists(prev_pl) && rename(prev_pl, keep)) { ota_rm_rf(stage); ota_set(OS_ERROR, OE_IO); return; }
     if (ota_swap_in(stage_pl, pl, prevdir)) { ota_rm_rf(stage); ota_rm_rf(prev_pl); rename(keep, prev_pl); ota_set(OS_ERROR, OE_IO); return; }
     int ir = ota_run_installer();
+    if (ir == 3) { lg("ota: the card went away: ByOS %s stays on it to be installed", in.version); ota_set(OS_ERROR, OE_NOSD); return; }
     if (ir != 0) {
-        int space = ota_install_log_says_space();
+        int space = ir == 4 || ota_install_log_says_space();
         lg("ota: install failed (rc=%d), restoring the previous payload", ir);
         if (!ota_swap_back(pl, prevdir, stage)) {
-            ota_run_installer();
+            if (ir != 4 && ir != 5) ota_run_installer();              /* (those two have not touched what is installed) */
             ota_rm_rf(prev_pl); rename(keep, prev_pl);                /* the failed one is not kept */
         }   /* else: SD untouched beyond this point; the next boot reinstalls SD/ByOS/payload */
         sync();
@@ -1254,7 +1330,7 @@ static void op_install(void)
     ota_rm_rf(keep);
     unlink(tar); ota_rm_rf(stage);
     ota_versions_refresh();
-    ota_st.restart = rk;
+    ota_st.restart = rk = ota_left(in.version, rk);
     lg("ota: ByOS %s installed (restart %d)", ota_st.installed, rk);
     ota_set(OS_DONE, OE_NONE);
 }
@@ -1271,26 +1347,31 @@ static void op_rollback(void)
     int rk = ota_restart_kind(a, b2);
     ota_set(OS_RESTORING, OE_NONE);
     if (ota_swap_back(pl, prevdir, stage)) { ota_set(OS_ERROR, OE_IO); return; }
-    if (ota_run_installer() != 0) {
-        lg("ota: restore failed, putting the newer payload back");
-        if (!ota_swap_back(pl, prevdir, stage)) ota_run_installer();
-        ota_versions_refresh(); ota_set(OS_ERROR, OE_INSTALL); return;
+    int ir = ota_run_installer();
+    if (ir == 3) { lg("ota: the card went away: the version before stays on it to be installed"); ota_set(OS_ERROR, OE_NOSD); return; }
+    if (ir != 0) {
+        lg("ota: restore failed (rc=%d), putting the newer payload back", ir);
+        if (!ota_swap_back(pl, prevdir, stage) && ir != 4 && ir != 5) ota_run_installer();
+        ota_versions_refresh(); ota_set(OS_ERROR, ir == 4 ? OE_SPACE_DATA : OE_INSTALL); return;
     }
     ota_versions_refresh();
-    ota_st.restart = rk;
+    char v[32]; snprintf(a, sizeof a, "%s/VERSION", pl); ota_first_line(a, v, sizeof v);
+    ota_st.restart = ota_left(v, rk);
     ota_set(OS_DONE, OE_NONE);
 }
-static volatile int ota_op;
 static void *ota_thread(void *arg)
 {
     (void)arg;
+    if (ota_st.bg) setpriority(PRIO_PROCESS, 0, 19);     /* this thread and the hibynet it starts: never against what is on the screen */
     switch (ota_op) {
     case OTA_OP_LOAD: op_load(); break;
-    case OTA_OP_CHECK: op_check(); break;
+    case OTA_OP_CHECK: op_check(0); break;
+    case OTA_OP_OPEN: op_open(); break;
+    case OTA_OP_AUTO: op_check(1); break;
     case OTA_OP_INSTALL: op_install(); break;
     case OTA_OP_ROLLBACK: op_rollback(); break;
     }
-    ota_st.cancel = 0;
+    ota_st.cancel = 0; ota_st.bg = 0;
     __sync_synchronize();
     ota_st.busy = 0;
     return 0;
@@ -1300,39 +1381,52 @@ static int ota_start(int op)
 {
     ota_paths_init();
     if (!__sync_bool_compare_and_swap(&ota_st.busy, 0, 1)) return -1;
-    ota_op = op; ota_st.cancel = 0;
-    if (op == OTA_OP_CHECK) ota_set(OS_CHECKING, OE_NONE);
+    ota_op = op; ota_st.cancel = 0; ota_st.bg = op == OTA_OP_LOAD || op == OTA_OP_AUTO;
+    if (op == OTA_OP_CHECK || (op == OTA_OP_OPEN && ota_st.state != OS_AVAILABLE && ota_st.state != OS_PAUSED)) ota_set(OS_CHECKING, OE_NONE);
     pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
     pthread_attr_setstacksize(&at, 128 * 1024);
     pthread_t th; int r = pthread_create(&th, &at, ota_thread, 0);
     pthread_attr_destroy(&at);
-    if (r) { ota_st.busy = 0; ota_set(OS_ERROR, OE_IO); return -1; }
+    if (r) { ota_st.busy = ota_st.bg = 0; ota_set(OS_ERROR, OE_IO); return -1; }
     return 0;
 }
 static void ota_cancel(void) { ota_st.cancel = 1; }
 static int ota_inited;
-static void ota_init(void)   /* versions, settings and the last verified result (background) */
+static void ota_ready(void)   /* paths, versions and settings */
 {
-    ota_paths_init();
-    ota_versions_refresh();
+    ota_paths_init(); ota_versions_refresh();
     if (!ota_inited) { ota_inited = 1; ota_conf_load(); }
+}
+/* the last verified result in the background (the store) */
+static void ota_init(void)
+{
+    ota_ready();
     if (!ota_st.busy && (ota_st.state == OS_IDLE || ota_st.state == OS_UPTODATE)) ota_start(OTA_OP_LOAD);
 }
-/* weekly automatic check (only with the setting on, on Wi-Fi and charging, with the SD):
- * call from the shell's main loop; cheap (one stat every 10 min) */
+/* the update page opened */
+static void ota_open(void)
+{
+    ota_ready();
+    if (!ota_st.busy && ota_st.state != OS_DONE) ota_start(OTA_OP_OPEN);
+}
+/* The daily check, from the shell's idle loop (it reads the clock and leaves, but for once a minute): on
+ * Wi-Fi, with the card in and the switch on. A failed try waits an hour. Its first step, 20 s after the
+ * shell starts, only reads what the last check left on the card: the "1" on the Settings icon. */
 static void ota_auto_tick(void)
 {
-    static long long next;
-    long long t = (long long)time(0);
-    if (t < next) return;
-    next = t + 600;
+    static long next; static int known;
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    if (!next) next = (long)ts.tv_sec + 20;
+    if (ts.tv_sec < next) return;
+    next = (long)ts.tv_sec + 60;
     ota_paths_init();
-    if (!ota_inited) { ota_inited = 1; ota_conf_load(); }
-    if (!ota_st.auto_on || ota_st.busy || t - ota_st.last_check < 7 * 86400) return;
-    if (!ota_charging() || !ota_wifi_up() || !ota_sd_ok()) return;
-    ota_versions_refresh();
-    ota_st.quiet = 1;
-    ota_start(OTA_OP_CHECK);
+    if (ota_st.busy || ota_st.state == OS_DONE || !ota_sd_ok()) return;
+    ota_ready();
+    if (!known) { known = 1; if (ota_st.state == OS_IDLE) ota_start(OTA_OP_LOAD); return; }
+    long long ago = (long long)time(0) - ota_st.last_check;             /* < 0: the clock went back */
+    if (!ota_st.daily || (ago >= 0 && ago < 86400) || !ota_wifi_up()) return;
+    next = (long)ts.tv_sec + 3600;
+    ota_start(OTA_OP_AUTO);
 }
 #endif /* OTA_CORE_ONLY */
 #undef OTA_R32

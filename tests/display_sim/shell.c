@@ -4,7 +4,12 @@
  *   overlay   a 30x100 overlay (the volume pill) that changes height every 100 ms ('O')
  *   capture   'C', then 60 shell frames (ids 0x8000|n), one 'P' per frame
  *   release   'R', player frames again
- *   hold      'H' for 300 ms, then 'R'                                                   */
+ *   hold      'H' for 300 ms, then 'R'
+ * argv[2]: the half of src/lock.inc.c that the library sees, while the player goes off and on (player.c):
+ *   lock      arms the veil; when the panel goes off, up to 250 ms late (the longest wait of the real shell), it
+ *             paints its lock screen (ids 0x9000|n), over HiBy's screen and over its own (0x8000|n) in turns
+ *   noveil    the same without arming: what the veil is for
+ *   old       an older shell, that knows nothing of all this */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -38,6 +43,7 @@ static void set_overlay(int on, int h)
     cmd('O');
 }
 
+static int unveil;                       /* the frame that is being made is the first of the lock screen */
 static void shell_frame(uint16_t id)
 {
     st->fr0_seq++; __sync_synchronize();
@@ -48,10 +54,31 @@ static void shell_frame(uint16_t id)
     }
     __sync_synchronize(); st->fr0_seq++;
     st->dirty_y0 = st->dirty_y1 = 0;
+    if (unveil) { unveil = 0; __sync_synchronize(); st->lk_veil = 0; }
     uint32_t p0 = st->presents;
     cmd('P');
     long long t = ms();
     while (st->presents == p0 && ms() - t < 100) usleep(500);
+}
+
+static void lock_shell(const char *how, int secs)
+{
+    uint32_t seq = st->blank_seq; int n = 0, own = 0; long long end = ms() + secs * 1000LL;
+    st->input_mode = 2; if (!strcmp(how, "lock")) st->lk_arm = 1;
+    mark("start");
+    while (ms() < end) {
+        msleep(rand() % 250);
+        if (!strcmp(how, "old") || st->blank_seq == seq) continue;
+        seq = st->blank_seq;
+        if (!st->capture) { cmd('C'); long long t = ms(); while (!st->capture && ms() - t < 200) msleep(2); }
+        msleep(40);                                       /* it paints */
+        unveil = 1; shell_frame((uint16_t)(0x9000 | ++n)); mark("locked");
+        while (st->blank_on) msleep(5);
+        for (long long t = ms() + 350 + rand() % 250; ms() < t; msleep(30)) shell_frame((uint16_t)(0x9000 | ++n));
+        mark("open");
+        if ((own = !own)) shell_frame((uint16_t)(0x8000 | n)); else cmd('R');
+    }
+    mark("end");
 }
 
 int main(int argc, char **argv)
@@ -72,6 +99,7 @@ int main(int argc, char **argv)
     fifo = open(HM_FIFO, O_WRONLY);
     if (fifo < 0) { perror("fifo"); return 1; }
     fprintf(stderr, "shell: compositor=%u\n", st->comp_on);
+    if (argc > 3) { lock_shell(argv[2], atoi(argv[3])); return 0; }
 
     mark("idle"); msleep(1000);
     mark("overlay");

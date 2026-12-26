@@ -11,6 +11,7 @@ F=$HOME/hiby/rootfs/usr/resource/fonts/
 D=/tmp/sx_render_$$; mkdir -p $D
 ext() { awk -v n="$2" '{sub(/\r$/, "")} !p && $0 ~ "^static[^(]*[ *]"n"[(]" && $0 !~ /\);[ \t]*$/ {p=1; print; if ($0 ~ /}[ \t]*$/) p=0; next} p {print} p && /^}/ {p=0}' "$1"; }
 line() { grep -m1 -F "$2" "$1" | tr -d '\r'; }
+{ grep -E '^#define PX_H[AB] ' $S/hibyshell.c | tr -d '\r'; for f in dim565 dim_buf rgb; do ext $S/hibyshell.c $f; done; } > $D/sx_px.inc
 {
   awk '{sub(/\r$/, "")} /^#define AA_BLEND/ {p=1} p {print} p && !/\\$/ {p=0}' $S/launcher.inc.c
   ext $S/launcher.inc.c aa_span
@@ -19,9 +20,8 @@ line() { grep -m1 -F "$2" "$1" | tr -d '\r'; }
   ext $S/cc.inc.c blend565
   awk '{sub(/\r$/, "")} /^enum \{ R_NAV/ {p=1} p {print} /^static float sp_scroll;/ {exit}' $S/settings_app.inc.c
   ext $S/settings_app.inc.c wrap_cjk; ext $S/settings_app.inc.c wrap_nostart; ext $S/settings_app.inc.c wrap_emit; ext $S/settings_app.inc.c draw_wrapped
-  ext $S/settings_app.inc.c sp_mix; ext $S/settings_app.inc.c sp_switch
-  grep -E "^#define SL_X[01] " $S/settings_app.inc.c | tr -d "\r"
-  ext $S/settings_app.inc.c sp_sun; ext $S/settings_app.inc.c sp_slider
+  # switches and sliders, with the springs that move their knobs (motion.inc.c)
+  awk '{sub(/\r$/, "")} /^struct swanim [{]/ {p=1} /^static int sl_value/ {exit} p' $S/settings_app.inc.c
   ext $S/settings_app.inc.c row_value; ext $S/settings_app.inc.c sp_content_h; ext $S/settings_app.inc.c sp_render
 } > $D/sx_settings.inc
 {
@@ -40,17 +40,18 @@ line() { grep -m1 -F "$2" "$1" | tr -d '\r'; }
   ext $S/power.inc.c pw_limit_decide
 } > $D/sx_power.inc
 {
-  grep -E '^#define MU_(ACC|GRAY|SEP|NAV|MINI_H|GS|SS|BS) ' $S/music.inc.c | tr -d '\r'
+  grep -E '^#define MU_(ACC|GRAY|SEP|BAR|NAV|MINI_H|GS|SS|BS) ' $S/music.inc.c | tr -d '\r'
   grep -m1 '^enum { MC_M' $S/music.inc.c | tr -d '\r'
   awk '{sub(/\r$/, "")} /^struct mu_alb \{/ {p=1} p {print} /^static struct mu_lib \*ML;/ {exit}' $S/music.inc.c
   awk '{sub(/\r$/, "")} /^enum \{ PG_LIB/ {p=1} p {print} /^static struct np_info mu_np;/ {exit}' $S/music.inc.c
-  grep -E '^static (int mu_fading;|uint16_t \*mu_up;|double mu_page_t;)' $S/music.inc.c | tr -d '\r'
+  grep -E '^static (int mu_fading;|uint16_t \*mu_up;|double mu_page_t;|double mu_sl_a)' $S/music.inc.c | tr -d '\r'
   grep -E '^static struct \{ int s; uint16_t \*px; \} mu_ph\[4\];' $S/music.inc.c | tr -d '\r'
   grep -E '^#define MU_HIST_N ' $S/music.inc.c | tr -d '\r'
   grep -E '^static uint8_t \*mu_ctab\[' $S/music.inc.c | tr -d '\r'
+  ext $S/alert.inc.c text_fit
   for f in mu_corner mu_note_in; do ext $S/music.inc.c $f; done
   for f in mu_blit mu_note mu_placeholder mu_text_bold mu_chevron mu_hline mu_tri mu_line mu_shuffle_icon mu_spinner; do ext $S/music.inc.c $f; done
-  for f in it_add mu_add_grid mu_add_songs mu_hist_fill mu_build mu_draw_item mu_mini_on mu_view_bot mu_item_at mu_back_label mu_render; do ext $S/music.inc.c $f; done
+  for f in it_add mu_add_grid mu_add_songs mu_hist_fill mu_build mu_born mu_draw_item mu_mini_on mu_view_bot mu_item_at mu_back_label mu_render; do ext $S/music.inc.c $f; done
 } > $D/sx_music.inc
 ext $S/sound_ed.inc.c sep_read > $D/sx_sepread.inc
 IDX=/tmp/autoeq_index.md
