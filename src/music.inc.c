@@ -271,7 +271,9 @@ static int mu_capture(char *const argv[], char **out, int *whole)
     if (whole) *whole = ok && !cut;
     return ok ? n : (n ? n : -1);
 }
-static void mu_mkcache(void) { mkdir("/usr/data/mnt/sd_0/ByOS", 0755); mkdir("/usr/data/mnt/sd_0/ByOS/cache", 0755); mkdir(MU_CACHE, 0755); }
+/* (never without the card, or with it lent to a PC: the folder it is mounted on belongs to the internal storage, which filled up with
+ * covers nobody could see any more once the card was back) */
+static void mu_mkcache(void) { if (!mu_sd_mounted()) return; mkdir("/usr/data/mnt/sd_0/ByOS", 0755); mkdir("/usr/data/mnt/sd_0/ByOS/cache", 0755); mkdir(MU_CACHE, 0755); }
 /* The library, from its cache on the card or from "hibymix lib". 24-12:
  *   - only a whole answer counts (mu_capture): before, whatever a helper killed half-way had
  *     written was parsed, shown and stored in the cache as the library, where it stayed until
@@ -309,7 +311,7 @@ static void *mu_load_thread(void *arg)
         len = mu_capture(argv, &buf, &whole);
         lg("musica: hibymix lib %d bytes en %.0f ms%s", len, now_ms() - t0, whole ? "" : " (incompleta o con error: no se usa)");
         if (!whole) { free(buf); buf = 0; len = -1; }
-        if (len > 0) {
+        if (len > 0 && mu_sd_mounted()) {
             mu_mkcache();
             char h2[96]; int h2l = snprintf(h2, sizeof h2, "%s%d\n", hdr, len);
             int o = open(MU_CACHE "/lib.tsv.tmp", O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -522,6 +524,7 @@ static int mu_cover_make_unlocked(const char *track, int cls, uint16_t *px, uint
      * con 3 albumes con cover.jpg). Una portada normal se decodifica con < 1 MB y hibywall va
      * limitado (RLIMIT_AS = lim): si no cabe, falla sin dano y se reintenta. */
     int avail = mu_mem_avail_kb(), lim = avail - 2048; if (lim > 10240) lim = 10240;
+    if (!mu_sd_mounted()) return -2;                  /* the card is away: later (mu_mkcache) */
     if (lim < 2048) return -2;                        /* poca memoria ahora: se reintentara (una sola decodificacion a la vez, nice 10) */
     mu_mkcache();
     int kind = mu_cover_src(track, dir, src, sizeof src);
@@ -1484,6 +1487,7 @@ static void mu_play_result(int r)
     if (r >= 0) return;
     lg("musica: reproducir -> error %d", r);
     if (r == -ENOSYS || r == -ENXIO || r == -ENOEXEC || r == -ETIMEDOUT)   /* sin respuesta: libreria sin la v6 */ toast(tr("Reproducción directa no disponible todavía"));
+    else if (r == -ENOSPC) toast(tr("No hay espacio suficiente"));
     else toast(tr("No se pudo reproducir"));
 }
 static uint32_t mu_sent;                             /* the list Music sent last (mu_list_key) */
@@ -1496,6 +1500,21 @@ static uint32_t mu_list_key(const int *tl, int n)
 static void mu_toggle(void)
 {
     pc_toggle_or_replay(); mu_np.playing = !mu_np.playing; mu_np_hold = mu_np.playing; mu_np_hold_t = now_ms();
+}
+/* A queue is written row by row into the player's database (about 1 ms each, 2.4 s for 2500 songs): of a longer list only the songs
+ * around the one asked for go, most of them after it. The library takes 5000 at most, in a request of 1 MB at most: before this, "Songs"
+ * of a bigger library began with its first song, or did not play at all. */
+#define MU_QMAX 3000
+static double mu_pend_max = 5000;                    /* ms to wait for the answer: longer for a long queue */
+/* How many of N songs fit: the queue is written in the internal storage, which ByOS and the player's database nearly fill. The library
+ * asks for 512 KB and 1 KB a song (PL_ROOM, hibymod_disp.c) and refuses the whole list otherwise; from here 1.5 MB are left alone and
+ * a long list goes shorter, never an album. */
+static int mu_room(int n)
+{
+    struct statvfs v; if (n > MU_QMAX) n = MU_QMAX;
+    if (statvfs("/usr/data", &v)) return n;
+    long long k = ((long long)v.f_bavail * (long long)v.f_frsize - (1536 << 10)) / 1024;     /* (signed: below 1.5 MB it is negative) */
+    return k >= n ? n : k > 40 ? (int)k : n < 40 ? n : 40;
 }
 static void mu_play(const int *tl, int n, int idx, int shuffle, const char *title)
 {
@@ -1510,12 +1529,18 @@ static void mu_play(const int *tl, int n, int idx, int shuffle, const char *titl
         for (int i = n - 1; i > 0; i--) { r = r * 1103515245u + 12345u; int j = (int)((r >> 8) % (unsigned)(i + 1)); int x = ord[i]; ord[i] = ord[j]; ord[j] = x; }
         idx = 0;
     }
-    for (int i = 0; i < n; i++) v[i] = ML->T[ord[i]].path;      /* a:\... tal cual (lo acepta la v6) */
+    int lo = 0, all = n, mx = mu_room(n);
+    if (n > mx) {
+        lo = idx - mx / 8; if (lo > n - mx) lo = n - mx; if (lo < 0) lo = 0;
+        n = mx; idx -= lo;
+    }
+    for (int i = 0; i < n; i++) v[i] = ML->T[ord[lo + i]].path;      /* a:\... tal cual (lo acepta la v6) */
     unlink(PC_RES);
     int id = pc_list_send(v, n, idx < n ? idx : 0, title, shuffle ? 2 : 0);
-    lg("musica: reproducir %d pistas desde %d%s -> %d", n, idx, shuffle ? " (aleatorio)" : "", id);
+    lg("musica: reproducir %d pistas (de %d) desde %d%s -> %d", n, all, idx, shuffle ? " (aleatorio)" : "", id);
     free(v); free(ord);
     if (id < 0) { mu_play_result(id); return; }
+    mu_pend_max = 5000 + n * 4.;
     mu_pend_id = id; mu_pend_t = now_ms(); mu_pend_pg = mu_st[mu_sp]; mu_pend_row = mu_press; mu_pend_cell = mu_press_cell;
 }
 /* a tap on a song: the one that is on, in the list it plays from, is paused or goes on; any other starts */
@@ -1529,7 +1554,7 @@ static int mu_play_poll(void)
 {
     if (mu_pend_id < 0) return 0;
     struct pc_list_res r; int k = pc_list_poll(mu_pend_id, &r);
-    if (!k && now_ms() - mu_pend_t < 5000) return 0;
+    if (!k && now_ms() - mu_pend_t < mu_pend_max) return 0;
     mu_play_result(k ? (r.rc < 0 ? r.rc : r.rows) : -ETIMEDOUT);
     if (k && r.rc >= 0) npx_changed = 1;
     mu_pend_id = -1; mu_pend_row = -1; mu_pend_pg = 0;

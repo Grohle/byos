@@ -2591,6 +2591,11 @@ static int pl_build(int tb, const hw16 *lpath, int lpn, struct pl_ent *e, int n,
     return rows;
 }
 
+/* What must be free in the internal storage before a queue of n songs is written: a row takes about 450 bytes with its index, and UBIFS
+ * gets very slow, and hung the player once, with nearly nothing left. Until 1.2.9 it was 6 MB plus 2 KB a song: with ByOS and the
+ * library of a few thousand songs there never are 6 MB free, and no song of the library played (the owner's R3 II, 27-12: 5.3 MB). */
+#define PL_ROOM(n) ((512ull << 10) + (unsigned long long)(n) * 1024)
+
 /* disp.log for the lines that repeat (one per request): it lives on the internal flash and nothing
  * trims it, so past DLOG_MAX it starts again */
 #define DLOG_MAX (128 * 1024)
@@ -2713,7 +2718,7 @@ static void *pl_thread(void *arg)
     } else {
         if (!n) { rc = -EINVAL; msg = "sin entradas f="; goto out; }
         /* la UBIFS casi llena se vuelve lentisima (GC) y ya colgo el aparato: escribir la cola solo con margen */
-        { struct statvfs v; if (!statvfs("/usr/data", &v) && (unsigned long long)v.f_bavail * v.f_frsize < (6ull << 20) + (unsigned long long)n * 2048)
+        { struct statvfs v; if (!statvfs("/usr/data", &v) && (unsigned long long)v.f_bavail * v.f_frsize < PL_ROOM(n))
             { rc = -ENOSPC; msg = "poco espacio en /usr/data: no se escribe la cola"; goto out; } }
         /* la ranura que no suena */
         static hw16 cur[0x104];
@@ -3460,7 +3465,7 @@ static int qc_queue(const struct pl_ent *e, int append, int dup, int unscanned, 
         *msg = cmsg; return -ENOTSUP;
     }
     if (slot && mode == 2 && !reshuffle) { *msg = "aleatorio: reshuffle=1 rehace el orden aleatorio"; return -EPERM; }
-    { struct statvfs v; if (!statvfs("/usr/data", &v) && (unsigned long long)v.f_bavail * v.f_frsize < (6ull << 20) + (unsigned long long)n * 2048)
+    { struct statvfs v; if (!statvfs("/usr/data", &v) && (unsigned long long)v.f_bavail * v.f_frsize < PL_ROOM(n))
         { *msg = "poco espacio en /usr/data: no se escribe la cola"; return -ENOSPC; } }
     /* lista ajena: su orden puede no ser el rowid (vistas ordenadas, carpetas). Antes de copiar se
      * leen varias posiciones con el lector del propio reproductor (0x4341c0, el de "siguiente", bajo

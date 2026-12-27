@@ -51,7 +51,7 @@ sd_upt()
 # The version of this image: only a flash changes it. ByOS itself is updated in /usr/data/hibymod, and
 # that version is the one to show. The updater looks for the next line, exactly as it is written
 # (src/ota_net.inc.c ota_firmware_version), to know if an update needs a newer image.
-image_version() { echo "ByOS 1.2.9"; }
+image_version() { echo "ByOS 1.2.10"; }
 
 case "$1" in
   status)
